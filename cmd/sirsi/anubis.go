@@ -1244,6 +1244,22 @@ func pantheonDoctor() (*guard.DoctorReport, error) {
 	return report, nil
 }
 
+// mercuryPoolDaemon is the survey LaunchDaemon that Mercury's signed pkg postinstall sets up with its RDMA pool.
+const mercuryPoolDaemon = "/Library/LaunchDaemons/ai.sirsi.mercury-rdma-pool-survey.plist"
+
+// mercuryPoolFinding reports whether Mercury's RDMA pool is on this Mac (owner 11-28: on every Sirsi Mac). Report
+// only: Pantheon's pkg stays script-free, so Mercury's own signed pkg does the root setup.
+func mercuryPoolFinding(daemon string) guard.DiagnosticFinding {
+	f := guard.DiagnosticFinding{Check: "mercury-rdma-pool", Severity: guard.SeverityOK, Message: "Mercury RDMA pool: present"}
+	if _, err := os.Stat(daemon); err != nil {
+		f.Severity = guard.SeverityInfo
+		f.Message = "Mercury RDMA pool: missing"
+		f.Detail = "no " + daemon + "; multi-Mac Apollo and Mercury transport need it. Install Mercury's signed pkg (its installer sets the pool up), or Apollo › Fleet Care › Install Mercury"
+	}
+	f.Resolution = guard.ResolutionFor(f)
+	return f
+}
+
 func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 	// Binary-drift check (ADR-023): local, no network. Surfaces the CTR
 	// deploy-drift class — a stale sibling binary (e.g. sirsi-menubar) running
@@ -1272,6 +1288,8 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 		lw.Resolution = guard.ResolutionFor(lw)
 		report.Findings = append(report.Findings, lw)
 	}
+
+	report.Findings = append(report.Findings, mercuryPoolFinding(mercuryPoolDaemon))
 
 	// Leaked-session pileup (A32 leak source): count leaked claude-desktop
 	// runners (read-only; the caller's own ancestry is never counted) and surface
