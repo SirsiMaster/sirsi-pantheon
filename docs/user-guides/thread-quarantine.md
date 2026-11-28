@@ -33,6 +33,22 @@ A heartbeat or re-register from the same thread releases it automatically, resto
 - Only records owned by the host running the command are changed. Records owned by another host (for example the `cloud-board` instances) are reported as `skipped-foreign-host`; the service refuses cross-host writes.
 - Writing the status needs a router service that accepts an equal-timestamp write into `quarantined`. Deploy the service before relying on the CLI against a cut-over store.
 
+## Orphan hosts (dead cloud instances)
+
+```sh
+sirsi thread quarantine --stale --orphan-hosts --dry-run   # as agent ra
+sirsi thread quarantine --stale --orphan-hosts
+```
+
+Rows on a dead cloud executor host are normally unreachable. With `--orphan-hosts` they are written through one service exception and shown as `quarantined (orphan host)`. The rule the service enforces, nothing wider:
+
+- the session's agent is `ra`, and the call is the thread compare-and-set;
+- the row's host has the `cloud-<name>` shape and no live host token has adopted a machine id for it (it is not an admitted Mac);
+- the row is `active`/`idle`/`blocked` with `last_seen_at` at least 1 hour old, and becomes `quarantined`; or it is `quarantined` and returns to its recorded prior status;
+- agent, host, `last_seen_at` and every payload field other than `status` and the `quarantine` note are unchanged.
+
+Anything else (other agents, admitted Macs, fresh rows, other edits, deletes) is refused as before; a refusal is reported on its row as `refused-by-service`. `sirsi thread unquarantine --thread <id>` uses the same path for such rows.
+
 ## Cloud board threads
 
 `sirsi router board-serve` registers `router-board` and closes its own thread on SIGTERM (A27). The close now completes before the process exits.

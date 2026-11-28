@@ -167,3 +167,51 @@ func TestQuarantinedNeverReaped(t *testing.T) {
 		t.Fatalf("reaper touched a quarantined record: %s", got)
 	}
 }
+
+func TestQuarantineOrphanHostsOptIn(t *testing.T) {
+	stubWatcher(t, false)
+	mk := func(id, host string) *Thread {
+		x := quarThread(id, "active", 30*time.Hour)
+		x.Host = host
+		return x
+	}
+	root := writeThreads(t, mk("cloud", "cloud-board"), mk("mac", "some-other-host-zz"))
+
+	// Without the flag the cloud row is still skipped as foreign.
+	rows, err := QuarantineThreadsOpts(root, "", time.Hour, "tester", "unit", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Action != QuarantineActionForeign || r.Orphan {
+			t.Fatalf("no opt-in: %+v must be skipped-foreign-host", r)
+		}
+	}
+	if statusOf(t, root, "cloud").Status != ThreadStatusActive {
+		t.Fatal("cloud row changed without --orphan-hosts")
+	}
+
+	// Dry run with the flag marks the cloud row only and writes nothing.
+	rows, err = QuarantineThreadsOpts(root, "", time.Hour, "tester", "unit", true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]QuarantineChange{}
+	for _, r := range rows {
+		got[r.ThreadID] = r
+	}
+	if !got["cloud"].Orphan || got["cloud"].Action != QuarantineActionWould || got["mac"].Orphan || got["mac"].Action != QuarantineActionForeign {
+		t.Fatalf("dry-run rows wrong: %+v", got)
+	}
+	if statusOf(t, root, "cloud").Status != ThreadStatusActive {
+		t.Fatal("dry run wrote")
+	}
+
+	// Real run quarantines the cloud row (a Mac-shaped foreign host stays untouched).
+	if _, err = QuarantineThreadsOpts(root, "", time.Hour, "tester", "unit", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if statusOf(t, root, "cloud").Status != ThreadStatusQuarantined || statusOf(t, root, "mac").Status != ThreadStatusActive {
+		t.Fatal("orphan opt-in must park only the cloud-host row")
+	}
+}

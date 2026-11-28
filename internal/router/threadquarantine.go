@@ -14,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
@@ -36,6 +37,7 @@ const (
 	QuarantineActionWould       = "would-quarantine"
 	QuarantineActionAlready     = "already-quarantined"
 	QuarantineActionForeign     = "skipped-foreign-host"
+	QuarantineActionRefused     = "refused-by-service"
 )
 
 // QuarantineChange is one row of the quarantine report.
@@ -47,6 +49,8 @@ type QuarantineChange struct {
 	IdleSeconds float64      `json:"idle_seconds"`
 	PriorStatus ThreadStatus `json:"prior_status"`
 	Action      string       `json:"action"`
+	Orphan      bool         `json:"orphan_host,omitempty"` // cloud executor host written via the owner-ra service exception
+	Detail      string       `json:"detail,omitempty"`      // why the service refused, when Action is refused-by-service
 }
 
 // releaseQuarantine restores a quarantined record to its prior (live) status
@@ -75,6 +79,15 @@ func releaseQuarantine(t *Thread, why string) bool {
 // writes). dryRun reports without writing. The pass re-derives from a fresh
 // load on a lost fence, so a heartbeat landing mid-pass drops that thread out.
 func QuarantineThreads(routerRoot, threadID string, staleAfter time.Duration, by, reason string, dryRun bool) ([]QuarantineChange, error) {
+	return QuarantineThreadsOpts(routerRoot, threadID, staleAfter, by, reason, dryRun, false)
+}
+
+// QuarantineThreadsOpts is QuarantineThreads with the explicit orphan-host
+// opt-in: stale rows on a cloud executor host (cloud-board, cloud-ra-*) that no
+// Mac owns are written through the service's owner-ra exception
+// (routerstore/orphanquarantine.go) instead of being skipped as foreign. The
+// service, not this client, decides whether the host is truly an orphan.
+func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration, by, reason string, dryRun, orphanHosts bool) ([]QuarantineChange, error) {
 	if staleAfter <= 0 {
 		staleAfter = DefaultQuarantineStaleAfter
 	}
@@ -83,8 +96,10 @@ func QuarantineThreads(routerRoot, threadID string, staleAfter time.Duration, by
 		return nil, err
 	}
 	var changes []QuarantineChange
+	var orphans []*Thread // rows to write through the service exception, parallel to orphanRow
+	var orphanRow []int
 	err = retryOnLostFenceErr(func() error {
-		changes = nil
+		changes, orphans, orphanRow = nil, nil, nil
 		reg, err := LoadThreadRegistry(routerRoot)
 		if err != nil {
 			return err
@@ -119,7 +134,7 @@ func QuarantineThreads(routerRoot, threadID string, staleAfter time.Duration, by
 					return fmt.Errorf("refusing to quarantine %q: heartbeat is fresh or its process is alive (idle %s, window %s)", t.ThreadID, now.Sub(t.LastSeenAt).Round(time.Second), staleAfter)
 				}
 				continue
-			case !ownsRecordHost(t.Host, selfHost):
+			case !ownsRecordHost(t.Host, selfHost) && !(orphanHosts && routerstore.IsCloudExecutorHost(t.Host)):
 				if single {
 					return fmt.Errorf("thread %q is owned by host %q; quarantine it from that host", t.ThreadID, t.Host)
 				}
@@ -127,11 +142,15 @@ func QuarantineThreads(routerRoot, threadID string, staleAfter time.Duration, by
 				continue
 			}
 			row := changeRow(t, now, QuarantineActionWould, t.Status)
+			row.Orphan = !ownsRecordHost(t.Host, selfHost)
 			if !dryRun {
 				row.Action = QuarantineActionQuarantined
 				t.Quarantine = &ThreadQuarantine{At: now, By: by, Reason: reason, PriorStatus: t.Status}
 				t.Status = ThreadStatusQuarantined
 				dirty = true
+				if row.Orphan {
+					orphans, orphanRow = append(orphans, t), append(orphanRow, len(changes))
+				}
 			}
 			changes = append(changes, row)
 		}
@@ -143,7 +162,41 @@ func QuarantineThreads(routerRoot, threadID string, staleAfter time.Duration, by
 	if err != nil {
 		return nil, err
 	}
+	// Orphan rows are written one by one so a service refusal of one is reported
+	// on its row instead of aborting the rest (the registry save skips foreign hosts).
+	for i, t := range orphans {
+		if werr := saveOrphanThread(t); werr != nil {
+			changes[orphanRow[i]].Action = QuarantineActionRefused
+			changes[orphanRow[i]].Detail = werr.Error()
+		}
+	}
 	return changes, nil
+}
+
+// saveOrphanThread writes one cloud-host record through UpsertThreadCAS. In the
+// legacy file mode there is no host authority, and SaveThreadRegistry already
+// wrote it, so this is a no-op there.
+func saveOrphanThread(t *Thread) error {
+	if !routercfg.StoreWake() {
+		return nil
+	}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{t.ThreadID: t}})
+	if err != nil {
+		return err
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	applied, err := store.UpsertThreadCAS(recs[0])
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return fmt.Errorf("thread %q write %w", t.ThreadID, ErrLostLifecycleFence)
+	}
+	return nil
 }
 
 func (q *ThreadQuarantine) priorOr(s ThreadStatus) ThreadStatus {
@@ -180,6 +233,9 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		}
 		releaseQuarantine(t, "released by operator")
 		out = t
+		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) && routerstore.IsCloudExecutorHost(t.Host) {
+			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
+		}
 		return SaveThreadRegistry(routerRoot, reg)
 	})
 	if err != nil {
