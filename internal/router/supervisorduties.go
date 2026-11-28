@@ -145,6 +145,13 @@ func supervisorDuties() []SupervisorDuty {
 		{Name: "receipt-recheck", GoRun: func(routerRoot, repoRoot string) error {
 			return getReceiptRecheckFn()(routerRoot, repoRoot)
 		}, Cadence: 6 * time.Hour},
+		// Thread quarantine (owner directive 2026-11-28, "keep track of the stale
+		// threads and quarantine them"): this host's own threads quiet for 24h are
+		// parked reversibly and a dated snapshot is kept. Own host only, never
+		// orphan hosts. Seam wired by cmd/sirsi; kill switch SIRSI_THREAD_QUARANTINE_DUTY=0.
+		{Name: "thread-quarantine", GoRun: func(routerRoot, repoRoot string) error {
+			return getThreadQuarantineFn()(routerRoot, repoRoot)
+		}, Cadence: time.Hour},
 	}
 }
 
