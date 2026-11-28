@@ -21,6 +21,7 @@ var (
 	threadQuarStale      bool
 	threadQuarStaleAfter time.Duration
 	threadQuarDryRun     bool
+	threadQuarOrphans    bool
 	threadQuarReason     string
 	threadUnquarThread   string
 )
@@ -48,7 +49,7 @@ Only records owned by this host are changed. Undo with "sirsi thread unquarantin
 			return fmt.Errorf("no idea-router found: %w", err)
 		}
 		root := filepath.Join(repoRoot, ".agents", "idea-router")
-		changes, err := router.QuarantineThreads(root, threadQuarThread, threadQuarStaleAfter, quarantineActor(), threadQuarReason, threadQuarDryRun)
+		changes, err := router.QuarantineThreadsOpts(root, threadQuarThread, threadQuarStaleAfter, quarantineActor(), threadQuarReason, threadQuarDryRun, threadQuarOrphans)
 		if err != nil {
 			return err
 		}
@@ -89,6 +90,17 @@ func quarantineActor() string {
 	return who
 }
 
+// quarantineActionLabel marks rows written through the orphan-host exception.
+func quarantineActionLabel(c router.QuarantineChange) string {
+	switch {
+	case c.Action == router.QuarantineActionRefused:
+		return c.Action + ": " + c.Detail
+	case c.Orphan:
+		return c.Action + " (orphan host)"
+	}
+	return c.Action
+}
+
 func renderQuarantine(w io.Writer, changes []router.QuarantineChange, dryRun bool) error {
 	if JsonOutput {
 		enc := json.NewEncoder(w)
@@ -102,7 +114,7 @@ func renderQuarantine(w io.Writer, changes []router.QuarantineChange, dryRun boo
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ACTION\tTHREAD\tAGENT\tHOST\tSURFACE\tPRIOR\tIDLE")
 	for _, c := range changes {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", c.Action, c.ThreadID, c.AgentID, displayUnknown(c.Host), c.Surface, c.PriorStatus,
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", quarantineActionLabel(c), c.ThreadID, c.AgentID, displayUnknown(c.Host), c.Surface, c.PriorStatus,
 			(time.Duration(c.IdleSeconds) * time.Second).String())
 	}
 	return tw.Flush()
@@ -111,6 +123,7 @@ func renderQuarantine(w io.Writer, changes []router.QuarantineChange, dryRun boo
 func init() {
 	threadQuarantineCmd.Flags().StringVar(&threadQuarThread, "thread", "", "Quarantine exactly this thread (refused unless stale)")
 	threadQuarantineCmd.Flags().BoolVar(&threadQuarStale, "stale", false, "Quarantine every currently stale thread owned by this host")
+	threadQuarantineCmd.Flags().BoolVar(&threadQuarOrphans, "orphan-hosts", false, "Also quarantine stale rows on dead cloud executor hosts (cloud-board, cloud-ra-*); the service allows this for agent ra only")
 	threadQuarantineCmd.Flags().DurationVar(&threadQuarStaleAfter, "stale-after", router.DefaultQuarantineStaleAfter, "Heartbeat must be quiet at least this long")
 	threadQuarantineCmd.Flags().BoolVar(&threadQuarDryRun, "dry-run", false, "List what would change; write nothing")
 	threadQuarantineCmd.Flags().StringVar(&threadQuarReason, "reason", "stale heartbeat", "Why (recorded on the thread)")

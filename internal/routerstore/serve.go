@@ -260,6 +260,16 @@ func (s *server) threadAuthority(sess Session, name string, in []reflect.Value) 
 		in[0] = reflect.ValueOf(recs)
 	case "UpsertThreadCAS", "ResumeThreadCAS":
 		r := in[0].Interface().(ThreadRecord)
+		if name == "UpsertThreadCAS" {
+			// Owner-ra orphan-host quarantine: the single cross-host exception (orphanquarantine.go).
+			ok, oerr := s.orphanQuarantineWrite(sess, r)
+			if oerr != nil {
+				return oerr
+			}
+			if ok {
+				return nil // r.Host already equals the row's host, so the store fence accepts it
+			}
+		}
 		if err := stamp(&r); err != nil {
 			return err
 		}
