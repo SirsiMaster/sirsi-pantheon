@@ -28,6 +28,16 @@ sirsi thread list --quarantined               # see what is parked
 
 A heartbeat or re-register from the same thread releases it automatically, restores its prior status and logs `released from quarantine: proved alive`. A live session is never cut off. `sirsi thread unquarantine` restores the prior status without touching `last_seen_at`, so a thread released by hand still reads stale until its session heartbeats.
 
+## Automatic hourly pass (supervisor duty)
+
+Owner directive 2026-11-28: "Keep track of the stale threads and quarantine them." The resident supervisor (`horus supervise`) runs a `thread-quarantine` duty once an hour on every Mac. It:
+
+1. quarantines this host's own threads whose heartbeat has been quiet for **24 hours** (the same safety checks as the CLI: a live process or watcher loop is never parked);
+2. writes `~/.sirsi/evidence/stale-threads/stale-threads-<UTC timestamp>.json` listing every stale and every quarantined thread (all hosts visible in the local registry), and keeps the newest 30 files;
+3. logs one line: threads parked this pass, totals, snapshot path.
+
+It never touches another host's rows and never uses `--orphan-hosts`; parking dead cloud hosts stays a deliberate Ra action. It is ON by default. Turn it off for a process with `SIRSI_THREAD_QUARANTINE_DUTY=0` in the supervisor's environment. A parked thread is released by its next heartbeat, so a wrongly parked live session recovers by itself.
+
 ## Limits
 
 - Only records owned by the host running the command are changed. Records owned by another host (for example the `cloud-board` instances) are reported as `skipped-foreign-host`; the service refuses cross-host writes.
