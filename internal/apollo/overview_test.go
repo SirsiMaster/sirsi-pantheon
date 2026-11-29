@@ -18,6 +18,7 @@ func TestFriendlyModel(t *testing.T) {
 		"mlx-community/Qwen3.8-27B-MTP-8bit":       {"Qwen 3.8 27B MTP (8-bit)", "helper"},
 		"sirsi-apollo/gemma-4-12B-it-qat-q4g32":    {"Gemma 4 12B (4-bit, quantization-aware)", "original"},
 		"sirsi-comparators/unsloth-gemma4-12b-qat": {"Gemma 4 12B (quantization-aware), Unsloth build", "comparison"},
+		"sirsi-apollo/gemma31-q8-f5f3dc92":         {"Gemma 4 31B (8-bit) — two-Mac split weights", "original"},
 	} {
 		if f := friendlyModel(id); f.Name != want[0] || f.Variant != want[1] {
 			t.Errorf("%s = %q/%q, want %q/%q", id, f.Name, f.Variant, want[0], want[1])
