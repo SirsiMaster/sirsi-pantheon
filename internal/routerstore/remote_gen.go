@@ -85,6 +85,11 @@ func (rs *RemoteStore) ClassifyLane(agent string, wakeRoutable bool, recentWithi
 	err := rs.call("ClassifyLane", []any{agent, wakeRoutable, recentWithin}, &o0)
 	return o0, err
 }
+func (rs *RemoteStore) ClassifyLanes(reqs []LaneClassifyReq, recentWithin time.Duration) ([]LaneOperationalState, error) {
+	var o0 []LaneOperationalState
+	err := rs.call("ClassifyLanes", []any{reqs, recentWithin}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) CloseItem(id, result string) error {
 	return rs.call("CloseItem", []any{id, result})
 }

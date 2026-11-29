@@ -57,6 +57,7 @@ var laneAPI = map[string]laneRule{
 	"OperationalAgents":    {item: noItem},
 	"LedgerSchemaVersion":  {item: noItem}, // read-only constant of the service: the app-update schema-ceiling gate
 	"ClassifyLane":         {item: noItem}, // read-only liveness of any lane: needed to see where a send will land
+	"ClassifyLanes":        {item: noItem}, // batched ClassifyLane: same read, one call
 	"RecipientLoad":        {item: noItem}, // read-only backlog counts of any lane: the sender's warn band
 	"UpsertThreadCAS":      {item: noItem, custom: threadRecordsInScope},
 	"UpsertThreads":        {item: noItem, custom: threadRecordsInScope},
@@ -145,7 +146,7 @@ func observerThreadView(r ThreadRecord) ThreadRecord {
 // observerReads are the whole-ledger reads an observer may make, regardless of agent. Each is a read: adding a
 // method here grants every observer token a view of it, so a new entry needs the same review as laneAPI.
 var observerReads = map[string]bool{
-	"ClassifyLane": true, "ListThreads": true, "ListActive": true, "CountClosed": true,
+	"ClassifyLane": true, "ClassifyLanes": true, "ListThreads": true, "ListActive": true, "CountClosed": true,
 	"OperationalAgents": true, "ListTasks": true, "Inbox": true,
 }
 
