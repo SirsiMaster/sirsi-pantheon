@@ -132,7 +132,9 @@ var apolloOverviewCmd = &cobra.Command{
 			if a.Mode != "" {
 				label += ", " + a.Mode
 			}
-			fmt.Fprintf(w, "Last answer: %.1f tokens/s (%s)\n", a.TokensPerSecond, label)
+			fmt.Fprintf(w, "Speed, last hour: about %.0f tokens/s (median of %d answers; latest %s)\n", a.TokensPerSecond, a.Answers, label)
+		} else if o.State == "running" {
+			fmt.Fprintln(w, "Speed, last hour: no recent answers long enough to measure")
 		}
 		for _, m := range o.Machines {
 			state := "offline"

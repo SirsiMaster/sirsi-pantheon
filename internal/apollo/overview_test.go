@@ -1,10 +1,12 @@
 package apollo
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFriendlyModel(t *testing.T) {
@@ -14,8 +16,8 @@ func TestFriendlyModel(t *testing.T) {
 		"sirsi/Qwen3.8-27B-abliterated-4bit":       {"Qwen 3.8 27B (4-bit)", "abliterated"},
 		"mlx-community/Qwen3.5-9B-4bit":            {"Qwen 3.5 9B (4-bit)", "original"},
 		"mlx-community/Qwen3.8-27B-MTP-8bit":       {"Qwen 3.8 27B MTP (8-bit)", "helper"},
-		"sirsi-apollo/gemma-4-12B-it-qat-q4g32":    {"Gemma 4 12B QAT q4g32", "original"},
-		"sirsi-comparators/unsloth-gemma4-12b-qat": {"unsloth gemma4 12b QAT", "comparison"},
+		"sirsi-apollo/gemma-4-12B-it-qat-q4g32":    {"Gemma 4 12B (4-bit, quantization-aware)", "original"},
+		"sirsi-comparators/unsloth-gemma4-12b-qat": {"Gemma 4 12B (quantization-aware), Unsloth build", "comparison"},
 	} {
 		if f := friendlyModel(id); f.Name != want[0] || f.Variant != want[1] {
 			t.Errorf("%s = %q/%q, want %q/%q", id, f.Name, f.Variant, want[0], want[1])
@@ -51,7 +53,7 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	if o.DefaultModel == nil || o.DefaultModel.ID != "sirsi/gemma-4-12B-it-abliterated-8bit" || o.DefaultModel.Variant != "abliterated" {
 		t.Fatalf("default model = %+v", o.DefaultModel)
 	}
-	if o.LastAnswer == nil || o.LastAnswer.TokensPerSecond != 30.84 || o.LastAnswer.Mode != "Plain" {
+	if o.LastAnswer != nil { // the only Apollo answer is hours old and too short to measure
 		t.Fatalf("last answer = %+v", o.LastAnswer)
 	}
 	if len(o.Machines) != 2 || !o.Machines[0].ThisMac || o.Machines[0].Name != "M5 (this Mac)" || !o.Machines[0].ServiceHealthy {
@@ -80,5 +82,35 @@ func TestReadOverviewRouterDown(t *testing.T) {
 	o := ReadOverview(t.TempDir())
 	if o.State != "not_installed" || !strings.Contains(o.Advice, "Install Apollo") {
 		t.Fatalf("%+v", o)
+	}
+}
+
+func TestRecentSpeedIsTheMedianOfMeasurableAnswersInTheLastHour(t *testing.T) {
+	now := time.Unix(1795920000, 0)
+	row := func(tok int, speed float64, ago time.Duration) activityRow {
+		return activityRow{Model: "sirsi/gemma-4-12B-it-abliterated-8bit", Engine: "apollo:2.3.15", Phase: "done", OutputTokens: tok, TokS: speed, EndedAt: float64(now.Add(-ago).Unix())}
+	}
+	rows := []activityRow{row(1, 1.0, time.Minute), row(64, 60, 2*time.Minute), row(200, 70, 5*time.Minute), row(40, 66, 10*time.Minute), row(500, 99, 2*time.Hour)}
+	if a := recentSpeed(rows, now); a == nil || a.TokensPerSecond != 66 || a.Answers != 3 {
+		t.Fatalf("speed = %+v", a)
+	}
+	if a := recentSpeed(rows[:1], now); a != nil {
+		t.Fatalf("a 1-token answer must not produce a speed: %+v", a)
+	}
+}
+
+func TestRecipeNamesAndUninstalledDeployments(t *testing.T) {
+	for id, want := range map[string]string{"gemma4-12b-4bit": "Gemma 4 12B (4-bit)", "qwen3-8b": "Qwen 3 8B", "gemma4-e4b": "Gemma 4 E4B", "gemma4-12b-flash": "Gemma 4 12B Flash", "Apollo 12B Flash": "Apollo 12B Flash"} {
+		if got := recipeName(id); got != want {
+			t.Errorf("%s = %q, want %q", id, got, want)
+		}
+	}
+	var m fleetMachine
+	if err := json.Unmarshal([]byte(`{"deployments":[{"name":"gemma4-12b-4bit","state":"standby","self_test_ok":false},{"name":"gemma4-e4b","state":"standby"},{"name":"qwen3-8b","state":"standby","self_test_ok":true}],"recipes":[{"name":"gemma4-12b-4bit","cached":true},{"name":"gemma4-e4b","cached":false},{"name":"qwen3-8b","cached":true}]}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(machineFrom("m1", m, false).Deployments, "; ")
+	if got != "Gemma 4 12B (4-bit) (standby, self-test failing); Gemma 4 E4B: model not installed; Qwen 3 8B (standby)" {
+		t.Fatal(got)
 	}
 }

@@ -147,8 +147,11 @@ func lastApolloRequest(home string) (Telemetry, bool) {
 			Phase   string  `json:"phase"`
 			TokS    float64 `json:"decode_tok_s"`
 			EndedAt float64 `json:"ended_at"`
+			Tokens  int     `json:"output_tokens"`
 		}
 		if json.Unmarshal([]byte(lines[i]), &row) != nil || row.Phase != "done" || row.ID == "" || row.EndedAt <= 0 ||
+			row.Tokens < MinMeasuredTokens || // too short to measure a speed
+
 			row.TokS <= 0 || math.IsInf(row.TokS, 0) || math.IsNaN(row.TokS) {
 			continue
 		}
