@@ -1,1 +1,0 @@
-- CI: isolate temporary PostgreSQL servers with private Unix sockets so concurrent jobs do not compete for a shared TCP port.
