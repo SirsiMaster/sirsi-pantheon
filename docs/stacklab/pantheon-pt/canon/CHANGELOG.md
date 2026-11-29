@@ -1,5 +1,24 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-29 — v0.24.182 release candidate
+
+- Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.
+- Show usage and proof requirements when guard installer help is requested, without attempting a target operation.
+- Retire the separate `codex-finalwishes-web` router lane into the existing
+  `claude-finalwishes-m5` alias. The task-drain command preserves task status,
+  history, leases, dependencies, and completion receipts; transferring a row is
+  not completion. Release promotion and rollback use Cloud Run's versioned
+  service replacement so a competing service update invalidates the stale
+  resource version instead of being overwritten. The release train attempts
+  that version-checked rollback only before publication and suppresses it after
+  the public tag exists; a published release failure requires explicit
+  reconciliation. Abrupt publisher or host loss still requires serving-state
+  readback and operator recovery. Alias task transfer preserves old wake history,
+  defers rows with a live wake-delivery lease, and creates a successor wake only
+  when the moved task is currently dispatchable. The transfer RPC is now scoped to
+  the declared successor; the service's own registry must map the retired alias
+  to that successor.
+
 ## 2026-11-29 — v0.24.181 release candidate
 
 - Fix the Ma'at whole-app updater's release identity check so a signed helper
