@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.181] — 2026-11-29
+
+- Fix the Ma'at whole-app updater's release identity check so a signed helper
+  reporting `vX.Y.Z` matches the exact selected `X.Y.Z` package tag without
+  weakening helper identity checks or changing the canonical staged release.
+
 ## [0.24.180] — 2026-11-29
 
 - Stack Lab: "Copying now" lists a model copy only while its job is actually running (it holds the job's lock), so a copy that was stopped no longer shows as "running", and a real copy that runs past an hour is no longer hidden.
