@@ -21,8 +21,7 @@ export LC_ALL=C   # macOS: under a Unicode locale the postmaster "becomes multit
 ROOT="$(git rev-parse --show-toplevel)"
 PORT="${SIRSI_CI_PG_PORT:-54331}"
 DATA="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sirsi-ci-pg-$$"
-SOCK=/tmp
-export PGHOST=127.0.0.1 PGPORT="$PORT" PGUSER=sirsi
+export PGPORT="$PORT" PGUSER=sirsi
 
 for bin in initdb pg_ctl psql; do
   command -v "$bin" >/dev/null || {
@@ -31,11 +30,13 @@ for bin in initdb pg_ctl psql; do
   }
 done
 
-cleanup() { pg_ctl -D "$DATA" -m fast stop >/dev/null 2>&1 || true; rm -rf "$DATA"; }
+SOCK="$(mktemp -d /tmp/sirsi-pg-sock.XXXXXXXX)"
+export PGHOST="$SOCK"
+cleanup() { pg_ctl -D "$DATA" -m fast stop >/dev/null 2>&1 || true; rm -rf "$DATA" "$SOCK"; }
 trap cleanup EXIT
 
 initdb -D "$DATA" -U sirsi --auth=trust -E UTF8 >/dev/null
-if ! pg_ctl -D "$DATA" -o "-p $PORT -k $SOCK -c listen_addresses=127.0.0.1" -l "$DATA/pg.log" start >/dev/null; then
+if ! pg_ctl -D "$DATA" -o "-p $PORT -k $SOCK -c listen_addresses=''" -l "$DATA/pg.log" start >/dev/null; then
   echo "::error title=PostgreSQL CI startup failed::Temporary PostgreSQL server did not start; database tests did not run." >&2
   if [[ -f "$DATA/pg.log" ]]; then
     cat "$DATA/pg.log" >&2
@@ -53,6 +54,6 @@ bash "$ROOT/scripts/check-pg-schema.sh"
 
 # 2. the whole routerstore suite on the Postgres driver
 psql -d postgres -qtAc "CREATE DATABASE routerstore_test ENCODING 'UTF8' TEMPLATE template0" >/dev/null
-( cd "$ROOT" && SIRSI_TEST_PG_DSN="postgres://sirsi@127.0.0.1:$PORT/routerstore_test" go test ./internal/routerstore/ -count=1 )
+( cd "$ROOT" && SIRSI_TEST_PG_DSN="postgres://sirsi@/routerstore_test?host=$SOCK&port=$PORT" go test ./internal/routerstore/ -count=1 )
 echo "OK: routerstore suite green on PostgreSQL"
 
