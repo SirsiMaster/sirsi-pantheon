@@ -58,7 +58,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let workspace = urls.lazy.compactMap(PantheonWorkspace.init(url:)).first { open(workspace) }
+        guard let workspace = urls.lazy.compactMap(PantheonWorkspace.init(url:)).first else { return }
+        if forwardingOnly { forward(workspace) } else { open(workspace) }
+    }
+
+    // A deep link can launch a second copy (LaunchServices may pick another
+    // installed Pantheon.app than the running one). That copy cannot take the
+    // instance lease, so it hands the workspace to the running copy here
+    // instead of re-opening the URL (which LaunchServices could route back
+    // to itself). Any local process may ask; it only switches the visible page.
+    nonisolated static let openWorkspaceNotification = Notification.Name("ai.sirsi.pantheon.open-workspace")
+
+    private var forwardingOnly = false
+
+    private func forward(_ workspace: PantheonWorkspace) {
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.openWorkspaceNotification, object: workspace.rawValue, userInfo: nil, deliverImmediately: true)
+    }
+
+    @objc private func handleOpenWorkspaceNotification(_ note: Notification) {
+        if let name = note.object as? String, let workspace = PantheonWorkspace(deepLink: name) { open(workspace) }
     }
 
     nonisolated static func deepLinkURL(_ workspace: PantheonWorkspace) -> URL? {
@@ -175,15 +194,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // hold the lease; after this app obtains it, the legacy peer pass below
         // still converges that transitional case to one process.
         guard let lease = MenubarInstanceLease.acquire() else {
-            // Hand a requested workspace to the running instance.
-            if let workspace = initialWorkspace, let url = Self.deepLinkURL(workspace) {
-                NSWorkspace.shared.open(url)
-            }
+            // Hand a requested workspace (--open, or a URL delivered at launch)
+            // to the running instance.
+            forwardingOnly = true
+            if let workspace = initialWorkspace ?? engine.pendingWorkspace { forward(workspace) }
             peerInstances().first?.activate(options: [.activateAllWindows])
             NSApplication.shared.terminate(nil)
             return
         }
         instanceLease = lease
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(handleOpenWorkspaceNotification(_:)), name: Self.openWorkspaceNotification, object: nil)
 
         // Single-instance guard: a relaunch RETIRES the older instance instead of
         // stacking a second eye in the menu bar (the 2026-07-02 double-icon bug:

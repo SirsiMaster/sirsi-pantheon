@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-28 — v0.24.176 release candidate
+
+- Permit read-only review of a retained pre-sign release reservation when its initial post-create listing did not show the draft, while preserving exact draft, artifact, tag and skipped-signing checks.
+- Release: the source-bound draft reservation waits (bounded, read-only, never recreating) for GitHub's eventually consistent release list to show the draft it just created. v0.24.175 stopped at "reserved release not uniquely visible" and stays an unpublished draft; its changes ship in v0.24.176.
+
 ## 2026-11-28 — v0.24.175 release candidate
 
 - `stacklab store`: "1 model", not "1 models".

@@ -1,0 +1,1 @@
+- CI: show temporary PostgreSQL startup diagnostics when its test server cannot start, so failed setup is distinguishable from an unrun database test suite.

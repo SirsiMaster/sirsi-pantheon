@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 - Router: `codex-finalwishes` is retired into an alias of `claude-finalwishes-m5` (owner, 2026-11-28: FinalWishes authority moved to M5). New mail to the old name delivers to M5; after the registry is re-pinned, `sirsi router drain-aliases` moves its open inbox. The `ai.sirsi.router.wake.codex-finalwishes` lane no longer has a registry entry.
+## [0.24.176] — 2026-11-28
+
+- Permit read-only review of a retained pre-sign release reservation when its initial post-create listing did not show the draft, while preserving exact draft, artifact, tag and skipped-signing checks.
+
+- Release: the source-bound draft reservation waits (bounded, read-only, never recreating) for GitHub's eventually consistent release list to show the draft it just created. v0.24.175 stopped at "reserved release not uniquely visible" and stays an unpublished draft; its changes ship in v0.24.176.
 
 ## [0.24.175] — 2026-11-28
 
