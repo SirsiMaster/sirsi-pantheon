@@ -327,7 +327,9 @@ jobs:
       # negative controls. REQUIRED: a missing prerequisite now fails this step
       # instead of skipping silently (A35 — CI green must mean this ran).
       - name: Router store on PostgreSQL (ADR-062)
-        run: bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
+        run: |
+          bash scripts/ci-postgres-socket.test.sh
+          bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
 
       # ADR-057: ADR numbers are allocated through the router store, not by
       # counting files. Two documents claiming one number makes every citation

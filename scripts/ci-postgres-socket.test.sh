@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Two isolated clusters must coexist on the same PostgreSQL port number.
+set -euo pipefail
+export LC_ALL=C
+root="$(mktemp -d /tmp/sirsi-pg-test.XXXXXXXX)"
+cleanup() {
+  for n in 1 2; do pg_ctl -D "$root/data$n" -m fast stop >/dev/null 2>&1 || true; done
+  rm -rf "$root"
+}
+trap cleanup EXIT
+for n in 1 2; do
+  mkdir "$root/socket$n"
+  initdb -D "$root/data$n" -U sirsi --auth=trust -E UTF8 >/dev/null
+  pg_ctl -D "$root/data$n" -o "-p 54331 -k $root/socket$n -c listen_addresses=''" -l "$root/log$n" start >/dev/null
+  PGHOST="$root/socket$n" PGPORT=54331 PGUSER=sirsi psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fixture$n" >/dev/null
+done
+for n in 1 2; do
+  test "$(PGHOST="$root/socket$n" PGPORT=54331 PGUSER=sirsi psql -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname = 'fixture$n'")" = 1
+  test "$(PGHOST="$root/socket$n" PGPORT=54331 PGUSER=sirsi psql -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'fixture%' ")" = 1
+done
+echo 'OK: isolated PostgreSQL sockets coexist on one port number'
