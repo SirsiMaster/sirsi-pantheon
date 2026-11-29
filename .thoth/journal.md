@@ -2901,3 +2901,33 @@ Claude Deck review request are recorded in the linked handoff. The first review
 request named an earlier commit and was superseded before review. No push, PR,
 merge, install, publication, or deployment has occurred; review and operational
 adoption remain open.
+
+## 2026-11-29 Ma'at update-helper release identity
+
+The installed v0.24.174 CLI refused to stage the published v0.24.180 package
+before any Installer handoff: its package helper reported `v0.24.180`, while
+the selected package tag was passed as `0.24.180` and compared literally.
+Reconciliation returned `no_pending_attempt`. On an isolated worktree at
+current main `d334bea99664eeced4736a86caf947ac54955c16` (v0.24.180), the
+candidate accepts only the exact bare or single-`v` spelling of the selected
+release and keeps the selected tag's bare version in the staged plan/manifest.
+Current-engine helper equality remains strict. An independent source review
+accepted this bounded correction. Fresh Ma'at evidence: focused regression
+terminal `8b60ad1e97894bae9e4caa07bcf87833`, full `cmd/sirsi` tests terminal
+`7a612c30fd7c4d9996b728a6e72e4839`, and `go vet ./cmd/sirsi` terminal
+`861d60e9fec04fbb9b76fae60a89db22`; diff-check clean. The signed package was
+not staged after correction, Installer was not opened, and nothing was
+installed. The shared router remains undeployed/unqualified; M5's inbox and
+ledger remain M5-owned and are not represented as clear.
+
+The target repository completion scaffold also passed on the exact candidate
+worktree under separate fresh one-core Ma'at admissions: `go build ./cmd/sirsi/`
+terminal `281e1e905cf5481f8f47c868d74d04e6`; `go vet ./...` terminal
+`6eff6eee220a494590f675f158d43ea4`; `golangci-lint run ./...` (0 issues)
+terminal `1174fe3fa7c54eea8472267254c8cbaf`; `go test ./... -race` terminal
+`bf1dfe05b62147529befff642d8f243a`. Focused regression and full `cmd/sirsi`
+tests also passed (terminals `8b60ad1e97894bae9e4caa07bcf87833` and
+`7a612c30fd7c4d9996b728a6e72e4839`); `go vet ./cmd/sirsi` passed in
+`861d60e9fec04fbb9b76fae60a89db22`. The bounded source review accepted the
+normalization. These checks do not replace hosted CI, package staging/readback,
+Installer, installed-version, or shared-router service evidence.
