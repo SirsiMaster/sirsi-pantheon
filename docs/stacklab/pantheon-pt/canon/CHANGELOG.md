@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-29 — v0.24.178 release candidate
+
+- Router: `sirsi router wake-latency` now reports task first-claim latency separately from item latency.
+- Stack Lab: reject ambiguous or unsafe model listings and identify successful results as listing-only evidence, without implying checkout or model qualification.
+- CI: show temporary PostgreSQL startup diagnostics when its test server cannot start, so failed setup is distinguishable from an unrun database test suite.
+- CI: isolate temporary PostgreSQL servers with private Unix sockets so concurrent jobs do not compete for a shared TCP port.
+- Router: the source registry aliases `codex-finalwishes` to `claude-finalwishes-m5`. With the updated registry active, new mail to the old name routes to the successor; `sirsi router drain-aliases` can move open inbox items after the registry is re-pinned. Ledger task transfers are separate.
+
 ## 2026-11-28 — v0.24.177 release candidate
 
 - Deep links reach the running Pantheon even when macOS opens them with another installed Pantheon.app (for example /Applications next to ~/Applications): the second copy hands the workspace over instead of re-opening the link.
