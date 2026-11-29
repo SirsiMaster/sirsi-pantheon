@@ -10,7 +10,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - `stacklab store`: "1 model", not "1 models".
 
-- Apollo speed: the Apollo screen, `apollo overview` and `apollo telemetry` show the median decode speed of Apollo's answers of 32+ tokens in the last hour ("about 67 tokens/s"), or "No recent answers". A speed from a shorter request (a self-test, a one-word reply) is never shown.
+- Apollo speed: the Apollo screen and `apollo overview` show the median decode speed of Apollo's answers of 32+ tokens in the last hour ("about 67 tokens/s"), or "No recent answers". The activity-log fallback for `apollo telemetry` uses the latest qualifying answer, which may be older than an hour. That fallback skips shorter requests.
+- Apollo overview preserves malformed deployment identifiers rather than crashing.
 
 - Apollo machines list Fleet Care deployments by friendly model name, flag "model not installed" and a failing self-test.
 

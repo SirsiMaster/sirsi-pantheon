@@ -396,6 +396,9 @@ func recipeName(id string) string {
 	words := []string{strings.ToUpper(m[1][:1]) + m[1][1:], m[2]}
 	suffix := ""
 	for _, p := range parts[1:] {
+		if p == "" {
+			return id
+		}
 		switch {
 		case recipeSize.MatchString(p):
 			words = append(words, strings.ToUpper(p))
