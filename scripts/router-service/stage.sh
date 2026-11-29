@@ -12,7 +12,7 @@
 #
 # Prints PREV and NEW for receipts; stage-only also prints TAG, TURL, and phase.
 # Rollback:
-#   gcloud run services update-traffic sirsi-router --to-revisions PREV=100 --region R --project P
+#   scripts/router-service/rollback-serving.sh NEW PREV PROJECT REGION
 set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 PROJECT=${PROJECT:-sirsi-nexus-live}; REGION=${REGION:-us-central1}
@@ -65,6 +65,10 @@ if [ "$STAGE_ONLY" = 1 ]; then
 fi
 RP=(--project="$PROJECT" --region="$REGION")
 PREV=$(bash "$ROOT/scripts/router-service/traffic-target.sh" "${RP[@]}") || exit 1
+if [ -z "$PREV" ] && [ "${REQUIRE_PREVIOUS:-0}" = 1 ]; then
+  echo "stage: an existing serving revision is required for a rollback-capable release; refusing first deployment" >&2
+  exit 1
+fi
 if [ "$STAGE_ONLY" = 1 ] && [ -z "$PREV" ]; then
   echo "stage: --stage-only requires an existing service; refusing first deployment" >&2
   exit 1
@@ -134,7 +138,25 @@ if [ "$STAGE_ONLY" = 1 ]; then
   echo "PHASE=zero-traffic"
   exit 0
 fi
-gcloud run services update-traffic sirsi-router "${RP[@]}" --to-revisions "$NEW=100" --quiet
-gcloud run services update-traffic sirsi-router "${RP[@]}" --remove-tags "$TAG" --quiet >/dev/null
-echo "PREV=$PREV"; echo "NEW=$NEW"
-echo "RACE=readbacks are not atomic with health probes or traffic update; single publisher required"
+# Emit recovery identity before the first command that can change serving traffic.
+echo "PREV=$PREV"
+echo "NEW=$NEW"
+echo "TAG=$TAG"
+if ! bash "$ROOT/scripts/router-service/set-traffic-target.sh" "$PREV" "$NEW" "$PROJECT" "$REGION"; then
+  echo "stage: traffic shift returned failure; checking and restoring the previous serving revision" >&2
+  bash "$ROOT/scripts/router-service/rollback-serving.sh" "$NEW" "$PREV" "$PROJECT" "$REGION" || {
+    echo "stage: automatic rollback could not be verified; inspect serving traffic before retrying" >&2
+    exit 1
+  }
+  exit 1
+fi
+if ! bash "$ROOT/scripts/router-service/remove-traffic-tag.sh" "$TAG" "$NEW" "$PROJECT" "$REGION"; then
+  echo "stage: staged tag removal failed after traffic shift; restoring the previous serving revision" >&2
+  bash "$ROOT/scripts/router-service/rollback-serving.sh" "$NEW" "$PREV" "$PROJECT" "$REGION" || {
+    echo "stage: automatic rollback could not be verified; inspect serving traffic before retrying" >&2
+    exit 1
+  }
+  exit 1
+fi
+echo "TAG_REMOVED=$TAG"
+echo "RACE=health probes precede versioned compare-and-set updates; every traffic mutation checks resource version and serving revision"

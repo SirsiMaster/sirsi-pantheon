@@ -5,7 +5,7 @@ ROOT=$(git rev-parse --show-toplevel)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
-export REAL_GIT="$(command -v git)" CALLS="$tmp/calls" DEPLOYED="$tmp/deployed" PROBED="$tmp/probed" TAG_FILE="$tmp/tag" REV_FILE="$tmp/revision"
+export REAL_GIT="$(command -v git)" CALLS="$tmp/calls" DEPLOYED="$tmp/deployed" PROBED="$tmp/probed" TAG_FILE="$tmp/tag" REV_FILE="$tmp/revision" SHIFTED="$tmp/shifted" SPEC_STATE="$tmp/spec" MOCK_VERSION_STATE="$tmp/version" REPLACE_COUNT="$tmp/replace-count"
 export PATH="$tmp/bin:$PATH"
 cat >"$tmp/bin/git" <<'MOCK'
 #!/usr/bin/env bash
@@ -38,12 +38,17 @@ printf 'gcloud %s\n' "$*" >>"$CALLS"
 case "$*" in
   'run services list '*) if [ "${SERVICE_ABSENT:-0}" = 1 ]; then printf '%s\n' '[]'; else printf '%s\n' '[{"metadata":{"name":"sirsi-router"}}]'; fi ;;
   'run services describe sirsi-router '*)
-    if [ ! -e "$DEPLOYED" ]; then printf '%s\n' "$BEFORE"
+    if [ -e "$SHIFTED" ]; then
+      target="$(<"$SHIFTED")"
+      version="$(<"$MOCK_VERSION_STATE")"
+      spec="$(<"$SPEC_STATE")"; generation="${version#v}"
+      jq -cn --arg target "$target" --arg version "$version" --argjson generation "$generation" --argjson traffic "$spec" '{apiVersion:"serving.knative.dev/v1",kind:"Service",metadata:{name:"sirsi-router",namespace:"demo",resourceVersion:$version,generation:$generation},spec:{traffic:$traffic},status:{observedGeneration:$generation,traffic:$traffic}}'
+    elif [ ! -e "$DEPLOYED" ]; then printf '%s\n' "$BEFORE"
     else
       if [ ! -e "$PROBED" ]; then value="$FIRST"; else [ "${FINAL_ERROR:-0}" = 0 ] || exit 1; value="$FINAL"; fi
       tag=$(<"$TAG_FILE"); revision=$(<"$REV_FILE")
       value=${value//__tag__/$tag}; value=${value//__revision__/$revision}
-      printf '%s\n' "$value"
+      jq -c '.metadata.resourceVersion="v1"' <<<"$value"
     fi ;;
   'run deploy sirsi-router '*)
     while [ "$#" -gt 0 ]; do
@@ -53,34 +58,69 @@ case "$*" in
     tag=$(<"$TAG_FILE"); service=sirsi-router
     [ $((${#tag} + ${#service})) -le 46 ] || { echo 'traffic tag and service name exceed Cloud Run limit' >&2; exit 1; }
     touch "$DEPLOYED" ;;
-  'run services update-traffic sirsi-router '*) : ;;
+  'run services replace '*)
+    manifest="$4"; supplied=$(jq -r '.metadata.resourceVersion' "$manifest")
+    current=v1; [ ! -f "$MOCK_VERSION_STATE" ] || current="$(<"$MOCK_VERSION_STATE")"
+    count=0; [ ! -f "$REPLACE_COUNT" ] || count="$(<"$REPLACE_COUNT")"; count=$((count + 1)); printf '%s\n' "$count" >"$REPLACE_COUNT"
+    if [ "${MOCK_TAG_REMOVE_RACE:-0}" = 1 ] && [ "$count" = 2 ]; then printf 'v99\n' >"$MOCK_VERSION_STATE"; current=v99; fi
+    [ "$supplied" = "$current" ] || { echo 'stale resourceVersion' >&2; exit 1; }
+    if [ "${MOCK_TAG_REMOVE_EXIT:-0}" = 1 ] && [ "$count" = 2 ]; then exit 1; fi
+    jq -c '.spec.traffic' "$manifest" >"$SPEC_STATE"
+    jq -r '.spec.traffic[] | select(.percent == 100) | .revisionName' "$manifest" >"$SHIFTED"
+    printf 'v%s\n' "$((count + 1))" >"$MOCK_VERSION_STATE"
+    ;;
   *) echo 'unexpected gcloud call' >&2; exit 88 ;;
 esac
 MOCK
 chmod +x "$tmp/bin/"*
-export BEFORE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"previous","percent":100}]}}'
-export FIRST='{"metadata":{"name":"sirsi-router"},"status":{"latestReadyRevisionName":"other-latest","traffic":[{"revisionName":"previous","percent":100},{"tag":"__tag__","revisionName":"__revision__","percent":0,"url":"https://staged.example.run.app"}]}}'
+export BEFORE='{"apiVersion":"serving.knative.dev/v1","kind":"Service","metadata":{"name":"sirsi-router","namespace":"demo","resourceVersion":"v1","generation":1},"spec":{"traffic":[{"revisionName":"previous","percent":100},{"revisionName":"previous","tag":"existing-previous"},{"revisionName":"legacy-tagged","tag":"existing-stage"}]},"status":{"observedGeneration":1,"traffic":[{"revisionName":"previous","percent":100},{"revisionName":"previous","tag":"existing-previous"},{"revisionName":"legacy-tagged","tag":"existing-stage"}]}}'
+export FIRST='{"apiVersion":"serving.knative.dev/v1","kind":"Service","metadata":{"name":"sirsi-router","namespace":"demo","resourceVersion":"v1","generation":1},"spec":{"traffic":[{"revisionName":"previous","percent":100},{"revisionName":"previous","tag":"existing-previous"},{"revisionName":"legacy-tagged","tag":"existing-stage"},{"tag":"__tag__","revisionName":"__revision__","percent":0}]},"status":{"observedGeneration":1,"latestReadyRevisionName":"other-latest","traffic":[{"revisionName":"previous","percent":100},{"revisionName":"previous","tag":"existing-previous"},{"revisionName":"legacy-tagged","tag":"existing-stage"},{"tag":"__tag__","revisionName":"__revision__","percent":0,"url":"https://staged.example.run.app"}]}}'
 export FINAL="$FIRST"
-reset_fixture() { rm -f "$CALLS" "$DEPLOYED" "$PROBED"; }
+reset_fixture() { rm -f "$CALLS" "$DEPLOYED" "$PROBED" "$SHIFTED" "$SPEC_STATE" "$MOCK_VERSION_STATE" "$REPLACE_COUNT"; }
 reset_fixture
-bash "$ROOT/scripts/router-service/stage.sh" >"$tmp/out" 2>"$tmp/err"
+if ! bash "$ROOT/scripts/router-service/stage.sh" >"$tmp/out" 2>"$tmp/err"; then
+  cat "$tmp/err" >&2; cat "$tmp/out" >&2; exit 1
+fi
 expected=$(<"$REV_FILE")
+staged_tag=$(<"$TAG_FILE")
 grep -q "^NEW=$expected$" "$tmp/out"
-grep -q -- "--to-revisions $expected=100" "$CALLS"
-grep -q -- '--remove-tags ' "$CALLS"
+grep -q 'run services replace ' "$CALLS"
+grep -q "^TAG_REMOVED=$staged_tag$" "$tmp/out"
+jq -e --arg target "$expected" --arg tag "$staged_tag" 'any(.[]; .tag=="existing-stage" and .revisionName=="legacy-tagged" and .percent==null) and any(.[]; .tag=="existing-previous" and .revisionName=="previous" and .percent==null) and ([.[]|select(.revisionName==$target and .tag==null and .percent==100)]|length)==1 and ([.[]|select(.tag==$tag)]|length)==0' "$SPEC_STATE" >/dev/null || { echo 'traffic update did not preserve other tags and a single untagged serving route' >&2; exit 1; }
 ! grep -q -- '--to-revisions other-latest=100' "$CALLS"
 [ "$(grep -c '^curl ' "$CALLS")" = 3 ]
 grep -q 'https://staged.example.run.app/v1/healthz' "$CALLS"
-grep -q '^RACE=.*single publisher required$' "$tmp/out"
+grep -q '^RACE=.*versioned compare-and-set updates; every traffic mutation checks resource version and serving revision$' "$tmp/out"
+
+# A post-promotion tag-removal failure rolls traffic back through the same
+# version-checked replace path; the fake server rejects stale resourceVersion.
+reset_fixture
+if MOCK_TAG_REMOVE_EXIT=1 bash "$ROOT/scripts/router-service/stage.sh" >"$tmp/out" 2>"$tmp/err"; then
+  echo 'expected tag-removal failure after promotion' >&2; exit 1
+fi
+[ "$(<"$SHIFTED")" = previous ] || { echo 'failed tag cleanup did not restore prior revision' >&2; exit 1; }
+[ "$(grep -c 'run services replace ' "$CALLS")" = 3 ] || { echo 'expected promotion, failed tag removal, and version-bound rollback replacements' >&2; exit 1; }
+
+# A version change between tag-removal read and replace is rejected; rollback
+# performs a new read and uses a fresh version rather than replaying the stale manifest.
+reset_fixture
+if MOCK_TAG_REMOVE_RACE=1 bash "$ROOT/scripts/router-service/stage.sh" >"$tmp/out" 2>"$tmp/err"; then
+  echo 'expected tag-removal CAS refusal after interleaving update' >&2; exit 1
+fi
+[ "$(<"$SHIFTED")" = previous ] || { echo 'tag-removal race was not recovered to the previous serving revision' >&2; exit 1; }
+grep -q 'stale resourceVersion' "$tmp/err" || { echo 'tag-removal CAS race was not reported' >&2; exit 1; }
 refuse() {
   reset_fixture
   if bash "$ROOT/scripts/router-service/stage.sh" >"$tmp/out" 2>"$tmp/err"; then echo 'expected stage refusal' >&2; exit 1; fi
-  grep -q 'refusing traffic shift' "$tmp/err" || { echo 'unexpected stage failure' >&2; exit 1; }
-  if grep -q 'run services update-traffic' "$CALLS"; then echo 'traffic shift after unsafe readback' >&2; exit 1; fi
+  grep -Eq 'refusing traffic shift|traffic shift returned failure' "$tmp/err" || { echo 'unexpected stage failure' >&2; exit 1; }
+  if grep -Eq 'run services (replace|update-traffic)' "$CALLS"; then echo 'traffic shift after unsafe readback' >&2; exit 1; fi
 }
 FINAL=${FIRST//__revision__/changed-revision}; export FINAL; refuse
 FINAL=${FIRST//staged.example.run.app/changed.example.run.app}; export FINAL; refuse
 FINAL=${FIRST//previous/other-serving}; export FINAL; refuse
+FINAL=$(jq -c '.spec.traffic[0].revisionName="other-serving"' <<<"$FIRST"); export FINAL; refuse
+FINAL=$(jq -c '.metadata.generation=2' <<<"$FIRST"); export FINAL; refuse
+FINAL=$(jq -c '.spec.traffic[0]={"latestRevision":true,"percent":100}' <<<"$FIRST"); export FINAL; refuse
 FINAL='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[]}}'; export FINAL; refuse
 FINAL="$FIRST"; export FINAL FINAL_ERROR=1; refuse; unset FINAL_ERROR
 original_first="$FIRST"
@@ -98,7 +138,9 @@ FIRST="$original_first"
 FINAL="$FIRST"
 export FIRST FINAL
 reset_fixture
-bash "$ROOT/scripts/router-service/stage.sh" --stage-only >"$tmp/out" 2>"$tmp/err"
+if ! bash "$ROOT/scripts/router-service/stage.sh" --stage-only >"$tmp/out" 2>"$tmp/err"; then
+  cat "$tmp/err" >&2; cat "$tmp/out" >&2; exit 1
+fi
 stage_only_revision=$(<"$REV_FILE")
 stage_only_tag=$(<"$TAG_FILE")
 [[ "$stage_only_tag" =~ ^s-[0-9a-f]{24}$ ]] || { echo 'stage-only tag lost its 96-bit nonce' >&2; exit 1; }
@@ -107,7 +149,7 @@ grep -q "^NEW=$stage_only_revision$" "$tmp/out"
 grep -q "^TAG=$stage_only_tag$" "$tmp/out"
 grep -q '^TURL=https://staged.example.run.app$' "$tmp/out"
 grep -q '^PHASE=zero-traffic$' "$tmp/out"
-! grep -q 'run services update-traffic' "$CALLS" || { echo 'stage-only changed traffic or removed its tag' >&2; exit 1; }
+! grep -Eq 'run services (replace|update-traffic)' "$CALLS" || { echo 'stage-only changed traffic or removed its tag' >&2; exit 1; }
 [ "$(grep -c '^curl ' "$CALLS")" = 3 ] || { echo 'stage-only skipped health probes' >&2; exit 1; }
 
 # Caller-supplied traffic, tag, and revision identity overrides are rejected

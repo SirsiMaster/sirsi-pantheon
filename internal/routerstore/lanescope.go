@@ -108,9 +108,9 @@ var laneAPI = map[string]laneRule{
 	"TaskLeaseEventsSince":  {agents: []int{0}, item: noItem},
 	"VerifyCompletion":      {agents: []int{0}, item: noItem},
 	"RunnableFor":           {agents: []int{0}, item: noItem},
-	// A retired alias drain moves rows between two names: a scoped token needs both in scope.
-	"TransferAliasTasks": {agents: []int{0, 1}, item: noItem},
-	"ReverseAliasTasks":  {agents: []int{0, 1}, item: noItem},
+	// The successor may absorb or reverse only aliases the service registry maps to it.
+	"TransferAliasTasks": {agents: []int{1}, item: noItem},
+	"ReverseAliasTasks":  {agents: []int{1}, item: noItem},
 }
 
 // ObserverScope is a reserved scope entry (no agent id starts with "@"). A token whose scope includes it is a

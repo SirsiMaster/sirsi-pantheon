@@ -1,4 +1,24 @@
 # 𓁟 Thoth — Project Memory for Sirsi Pantheon
+# Nov29 M5 handoff continuation: source/main already contains PR1513's task-ledger
+# alias transfer, but the installed v0.24.181 CLI/service do not expose it and
+# the host registry is pinned before the new web alias. Isolated release branch
+# ssa/retire-finalwishes-web-alias-20261129 adds the codex-finalwishes-web ->
+# claude-finalwishes-m5 alias, hardens release/train rollback and tag reconciliation,
+# and fixes task-transfer notification: only dispatchable tasks get an atomic
+# successor wake; blocked/nonactionable rows do not. Pending/expired old task
+# wakes become superseded history; a live wake-delivery lease defers forward or
+# reverse transfer. Successor-scoped authorization is sufficient only because
+# the service validates the exact retired-alias→successor mapping itself.
+# Fresh M5 Ma'at admission 854b6b72 passed Go tests for routerstore/dispatch/router;
+# Maat registration/run works with --register-executor. Remaining: finish exact
+# independent re-review after wake-lock and successor-scope corrections; then
+# PR/merge, publish/deploy/re-pin, dry-run and transfer with live leases skipped.
+# Current M5 inbox pull is 0; raw M5 task list reports 245 pending, 143 blocked,
+# 8 in-progress plus 1 pending owner and 1 pending M1 task, while M5's latest
+# worker report says its filtered actionable ledger is 0. This projection conflict
+# is unresolved, not completion evidence. Codex web rows remain 54 blocked + 27
+# done. No live
+# row transfer, router release, Cloud Run deployment or completion claim yet.
 # Nov29 isolated Ma'at updater correction: helper self-reports `vX.Y.Z`, while
 # the selected signed release tag is canonical `X.Y.Z`. The exact helper
 # comparison now accepts only those two spellings, keeps the selected tag's

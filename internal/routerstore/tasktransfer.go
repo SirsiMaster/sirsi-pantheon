@@ -93,15 +93,22 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 	if actor == "" || reason == "" {
 		return rep, fmt.Errorf("%w: task transfer needs an actor and a reason", ErrReasonRequired)
 	}
-	type row struct{ id, status, token, expires, blockedBy string }
+	type row struct {
+		id, status, token, expires, blockedBy string
+		liveWake                              bool
+	}
+	now := s.clock().UTC()
+	nowS := now.Format(time.RFC3339)
 	var rows []row
-	q, err := s.db.Query(`SELECT task_id,status,lease_token,lease_expires,blocked_by FROM tasks WHERE agent=? ORDER BY task_id;`, from)
+	q, err := s.db.Query(`SELECT task_id,status,lease_token,lease_expires,blocked_by,
+		EXISTS(SELECT 1 FROM wake_events w WHERE w.agent=tasks.agent AND w.source_kind='ledger_task' AND w.source_id=tasks.task_id AND w.status='leased' AND w.lease_expires>?)
+		FROM tasks WHERE agent=? ORDER BY task_id;`, nowS, from)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: list %s tasks: %w", from, err)
 	}
 	for q.Next() {
 		var r row
-		if err := q.Scan(&r.id, &r.status, &r.token, &r.expires, &r.blockedBy); err != nil {
+		if err := q.Scan(&r.id, &r.status, &r.token, &r.expires, &r.blockedBy, &r.liveWake); err != nil {
 			q.Close()
 			return rep, err
 		}
@@ -133,11 +140,17 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 	sort.SliceStable(rows, func(i, j int) bool { return collides[rows[i].id] && !collides[rows[j].id] })
 	held := map[string]bool{}
 
-	now := s.clock().UTC()
 	for _, r := range rows {
 		t := TaskTransfer{FromAgent: from, FromTaskID: r.id, ToAgent: to, ToTaskID: r.id, Status: r.status}
 		if exp, perr := time.Parse(time.RFC3339, r.expires); r.token != "" && (perr != nil || exp.After(now)) {
 			t.Outcome, t.Detail = "skipped-leased", "live lease until "+r.expires
+			held[r.id] = collides[r.id]
+			rep.Skipped++
+			rep.Transfers = append(rep.Transfers, t)
+			continue
+		}
+		if r.liveWake {
+			t.Outcome, t.Detail = "skipped-leased", "live wake-delivery lease"
 			held[r.id] = collides[r.id]
 			rep.Skipped++
 			rep.Transfers = append(rep.Transfers, t)
@@ -215,6 +228,15 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 		return out, fmt.Errorf("routerstore: transfer read %s/%s: %w", from, id, err)
 	}
 	out.Status = t.Status
+	now := s.clock().UTC()
+	liveWake, err := taskWakeLeaseActiveTx(tx, from, id, now, true)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: inspect wake leases for %s/%s: %w", from, id, err)
+	}
+	if liveWake {
+		out.Outcome, out.Detail = "skipped-leased", "live wake-delivery lease"
+		return out, nil
+	}
 	taken := map[string]bool{}
 	for cand := id; ; cand = freeTaskID(id, from, taken) {
 		var one int
@@ -229,7 +251,6 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 		taken[cand] = true
 	}
 	out.Collision = out.ToTaskID != id
-	now := s.clock().UTC()
 	nowS := now.Format(time.RFC3339)
 	label := fmt.Sprintf("transferredFrom %s/%s (retired alias of %s) by %s: %s", from, id, to, actor, reason)
 	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: actor, Label: label})
@@ -259,6 +280,18 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 			return out, fmt.Errorf("routerstore: transfer dependents of %s/%s: %w", from, id, err)
 		}
 	}
+	if err = supersedeTransferredTaskWakesTx(tx, from, id, to, now); err != nil {
+		return out, fmt.Errorf("routerstore: supersede old wakes for %s/%s: %w", from, id, err)
+	}
+	needsWake, err := taskNeedsWakeTx(tx, to, out.ToTaskID)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: inspect successor actionability for %s/%s: %w", to, out.ToTaskID, err)
+	}
+	if needsWake {
+		if err = insertAliasTransferWake(tx, to, out.ToTaskID, now); err != nil {
+			return out, fmt.Errorf("routerstore: wake successor for %s/%s: %w", from, id, err)
+		}
+	}
 	if _, err = tx.Exec(`UPDATE state SET key=? WHERE key=?;`, receiptKey(to, out.ToTaskID), receiptKey(from, id)); err != nil {
 		return out, fmt.Errorf("routerstore: transfer receipt of %s/%s: %w", from, id, err)
 	}
@@ -276,6 +309,73 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 	}
 	out.Outcome = "moved"
 	return out, nil
+}
+
+func taskNeedsWakeTx(tx *txHandle, agent, taskID string) (bool, error) {
+	var claimable bool
+	err := tx.QueryRow(`SELECT `+dispatchableTaskPredicate("tasks")+` FROM tasks WHERE agent=? AND task_id=?`, agent, taskID).Scan(&claimable)
+	if err != nil {
+		return false, err
+	}
+	return claimable, nil
+}
+
+// supersedeTransferredTaskWakesTx preserves old delivery rows as audit history
+// while preventing pending/expired notifications for the retired identity
+// from being delivered after the task itself has moved.
+func supersedeTransferredTaskWakesTx(tx *txHandle, from, taskID, to string, now time.Time) error {
+	_, err := tx.Exec(`UPDATE wake_events SET status='superseded',ack_ref=?,lease_token='',lease_expires='',updated=?
+		WHERE agent=? AND source_kind='ledger_task' AND source_id=?
+		AND (status='pending' OR (status='leased' AND lease_expires<=?));`,
+		"superseded:alias-transferred:"+to+"/"+taskID, now.UTC().Format(time.RFC3339), from, taskID, now.UTC().Format(time.RFC3339))
+	return err
+}
+
+// taskWakeLeaseActiveTx serializes transfer against concurrent wake delivery.
+// PostgreSQL locks the old wake rows before deciding; SQLite's immediate
+// transaction already owns the write lock. Malformed leased expirations fail
+// closed rather than allowing a notification with uncertain ownership through.
+func taskWakeLeaseActiveTx(tx *txHandle, agent, taskID string, now time.Time, lock bool) (bool, error) {
+	query := `SELECT status,lease_expires FROM wake_events WHERE agent=? AND source_kind='ledger_task' AND source_id=? AND status IN ('pending','leased')`
+	if lock && tx.d.name == "postgres" {
+		query += ` FOR UPDATE`
+	}
+	rows, err := tx.Query(query, agent, taskID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status, expires string
+		if err := rows.Scan(&status, &expires); err != nil {
+			return false, err
+		}
+		if status != "leased" {
+			continue
+		}
+		exp, err := time.Parse(time.RFC3339, expires)
+		if err != nil || exp.After(now) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// insertAliasTransferWake gives the successor a durable, task-scoped wake in
+// the same transaction as the namespace move. Existing wake rows stay intact
+// as history under the retired identity; a process-local NotifyAgent alone is
+// not sufficient because it can be missed while the successor is offline.
+func insertAliasTransferWake(tx *txHandle, agent, taskID string, now time.Time) error {
+	eventID, err := randomHex(16)
+	if err != nil {
+		return fmt.Errorf("generate successor wake id: %w", err)
+	}
+	nowS := now.UTC().Format(time.RFC3339)
+	key := "task:alias-transfer:" + eventID
+	_, err = tx.Exec(`INSERT INTO wake_events(event_id,event_key,agent,source_kind,source_id,reason,status,created,updated)
+		VALUES(?,?,?,?,?,?,?,?,?);`, eventID, key, agent, "ledger_task", taskID,
+		"retired-alias task transferred; inspect durable task row", "pending", nowS, nowS)
+	return err
 }
 
 // TaskTransferReverseOp is the task_lease_log op of a reversal's audit row.
@@ -402,6 +502,14 @@ func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, a
 	}
 	now := s.clock().UTC()
 	nowS := now.Format(time.RFC3339)
+	liveWake, err := taskWakeLeaseActiveTx(tx, a.ToAgent, a.ToTaskID, now, !dryRun)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: inspect reverse wake leases for %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	if liveWake {
+		out.Outcome, out.Detail = "skipped-leased", "live wake-delivery lease"
+		return out, nil
+	}
 	if dryRun {
 		var token, expires string
 		if err := tx.QueryRow(`SELECT lease_token,lease_expires FROM tasks WHERE agent=? AND task_id=?;`, a.ToAgent, a.ToTaskID).Scan(&token, &expires); err != nil {
@@ -444,6 +552,18 @@ func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, a
 	if n, _ := res.RowsAffected(); n != 1 {
 		out.Outcome, out.Detail = "skipped-leased", "live lease"
 		return out, nil
+	}
+	if err = supersedeTransferredTaskWakesTx(tx, a.ToAgent, a.ToTaskID, a.FromAgent, now); err != nil {
+		return out, fmt.Errorf("routerstore: supersede reverse wakes for %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	needsWake, err := taskNeedsWakeTx(tx, a.FromAgent, a.FromTaskID)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: inspect restored actionability for %s/%s: %w", a.FromAgent, a.FromTaskID, err)
+	}
+	if needsWake {
+		if err = insertAliasTransferWake(tx, a.FromAgent, a.FromTaskID, now); err != nil {
+			return out, fmt.Errorf("routerstore: wake restored task for %s/%s: %w", a.FromAgent, a.FromTaskID, err)
+		}
 	}
 	if _, err = tx.Exec(`UPDATE state SET key=? WHERE key=?;`, receiptKey(a.FromAgent, a.FromTaskID), receiptKey(a.ToAgent, a.ToTaskID)); err != nil {
 		return out, fmt.Errorf("routerstore: reverse receipt of %s/%s: %w", a.ToAgent, a.ToTaskID, err)
