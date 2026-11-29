@@ -1,0 +1,1 @@
+- Router: removed the expired FinalWishes seven-day recipient-limit override (expired 2026-11-28T05:50Z, already inert). A saturated recipient now always takes the escalate-and-refuse path; the `finalwishes_override_admit*` counters are no longer written. `recipientLimitExempt` is unchanged. Task fw-seven-day-override-20261111.
