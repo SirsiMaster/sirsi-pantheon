@@ -301,4 +301,14 @@ else
     fi
     echo "Development PKG is unsigned and must not be distributed as a commercial installer." >&2
 fi
+if [[ "$MODE" == "release" ]]; then
+    FINAL_EXPANDED_ROOT="$PAYLOAD_ROOT/final-signed-payload"
+    /usr/sbin/pkgutil --expand-full "$PKG_PATH" "$FINAL_EXPANDED_ROOT"
+    FINAL_APP="$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"
+    FINAL_SYSTEM_CLI="$FINAL_EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi"
+    python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$FINAL_APP/Contents/MacOS/sirsi" "$FINAL_APP/Contents/MacOS/sirsi-menubar" "$FINAL_SYSTEM_CLI"
+    /usr/bin/cmp -s "$FINAL_APP/Contents/MacOS/sirsi" "$APP_PATH/Contents/MacOS/sirsi" || { echo "ERROR: signed PKG app CLI differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$FINAL_APP/Contents/MacOS/sirsi-menubar" "$APP_PATH/Contents/MacOS/sirsi-menubar" || { echo "ERROR: signed PKG menubar differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$FINAL_SYSTEM_CLI" "$APP_PATH/Contents/MacOS/sirsi" || { echo "ERROR: signed PKG system CLI differs from signed input" >&2; exit 1; }
+fi
 echo "${ARTIFACT_LABEL} PKG created: $PKG_PATH"
