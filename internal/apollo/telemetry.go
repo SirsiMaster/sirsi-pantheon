@@ -60,7 +60,10 @@ func ReadTelemetry(home string) (TelemetryRead, error) {
 	path := TelemetryPath(home)
 	f, openErr := openTelemetryFile(path)
 	if os.IsNotExist(openErr) {
-		return TelemetryRead{State: "awaiting_session", Reason: "SNE has not published an Apollo session sample"}, nil
+		if t, ok := lastApolloRequest(home); ok {
+			return TelemetryRead{State: "active", Telemetry: &t}, nil
+		}
+		return TelemetryRead{State: "awaiting_session", Reason: "Apollo has not answered a request on this Mac yet"}, nil
 	}
 	if openErr != nil {
 		return TelemetryRead{}, fmt.Errorf("open Apollo telemetry: %w", openErr)
@@ -111,6 +114,53 @@ func ReadTelemetry(home string) (TelemetryRead, error) {
 		return TelemetryRead{}, validationErr
 	}
 	return TelemetryRead{State: "active", Telemetry: &telemetry}, nil
+}
+
+// lastApolloRequest reads the installed Apollo app's own request log
+// (~/.sirsi/apollo/activity.jsonl, one JSON row per request) and turns its
+// newest completed row into a session sample for the local Apollo route. The
+// Apollo app (2.x) writes this log and never session-telemetry.json, so
+// without it every Apollo screen said "awaiting session" while Apollo served.
+// Only measured values are carried: decode tokens/second and the request id.
+func lastApolloRequest(home string) (Telemetry, bool) {
+	f, err := os.Open(filepath.Join(home, ".sirsi", "apollo", "activity.jsonl"))
+	if err != nil {
+		return Telemetry{}, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Telemetry{}, false
+	}
+	start := info.Size() - maxTelemetryBytes
+	if start < 0 {
+		start = 0
+	}
+	tail, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
+	if err != nil {
+		return Telemetry{}, false
+	}
+	lines := strings.Split(string(tail), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		var row struct {
+			ID      string  `json:"id"`
+			Phase   string  `json:"phase"`
+			TokS    float64 `json:"decode_tok_s"`
+			EndedAt float64 `json:"ended_at"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &row) != nil || row.Phase != "done" || row.ID == "" || row.EndedAt <= 0 ||
+			row.TokS <= 0 || math.IsInf(row.TokS, 0) || math.IsNaN(row.TokS) {
+			continue
+		}
+		tokS := row.TokS
+		return Telemetry{
+			SchemaVersion: "apollo-session-telemetry/v1", SessionID: row.ID,
+			EngineID: localEngineID, MachineID: "this-mac",
+			EmittedAt:    time.Unix(0, int64(row.EndedAt*1e9)).UTC(),
+			TokensPerSec: &tokS, Estates: []EstateTelemetry{},
+		}, true
+	}
+	return Telemetry{}, false
 }
 
 func validTelemetryFile(info os.FileInfo) bool {

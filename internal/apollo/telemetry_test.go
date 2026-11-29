@@ -16,6 +16,30 @@ func TestReadTelemetryReturnsAwaitingWhenNoSessionExists(t *testing.T) {
 	}
 }
 
+func TestReadTelemetryFallsBackToApolloRequestLog(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".sirsi", "apollo")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log := `{"id":"a1","phase":"done","decode_tok_s":67.1,"ended_at":1795913543}
+{"id":"a2","phase":"failed","decode_tok_s":0,"ended_at":1795913600,"error":"model not installed"}
+not json
+`
+	if err := os.WriteFile(filepath.Join(dir, "activity.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, err := ReadTelemetry(home)
+	if err != nil {
+		t.Fatalf("ReadTelemetry() error = %v", err)
+	}
+	if read.State != "active" || read.Telemetry == nil || read.Telemetry.SessionID != "a1" ||
+		read.Telemetry.EngineID != localEngineID || *read.Telemetry.TokensPerSec != 67.1 ||
+		read.Telemetry.EmittedAt.Unix() != 1795913543 || validateTelemetry(*read.Telemetry) != nil {
+		t.Fatalf("read = %+v", read)
+	}
+}
+
 func TestReadTelemetryRejectsUnknownFieldsAndInvalidPercentage(t *testing.T) {
 	home := t.TempDir()
 	path := TelemetryPath(home)
