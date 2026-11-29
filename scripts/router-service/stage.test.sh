@@ -31,5 +31,8 @@ jq -S '.agents|map_values({type,description,mail_to,wake:{mechanism:.wake.mechan
 jq -S '.agents' "$CTX/recipient-registry.json" >"$FX/actual-registry.json"
 cmp "$FX/expected-registry.json" "$FX/actual-registry.json" || fail "recipient policy drifted from source"
 jq -e '.agents.horus.type=="service" and .agents.horus.mail_to=="ra" and .agents.horus.wake.mechanism=="none"' "$CTX/recipient-registry.json" >/dev/null || fail "Horus service mail custodian was lost from the cloud projection"
+jq -S '.aliases // {}' .agents/idea-router/agents.json >"$FX/expected-aliases.json"
+jq -S '.aliases' "$CTX/recipient-registry.json" >"$FX/actual-aliases.json"
+cmp "$FX/expected-aliases.json" "$FX/actual-aliases.json" || fail "retired-name aliases drifted from source (task drain-aliases checks them server-side)"
 if [ "$(uname -s)" = Linux ]; then "$CTX/sirsi" version >/dev/null || fail "context binary does not run"; fi
 echo "stage.test.sh: ok"

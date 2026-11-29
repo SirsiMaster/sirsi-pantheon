@@ -280,3 +280,24 @@ func TestTransferAliasTasksOverTheWireOnlyAlongTheServiceRegistry(t *testing.T) 
 		t.Fatalf("operator drain = %+v, %v", rep, err)
 	}
 }
+
+// The checked-in registry must parse as retired aliases, and carries the codex-finalwishes retirement (#1506).
+func TestRetiredAliasesReadsTheCheckedInRegistry(t *testing.T) {
+	aliases, err := RetiredAliases(filepath.Join("..", "..", ".agents", "idea-router", "agents.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aliases["codex-finalwishes"] != "claude-finalwishes-m5" {
+		t.Fatalf("codex-finalwishes alias = %q", aliases["codex-finalwishes"])
+	}
+	bad := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(bad, []byte(`{"agents":{"a":{}},"aliases":{"a":"a","x":"nobody"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetiredAliases(bad); err == nil {
+		t.Fatal("a defective alias map was accepted")
+	}
+	if _, err := RetiredAliases(""); err == nil {
+		t.Fatal("no registry was accepted")
+	}
+}
