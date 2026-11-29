@@ -214,7 +214,6 @@ func TestConsumerPromptCarriesThePermanentLoopContract(t *testing.T) {
 // lane not listed keeps the loop contract and must not carry ONE-PASS.
 var onePassLanes = map[string]bool{
 	"ra":                    true,
-	"codex-finalwishes":     true,
 	"claude-finalwishes-m1": true,
 	"mercury":               true,
 }
@@ -243,10 +242,10 @@ func onePassViolation(id, p string) string {
 func TestOnePassGuardBothDirections(t *testing.T) {
 	onePass := "You are {{agent}}. ONE-PASS job: close each WITH EVIDENCE, then EXIT 0."
 	loop := "You are {{agent}}. LOOP: pull again. NOT COMPLETION. EVIDENCE."
-	if onePassViolation("codex-finalwishes", loop) == "" {
+	if onePassViolation("claude-finalwishes-m1", loop) == "" {
 		t.Error("listed lane that lost the one-pass contract was not rejected")
 	}
-	if onePassViolation("codex-finalwishes", "ONE-PASS EVIDENCE but never leaves") == "" {
+	if onePassViolation("claude-finalwishes-m1", "ONE-PASS EVIDENCE but never leaves") == "" {
 		t.Error("listed lane with an incomplete one-pass prompt was not rejected")
 	}
 	if onePassViolation("claude-home", onePass) == "" {

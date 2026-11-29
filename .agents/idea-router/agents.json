@@ -378,67 +378,6 @@
         "relay": "ADR-062 20a.5: no network, no token in the lane; ~/.sirsi (declared via --add-dir) contains the spool"
       }
     },
-    "codex-finalwishes": {
-      "id": "codex-finalwishes",
-      "type": "codex",
-      "command": [
-        "codex",
-        "exec",
-        "-C",
-        "/Users/thekryptodragon/Development/FinalWishes",
-        "--sandbox",
-        "workspace-write"
-      ],
-      "cwd": "/Users/thekryptodragon/Development/FinalWishes",
-      "workstream": "finalwishes",
-      "wake": {
-        "mechanism": "launchagent"
-      },
-      "consumer": {
-        "command": [
-          "env",
-          "-u",
-          "SIRSI_ROUTER_TOKEN",
-          "SIRSI_ROUTER_URL=spool:///private/var/sirsipantheon/relay",
-          "SIRSI_AGENT_ID=codex-finalwishes",
-          "codex",
-          "exec",
-          "-c",
-          "default_permissions=\"sirsi-router\"",
-          "-c",
-          "permissions.sirsi-router.extends=\":workspace\"",
-          "-c",
-          "permissions.sirsi-router.filesystem={\"/private/var/sirsipantheon/relay\"=\"write\",\"/Users/thekryptodragon/.sirsi/maat/decisions.jsonl\"=\"write\",\"/Users/thekryptodragon/.sirsi/maat/.decisions.jsonl.lock\"=\"write\",\"/Users/thekryptodragon/.sirsi/evidence/maat-runs\"=\"write\"}",
-          "-c",
-          "features.network_proxy.enabled=true",
-          "-c",
-          "features.network_proxy.allow_upstream_proxy=false",
-          "-c",
-          "features.network_proxy.enable_socks5_udp=false",
-          "-c",
-          "permissions.sirsi-router.network.enabled=true",
-          "-c",
-          "permissions.sirsi-router.network.mode=\"full\"",
-          "-c",
-          "permissions.sirsi-router.network.allow_local_binding=false",
-          "-c",
-          "permissions.sirsi-router.network.allow_upstream_proxy=false",
-          "-c",
-          "permissions.sirsi-router.network.enable_socks5_udp=false",
-          "-c",
-          "permissions.sirsi-router.network.domains={{{machine_tailnet_domains}},\"192.168.1.185\"=\"allow\",\"10.96.127.2\"=\"allow\"}",
-          "-C",
-          "/Users/thekryptodragon/Development/FinalWishes",
-          "--add-dir",
-          "/Users/thekryptodragon/.sirsi",
-          "--add-dir",
-          "/private/var/sirsipantheon/relay",
-          "--ephemeral"
-        ],
-        "prompt": "You are {{agent}}. Your worker thread id is {{thread}}. This is a ONE-PASS job (ADR-079 D3): finish the items you were woken for, then EXIT. 1) `sirsi router pull {{agent}}` once to list your open router items; 2) read each item FULLY before acting, then ACKNOWLEDGE it at once with `sirsi router acknowledge <id>`; 3) claim it; 4) execute it to completion; 5) close it WITH EVIDENCE \u2014 `sirsi router close <id> --result @<file>` for informational items, or `~/.local/bin/sirsi-respond.sh <id> <file>` when the item owes its sender a reply. Never a bare ack; 6) when every item from step 1 is closed or answered with evidence, EXIT 0. Do not run a second pull, do not start ledger tasks and do not wait for new work: the live interactive {{agent}} session owns the ledger and the next wake covers new items. Router root is {{router_root}}. Do not start work outside the items from step 1. Native cross-host execution: use the installed ~/.local/bin/sirsi-fabric-run m1|m5|studio --work <own-work> --cpu-cores <needed> --timeout <seconds> -- <argv> only through the runtime-provided scoped SOCKS proxy. Existing host pins and public-key authentication remain mandatory. The helper supervises both origin transport and destination-local actual execution; never copy credentials, relax managed policy, retry denied direct SSH, adopt another lane's thread or claim an unexecuted host PASS. Local work still uses ~/.local/bin/sirsi-maat-run. If the scoped runtime/helper or enrolled trust is absent, report that exact deployment gap rather than widening access.",
-        "relay": "ADR-062 20a.5: no network, no token in the lane; ~/.sirsi (declared via --add-dir) contains the spool"
-      }
-    },
     "codex-finalwishes-web": {
       "worker_answers": true,
       "id": "codex-finalwishes-web",
@@ -1311,6 +1250,7 @@
     "codex-io": "claude-io",
     "codex-nexus": "claude-nexus",
     "codex-home": "claude-home",
+    "codex-finalwishes": "claude-finalwishes-m5",
     "ssa": "sirsi-software-admin",
     "m5-apollo-rail": "claude-apollo-m5-rail",
     "claude-io-cylton": "mercury",

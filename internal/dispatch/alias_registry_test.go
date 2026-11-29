@@ -26,4 +26,9 @@ func TestShippedRegistryAliasesResolve(t *testing.T) {
 			t.Fatalf("alias %q → %q, want codex-sirsinexusapp", name, got)
 		}
 	}
+	// Owner 2026-11-28: FinalWishes authority moved from codex-finalwishes to
+	// claude-finalwishes-m5; mail to the old name must land with the successor.
+	if got := aliases["codex-finalwishes"]; got != "claude-finalwishes-m5" {
+		t.Fatalf("alias codex-finalwishes → %q, want claude-finalwishes-m5", got)
+	}
 }
