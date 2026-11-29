@@ -152,6 +152,11 @@ completion. Rows holding a live lease are skipped and reported: release them or
 let them expire, then run again. A row whose id the successor already uses is
 kept as <id>--from-<alias>.
 
+Each report covers a snapshot; another writer can create tasks during a run.
+Repeat the drain and verify the retired alias has no remaining rows before
+calling it complete. Tasks with unresolved dependencies or connected to a live
+lease remain in place and are reported for later reconciliation.
+
 --reverse moves that alias's transferred rows back to their original ids,
 driven by the alias-transfer audit rows (dry-run first, same lease fence).
 
@@ -187,6 +192,9 @@ driven by the alias-transfer audit rows (dry-run first, same lease fence).
 			}
 			fmt.Fprintf(out, "  %s → %s: %d moved, %d would move, %d skipped, %d collision(s)%s\n",
 				rep.From, rep.To, rep.Moved, rep.WouldMove, rep.Skipped, rep.Collisions, map[bool]string{true: " (dry run)"}[rep.DryRun])
+			if rep.SnapshotOnly {
+				fmt.Fprintln(out, "  Snapshot only: repeat and verify no source rows remain after writers are quiescent.")
+			}
 		}
 		return err
 	},

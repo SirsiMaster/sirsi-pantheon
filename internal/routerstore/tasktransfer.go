@@ -1,6 +1,7 @@
 package routerstore
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -34,14 +35,15 @@ type TaskTransfer struct {
 
 // TaskTransferReport is one alias's drain.
 type TaskTransferReport struct {
-	From       string         `json:"from"`
-	To         string         `json:"to"`
-	DryRun     bool           `json:"dry_run"`
-	Moved      int            `json:"moved"`
-	WouldMove  int            `json:"would_move"`
-	Skipped    int            `json:"skipped"`
-	Collisions int            `json:"collisions"`
-	Transfers  []TaskTransfer `json:"transfers"`
+	From         string         `json:"from"`
+	To           string         `json:"to"`
+	DryRun       bool           `json:"dry_run"`
+	SnapshotOnly bool           `json:"snapshot_only"`
+	Moved        int            `json:"moved"`
+	WouldMove    int            `json:"would_move"`
+	Skipped      int            `json:"skipped"`
+	Collisions   int            `json:"collisions"`
+	Transfers    []TaskTransfer `json:"transfers"`
 }
 
 // TaskTransferOp is the task_lease_log op of a transfer's audit row.
@@ -85,17 +87,42 @@ func RetiredAliases(path string) (map[string]string, error) {
 // service check that against the registry before calling. Over the wire actor
 // is replaced with the authenticated session.
 func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	return s.transferAliasTasks(from, to, actor, reason, dryRun, nil)
+}
+
+func (s *SQLiteStore) transferAliasTasks(from, to, actor, reason string, dryRun bool, beforeMove func(string)) (TaskTransferReport, error) {
 	from, to, actor, reason = strings.TrimSpace(from), strings.TrimSpace(to), strings.TrimSpace(actor), strings.TrimSpace(reason)
-	rep := TaskTransferReport{From: from, To: to, DryRun: dryRun, Transfers: []TaskTransfer{}}
+	rep := TaskTransferReport{From: from, To: to, DryRun: dryRun, SnapshotOnly: true, Transfers: []TaskTransfer{}}
 	if from == "" || to == "" || from == to {
 		return rep, fmt.Errorf("%w: task transfer needs two different agents", ErrInvalidInput)
 	}
 	if actor == "" || reason == "" {
 		return rep, fmt.Errorf("%w: task transfer needs an actor and a reason", ErrReasonRequired)
 	}
+	// Keep the complete dependency graph invisible until every move and audit
+	// commits. A late collision must roll back earlier rows, not rebind them.
+	var tx *txHandle
+	var err error
+	if dryRun {
+		tx, err = s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	} else {
+		tx, err = s.beginImmediate()
+	}
+	if err != nil {
+		return rep, fmt.Errorf("routerstore: transfer begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	lock := ""
+	if !dryRun && s.dialect().name == "sqlite" {
+		if _, err := tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
+			return rep, fmt.Errorf("routerstore: transfer write lock: %w", err)
+		}
+	} else if !dryRun {
+		lock = " FOR UPDATE"
+	}
 	type row struct{ id, status, token, expires, blockedBy string }
 	var rows []row
-	q, err := s.db.Query(`SELECT task_id,status,lease_token,lease_expires,blocked_by FROM tasks WHERE agent=? ORDER BY task_id;`, from)
+	q, err := tx.Query(`SELECT task_id,status,lease_token,lease_expires,blocked_by FROM tasks WHERE agent=? ORDER BY task_id`+lock+`;`, from)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: list %s tasks: %w", from, err)
 	}
@@ -107,9 +134,15 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 		}
 		rows = append(rows, r)
 	}
-	q.Close()
+	if err := q.Err(); err != nil {
+		_ = q.Close()
+		return rep, err
+	}
+	if err := q.Close(); err != nil {
+		return rep, err
+	}
 	taken := map[string]bool{}
-	q, err = s.db.Query(`SELECT task_id FROM tasks WHERE agent=?;`, to)
+	q, err = tx.Query(`SELECT task_id FROM tasks WHERE agent=?;`, to)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: list %s tasks: %w", to, err)
 	}
@@ -121,7 +154,16 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 		}
 		taken[id] = true
 	}
-	q.Close()
+	if err := q.Err(); err != nil {
+		_ = q.Close()
+		return rep, err
+	}
+	if err := q.Close(); err != nil {
+		return rep, err
+	}
+	if beforeMove != nil {
+		beforeMove("") // test seam: the read snapshot has been collected
+	}
 	// Collisions first: their dependents still under from get blocked_by
 	// rewritten to the suffixed id before they move. A colliding blocker that
 	// stays behind (leased) holds its dependents back too, or they would land
@@ -131,41 +173,101 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 		collides[id] = true
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return collides[rows[i].id] && !collides[rows[j].id] })
-	held := map[string]bool{}
-
 	now := s.clock().UTC()
+	held := map[string]bool{}
+	known := map[string]bool{}
+	for _, r := range rows {
+		known[r.id] = true
+		if exp, perr := time.Parse(time.RFC3339, r.expires); r.token != "" && (perr != nil || exp.After(now)) {
+			held[r.id] = true
+		}
+	}
+	// Dependencies with no source task may be an external reason or a missing
+	// source row. Moving them would reinterpret the same text in the successor's
+	// namespace, possibly matching an unrelated completed task now or later.
+	for _, r := range rows {
+		if r.blockedBy != "" && !known[r.blockedBy] {
+			held[r.id] = true
+		}
+	}
+	// A live lease fences its entire connected dependency component. Neither a
+	// blocker nor a dependent may move while that would split or rewrite it.
+	for changed := true; changed; {
+		changed = false
+		for _, r := range rows {
+			if !known[r.blockedBy] {
+				continue
+			}
+			if held[r.id] && !held[r.blockedBy] {
+				held[r.blockedBy], changed = true, true
+			}
+			if held[r.blockedBy] && !held[r.id] {
+				held[r.id], changed = true, true
+			}
+		}
+	}
+	// Reserve all destination IDs before moving any row. Dependencies must use
+	// this complete mapping even when their blockers sort after their children.
+	planned := make(map[string]string, len(rows))
+	planTaken := make(map[string]bool, len(taken)+len(rows))
+	for id := range taken {
+		planTaken[id] = true
+	}
+	// Reserve all naturally available source IDs first, so a generated suffix
+	// cannot needlessly steal another row's original ID.
+	for _, r := range rows {
+		if !held[r.id] && !taken[r.id] {
+			planned[r.id], planTaken[r.id] = r.id, true
+		}
+	}
+	for _, r := range rows {
+		if held[r.id] || planned[r.id] != "" {
+			continue
+		}
+		planned[r.id] = freeTaskID(r.id, from, planTaken)
+		planTaken[planned[r.id]] = true
+	}
 	for _, r := range rows {
 		t := TaskTransfer{FromAgent: from, FromTaskID: r.id, ToAgent: to, ToTaskID: r.id, Status: r.status}
 		if exp, perr := time.Parse(time.RFC3339, r.expires); r.token != "" && (perr != nil || exp.After(now)) {
 			t.Outcome, t.Detail = "skipped-leased", "live lease until "+r.expires
-			held[r.id] = collides[r.id]
 			rep.Skipped++
 			rep.Transfers = append(rep.Transfers, t)
 			continue
 		}
-		if held[r.blockedBy] {
-			t.Outcome, t.Detail = "skipped-blocker-held", "colliding blocker "+r.blockedBy+" is leased and stays under "+from
+		if held[r.id] {
+			t.Outcome, t.Detail = "skipped-blocker-held", "dependency component contains a live lease or unresolved source dependency"
 			rep.Skipped++
 			rep.Transfers = append(rep.Transfers, t)
 			continue
 		}
 		if dryRun {
-			t.ToTaskID = freeTaskID(r.id, from, taken)
+			t.ToTaskID = planned[r.id]
 			t.Collision = t.ToTaskID != r.id
 			taken[t.ToTaskID] = true
 			t.Outcome = "would-move"
 			rep.WouldMove++
 		} else {
-			moved, merr := s.transferTask(from, r.id, to, actor, reason)
+			expectedID := planned[r.id]
+			if beforeMove != nil {
+				beforeMove(r.id)
+			}
+			blockedBy := r.blockedBy
+			if mapped, ok := planned[blockedBy]; ok {
+				blockedBy = mapped
+			}
+			moved, merr := s.transferTaskTx(tx, from, r.id, to, actor, reason, &expectedID, &blockedBy)
 			if merr != nil {
-				return rep, merr
+				return TaskTransferReport{From: from, To: to}, merr
+			}
+			if moved.Outcome != "moved" || moved.ToTaskID != expectedID {
+				return TaskTransferReport{From: from, To: to}, fmt.Errorf("routerstore: task transfer changed during drain; transaction rolled back")
 			}
 			t = moved
 			if t.Outcome == "moved" {
 				taken[t.ToTaskID] = true
 				rep.Moved++
 			} else {
-				held[r.id] = collides[r.id]
 				rep.Skipped++
 			}
 		}
@@ -173,6 +275,11 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 			rep.Collisions++
 		}
 		rep.Transfers = append(rep.Transfers, t)
+	}
+	if !dryRun {
+		if err := tx.Commit(); err != nil {
+			return TaskTransferReport{From: from, To: to}, fmt.Errorf("routerstore: transfer commit: %w", err)
+		}
 	}
 	return rep, nil
 }
@@ -198,12 +305,25 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 		return out, fmt.Errorf("routerstore: transfer begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	lock := ""
 	if s.dialect().name == "sqlite" {
 		if _, err = tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
 			return out, fmt.Errorf("routerstore: transfer write lock: %w", err)
 		}
-	} else {
+	}
+	out, err = s.transferTaskTx(tx, from, id, to, actor, reason, nil, nil)
+	if err != nil || out.Outcome != "moved" {
+		return out, err
+	}
+	if err := tx.Commit(); err != nil {
+		return out, fmt.Errorf("routerstore: transfer commit %s/%s: %w", from, id, err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) transferTaskTx(tx *txHandle, from, id, to, actor, reason string, plannedID, plannedBlockedBy *string) (TaskTransfer, error) {
+	out := TaskTransfer{FromAgent: from, FromTaskID: id, ToAgent: to, ToTaskID: id}
+	lock := ""
+	if s.dialect().name == "postgres" {
 		lock = " FOR UPDATE"
 	}
 	t, _, err := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`+lock+`;`, from, id))
@@ -215,18 +335,30 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 		return out, fmt.Errorf("routerstore: transfer read %s/%s: %w", from, id, err)
 	}
 	out.Status = t.Status
-	taken := map[string]bool{}
-	for cand := id; ; cand = freeTaskID(id, from, taken) {
+	if plannedID != nil {
 		var one int
-		err := tx.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?;`, to, cand).Scan(&one)
-		if errors.Is(err, sql.ErrNoRows) {
-			out.ToTaskID = cand
-			break
+		err := tx.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?;`, to, *plannedID).Scan(&one)
+		if err == nil {
+			return out, fmt.Errorf("routerstore: destination task %s/%s appeared during transfer", to, *plannedID)
 		}
-		if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
 			return out, fmt.Errorf("routerstore: transfer collision check: %w", err)
 		}
-		taken[cand] = true
+		out.ToTaskID = *plannedID
+	} else {
+		taken := map[string]bool{}
+		for cand := id; ; cand = freeTaskID(id, from, taken) {
+			var one int
+			err := tx.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?;`, to, cand).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				out.ToTaskID = cand
+				break
+			}
+			if err != nil {
+				return out, fmt.Errorf("routerstore: transfer collision check: %w", err)
+			}
+			taken[cand] = true
+		}
 	}
 	out.Collision = out.ToTaskID != id
 	now := s.clock().UTC()
@@ -243,10 +375,14 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 	}
 	// Status, attempts, updated, lease columns and result_ref are not in the SET list: history is kept.
 	// responsible_party naming the alias follows it, or the successor could never dispatch the row.
-	res, err := tx.Exec(`UPDATE tasks SET agent=?,task_id=?,timeline=?,
+	blockedBy := t.BlockedBy
+	if plannedBlockedBy != nil {
+		blockedBy = *plannedBlockedBy
+	}
+	res, err := tx.Exec(`UPDATE tasks SET agent=?,task_id=?,timeline=?,blocked_by=?,
 		responsible_party=CASE WHEN responsible_party=? THEN ? ELSE responsible_party END
 		WHERE agent=? AND task_id=? AND (lease_token='' OR (lease_expires<=? AND lease_expires<=`+dbNow+`));`,
-		to, out.ToTaskID, string(timeline), from, to, from, id, nowS)
+		to, out.ToTaskID, string(timeline), blockedBy, from, to, from, id, nowS)
 	if err != nil {
 		return out, fmt.Errorf("routerstore: transfer %s/%s: %w", from, id, err)
 	}
@@ -254,7 +390,7 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 		out.Outcome, out.Detail = "skipped-leased", "leased while transferring"
 		return out, nil
 	}
-	if out.Collision {
+	if out.Collision && plannedBlockedBy == nil {
 		if _, err = tx.Exec(`UPDATE tasks SET blocked_by=? WHERE agent=? AND blocked_by=?;`, out.ToTaskID, from, id); err != nil {
 			return out, fmt.Errorf("routerstore: transfer dependents of %s/%s: %w", from, id, err)
 		}
@@ -270,9 +406,6 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 	if _, err = tx.Exec(`INSERT INTO task_lease_log(ts,task_id,agent,op,session_id,thread_id,host,verdict,reason) VALUES(?,?,?,?,?,?,?,?,?)`,
 		now.Format(AudienceTS), out.ToTaskID, to, TaskTransferOp, "", "", "", "transferred", string(audit)); err != nil {
 		return out, fmt.Errorf("routerstore: transfer audit %s/%s: %w", from, id, err)
-	}
-	if err = tx.Commit(); err != nil {
-		return out, fmt.Errorf("routerstore: transfer commit %s/%s: %w", from, id, err)
 	}
 	out.Outcome = "moved"
 	return out, nil
@@ -297,15 +430,38 @@ type transferAudit struct {
 // and reported. Same move the other way with its own audit row: never a
 // status change, and re-runnable.
 func (s *SQLiteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	return s.reverseAliasTasks(from, to, actor, reason, dryRun, nil)
+}
+
+func (s *SQLiteStore) reverseAliasTasks(from, to, actor, reason string, dryRun bool, afterSnapshot func()) (TaskTransferReport, error) {
 	from, to, actor, reason = strings.TrimSpace(from), strings.TrimSpace(to), strings.TrimSpace(actor), strings.TrimSpace(reason)
-	rep := TaskTransferReport{From: to, To: from, DryRun: dryRun, Transfers: []TaskTransfer{}}
+	rep := TaskTransferReport{From: to, To: from, DryRun: dryRun, SnapshotOnly: true, Transfers: []TaskTransfer{}}
 	if from == "" || to == "" || from == to {
 		return rep, fmt.Errorf("%w: task transfer reverse needs two different agents", ErrInvalidInput)
 	}
 	if actor == "" || reason == "" {
 		return rep, fmt.Errorf("%w: task transfer reverse needs an actor and a reason", ErrReasonRequired)
 	}
-	q, err := s.db.Query(`SELECT reason FROM task_lease_log WHERE agent=? AND op=? ORDER BY ts;`, to, TaskTransferOp)
+	var tx *txHandle
+	var err error
+	if dryRun {
+		tx, err = s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	} else {
+		tx, err = s.beginImmediate()
+	}
+	if err != nil {
+		return rep, fmt.Errorf("routerstore: reverse begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	lock := ""
+	if !dryRun && s.dialect().name == "sqlite" {
+		if _, err := tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
+			return rep, fmt.Errorf("routerstore: reverse write lock: %w", err)
+		}
+	} else if !dryRun {
+		lock = " FOR UPDATE"
+	}
+	q, err := tx.Query(`SELECT reason FROM task_lease_log WHERE agent=? AND op=? ORDER BY ts;`, to, TaskTransferOp)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: list transfer audits: %w", err)
 	}
@@ -321,7 +477,13 @@ func (s *SQLiteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun b
 			latest[a.ToTaskID] = a
 		}
 	}
-	q.Close()
+	if err := q.Err(); err != nil {
+		_ = q.Close()
+		return rep, err
+	}
+	if err := q.Close(); err != nil {
+		return rep, err
+	}
 	audits := make([]transferAudit, 0, len(latest))
 	original := map[string]string{} // suffixed successor id -> original alias id
 	for _, a := range latest {
@@ -331,10 +493,81 @@ func (s *SQLiteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun b
 		}
 	}
 	sort.Slice(audits, func(i, j int) bool { return audits[i].ToTaskID < audits[j].ToTaskID })
+	type reverseState struct{ task Task }
+	states := map[string]reverseState{}
+	held := map[string]bool{}
+	reasons := map[string]string{}
 	for _, a := range audits {
-		t, err := s.reverseTask(a, original, actor, reason, dryRun)
+		task, _, err := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`+lock+`;`, to, a.ToTaskID))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return rep, err
+		}
+		if !transferAuditOwnsTask(a, task) {
+			continue
+		}
+		var token, expires string
+		if err := tx.QueryRow(`SELECT lease_token,lease_expires FROM tasks WHERE agent=? AND task_id=?;`, to, a.ToTaskID).Scan(&token, &expires); err != nil {
+			return rep, err
+		}
+		states[a.ToTaskID] = reverseState{task: task}
+		if exp, perr := time.Parse(time.RFC3339, expires); token != "" && (perr != nil || exp.After(s.clock().UTC())) {
+			held[a.ToTaskID], reasons[a.ToTaskID] = true, "live lease"
+		}
+		var one int
+		switch err := tx.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?;`, from, a.FromTaskID).Scan(&one); {
+		case err == nil:
+			held[a.ToTaskID], reasons[a.ToTaskID] = true, "original id is in use again"
+		case !errors.Is(err, sql.ErrNoRows):
+			return rep, err
+		}
+	}
+	if afterSnapshot != nil {
+		afterSnapshot()
+	}
+	for id, state := range states {
+		if state.task.BlockedBy != "" {
+			if _, ok := states[state.task.BlockedBy]; !ok {
+				held[id], reasons[id] = true, "dependency is outside the reversible set"
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for id, state := range states {
+			dep := state.task.BlockedBy
+			if _, ok := states[dep]; !ok {
+				continue
+			}
+			if held[id] && !held[dep] {
+				held[dep], changed = true, true
+			}
+			if held[dep] && !held[id] {
+				held[id], changed = true, true
+			}
+		}
+	}
+	for _, a := range audits {
+		if _, ok := states[a.ToTaskID]; !ok {
+			continue
+		}
+		if held[a.ToTaskID] {
+			detail := reasons[a.ToTaskID]
+			if detail == "" {
+				detail = "dependency component cannot be safely reversed"
+			}
+			rep.Skipped++
+			rep.Transfers = append(rep.Transfers, TaskTransfer{FromAgent: to, FromTaskID: a.ToTaskID, ToAgent: from, ToTaskID: a.FromTaskID, Status: states[a.ToTaskID].task.Status, Outcome: "skipped-dependency", Detail: detail, Collision: a.Collision})
+			continue
+		}
+		t, err := s.reverseTaskTx(tx, a, original, actor, reason, dryRun)
+		if err != nil {
+			return TaskTransferReport{From: to, To: from, DryRun: dryRun}, err
+		}
+		if (!dryRun && t.Outcome != "moved") || (dryRun && t.Outcome != "would-move") {
+			return TaskTransferReport{From: to, To: from, DryRun: dryRun}, fmt.Errorf("routerstore: reverse changed during drain; transaction rolled back")
 		}
 		switch t.Outcome {
 		case "gone":
@@ -351,22 +584,31 @@ func (s *SQLiteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun b
 		}
 		rep.Transfers = append(rep.Transfers, t)
 	}
+	if !dryRun {
+		if err := tx.Commit(); err != nil {
+			return TaskTransferReport{From: to, To: from}, fmt.Errorf("routerstore: reverse commit: %w", err)
+		}
+	}
 	return rep, nil
 }
 
-func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, actor, reason string, dryRun bool) (TaskTransfer, error) {
-	out := TaskTransfer{FromAgent: a.ToAgent, FromTaskID: a.ToTaskID, ToAgent: a.FromAgent, ToTaskID: a.FromTaskID, Collision: a.Collision}
-	tx, err := s.beginImmediate()
-	if err != nil {
-		return out, fmt.Errorf("routerstore: reverse begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	lock := ""
-	if s.dialect().name == "sqlite" {
-		if _, err = tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
-			return out, fmt.Errorf("routerstore: reverse write lock: %w", err)
+func transferAuditOwnsTask(a transferAudit, t Task) bool {
+	mine := false
+	for _, e := range t.Timeline {
+		switch {
+		case strings.HasPrefix(e.Label, "transferredFrom "+a.FromAgent+"/"+a.FromTaskID+" "):
+			mine = true
+		case strings.HasPrefix(e.Label, "transferredBack "):
+			mine = false
 		}
-	} else {
+	}
+	return mine
+}
+
+func (s *SQLiteStore) reverseTaskTx(tx *txHandle, a transferAudit, original map[string]string, actor, reason string, dryRun bool) (TaskTransfer, error) {
+	out := TaskTransfer{FromAgent: a.ToAgent, FromTaskID: a.ToTaskID, ToAgent: a.FromAgent, ToTaskID: a.FromTaskID, Collision: a.Collision}
+	lock := ""
+	if !dryRun && s.dialect().name == "postgres" {
 		lock = " FOR UPDATE"
 	}
 	t, _, err := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`+lock+`;`, a.ToAgent, a.ToTaskID))
@@ -379,16 +621,7 @@ func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, a
 	}
 	out.Status = t.Status
 	// The row at the successor id must be the one this audit moved, and not moved back since.
-	mine := false
-	for _, e := range t.Timeline {
-		switch {
-		case strings.HasPrefix(e.Label, "transferredFrom "+a.FromAgent+"/"+a.FromTaskID+" "):
-			mine = true
-		case strings.HasPrefix(e.Label, "transferredBack "):
-			mine = false
-		}
-	}
-	if !mine {
+	if !transferAuditOwnsTask(a, t) {
 		out.Outcome = "gone"
 		return out, nil
 	}
@@ -455,9 +688,6 @@ func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, a
 	if _, err = tx.Exec(`INSERT INTO task_lease_log(ts,task_id,agent,op,session_id,thread_id,host,verdict,reason) VALUES(?,?,?,?,?,?,?,?,?)`,
 		now.Format(AudienceTS), a.FromTaskID, a.FromAgent, TaskTransferReverseOp, "", "", "", "transferred", string(audit)); err != nil {
 		return out, fmt.Errorf("routerstore: reverse audit %s/%s: %w", a.ToAgent, a.ToTaskID, err)
-	}
-	if err = tx.Commit(); err != nil {
-		return out, fmt.Errorf("routerstore: reverse commit %s/%s: %w", a.ToAgent, a.ToTaskID, err)
 	}
 	out.Outcome = "moved"
 	return out, nil
