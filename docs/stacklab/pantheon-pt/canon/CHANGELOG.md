@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-28 — v0.24.175 release candidate
+
+- `stacklab store`: "1 model", not "1 models".
+- Apollo speed: the Apollo screen and `apollo overview` show the median decode speed of Apollo's answers of 32+ tokens in the last hour ("about 67 tokens/s"), or "No recent answers". The activity-log fallback for `apollo telemetry` uses the latest qualifying answer, which may be older than an hour. That fallback skips shorter requests.
+- Apollo overview preserves malformed deployment identifiers rather than crashing.
+- Apollo machines list Fleet Care deployments by friendly model name, flag "model not installed" and a failing self-test.
+- Stack Lab names quantization-aware builds plainly ("Gemma 4 12B (4-bit, quantization-aware)"); the q4g32 detail stays in the model ID under Details.
+
 ## 2026-11-28 — v0.24.174 release candidate
 
 - `sirsi stacklab store [--json]` and the Stack Lab screen: the models in this Mac's store (friendly name, size, Apollo's default, abliterated or original), the hub it copies from and whether it answers, copies in flight and recent copies, and the engines. The old recipe settings moved under "Advanced" with plain labels; the disabled "Show recipes" button says why.
