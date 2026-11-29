@@ -35,7 +35,15 @@ cleanup() { pg_ctl -D "$DATA" -m fast stop >/dev/null 2>&1 || true; rm -rf "$DAT
 trap cleanup EXIT
 
 initdb -D "$DATA" -U sirsi --auth=trust -E UTF8 >/dev/null
-pg_ctl -D "$DATA" -o "-p $PORT -k $SOCK -c listen_addresses=127.0.0.1" -l "$DATA/pg.log" start >/dev/null
+if ! pg_ctl -D "$DATA" -o "-p $PORT -k $SOCK -c listen_addresses=127.0.0.1" -l "$DATA/pg.log" start >/dev/null; then
+  echo "::error title=PostgreSQL CI startup failed::Temporary PostgreSQL server did not start; database tests did not run." >&2
+  if [[ -f "$DATA/pg.log" ]]; then
+    cat "$DATA/pg.log" >&2
+  else
+    echo "PostgreSQL did not create a startup log." >&2
+  fi
+  exit 1
+fi
 for i in $(seq 1 30); do psql -d postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
 psql -d postgres -qtAc 'select 1' >/dev/null || { echo "FAIL: postgres did not come up"; cat "$DATA/pg.log"; exit 1; }
 echo "postgres $(psql -d postgres -qtAc 'show server_version') on :$PORT"
