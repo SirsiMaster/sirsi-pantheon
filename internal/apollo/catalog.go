@@ -13,6 +13,9 @@ import (
 
 const gib = int64(1024 * 1024 * 1024)
 
+// localEngineID is this Mac's Apollo service route (the installed Apollo app).
+const localEngineID = "apollo-local-sne"
+
 // Catalog is the typed source used by Stack Lab. It has no candidate model or
 // machine guessing: configured routes are explicit, unavailable routes remain
 // visibly unconfigured, and every estate is detected by Seba.
@@ -97,7 +100,7 @@ func Collect(home string) (Catalog, error) {
 	}
 	conf := provider.LoadConf(home)
 	local := provider.Local(home, conf)
-	engine := Engine{ID: "apollo-local-sne", MachineID: "this-mac", Name: "Apollo local inference", Provider: "SNE", State: "unconfigured"}
+	engine := Engine{ID: localEngineID, MachineID: "this-mac", Name: "Apollo local inference", Provider: "SNE", State: "unconfigured"}
 	if local != nil {
 		engine.State = "configured"
 		engine.ResidentModel = strings.TrimSpace(local.Model)

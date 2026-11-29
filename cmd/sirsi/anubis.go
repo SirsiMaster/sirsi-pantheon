@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -1183,6 +1184,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	warnCount := 0
 	for _, f := range report.Findings {
+		if f.Check == "mercury-rdma-pool" { // Info-level, so it would never reach Priority; the owner asked to see it.
+			result.AddEvidence("Mercury", strings.TrimPrefix(f.Message, "Mercury "))
+		}
 		if f.Severity >= guard.SeverityWarn {
 			warnCount++
 			result.Priority = append(result.Priority, fmt.Sprintf("%s: %s", f.Check, f.Message))
@@ -1244,17 +1248,18 @@ func pantheonDoctor() (*guard.DoctorReport, error) {
 	return report, nil
 }
 
-// mercuryPoolDaemon is the survey LaunchDaemon that Mercury's signed pkg postinstall sets up with its RDMA pool.
-const mercuryPoolDaemon = "/Library/LaunchDaemons/ai.sirsi.mercury-rdma-pool-survey.plist"
+// mercuryPoolDaemons matches Mercury's RDMA pool LaunchDaemons: the survey daemon its signed pkg sets up, and the
+// per-peer tx/rx pools (ai.sirsi.mercury-rdma-pool-m5-studio-tx.plist, ...) set up on cabled Macs.
+const mercuryPoolDaemons = "/Library/LaunchDaemons/ai.sirsi.mercury-rdma-pool-*.plist"
 
 // mercuryPoolFinding reports whether Mercury's RDMA pool is on this Mac (owner 11-28: on every Sirsi Mac). Report
 // only: Pantheon's pkg stays script-free, so Mercury's own signed pkg does the root setup.
-func mercuryPoolFinding(daemon string) guard.DiagnosticFinding {
+func mercuryPoolFinding(pattern string) guard.DiagnosticFinding {
 	f := guard.DiagnosticFinding{Check: "mercury-rdma-pool", Severity: guard.SeverityOK, Message: "Mercury RDMA pool: present"}
-	if _, err := os.Stat(daemon); err != nil {
+	if found, _ := filepath.Glob(pattern); len(found) == 0 {
 		f.Severity = guard.SeverityInfo
 		f.Message = "Mercury RDMA pool: missing"
-		f.Detail = "no " + daemon + "; multi-Mac Apollo and Mercury transport need it. Install Mercury's signed pkg (its installer sets the pool up), or Apollo › Fleet Care › Install Mercury"
+		f.Detail = "no " + pattern + "; multi-Mac Apollo and Mercury transport need it. Install Mercury's signed pkg (its installer sets the pool up), or Apollo › Fleet Care › Install Mercury"
 	}
 	f.Resolution = guard.ResolutionFor(f)
 	return f
@@ -1289,7 +1294,7 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 		report.Findings = append(report.Findings, lw)
 	}
 
-	report.Findings = append(report.Findings, mercuryPoolFinding(mercuryPoolDaemon))
+	report.Findings = append(report.Findings, mercuryPoolFinding(mercuryPoolDaemons))
 
 	// Leaked-session pileup (A32 leak source): count leaked claude-desktop
 	// runners (read-only; the caller's own ancestry is never counted) and surface
