@@ -354,6 +354,20 @@ if [[ "$MODE" == "release" ]]; then
     fi
 fi
 
+# Bind the final image returned by the signer to the checked app payload.
+(
+    mountpoint=$(/usr/bin/mktemp -d /private/tmp/pantheon-final-dmg.XXXXXXXX)
+    attached=0
+    cleanup_mount() { if [[ "$attached" == 1 ]]; then /usr/bin/hdiutil detach "$mountpoint" >/dev/null; fi; }
+    trap cleanup_mount EXIT
+    /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$DMG_PATH" >/dev/null
+    attached=1
+    final_app="$mountpoint/Pantheon.app"
+    python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$final_app/Contents/MacOS/sirsi" "$final_app/Contents/MacOS/sirsi-menubar"
+    /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi" "$BUNDLE_DIR/Contents/MacOS/sirsi" || { echo "ERROR: final DMG CLI differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi-menubar" "$BUNDLE_DIR/Contents/MacOS/sirsi-menubar" || { echo "ERROR: final DMG menubar differs from signed input" >&2; exit 1; }
+)
+
 echo ""
 echo "${ARTIFACT_LABEL} DMG created: ${DMG_PATH}"
 ls -lh "${DMG_PATH}"
