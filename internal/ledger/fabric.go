@@ -310,7 +310,13 @@ func ReadFabricContext(ctx context.Context, repoRoot string, now time.Time) (Fab
 			return store.ClassifyLane(agent, wakeRoutable, recentWithin)
 		})
 		var err error
-		operational, err = classifyFabricAgents(ctx, snap.Agents, unavailable, classify)
+		var batch fabricLaneBatchClassifier
+		if b, ok := store.(interface {
+			ClassifyLanesContext(context.Context, []routerstore.LaneClassifyReq, time.Duration) ([]routerstore.LaneOperationalState, error)
+		}); ok {
+			batch = b.ClassifyLanesContext
+		}
+		operational, err = classifyFabricAgentsBatched(ctx, snap.Agents, unavailable, batch, classify)
 		return err
 	})
 	if err != nil {
