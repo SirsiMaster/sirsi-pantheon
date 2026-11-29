@@ -1,4 +1,13 @@
 # 𓁟 Thoth — Project Memory for Sirsi Pantheon
+# Nov29 isolated Ma'at updater correction: helper self-reports `vX.Y.Z`, while
+# the selected signed release tag is canonical `X.Y.Z`. The exact helper
+# comparison now accepts only those two spellings, keeps the selected tag's
+# canonical release in the staged plan, and preserves strict current-engine
+# capability equality. Full completion scaffold passes under fresh Ma'at
+# admissions: build, repository-wide vet/lint/race, and focused/full cmd/sirsi
+# tests. No installer handoff, installed update, router
+# service deployment, or M5 alias drain has occurred; independent source review
+# accepted the narrow diff. See journal 2026-11-29.
 # Nov28 `sirsi maat gate` restored on main (successor to #1454; Codex lineage
 # 5ddb0efb -> 82a047ce -> 7057da86): cmd/sirsi/maatgate.go +
 # internal/maat/trustboundary. Modes: --pre-push, --base/--head, --lint-only

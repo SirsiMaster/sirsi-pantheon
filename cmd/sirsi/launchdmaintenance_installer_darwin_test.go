@@ -99,7 +99,7 @@ func TestMaintenanceInstallerStagesAndRechecksCapturedBytes(t *testing.T) {
 		},
 		inspect: func(context.Context, string, string) (maintenancePackageInspection, error) {
 			inspections++
-			return maintenancePackageInspection{Capability: setup.LegacyAppCapability{Schema: 1, Native: true, Protocol: "root-relay-local-app-v1", Release: "0.24.200", Implementation: strings.Repeat("a", 64)},
+			return maintenancePackageInspection{Capability: setup.LegacyAppCapability{Schema: 1, Native: true, Protocol: "root-relay-local-app-v1", Release: "v0.24.200", Implementation: strings.Repeat("a", 64)},
 				EngineSHA256: strings.Repeat("b", 64), InstallerIdentity: "Developer ID Installer: Sirsi Technologies Inc. (9D382WV988)", Notarization: "Notarized Developer ID",
 				TargetBundleID: "ai.sirsi.pantheon", TargetAppPath: "/Applications/Pantheon.app", TargetHelperPath: "/usr/local/libexec/sirsi-pantheon/sirsi",
 				Dependencies: []string{"/Applications/Pantheon.app", "/usr/local/libexec/sirsi-pantheon/sirsi"}}, nil
@@ -141,6 +141,26 @@ func TestMaintenanceInstallerStagesAndRechecksCapturedBytes(t *testing.T) {
 				t.Fatal("captured selection was not preserved", err, out.String())
 			}
 		})
+	}
+}
+
+func TestCapabilityReleaseMatchesSelectedTagSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		reported string
+		selected string
+		want     bool
+	}{
+		{reported: "0.24.180", selected: "0.24.180", want: true},
+		{reported: "v0.24.180", selected: "0.24.180", want: true},
+		{reported: "0.24.180", selected: "v0.24.180", want: true},
+		{reported: "v0.24.181", selected: "0.24.180", want: false},
+		{reported: "vv0.24.180", selected: "0.24.180", want: false},
+		{reported: "v0.24.180", selected: "vv0.24.180", want: false},
+		{reported: "", selected: "0.24.180", want: false},
+	} {
+		if got := capabilityReleaseMatches(tc.reported, tc.selected); got != tc.want {
+			t.Errorf("capabilityReleaseMatches(%q, %q) = %t, want %t", tc.reported, tc.selected, got, tc.want)
+		}
 	}
 }
 
