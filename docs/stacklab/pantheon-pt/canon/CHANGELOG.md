@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-29 — v0.24.180 release candidate
+
+- Stack Lab: "Copying now" lists a model copy only while its job is actually running (it holds the job's lock), so a copy that was stopped no longer shows as "running", and a real copy that runs past an hour is no longer hidden.
+- Stack Lab: the two-Mac split weights show as "Gemma 4 31B (8-bit) — two-Mac split weights" instead of an internal id.
+
 ## 2026-11-29 — v0.24.179 release candidate
 
 - Router: `sirsi router task drain-aliases --alias <retired name> [--dry-run] [--reason]` moves the ledger task rows of ONE retired registry alias (`aliases` in agents.json) to its declared successor — the ledger counterpart of `router drain-aliases`. A real run must name the alias; only a forward `--dry-run` without `--alias` lists every alias. Status, attempts, timeline, links, receipt and `blocked_by` are kept; each move appends a `transferredFrom <alias>/<id>` timeline entry and one `alias-transfer` row in the task-lease audit log (old/new agent, old/new id, actor, reason). Live-leased rows are skipped and reported, and so are the dependents of a leased colliding blocker; an id the successor already uses is kept as `<id>--from-<alias>` and reported. `--reverse` moves that alias's transferred rows back to their original ids from the audit rows (same lease fence, own `alias-transfer-reverse` audit row). Served as the `TransferAliasTasks` / `ReverseAliasTasks` store RPCs: the service checks the alias against its own registry (the Cloud Run registry projection now carries `aliases`), stamps the authenticated session as actor, and a scoped token must hold both names. No schema change. Refs: ADR-072 C5, ADR-062.
