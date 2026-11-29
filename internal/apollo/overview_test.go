@@ -100,6 +100,11 @@ func TestRecentSpeedIsTheMedianOfMeasurableAnswersInTheLastHour(t *testing.T) {
 }
 
 func TestRecipeNamesAndUninstalledDeployments(t *testing.T) {
+	for _, id := range []string{"gemma4--12b", "gemma4-", "gemma4--"} {
+		if got := recipeName(id); got != id {
+			t.Errorf("malformed recipe %q = %q, want unchanged", id, got)
+		}
+	}
 	for id, want := range map[string]string{"gemma4-12b-4bit": "Gemma 4 12B (4-bit)", "qwen3-8b": "Qwen 3 8B", "gemma4-e4b": "Gemma 4 E4B", "gemma4-12b-flash": "Gemma 4 12B Flash", "Apollo 12B Flash": "Apollo 12B Flash"} {
 		if got := recipeName(id); got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
