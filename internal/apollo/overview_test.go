@@ -1,0 +1,70 @@
+package apollo
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestFriendlyModel(t *testing.T) {
+	for id, want := range map[string][2]string{
+		"sirsi/gemma-4-12B-it-abliterated-8bit": {"Gemma 4 12B (8-bit)", "abliterated"},
+		"mlx-community/gemma-4-12B-it-8bit":     {"Gemma 4 12B (8-bit)", "original"},
+		"sirsi/Qwen3.8-27B-abliterated-4bit":    {"Qwen 3.8 27B (4-bit)", "abliterated"},
+		"mlx-community/Qwen3.5-9B-4bit":         {"Qwen 3.5 9B (4-bit)", "original"},
+	} {
+		if f := friendlyModel(id); f.Name != want[0] || f.Variant != want[1] {
+			t.Errorf("%s = %q/%q, want %q/%q", id, f.Name, f.Variant, want[0], want[1])
+		}
+	}
+}
+
+// Shapes copied from the live Apollo 2.3.15 router on the M5 (11-28).
+func TestReadOverviewFromRouter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","model":"mlx-community/gemma-4-12B-it-8bit","engine":"apollo:2.3.15","exact":true,"default":true},{"id":"sirsi/gemma-4-12B-it-abliterated-8bit","model":"sirsi/gemma-4-12B-it-abliterated-8bit","engine":"apollo:2.3.15","exact":true,"default":true}]}`))
+		case "/v1/deployments":
+			_, _ = w.Write([]byte(`[{"name":"Apollo 12B Flash","model":"sirsi/gemma-4-12B-it-abliterated-8bit@apollo:2.3.15","engine":"apollo:2.3.15","mode":"flash","default":true,"state":"standby","self_test":{"ok":true,"tok_s":67.9}}]`))
+		case "/v1/activity":
+			_, _ = w.Write([]byte(`{"active":[],"recent":[{"model":"x@apple-mlx:0.32.4","engine":"apple-mlx:0.32.4","phase":"done","decode_tok_s":0,"ended_at":20},{"model":"mlx-community/Qwen3.8-27B-4bit","engine":"apollo:2.3.15","mode":"plain","phase":"done","decode_tok_s":30.84,"ended_at":10}]}`))
+		case "/v1/fleet":
+			_, _ = w.Write([]byte(`{"machine":"m5","fleet":{"machines":{"m5":{"online":true,"system":{"chip":"Apple M5 Max","memory_gb":48},"app":{"present":true,"version":"2.3.15"},"services":[{"label":"ai.sirsi.apollo.service","healthy":true}],"deployments":[{"name":"Apollo 12B Flash","state":"standby"}]},"m1":{"online":true,"system":{"chip":"Apple M1 Pro","memory_gb":16},"app":{"version":"2.3.15"}}}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := RouterBase
+	RouterBase = srv.URL
+	defer func() { RouterBase = old }()
+
+	o := ReadOverview(t.TempDir())
+	if o.State != "running" || o.Version != "2.3.15" || o.Headline != "Apollo 2.3.15 is running on this Mac" {
+		t.Fatalf("%+v", o)
+	}
+	if o.DefaultModel == nil || o.DefaultModel.ID != "sirsi/gemma-4-12B-it-abliterated-8bit" || o.DefaultModel.Variant != "abliterated" {
+		t.Fatalf("default model = %+v", o.DefaultModel)
+	}
+	if o.LastAnswer == nil || o.LastAnswer.TokensPerSecond != 30.84 || o.LastAnswer.Mode != "Plain" {
+		t.Fatalf("last answer = %+v", o.LastAnswer)
+	}
+	if len(o.Machines) != 2 || !o.Machines[0].ThisMac || o.Machines[0].Name != "M5 (this Mac)" || !o.Machines[0].ServiceHealthy {
+		t.Fatalf("machines = %+v", o.Machines)
+	}
+	if !o.Modes[1].Default || o.Modes[0].Default {
+		t.Fatalf("modes = %+v", o.Modes)
+	}
+}
+
+func TestReadOverviewRouterDown(t *testing.T) {
+	old := RouterBase
+	RouterBase = "http://127.0.0.1:1"
+	defer func() { RouterBase = old }()
+	o := ReadOverview(t.TempDir())
+	if o.State != "not_installed" || !strings.Contains(o.Advice, "Install Apollo") {
+		t.Fatalf("%+v", o)
+	}
+}

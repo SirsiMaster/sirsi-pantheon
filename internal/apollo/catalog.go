@@ -106,6 +106,14 @@ func Collect(home string) (Catalog, error) {
 		engine.ResidentModel = strings.TrimSpace(local.Model)
 		engine.Endpoint = strings.TrimSpace(local.Endpoint)
 	}
+	// The installed Apollo app's router is the real local route. It outranks
+	// the brain's orchestrator.conf, which on the M1 still named the retired
+	// sned :8477 and a model Apollo does not serve by default.
+	if o := ReadOverview(home); o.State == "running" && o.DefaultModel != nil {
+		engine.State, engine.Provider, engine.Endpoint = "configured", "Apollo", o.Endpoint
+		engine.Name = strings.TrimSpace("Apollo " + o.Version)
+		engine.ResidentModel = o.DefaultModel.ID
+	}
 	estates := []ChipEstate{
 		{ID: "cpu", Name: "CPU", Available: hw.CPUCores > 0, Description: fmt.Sprintf("%d logical cores", hw.CPUCores)},
 		{ID: "unified-memory", Name: "Unified memory", Available: hw.TotalRAM > 0, Description: seba.FormatBytes(hw.TotalRAM)},

@@ -1134,6 +1134,8 @@ final class SirsiEngine: ObservableObject {
     // Set by the AppDelegate when the owner clicks a toast — RootView deep-links
     // straight to that item's action screen.
     @Published var pendingOwnerItemID: String?
+    // Set by a deep link (sirsi-pantheon://open/<name>, --open, menu-bar item).
+    @Published var pendingWorkspace: PantheonWorkspace?
 
     // Toast only genuinely-new ids: the persisted set survives restarts (no
     // backlog re-spam) and a resolved-then-reopened id never re-toasts.

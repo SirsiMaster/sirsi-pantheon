@@ -49,7 +49,7 @@ import SwiftUI
             error = nil
         } catch {
             guard readGeneration == generation, !Task.isCancelled else { return }
-            self.error = "The canonical Mercury dashboard read did not complete successfully. Refresh to retry."
+            self.error = "Pantheon could not read Mercury. It retries every 2 seconds."
         }
     }
 }
@@ -311,41 +311,68 @@ struct MercuryMonitorDirection: Decodable {
     let rate: String
 }
 
+// How long a reading that was fresh when it arrived keeps counting as
+// current. The page re-reads every 2 s; without this grace a 3 s producer
+// window made the gauges go blank ("STALE") between every pair of reads.
+let mercuryDisplayGraceSeconds = 10.0
+func mercuryDisplayElapsed(_ elapsed: Double?) -> Double? {
+    elapsed.map { max(0, $0 - mercuryDisplayGraceSeconds) }
+}
+
+// One plain-English sentence for the top of the Mercury page.
+func mercuryHealthSummary(_ projection: MercuryMonitorProjection?, readFailed: Bool, current: Bool) -> (title: String, detail: String, healthy: Bool) {
+    guard !readFailed, let projection else {
+        return ("Mercury is not answering",
+                "Pantheon could not read Mercury on this Mac. Open the Sirsi Mercury app, then wait a few seconds.", false)
+    }
+    guard current, projection.state == "ok" || projection.state == "partial", let headline = projection.headline else {
+        return ("Waiting for a fresh reading",
+                "Mercury answered, but its latest numbers are older than a few seconds. This usually clears on its own.", false)
+    }
+    let macs = projection.snapshot?.nodes.filter { $0.state == "live" }.count ?? 0
+    let up = projection.scene?.cables.filter { $0.state == "up" }.count ?? 0
+    let macsText = macs == 1 ? "1 Mac" : "\(macs) Macs"
+    let cablesText = up == 1 ? "1 cable" : "\(up) cables"
+    if headline.wire.number == "—" || (headline.cables ?? 0) == 0 {
+        return ("Healthy and idle", "\(macsText) reporting, \(cablesText) connected. Nothing is moving right now.", true)
+    }
+    return ("Healthy and moving data",
+            "\(macsText) reporting, \(cablesText) connected, \(headline.wire.number) \(headline.wire.unit) moving between Macs.", true)
+}
+
 struct MercuryLiveMachinesView: View {
     @ObservedObject var monitor: MercuryMonitor
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Mercury dashboard").sirsiFont(15, weight: .semibold)
+            let elapsed = mercuryDisplayElapsed(monitor.elapsedSinceRead())
+            let current = monitor.error == nil && monitor.projection?.envelopeIsCurrent(readCompletedAt: monitor.readCompletedAt, elapsed: elapsed) == true
+            let health = mercuryHealthSummary(monitor.projection, readFailed: monitor.error != nil, current: current)
+            HStack(alignment: .top, spacing: 10) {
+                Circle().fill(health.healthy ? PantheonTheme.emerald : gold).frame(width: 10, height: 10).padding(.top, 6)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(health.title).sirsiFont(17, weight: .semibold)
+                    Text(health.detail).sirsiFont(13).foregroundStyle(PantheonTheme.mutedText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 if monitor.reading { ProgressView().controlSize(.small) }
             }
-            if let error = monitor.error {
-                Text(error).sirsiFont(12).foregroundStyle(gold).fixedSize(horizontal: false, vertical: true)
-                if monitor.projection != nil {
-                    Text("Showing the last retained response below.").sirsiFont(11).foregroundStyle(gold)
-                }
-            }
             if let projection = monitor.projection {
-                let elapsed = monitor.elapsedSinceRead()
-                let current = monitor.error == nil && projection.envelopeIsCurrent(readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)
-                Text("\(projection.displayState(readSucceeded: monitor.error == nil, readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)) · \(projection.message)")
-                    .sirsiFont(11).foregroundStyle(current && projection.state == "ok" ? PantheonTheme.mutedText : gold)
                 if let snapshot = projection.snapshot, snapshot.nodes.isEmpty {
-                    Text("Mercury returned no node observations. Refresh or inspect monitor connectivity.")
+                    Text("Mercury is running but no Mac has reported yet.")
                         .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
                 } else {
                     MercurySnapshotPresentation(projection: projection, readSucceeded: monitor.error == nil,
                                                 readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)
-                    DisclosureGroup("Current metrics and observed directions") {
+                    DisclosureGroup("Details: CPU and GPU use on each Mac") {
                         dashboardRows(projection, elapsed: elapsed)
                     }
                 }
-                Text("Source: Mercury dashboard v1 · read every 5 seconds while open")
+                Text("Updates every 2 seconds while this page is open · \(projection.displayState(readSucceeded: monitor.error == nil, readCompletedAt: monitor.readCompletedAt, elapsed: elapsed).lowercased()) · \(projection.message)")
                     .sirsiFont(11).foregroundStyle(PantheonTheme.mutedText)
             } else if monitor.error == nil {
-                Text("Reading Mercury’s existing local monitor…").sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
+                Text("Reading Mercury…").sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
             }
           }
         }
@@ -361,7 +388,7 @@ struct MercuryLiveMachinesView: View {
             }
             if let scene = projection.scene, !scene.cables.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("Observed link directions").sirsiFont(12, weight: .semibold)
+                    Text("Each cable, each direction").sirsiFont(12, weight: .semibold)
                     ForEach(scene.cables, id: \.id) { cable in
                         if cable.directions.isEmpty {
                             Text("\(cable.id) · \(cable.state) · \(cable.iface) · no observed peer direction")
@@ -405,10 +432,10 @@ struct MercuryLiveMachinesView: View {
                 measurement("GPU work", percent(projection.gpuWork(for: node, readSucceeded: monitor.error == nil,
                                                                     readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)))
                 measurement("Power", "Unknown")
-                measurement("Node state", current ? node.state : "stale locally")
+                measurement("Status", current ? node.state : "not current")
             }
             if !current || monitor.error != nil {
-                Text("Current measurements are unknown until the canonical reader reports a fresh live observation.")
+                Text("No fresh reading from this Mac yet.")
                     .sirsiFont(11).foregroundStyle(gold)
             }
         }.padding(.vertical, 10)

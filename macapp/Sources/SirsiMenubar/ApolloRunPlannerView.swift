@@ -109,6 +109,7 @@ struct ApolloRunPlannerView: View {
     @EnvironmentObject private var nav: Nav
     @Environment(\.snapshotMode) private var snapshotMode
     @ObservedObject var draft: ApolloPlannerDraft
+    @State private var customRunExpanded = false
 
     init(engine: SirsiEngine, preloadedCatalog: ApolloCatalog? = nil,
          revisingPlan: ApolloPlan? = nil, draft: ApolloPlannerDraft? = nil) {
@@ -151,10 +152,10 @@ struct ApolloRunPlannerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BackBar(title: "Apollo plan")
+            BackBar(title: "Apollo")
             Group {
                 if loading {
-                    ProgressView("Reading the selected device capacity…")
+                    ProgressView("Reading this Mac’s CPU, memory and models…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let error {
                     recovery(error)
@@ -168,7 +169,7 @@ struct ApolloRunPlannerView: View {
             if snapshotMode, catalog != nil { return }
             await load(preservingSelection: true)
         }
-        .navigationTitle("Stack Lab — Apollo")
+        .navigationTitle("Apollo")
         .onDisappear { leavePlanner() }
         .onChange(of: engine.projectRoot) { root in
             draft.enterProject(root)
@@ -181,17 +182,17 @@ struct ApolloRunPlannerView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: "antenna.radiowaves.left.and.right.slash")
                     .sirsiFont(24, weight: .semibold).foregroundStyle(.orange)
-                Text("Apollo needs a measured capacity read")
+                Text("Pantheon could not read this Mac’s CPU, memory and models")
                     .sirsiFont(.headline)
                 Text(message)
                     .sirsiFont(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Read capacity again") { Task { await load() } }
+                Button("Try again") { Task { await load() } }
                     .buttonStyle(.borderedProminent)
                 Button("Choose a new plan") { nav.push(ApolloRunPlannerView(engine: engine)) }
                     .buttonStyle(.bordered)
                 Button { nav.push(MaatWorkspaceView(engine: engine)) } label: {
-                    Label("Open Ma'at evidence", systemImage: "checkmark.seal")
+                    Label("Get help in Ma'at", systemImage: "checkmark.seal")
                 }
                 .buttonStyle(.bordered)
             }
@@ -203,6 +204,22 @@ struct ApolloRunPlannerView: View {
 
     private func planner(_ catalog: ApolloCatalog) -> some View {
         MaybeScroll {
+            VStack(alignment: .leading, spacing: 16) {
+                ApolloOverviewView(engine: engine)
+                DisclosureGroup(isExpanded: Binding(get: { customRunExpanded || referencePlan != nil || snapshotMode },
+                                                    set: { customRunExpanded = $0 })) {
+                    customRun(catalog).padding(.top, 10)
+                } label: {
+                    Text("Advanced: plan a custom run (pick the Mac, CPU and memory)")
+                        .sirsiFont(.headline)
+                }
+                .tint(gold)
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder private func customRun(_ catalog: ApolloCatalog) -> some View {
             VStack(alignment: .leading, spacing: 16) {
                 header(catalog)
                 if let notice = revisionNotice {
@@ -229,21 +246,18 @@ struct ApolloRunPlannerView: View {
                 planAction(catalog)
                 if let plan = draft.retainedPlan { planReady(plan) }
             }
-            .padding(16)
-        }
     }
 
     private func header(_ catalog: ApolloCatalog) -> some View {
 		let machine = selectedMachineDescriptor(catalog)
         return VStack(alignment: .leading, spacing: 7) {
-            Text("Plan an Apollo run")
+            Text("Custom run")
                 .sirsiFont(.title3, weight: .bold)
-            Button { Task { await load(preservingSelection: true) } } label: {
-                Label("Refresh capacity", systemImage: "arrow.clockwise")
+            SnapshotBorderedButton(disabled: draft.planning) { Task { await load(preservingSelection: true) } } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.bordered).keyboardShortcut("r", modifiers: .command)
-            .disabled(draft.planning)
-            Text("Choose the resident route, machine, and resource envelope before SNE is asked to admit inference. Stack Lab writes no device state at this stage.")
+            .keyboardShortcut("r", modifiers: .command)
+            Text("Pick a Mac, a model, and how much CPU and memory Apollo may use. Nothing changes on your Mac until Apollo accepts the plan.")
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 7) {
@@ -262,20 +276,20 @@ struct ApolloRunPlannerView: View {
     // a started model session before SNE publishes an authenticated sample.
     private var runPath: some View {
         HStack(alignment: .top, spacing: 10) {
-            runStep("1", title: "Choose", detail: "route, machine, and estates")
+            runStep("1", title: "Choose", detail: "a Mac and a model")
             Image(systemName: "arrow.right")
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(gold)
                 .padding(.top, 5)
-            runStep("2", title: "Build", detail: "the typed Stack Lab recipe")
+            runStep("2", title: "Save", detail: "the plan")
             Image(systemName: "arrow.right")
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(gold)
                 .padding(.top, 5)
-            runStep("3", title: "Observe", detail: "Apollo after SNE admission")
+            runStep("3", title: "Watch", detail: "live speed once Apollo starts")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Run path: choose a measured route and machine, build the Stack Lab recipe, then observe live Apollo telemetry after SNE admission.")
+        .accessibilityLabel("Steps: choose a Mac and a model, save the plan, then watch Apollo’s live speed.")
         .padding(.horizontal, 4)
     }
 
@@ -297,9 +311,9 @@ struct ApolloRunPlannerView: View {
     // still only a capacity receipt until SNE admits a session for its route.
     private func availableRoutes(_ catalog: ApolloCatalog) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Measured choices", systemImage: "square.stack.3d.up")
+            Label("Macs and models", systemImage: "square.stack.3d.up")
                 .sirsiFont(.headline)
-            Text("Pick from these exact resident routes and measured machines. A route stays visible when it needs configuration; it is never replaced with a guessed model or peer capacity.")
+            Text("Each Mac below reported its own CPU, memory and model. A Mac that still needs setting up stays listed so you can fix it.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -317,7 +331,7 @@ struct ApolloRunPlannerView: View {
                             .sirsiFont(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text(routes.isEmpty ? "No typed Apollo route published" : routes.map(routeLabel).joined(separator: " · "))
+                    Text(routes.isEmpty ? "Apollo has not reported a model on this Mac" : routes.map(routeLabel).joined(separator: " · "))
                         .sirsiFont(.caption)
                         .foregroundStyle(routes.contains { $0.state == "configured" } ? Color.secondary : Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -344,12 +358,12 @@ struct ApolloRunPlannerView: View {
 
     private func enginePicker(_ catalog: ApolloCatalog) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Resident LLM & inference engine", systemImage: "cpu")
+            Label("Model", systemImage: "cpu")
                 .sirsiFont(.headline)
             if snapshotMode {
-                snapshotSelection("Resident route", value: engineOptions(catalog).first(where: { $0.id == draft.selectedEngine }).map(routeLabel) ?? "No qualified route")
+                snapshotSelection("Model", value: engineOptions(catalog).first(where: { $0.id == draft.selectedEngine }).map(routeLabel) ?? "No model set up")
             } else {
-                Picker("Resident LLM and inference engine", selection: $draft.selectedEngine) {
+                Picker("Model", selection: $draft.selectedEngine) {
                     ForEach(engineOptions(catalog)) { option in
                         Text(routeLabel(option)).tag(option.id)
                     }
@@ -358,24 +372,24 @@ struct ApolloRunPlannerView: View {
                 .pickerStyle(.menu)
             }
             if let engine = selectedRoute(catalog) {
-                Text(engine.state == "configured" ? engineDetail(engine) : "This route has no configured resident model on the selected machine. Configure its SNE endpoint, then refresh this screen.")
+                Text(engine.state == "configured" ? engineDetail(engine) : "No model is set up on this Mac yet. Open Apollo › Fleet Care to set one up, then refresh.")
                     .sirsiFont(.subheadline)
                     .foregroundStyle(engine.state == "configured" ? Color.secondary : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 if engine.state != "configured" && !snapshotMode {
                     readinessResolution(
-                        "Review Apollo route readiness in Ma'at",
-                        detail: "Ma'at will inspect the selected route's typed evidence and guide you through the next bounded resolution. It does not invent a resident model or start inference."
+                        "Get help in Ma'at",
+                        detail: "Ma'at checks what is missing and walks you through fixing it. It never starts a model by itself."
                     )
                 }
             } else {
-                Text("No resident inference route has a typed receipt for this machine. Choose another measured machine or add an SNE-qualified route.")
+                Text("No model is set up on this Mac. Choose another Mac, or set one up in Apollo › Fleet Care.")
                     .sirsiFont(.subheadline).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 if !snapshotMode {
                     readinessResolution(
-                        "Resolve missing Apollo route in Ma'at",
-                        detail: "Ma'at records the missing route as evidence, distinguishes configuration from capacity, and keeps the selected machine available for re-check once SNE publishes a qualified route."
+                        "Get help in Ma'at",
+                        detail: "Ma'at records what is missing and tells you whether it is a setup problem or a capacity problem."
                     )
                 }
             }
@@ -419,7 +433,7 @@ struct ApolloRunPlannerView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
-            Text("Each selectable entry has a typed capacity receipt. This device is immediately available; another Horus instance appears only after it publishes the same record through Ra/Mercury. Pantheon never guesses peer capacity.")
+            Text("Only Macs that reported their own CPU and memory are listed. Pantheon never guesses another Mac’s capacity.")
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -431,7 +445,7 @@ struct ApolloRunPlannerView: View {
     private func resourceEnvelope(_ catalog: ApolloCatalog) -> some View {
 		let machine = selectedMachineDescriptor(catalog)
         return VStack(alignment: .leading, spacing: 10) {
-            Label("Resource envelope", systemImage: "slider.horizontal.3")
+            Label("CPU and memory", systemImage: "slider.horizontal.3")
                 .sirsiFont(.headline)
             HStack(spacing: 8) {
                 capacityFact("Available CPU", "\(machine.cpuCores) cores")
@@ -453,7 +467,7 @@ struct ApolloRunPlannerView: View {
                     resourceLine("Swap ceiling", "\(draft.selectedSwapGiB) GiB requested")
                 }
             }
-            Text("A swap ceiling is a request, not reserved capacity. Apollo rechecks current pressure and swap before it starts inference.")
+            Text("Swap is a limit, not a reservation. Apollo checks memory pressure again before it starts.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -465,13 +479,13 @@ struct ApolloRunPlannerView: View {
     private func estatePicker(_ catalog: ApolloCatalog) -> some View {
         let estates = estateOptions(catalog)
         return VStack(alignment: .leading, spacing: 9) {
-            Label("Chip estates", systemImage: "square.grid.2x2")
+            Label("Parts of the chip", systemImage: "square.grid.2x2")
                 .sirsiFont(.headline)
-            Text("Select every detected estate Apollo should observe or request. An estate that is not currently qualified remains selectable and is carried to SNE as an explicit pending request.")
+            Text("Choose which parts of the chip Apollo may use. A part that is not ready yet can still be picked; Apollo waits for it.")
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
             if !snapshotMode && !estates.isEmpty {
                 HStack(spacing: 8) {
-                    Button("Select all detected") {
+                    Button("Select all") {
                         draft.selectedEstates = Set(estates.map(\.id))
                     }
                     .buttonStyle(.bordered)
@@ -495,9 +509,9 @@ struct ApolloRunPlannerView: View {
             SnapshotActionButton(disabled: draft.planning || planBlocker(catalog) != nil) {
                 draft.planningTask = Task { await createPlan(catalog) }
             } label: {
-                Label(draft.planning ? "Building selected recipe…" : "Build recipe & open Apollo", systemImage: "play.circle")
+                Label(draft.planning ? "Saving plan…" : "Save plan and watch Apollo", systemImage: "play.circle")
             }
-            Text("Builds the exact typed Stack Lab recipe below, then transfers that same declaration to Apollo. SNE separately admits and starts inference against live capacity.")
+            Text("Saves this plan and opens Apollo’s live view. Apollo decides when to start, based on how busy the Mac is.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -524,20 +538,20 @@ struct ApolloRunPlannerView: View {
             .map(\.name)
             .sorted()
         return VStack(alignment: .leading, spacing: 9) {
-            Label("Selection at a glance", systemImage: "list.bullet.rectangle")
+            Label("Your plan", systemImage: "list.bullet.rectangle")
                 .sirsiFont(.headline)
-            previewLine("Resident LLM", route?.residentModel?.isEmpty == false ? (route?.residentModel ?? "") : "Choose a configured resident model")
-            previewLine("Engine", route.map { "\($0.name) · \($0.provider)" } ?? "Choose an inference engine")
+            previewLine("Model", route?.residentModel?.isEmpty == false ? (route?.residentModel ?? "") : "Choose a model")
+            previewLine("Runs on", route.map { "\($0.name)" } ?? "Choose a model")
             previewLine("Machine", "\(machine.name) · \(machine.cpuCores) cores · \(byteLabel(machine.memoryBytes))")
             previewLine("Requested", "\(draft.selectedCores) cores · \(draft.selectedMemoryGiB) GiB memory · \(draft.selectedSwapGiB) GiB swap")
-            previewLine("Chip estates", selectedNames.isEmpty ? "Choose at least one detected estate" : selectedNames.joined(separator: ", "))
+            previewLine("Chip parts", selectedNames.isEmpty ? "Choose at least one" : selectedNames.joined(separator: ", "))
             Text(recipeCommand(catalog))
                 .sirsiFont(.caption, design: .monospaced)
                 .textSelection(.enabled)
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
-            Text("Build this declaration to hand it directly to Apollo telemetry. SNE remains the authority that can admit an inference session against current pressure.")
+            Text("The command above does the same thing from Terminal.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -549,25 +563,25 @@ struct ApolloRunPlannerView: View {
 
     private func planReady(_ plan: ApolloPlan) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label("Run plan is ready", systemImage: "checkmark.seal.fill")
+            Label("Plan saved", systemImage: "checkmark.seal.fill")
                 .sirsiFont(.headline).foregroundStyle(.green)
             Text(planSummary(plan))
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
-            Text("SNE must still admit execution against current system pressure. Opening Apollo now shows live telemetry when a session is active.")
+            Text("Apollo starts when the Mac has room. The live view shows its speed once it is answering.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !plan.unqualifiedEstates.isEmpty {
-                Label("Awaiting SNE qualification: \(plan.unqualifiedEstates.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                Label("Waiting for these chip parts to be ready: \(plan.unqualifiedEstates.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
                     .sirsiFont(.caption, weight: .semibold)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Pantheon retained your requested estate selection, but it cannot start inference or present it as admitted until SNE qualifies it.")
+                Text("Your choice is kept. Apollo will not use those parts until they are ready.")
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             NavLink { telemetryDestination(for: plan) } label: {
-                Label("Open live Apollo telemetry", systemImage: "waveform.path.ecg")
+                Label("Watch Apollo live", systemImage: "waveform.path.ecg")
             }
             .buttonStyle(.borderedProminent).tint(gold)
         }
@@ -642,7 +656,7 @@ struct ApolloRunPlannerView: View {
     }
 
     private func estateDetail(_ estate: ApolloChipEstate) -> String {
-        estate.available ? estate.description : "Not currently SNE-qualified · \(estate.description)"
+        estate.available ? estate.description : "Not ready yet · \(estate.description)"
     }
 
     private func snapshotSelection(_ label: String, value: String) -> some View {
@@ -678,20 +692,20 @@ struct ApolloRunPlannerView: View {
         catalog.route(machineID: draft.selectedMachine, engineID: draft.selectedEngine)
     }
     func planBlocker(_ catalog: ApolloCatalog) -> String? {
-        if loading { return "Reading current capacity before building a recipe." }
+        if loading { return "Reading this Mac’s CPU and memory…" }
         if let error { return error }
         if let revisionNotice { return revisionNotice }
         guard !draft.selectedEstates.isEmpty else {
-            return "Choose at least one detected chip estate to continue."
+            return "Choose at least one part of the chip."
         }
         guard let route = selectedRoute(catalog) else {
-            return "Choose an Apollo inference route for the selected machine."
+            return "Choose a model for this Mac."
         }
         guard route.state == "configured" else {
-            return "This route is visible but not configured. Choose a configured resident model route, then run the recipe."
+            return "This model is not set up on this Mac yet."
         }
         guard route.residentModel?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-            return "This route has no declared resident LLM. Refresh after SNE publishes its configured model."
+            return "Apollo has not said which model it runs here. Refresh in a moment."
         }
         return nil
     }
@@ -776,7 +790,7 @@ struct ApolloRunPlannerView: View {
     func receiveCapacityData(_ data: Data, generation: UUID) {
         guard draft.capacityRead == generation else { return }
         guard let decoded = try? JSONDecoder().decode(ApolloCatalog.self, from: data) else {
-            error = "Pantheon could not read a typed Apollo capacity catalog. No engine, machine, or resource limits were inferred. Retry the read or inspect Ma'at evidence."
+            error = "Pantheon could not read this Mac’s CPU, memory and model list. Try again, or get help in Ma'at."
             loading = false
             return
         }
@@ -826,7 +840,7 @@ struct ApolloRunPlannerView: View {
                   decoded.memoryBytes == Int64(draft.selectedMemoryGiB) * 1_073_741_824,
                   decoded.swapBytes == Int64(draft.selectedSwapGiB) * 1_073_741_824,
                   Set(decoded.chipEstates) == draft.selectedEstates else {
-                planError = "The returned plan differs from your selected model or resource envelope. Refresh capacity and review the current choice before continuing."
+                planError = "Apollo returned a different plan from the one you chose. Refresh and check your choices."
                 return
             }
             plan = decoded
@@ -834,7 +848,7 @@ struct ApolloRunPlannerView: View {
             if let open { open(destination) } else { nav.push(destination) }
         } else {
             planError = SirsiEngine.firstMeaningful(String(data: data, encoding: .utf8) ?? "")
-            if planError?.isEmpty != false { planError = "Apollo rejected the selected plan. Adjust the resource envelope and retry." }
+            if planError?.isEmpty != false { planError = "Apollo did not accept this plan. Try less CPU or memory." }
         }
     }
 }
@@ -868,7 +882,7 @@ struct ApolloTelemetryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BackBar(title: "Apollo telemetry")
+            BackBar(title: "Apollo live")
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 16) {
                     sessionSummary
@@ -897,7 +911,7 @@ struct ApolloTelemetryView: View {
                 await refresh()
             }
         }
-        .navigationTitle("Apollo telemetry")
+        .navigationTitle("Apollo live")
     }
 
     private var sessionSummary: some View {
@@ -912,14 +926,13 @@ struct ApolloTelemetryView: View {
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button {
+            SnapshotBorderedButton(disabled: isRefreshing) {
                 Task { await refresh() }
             } label: {
-                Label(isRefreshing ? "Refreshing telemetry…" : "Refresh telemetry", systemImage: "arrow.clockwise")
+                Label(isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
             }
-                .buttonStyle(.bordered).tint(gold)
-                .disabled(isRefreshing)
-            Text("Live refresh every 5 seconds while this page is open.")
+                .tint(gold)
+            Text("Updates every 5 seconds while this page is open.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
             if let telemetryError {
@@ -944,13 +957,13 @@ struct ApolloTelemetryView: View {
                     .sirsiFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                let recheck = resolutionStep("1", text: "Recheck live evidence") {
+                let recheck = resolutionStep("1", text: "Check again") {
                     Task { await refresh() }
                 }
                 let revise = resolutionStep("2", text: resolution.planActionTitle) {
                     nav.push(reviewDestination())
                 }
-                let guidance = resolutionStep("3", text: "Open Ma'at guidance") {
+                let guidance = resolutionStep("3", text: "Get help in Ma'at") {
                     nav.push(MaatWorkspaceView(engine: engine, apolloContext: plan))
                 }
                 ViewThatFits(in: .horizontal) {
@@ -966,7 +979,7 @@ struct ApolloTelemetryView: View {
                         guidance
                     }
                 }
-                Text("Recheck the measured session, revise this same recipe, or review its selected machine and resource envelope in Ma’at. Ma’at opens with this plan as context; evaluating a case remains a separate action.")
+                Text("Check again, change your plan, or ask Ma’at for help. Ma’at opens with this plan already filled in.")
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -978,7 +991,7 @@ struct ApolloTelemetryView: View {
     }
 
     private func resolutionStep(_ step: String, text: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        SnapshotBorderedButton(disabled: step == "1" && isRefreshing, action: action) {
             HStack(alignment: .top, spacing: 8) {
                 Text(step).sirsiFont(.caption, weight: .bold).foregroundStyle(gold)
                 Text(text).sirsiFont(.caption, weight: .semibold)
@@ -987,30 +1000,28 @@ struct ApolloTelemetryView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-        .buttonStyle(.bordered)
-        .disabled(step == "1" && isRefreshing)
     }
 
     private var telemetryGrid: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Live estate telemetry", systemImage: "waveform.path.ecg")
+            Label("Live numbers", systemImage: "waveform.path.ecg")
                 .sirsiFont(.headline)
             ViewThatFits(in: .horizontal) {
                 LazyVGrid(columns: [GridItem(.flexible(minimum: 156)), GridItem(.flexible(minimum: 156))], spacing: 8) {
                     telemetry("Tokens / second", tokensTelemetry)
-                    telemetry("Bandwidth", bandwidthTelemetry)
+                    telemetry("Data rate", bandwidthTelemetry)
                     telemetry("Memory", memoryTelemetry)
-                    telemetry("Network saturation", networkTelemetry)
-                    telemetry("GPU residency", gpuTelemetry)
-                    telemetry("CPU residency", cpuTelemetry)
+                    telemetry("Network use", networkTelemetry)
+                    telemetry("GPU use", gpuTelemetry)
+                    telemetry("CPU use", cpuTelemetry)
                 }
                 VStack(spacing: 8) {
                     telemetry("Tokens / second", tokensTelemetry)
-                    telemetry("Bandwidth", bandwidthTelemetry)
+                    telemetry("Data rate", bandwidthTelemetry)
                     telemetry("Memory", memoryTelemetry)
-                    telemetry("Network saturation", networkTelemetry)
-                    telemetry("GPU residency", gpuTelemetry)
-                    telemetry("CPU residency", cpuTelemetry)
+                    telemetry("Network use", networkTelemetry)
+                    telemetry("GPU use", gpuTelemetry)
+                    telemetry("CPU use", cpuTelemetry)
                 }
             }
         }
@@ -1018,19 +1029,19 @@ struct ApolloTelemetryView: View {
 
     private var estateSummary: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Chip estate telemetry", systemImage: "square.grid.2x2")
+            Label("Parts of the chip", systemImage: "square.grid.2x2")
                 .sirsiFont(.headline)
-            Text("Every selected estate remains visible. When an active Apollo session reports additional estates, they are shown here too rather than being silently hidden.")
+            Text("Every part you picked is listed. If Apollo reports using another part, it appears here too.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(displayedEstateIDs, id: \.self) { estate in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(estate.replacingOccurrences(of: "-", with: " ").capitalized).sirsiFont(.subheadline, weight: .semibold)
+                        Text(estate.count <= 3 ? estate.uppercased() : estate.replacingOccurrences(of: "-", with: " ").capitalized).sirsiFont(.subheadline, weight: .semibold)
                         Spacer()
                         Text(estateTelemetry(estate)).sirsiFont(.caption).foregroundStyle(.secondary)
                     }
-                    Text(plan.chipEstates.contains(estate) ? "Selected for this run plan" : "Reported by the active session; not selected in this plan")
+                    Text(plan.chipEstates.contains(estate) ? "In your plan" : "Used by Apollo, not in your plan")
                         .sirsiFont(.caption)
                         .foregroundStyle(plan.chipEstates.contains(estate) ? Color.secondary : .orange)
                 }
@@ -1043,12 +1054,12 @@ struct ApolloTelemetryView: View {
     }
 
     private var evidenceNote: some View {
-        Text("Measured now: memory and swap come from Sirsi Vitals; the conduit reports local model state. Tokens, bandwidth, network saturation, and CPU/GPU residency appear only after Apollo/SNE emits an authenticated session sample. They are not estimated from the chosen plan.")
+        Text("Memory comes from this Mac. Speed comes from Apollo’s own record of its last answer. Numbers Apollo does not report stay blank; Pantheon never estimates them.")
             .sirsiFont(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var unavailable: String { "Awaiting session" }
+    private var unavailable: String { "Not reported" }
     private var resolution: ApolloTelemetryResolution {
         apolloTelemetryResolution(
             read: session,
@@ -1114,7 +1125,7 @@ struct ApolloTelemetryView: View {
             session = read
         } else {
             session = nil
-            telemetryError = "Pantheon could not decode an Apollo session sample. It was not treated as active telemetry."
+            telemetryError = "Pantheon could not read Apollo’s latest numbers. It will try again in 5 seconds."
         }
     }
 
@@ -1131,15 +1142,15 @@ struct ApolloTelemetryView: View {
 
     private var sessionDetail: String {
         if resolution == .staleEvidence {
-            return "Retained sample: \(session?.telemetry?.emittedAt ?? "timestamp missing"). This does not prove a current session. Refresh the evidence or inspect the selected route."
+            return "These numbers are from \(session?.telemetry?.emittedAt ?? "an unknown time"). Ask Apollo a question and they update."
         }
-        if sessionMatchesPlan == true { return "SNE published a bounded session sample for the engine selected in this plan." }
+        if sessionMatchesPlan == true { return "Apollo is answering on this Mac. The numbers below are live." }
         if let observed = session?.telemetry, sessionMatchesPlan == false {
             let observedMachine = observed.machineID ?? "legacy this-mac"
-            return "The active SNE sample belongs to \(observed.engineID) on \(observedMachine), not \(plan.engineID) on \(plan.machineID). Its metrics are withheld; return to the plan to choose the matching route or wait for SNE to publish the selected session."
+            return "Apollo is answering with a different setup (\(observed.engineID) on \(observedMachine)) than your plan (\(plan.engineID) on \(plan.machineID)). Change your plan to match, or wait."
         }
-        if engine.localLLM?.healthy == true { return "The local SNE conduit is reachable. Metrics below update when SNE publishes a sample for this selected engine." }
-        return "The selected plan is ready for SNE admission. Return to the plan to recheck its resource envelope, then refresh after SNE publishes a selected-engine session sample."
+        if engine.localLLM?.healthy == true { return "Apollo is ready. Speed appears here as soon as it answers a question." }
+        return "Your plan is saved. Apollo has not answered a question on this Mac yet."
     }
 }
 
@@ -1156,29 +1167,29 @@ enum ApolloTelemetryResolution: Equatable {
 
     var title: String {
         switch self {
-        case .observing: return "Apollo session is active"
-        case .differentSession: return "A different Apollo session is active"
-        case .awaitingAdmission: return "Apollo route is ready for admission"
-        case .routeUnavailable: return "Apollo route needs attention"
-        case .unreadableEvidence: return "Apollo telemetry needs a safe reread"
-        case .staleEvidence: return "Apollo sample is not current"
+        case .observing: return "Apollo is answering"
+        case .differentSession: return "Apollo is busy with a different setup"
+        case .awaitingAdmission: return "Apollo is ready"
+        case .routeUnavailable: return "Apollo is not answering"
+        case .unreadableEvidence: return "Pantheon could not read Apollo’s numbers"
+        case .staleEvidence: return "Apollo is idle"
         }
     }
 
     var detail: String {
         switch self {
         case .observing:
-            return "SNE published a bounded session sample for the engine selected in this plan."
+            return "Apollo is answering on this Mac."
         case .differentSession:
-            return "Pantheon withheld the other session's metrics because they do not match this machine and engine selection."
+            return "Its numbers are hidden because they belong to a different Mac or model than your plan."
         case .awaitingAdmission:
-            return "The selected route is reachable, but SNE has not published an admitted session for this recipe yet."
+            return "Apollo is running. Ask it a question and its speed shows here."
         case .routeUnavailable:
-            return "Pantheon has no healthy local conduit for this recipe yet. Recheck the measured route before asking SNE to admit work."
+            return "Pantheon cannot reach Apollo on this Mac. Open the Apollo app, then check again."
         case .unreadableEvidence:
-            return "Pantheon rejected an unreadable telemetry sample instead of treating it as a running session."
+            return "Apollo sent numbers Pantheon could not read, so they are not shown."
         case .staleEvidence:
-            return "The sample is expired, future-dated or lacks a usable timestamp. Its measurements are withheld until SNE publishes current evidence."
+            return "Apollo has not answered in the last 15 seconds. The last speed is on the Apollo home page."
         }
     }
 
@@ -1195,12 +1206,12 @@ enum ApolloTelemetryResolution: Equatable {
 
     var planActionTitle: String {
         switch self {
-        case .differentSession: return "Choose the matching recipe"
-        case .awaitingAdmission: return "Review resource recipe"
-        case .routeUnavailable: return "Review route and capacity"
-        case .unreadableEvidence: return "Review selected recipe"
-        case .staleEvidence: return "Review selected recipe"
-        case .observing: return "View recipe"
+        case .differentSession: return "Change my plan"
+        case .awaitingAdmission: return "Change my plan"
+        case .routeUnavailable: return "Change my plan"
+        case .unreadableEvidence: return "Change my plan"
+        case .staleEvidence: return "Change my plan"
+        case .observing: return "View my plan"
         }
     }
 }
