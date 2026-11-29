@@ -584,7 +584,8 @@ class DraftReservationFixtureTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 1 if create_failure else 0, raw, b"")
             raise AssertionError("unexpected command " + repr(argv))
 
-        with mock.patch.object(reserve_release.subprocess, "run", side_effect=AssertionError("real process forbidden")):
+        with mock.patch.object(reserve_release.subprocess, "run", side_effect=AssertionError("real process forbidden")), \
+                mock.patch.object(reserve_release, "VISIBILITY_WAIT_SECONDS", 0):
             try:
                 reserve_release.reserve(fixture.VERSION, fixture.HEAD, record, run=run, persist=persist)
                 error = None
@@ -636,6 +637,15 @@ class DraftReservationFixtureTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(record["release_id"], 314)
         self.assertEqual(record["status"], "reserved")
+        self.assertEqual(len(self.creates(calls)), 1)
+
+    def test_post_create_draft_not_yet_listed_is_waited_for_never_recreated(self):
+        # v0.24.175: the list missed the just-created draft once (eventual consistency).
+        selected = {"id": 314, "tag_name": "v" + fixture.VERSION, "draft": True}
+        calls, record, error = self.invoke(post_pages=[{1: []}, {1: []}, {1: [selected]}])
+        self.assertIsNone(error)
+        self.assertEqual(record["status"], "reserved")
+        self.assertEqual(record["release_id"], 314)
         self.assertEqual(len(self.creates(calls)), 1)
 
     def test_intent_and_returned_id_are_persisted_before_next_operation(self):
