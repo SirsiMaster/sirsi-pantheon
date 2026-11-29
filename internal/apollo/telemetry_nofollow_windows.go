@@ -13,3 +13,6 @@ import (
 func openTelemetryFile(string) (*os.File, error) {
 	return nil, fmt.Errorf("Apollo telemetry requires a no-follow file open on this platform")
 }
+
+// jobLockHeld: Stack Lab checkout jobs are macOS-only.
+func jobLockHeld(string) bool { return false }

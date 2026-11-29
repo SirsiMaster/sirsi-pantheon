@@ -456,10 +456,19 @@ var (
 	sizeB         = regexp.MustCompile(`\b(\d+)b\b`)
 )
 
+// namedModels: Apollo's own builds whose repo ids carry no readable name.
+var namedModels = map[string]string{
+	"sirsi-apollo/gemma31-q8-f5f3dc92": "Gemma 4 31B (8-bit) — two-Mac split weights",
+}
+
 // friendlyModel turns "sirsi/gemma-4-12B-it-abliterated-8bit" into
 // "Gemma 4 12B (8-bit)" plus whether it is Sirsi's abliterated build.
 func friendlyModel(id string) *FriendlyModel {
 	f := &FriendlyModel{ID: id, Variant: "original", VariantNote: "The model maker's original weights."}
+	if n, ok := namedModels[id]; ok {
+		f.Name = n
+		return f
+	}
 	name := id
 	if _, after, ok := strings.Cut(name, "/"); ok {
 		name = after
