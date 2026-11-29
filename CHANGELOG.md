@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.177] — 2026-11-28
+
+- Deep links reach the running Pantheon even when macOS opens them with another installed Pantheon.app (for example /Applications next to ~/Applications): the second copy hands the workspace over instead of re-opening the link.
+
+- Apollo screen: the installed version comes from the engines Apollo serves, not from a deployment that still names the previous version right after an update.
+
+- Keep launchctl format and model-directory checks while omitting live service output and arguments from failure messages.
+
 ## [0.24.176] — 2026-11-28
 
 - Permit read-only review of a retained pre-sign release reservation when its initial post-create listing did not show the draft, while preserving exact draft, artifact, tag and skipped-signing checks.

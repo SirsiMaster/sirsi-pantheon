@@ -1,5 +1,11 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-28 — v0.24.177 release candidate
+
+- Deep links reach the running Pantheon even when macOS opens them with another installed Pantheon.app (for example /Applications next to ~/Applications): the second copy hands the workspace over instead of re-opening the link.
+- Apollo screen: the installed version comes from the engines Apollo serves, not from a deployment that still names the previous version right after an update.
+- Keep launchctl format and model-directory checks while omitting live service output and arguments from failure messages.
+
 ## 2026-11-28 — v0.24.176 release candidate
 
 - Permit read-only review of a retained pre-sign release reservation when its initial post-create listing did not show the draft, while preserving exact draft, artifact, tag and skipped-signing checks.
