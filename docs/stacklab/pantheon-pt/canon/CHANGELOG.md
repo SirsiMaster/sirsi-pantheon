@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-28 — v0.24.174 release candidate
+
+- `sirsi stacklab store [--json]` and the Stack Lab screen: the models in this Mac's store (friendly name, size, Apollo's default, abliterated or original), the hub it copies from and whether it answers, copies in flight and recent copies, and the engines. The old recipe settings moved under "Advanced" with plain labels; the disabled "Show recipes" button says why.
+- Apollo screen lists the modes this Mac can actually run, including Flash-Max, with the model families each applies to.
+- Mercury screen: empty compression gauges say why ("No compressed transfer right now"), the transport is one plain sentence (raw indicators under Details), and the Studio is called "Studio".
+- `apollo overview` and the Apollo screen: a Mac without the fleet view is named "This Mac" (not "This Mac (this Mac)"), and a last answer without a mode no longer prints a trailing ", ".
+
 ## 2026-11-28 — v0.24.173 release candidate
 
 - Pending wake-event backlog no longer grows without bound. Wakes are minted by triggers on many transitions but only
