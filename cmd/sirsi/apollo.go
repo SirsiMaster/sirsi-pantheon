@@ -103,6 +103,44 @@ var apolloTelemetryCmd = &cobra.Command{
 	},
 }
 
+var apolloOverviewCmd = &cobra.Command{
+	Use:   "overview",
+	Short: "Is Apollo running here: version, default model, modes, speed and machines",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("locate home directory: %w", err)
+		}
+		o := apollo.ReadOverview(home)
+		if JsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(o)
+		}
+		w := cmd.OutOrStdout()
+		fmt.Fprintln(w, o.Headline)
+		if o.Advice != "" {
+			fmt.Fprintln(w, "What to do: "+o.Advice)
+		}
+		if m := o.DefaultModel; m != nil {
+			fmt.Fprintf(w, "Default model: %s (%s)\n", m.Name, m.Variant)
+		}
+		if d := o.Deployment; d != nil {
+			fmt.Fprintf(w, "Default setup: %s, %s mode, %s\n", d.Name, d.Mode, d.State)
+		}
+		if a := o.LastAnswer; a != nil {
+			fmt.Fprintf(w, "Last answer: %.1f tokens/s (%s, %s)\n", a.TokensPerSecond, a.Model, a.Mode)
+		}
+		for _, m := range o.Machines {
+			state := "offline"
+			if m.Online {
+				state = "online"
+			}
+			fmt.Fprintf(w, "Machine: %s, %s, Apollo %s, %s\n", m.Name, m.Chip, m.ApolloVersion, state)
+		}
+		return nil
+	},
+}
+
 var apolloCapabilitiesCmd = &cobra.Command{
 	Use:   "capabilities",
 	Short: "Read authenticated Apollo cluster capabilities",
@@ -343,5 +381,5 @@ func init() {
 		command.Flags().StringVar(&apolloJobID, "job-id", "", "Authoritative Apollo job id")
 	}
 	apolloEventsCmd.Flags().Uint64Var(&apolloEventAfter, "after", 0, "Last persisted event sequence; replay starts after it")
-	apolloCmd.AddCommand(apolloCatalogCmd, apolloPlanCmd, apolloTelemetryCmd, apolloCapabilitiesCmd, apolloChatCmd, apolloStatusCmd, apolloEventsCmd, apolloCancelCmd)
+	apolloCmd.AddCommand(apolloOverviewCmd, apolloCatalogCmd, apolloPlanCmd, apolloTelemetryCmd, apolloCapabilitiesCmd, apolloChatCmd, apolloStatusCmd, apolloEventsCmd, apolloCancelCmd)
 }

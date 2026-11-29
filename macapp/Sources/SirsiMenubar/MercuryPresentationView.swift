@@ -20,7 +20,7 @@ struct MercurySnapshotPresentation: View {
                     headlineCell("COMPRESSED", h.compressed, color: h.compressed.number == "—" ? .primary : gold)
                     headlineCell("GAIN", h.gain, color: .primary)
                 }.frame(maxWidth: .infinity).monospacedDigit().accessibilityElement(children: .combine)
-                Text(currentAggregate ? h.context : "Current aggregate unavailable · incomplete or expired observations")
+                Text(currentAggregate ? h.context : "Waiting for a fresh reading…")
                     .sirsiFont(.caption).foregroundStyle(.secondary)
                 if let lamps = h.lamps {
                     HStack(spacing: 12) {
@@ -31,11 +31,11 @@ struct MercurySnapshotPresentation: View {
                     }
                 }
                 if let cables = h.cables {
-                    Text(currentAggregate ? "\(cables) active cables" : "Active cable aggregate unknown")
+                    Text(currentAggregate ? (cables == 1 ? "1 cable carrying data" : "\(cables) cables carrying data") : "Cable count not available yet")
                         .sirsiFont(.caption2).foregroundStyle(.secondary)
                 }
                 if let run = h.run_status, !run.isEmpty {
-                    Text("Source run at snapshot: \(run)").sirsiFont(.callout)
+                    Text("Transfer in progress: \(run)").sirsiFont(.callout)
                 }
             }
             if let dashboard = projection.snapshot {
@@ -47,16 +47,16 @@ struct MercurySnapshotPresentation: View {
                             .frame(width: max(geometry.width, 1000), height: geometry.height)
                             .background(.black)
                     }
-                    Text("Cable endpoints are diagram card edges, not physical ports. The retained wide scene scrolls on narrow windows.")
+                    Text("Diagram only: cable ends are drawn on card edges, not at the real ports. Scroll sideways on narrow windows.")
                         .sirsiFont(.caption2).foregroundStyle(.secondary)
                     ForEach(geometry.cables) { cable in
                         cableStrip(cable)
                     }
                 } else if !dashboard.nodes.isEmpty {
-                    Text("Scene geometry is unavailable. The labelled observations remain below; no hardware layout is inferred.")
+                    Text("The cable diagram is not available right now. The numbers below are still live.")
                         .sirsiFont(.caption).foregroundStyle(gold)
                 }
-                DisclosureGroup("Retained measurement details · source observations") {
+                DisclosureGroup("Details: raw measurements") {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Source \(dashboard.source?.host ?? "Unknown") · build \(dashboard.source?.build ?? "Unknown") · generation \(dashboard.generation.map(String.init) ?? "Unknown")")
                         Text("Generated \(timestamp(dashboard.generated_at)) · decimal GB/s. These retained facts are not a current-health or throughput certificate.")

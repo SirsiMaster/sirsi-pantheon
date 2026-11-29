@@ -872,8 +872,22 @@ func executeSirsi(args []string) error {
 	if err != nil {
 		return err
 	}
+	rejectUnknownSubcommands(rootCmd)
 	rootCmd.SetArgs(args)
 	return rootCmd.ExecuteContext(ctx)
+}
+
+// rejectUnknownSubcommands makes `sirsi stacklab bogus` fail (exit 1, "unknown
+// command") instead of printing help and exiting 0. Cobra only does that for
+// the root; a group command without its own Run falls back to help.
+func rejectUnknownSubcommands(cmd *cobra.Command) {
+	for _, c := range cmd.Commands() {
+		if c.HasSubCommands() && c.Run == nil && c.RunE == nil && c.Args == nil {
+			c.Args = cobra.NoArgs
+			c.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+		}
+		rejectUnknownSubcommands(c)
+	}
 }
 
 func main() {

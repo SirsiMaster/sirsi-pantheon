@@ -45,6 +45,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func showWorkspace(_ sender: Any?) { togglePopover(sender) }
 
+    // Deep links: --open <name>, sirsi-pantheon://open/<name>, and the
+    // Apollo / Mercury / Stack Lab entries in the menu-bar and Window menus.
+    var initialWorkspace: PantheonWorkspace?
+    @objc func openApollo(_ sender: Any?) { open(.apollo) }
+    @objc func openMercury(_ sender: Any?) { open(.mercury) }
+    @objc func openStackLab(_ sender: Any?) { open(.stackLab) }
+
+    func open(_ workspace: PantheonWorkspace) {
+        engine.pendingWorkspace = workspace
+        togglePopover(nil)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let workspace = urls.lazy.compactMap(PantheonWorkspace.init(url:)).first { open(workspace) }
+    }
+
+    nonisolated static func deepLinkURL(_ workspace: PantheonWorkspace) -> URL? {
+        URL(string: "sirsi-pantheon://open/\(workspace.rawValue)")
+    }
+
+    private func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu(title: "Pantheon")
+        let entries: [(String, Selector)] = [
+            ("Open Pantheon", #selector(showWorkspace(_:))),
+            ("Apollo: local AI models", #selector(openApollo(_:))),
+            ("Mercury: Mac-to-Mac cables", #selector(openMercury(_:))),
+            ("Stack Lab: models and recipes", #selector(openStackLab(_:)))
+        ]
+        for (index, entry) in entries.enumerated() {
+            if index == 1 { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: entry.0, action: entry.1, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        return menu
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return true }
         return PantheonMenuAvailability.isEnabled(
@@ -138,6 +175,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // hold the lease; after this app obtains it, the legacy peer pass below
         // still converges that transitional case to one process.
         guard let lease = MenubarInstanceLease.acquire() else {
+            // Hand a requested workspace to the running instance.
+            if let workspace = initialWorkspace, let url = Self.deepLinkURL(workspace) {
+                NSWorkspace.shared.open(url)
+            }
             peerInstances().first?.activate(options: [.activateAllWindows])
             NSApplication.shared.terminate(nil)
             return
@@ -177,11 +218,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let button = statusItem.button {
             button.image = Self.makeSirsiStatusMark()
             button.imagePosition = .imageOnly  // becomes .imageLeading when a waste figure rides beside it
-            button.action = #selector(togglePopover(_:))
-            button.target = self
         }
+        // Clicking the mark opens a small menu: Pantheon itself plus direct
+        // entries for Apollo, Mercury and Stack Lab.
+        statusItem.menu = makeStatusMenu()
 
         buildMainWindow()
+        if let initialWorkspace { engine.pendingWorkspace = initialWorkspace }
 
         engine.onTitle = { [weak self] label in
             guard let self = self, let button = self.statusItem.button else { return }

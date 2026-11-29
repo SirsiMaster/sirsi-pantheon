@@ -343,6 +343,26 @@ struct MaybeScroll<Content: View>: View {
 // blank amber control with a prohibition glyph. SnapshotActionButton keeps the
 // live control entirely native while giving visual QA a truthful, labelled
 // representation of the same action. It never changes a live interaction.
+// ImageRenderer (snapshot mode) cannot draw AppKit-backed bordered buttons and
+// paints a yellow 🚫 placeholder instead. Draw the same label in snapshots.
+struct SnapshotBorderedButton<Label: View>: View {
+    @Environment(\.snapshotMode) private var snapshotMode
+    var disabled = false
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        if snapshotMode {
+            label()
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.1)))
+                .opacity(disabled ? 0.5 : 1)
+        } else {
+            Button(action: action, label: label).buttonStyle(.bordered).disabled(disabled)
+        }
+    }
+}
+
 struct SnapshotActionButton<Label: View>: View {
     @Environment(\.snapshotMode) private var snapshotMode
     let action: () -> Void

@@ -156,6 +156,10 @@ func makePantheonMainMenu(target: NSObject, servicesMenu: NSMenu) -> NSMenu {
     ]))
     mainMenu.addItem(menu(title: "Window", items: [
         item("Show Pantheon", #selector(AppDelegate.showWorkspace(_:)), target: target),
+        item("Apollo", #selector(AppDelegate.openApollo(_:)), target: target, key: "1", modifiers: [.command, .option]),
+        item("Mercury", #selector(AppDelegate.openMercury(_:)), target: target, key: "2", modifiers: [.command, .option]),
+        item("Stack Lab", #selector(AppDelegate.openStackLab(_:)), target: target, key: "3", modifiers: [.command, .option]),
+        NSMenuItem.separator(),
         item("Minimize", #selector(NSWindow.performMiniaturize(_:)), target: nil, key: "m", modifiers: [.command]),
         item("Zoom", #selector(NSWindow.performZoom(_:)), target: nil),
         NSMenuItem.separator(),

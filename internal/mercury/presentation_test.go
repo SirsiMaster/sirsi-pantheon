@@ -54,6 +54,21 @@ func TestApprovedRateUnits(t *testing.T) {
 	}
 }
 
+// The RDMA pool reports phase "running" with no live cable list; the counted
+// active links must survive (live M5 11-28: 3 cables up, headline said 0).
+func TestRunningRunWithoutLiveListKeepsCountedCables(t *testing.T) {
+	d, err := Decode(fixtureBodies["live"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Run.Phase = "running"
+	d.Run.Transport = "rdma"
+	d.Run.Live = nil
+	if h := projectHeadline(d, fixtureFreshness(d)); h.Cables != 3 {
+		t.Fatalf("cables = %d, want 3", h.Cables)
+	}
+}
+
 func TestQuietRunningJobStillHasAuthoritativeRunLamps(t *testing.T) {
 	d, _ := Decode(fixtureBodies["idle"])
 	d.Run.Phase = "running"

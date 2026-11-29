@@ -94,6 +94,7 @@ struct PantheonDesktopView: View {
             .padding(18)
             .frame(minWidth: 480)
         }
+        .onChange(of: engine.pendingWorkspace) { _ in openPendingWorkspace() }
         .onChange(of: engine.pendingOwnerItemID) { id in
             guard let id else { return }
             session.open(.maat, detail: OwnerActionView(engine: engine, itemID: id))
@@ -121,6 +122,7 @@ struct PantheonDesktopView: View {
             ]
             menuBridge?.bindWorkspaceNavigation(session: session)
             syncMenuNavigationAvailability()
+            openPendingWorkspace()
         }
         .onDisappear {
             menuBridge?.tearDown()
@@ -134,6 +136,14 @@ struct PantheonDesktopView: View {
         .onChange(of: section) { _ in
             syncMenuNavigationAvailability()
         }
+    }
+
+    // A deep link (URL, --open, menu-bar item) opens that workspace's home.
+    private func openPendingWorkspace() {
+        guard let workspace = engine.pendingWorkspace else { return }
+        engine.pendingWorkspace = nil
+        session.select(workspace)
+        session.navigation(for: workspace).popToRoot()
     }
 
     private func syncMenuNavigationAvailability() {
@@ -300,8 +310,8 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .command: return "Your Mac, intelligence, and connected work"
-        case .apollo: return "Choose a model and machine, plan a run, inspect telemetry"
-        case .mercury: return "Inspect transport, machines, and the connections between them"
+        case .apollo: return "Local AI on your Macs: model, speed, and machines"
+        case .mercury: return "Data transport between your Macs: health and speed"
         case .ra: return "Coordinate workers, messages, claims, and handbacks"
         case .maat: return "Understand findings, resolve issues, and retain the evidence"
         case .activity: return "Completed actions and their retained evidence"
@@ -338,6 +348,25 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
         return query.isEmpty || (title + " " + detail).localizedStandardContains(query)
     }
     static func matching(_ search: String) -> [PantheonWorkspace] { allCases.filter { $0.matches(search) } }
+
+    // Deep-link name: `sirsi-pantheon://open/apollo`, `--open stack-lab`.
+    // Case, hyphens and underscores are ignored; the sidebar title works too.
+    init?(deepLink name: String) {
+        let key = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let wanted = key(name)
+        guard !wanted.isEmpty,
+              let match = Self.allCases.first(where: { key($0.rawValue) == wanted || key($0.title) == wanted }) else { return nil }
+        self = match
+    }
+
+    // Accepts sirsi-pantheon://open/<name> and sirsi-pantheon://<name>.
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "sirsi-pantheon" else { return nil }
+        let parts = ([url.host ?? ""] + url.pathComponents).filter { $0 != "/" && !$0.isEmpty }
+        let name = parts.first?.lowercased() == "open" ? parts.dropFirst().first : parts.first
+        guard let name, let workspace = PantheonWorkspace(deepLink: name) else { return nil }
+        self = workspace
+    }
 }
 
 typealias OpenPantheonWorkspaceAction = @MainActor @Sendable (PantheonWorkspace) -> Void
