@@ -265,7 +265,7 @@ func ReadOverview(home string) Overview {
 	o.Sources["models"] = "GET " + RouterBase + "/v1/models"
 	o.State = "running"
 
-	defaultMode := ""
+	defaultMode, depEngine := "", ""
 	var deployments []routerDeployment
 	if err := getJSON("/v1/deployments", &deployments); err == nil {
 		o.Sources["deployments"] = "GET " + RouterBase + "/v1/deployments"
@@ -279,7 +279,9 @@ func ReadOverview(home string) Overview {
 			}
 			o.Deployment = dep
 			o.DefaultModel = friendlyModel(baseModel(d.Model))
-			o.Version = engineVersion(d.Engine)
+			// The served engines name the installed version; a deployment can
+			// still point at the previous one right after an update.
+			depEngine = d.Engine
 			defaultMode = d.Mode
 			break
 		}
@@ -296,6 +298,9 @@ func ReadOverview(home string) Overview {
 		if o.DefaultModel == nil && m.Default && m.Exact && !strings.Contains(m.ID, "@") {
 			o.DefaultModel = friendlyModel(m.Model)
 		}
+	}
+	if o.Version == "" {
+		o.Version = engineVersion(depEngine)
 	}
 
 	var activity struct {
