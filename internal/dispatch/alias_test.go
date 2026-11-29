@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // aliasFacade is testFacade with a retired alias "old-b" → "b" (ADR-072 C5).
@@ -150,5 +152,61 @@ func TestAliasesRefusesBadRegistry(t *testing.T) {
 		if _, err := f.Send("a", "b", "t", "", "x"); err == nil {
 			t.Errorf("%s: send must fail closed on a broken alias map", name)
 		}
+	}
+}
+
+func TestDrainAliasTasksMovesOnlyTheNamedAlias(t *testing.T) {
+	f := aliasFacade(t)
+	p := filepath.Join(f.root, "agents.json")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(data), `{"old-b": "b"}`, `{"old-b": "b", "old-a": "a"}`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range []routerstore.Task{{Agent: "old-b", TaskID: "t1", Subject: "t1"}, {Agent: "old-b", TaskID: "t2", Subject: "t2"}, {Agent: "old-a", TaskID: "other", Subject: "other lane"}} {
+		if err := f.store.AddTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.DrainAliasTasks("nobody", "old-b", "r", true, false); err == nil {
+		t.Fatal("undeclared actor allowed")
+	}
+	// A real run, or any reverse, must name the alias; only a forward dry run lists all.
+	for name, run := range map[string]func() error{
+		"real run":      func() error { _, err := f.DrainAliasTasks("a", "", "r", false, false); return err },
+		"reverse":       func() error { _, err := f.DrainAliasTasks("a", "", "r", false, true); return err },
+		"reverse dry":   func() error { _, err := f.DrainAliasTasks("a", "", "r", true, true); return err },
+		"unknown alias": func() error { _, err := f.DrainAliasTasks("a", "b", "r", false, false); return err },
+	} {
+		if run() == nil {
+			t.Fatalf("%s without a retired --alias allowed", name)
+		}
+	}
+	if left, _ := f.store.ListTasks("old-b"); len(left) != 2 {
+		t.Fatal("a refused run moved rows")
+	}
+	all, err := f.DrainAliasTasks("a", "", "owner transfer", true, false)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("dry run listing = %+v, %v", all, err)
+	}
+	reps, err := f.DrainAliasTasks("a", "old-b", "owner transfer", false, false)
+	if err != nil || len(reps) != 1 || reps[0].From != "old-b" || reps[0].To != "b" || reps[0].Moved != 2 {
+		t.Fatalf("drain = %+v, %v", reps, err)
+	}
+	if other, err := f.store.GetTask("old-a", "other"); err != nil || other.Agent != "old-a" {
+		t.Fatalf("another alias's row moved: %+v %v", other, err)
+	}
+	got, err := f.store.GetTask("b", "t1")
+	if err != nil || got.Status != "pending" || got.Timeline[len(got.Timeline)-1].Owner != "a@local" {
+		t.Fatalf("moved row = %+v, %v", got, err)
+	}
+	back, err := f.DrainAliasTasks("a", "old-b", "undo", false, true)
+	if err != nil || back[0].Moved != 2 {
+		t.Fatalf("reverse = %+v, %v", back, err)
+	}
+	if left, _ := f.store.ListTasks("old-b"); len(left) != 2 {
+		t.Fatal("reverse did not return the rows")
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
@@ -156,6 +158,59 @@ func (f *Facade) DrainAliases(actor string, dryRun bool) ([]DrainResult, error) 
 				r.Err = f.Reassign(actor, it.ID, succ)
 			}
 			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// DrainAliasTasks is the ledger counterpart of DrainAliases: every task row of
+// a retired alias ("aliases" in agents.json; service mail_to is not included)
+// moves to its declared successor. Live-leased rows are skipped and reported.
+// Over the wire the service re-checks the alias against its own registry and
+// stamps the authenticated session as actor.
+//
+// alias names the one retired name to drain. A real run (or any reverse) must
+// name it: each alias is its own owner decision. Only a forward dry run may
+// leave it empty to list every alias. reverse moves that alias's transferred
+// rows back, driven by their audit rows.
+func (f *Facade) DrainAliasTasks(actor, alias, reason string, dryRun, reverse bool) ([]routerstore.TaskTransferReport, error) {
+	if err := f.ValidateAgent("acting agent", actor); err != nil {
+		return nil, err
+	}
+	alias = strings.TrimSpace(alias)
+	if alias == "" && (!dryRun || reverse) {
+		return nil, fmt.Errorf("dispatch: task drain-aliases moves rows only for a named alias: pass --alias <retired name> (a forward --dry-run may list all)")
+	}
+	aliases, err := routerstore.RetiredAliases(f.registryFile())
+	if err != nil {
+		return nil, err
+	}
+	olds := []string{alias}
+	if alias == "" {
+		olds = olds[:0]
+		for old := range aliases {
+			olds = append(olds, old)
+		}
+		sort.Strings(olds)
+	} else if _, ok := aliases[alias]; !ok {
+		return nil, fmt.Errorf("dispatch: %q is not a retired alias in agents.json", alias)
+	}
+	var out []routerstore.TaskTransferReport
+	for _, old := range olds {
+		if err := f.ValidateAgent("alias successor", aliases[old]); err != nil {
+			return out, err
+		}
+		move := f.store.TransferAliasTasks
+		if reverse {
+			move = f.store.ReverseAliasTasks
+		}
+		rep, err := move(old, aliases[old], actor+"@local", reason, dryRun)
+		out = append(out, rep)
+		if err != nil {
+			return out, err
+		}
+		if rep.Moved > 0 {
+			f.store.NotifyAgent(rep.To)
 		}
 	}
 	return out, nil

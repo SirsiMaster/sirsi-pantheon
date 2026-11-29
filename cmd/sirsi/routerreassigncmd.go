@@ -134,7 +134,71 @@ Claimed items are reported and left alone. ADR-072 C5.
 	},
 }
 
+var (
+	drainTaskReason, drainTaskAlias string
+	drainTaskReverse                bool
+)
+
+var routerTaskDrainAliasesCmd = &cobra.Command{
+	Use:   "drain-aliases --alias <retired name>",
+	Short: "Move one retired alias's task rows to its declared successor (ledger counterpart of router drain-aliases)",
+	Long: `Re-keys the task rows of ONE retired alias (--alias, from the "aliases" map in
+agents.json) to its declared successor. Each alias is its own decision, so a
+real run must name it; only a forward --dry-run without --alias lists every
+alias. Status, attempts, timeline, links, receipt and blocked_by are kept; a
+"transferredFrom" timeline entry and one alias-transfer audit row (router
+task-lease-audit) record each move. Never changes a status and never counts as
+completion. Rows holding a live lease are skipped and reported: release them or
+let them expire, then run again. A row whose id the successor already uses is
+kept as <id>--from-<alias>.
+
+--reverse moves that alias's transferred rows back to their original ids,
+driven by the alias-transfer audit rows (dry-run first, same lease fence).
+
+  sirsi router task drain-aliases --dry-run
+  sirsi router task drain-aliases --alias codex-finalwishes --dry-run
+  sirsi router task drain-aliases --alias codex-finalwishes --reason "owner 2026-11-29: codex lane retired"
+  sirsi router task drain-aliases --alias codex-finalwishes --reverse --dry-run`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		f, actor, err := openFacadeAs(drainAgent)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		reps, err := f.DrainAliasTasks(actor, drainTaskAlias, drainTaskReason, drainDryRun, drainTaskReverse)
+		if JsonOutput {
+			if jerr := json.NewEncoder(cmd.OutOrStdout()).Encode(reps); jerr != nil {
+				return jerr
+			}
+			return err
+		}
+		out := cmd.OutOrStdout()
+		for _, rep := range reps {
+			for _, t := range rep.Transfers {
+				note := ""
+				if t.Collision {
+					note = "  (id collision: kept both)"
+				}
+				if t.Detail != "" {
+					note += "  " + t.Detail
+				}
+				fmt.Fprintf(out, "  %s %s/%s → %s/%s [%s]%s\n", t.Outcome, t.FromAgent, t.FromTaskID, t.ToAgent, t.ToTaskID, t.Status, note)
+			}
+			fmt.Fprintf(out, "  %s → %s: %d moved, %d would move, %d skipped, %d collision(s)%s\n",
+				rep.From, rep.To, rep.Moved, rep.WouldMove, rep.Skipped, rep.Collisions, map[bool]string{true: " (dry run)"}[rep.DryRun])
+		}
+		return err
+	},
+}
+
 func init() {
+	routerTaskDrainAliasesCmd.Flags().StringVar(&drainAgent, "agent", "", "Acting agent id (otherwise resolved from the current session)")
+	routerTaskDrainAliasesCmd.Flags().BoolVar(&drainDryRun, "dry-run", false, "Report what would move without moving it")
+	routerTaskDrainAliasesCmd.Flags().StringVar(&drainTaskReason, "reason", "retired alias drained to its declared successor (ADR-072 C5)", "Reason recorded in each audit row")
+	routerTaskDrainAliasesCmd.Flags().StringVar(&drainTaskAlias, "alias", "", "Retired alias to drain (required except for a forward --dry-run listing)")
+	routerTaskDrainAliasesCmd.Flags().BoolVar(&drainTaskReverse, "reverse", false, "Move this alias's transferred rows back, from their audit rows")
+	routerTaskCmd.AddCommand(routerTaskDrainAliasesCmd)
 	routerDrainAliasesCmd.Flags().StringVar(&drainAgent, "agent", "", "Acting agent id (otherwise resolved from the current session)")
 	routerDrainAliasesCmd.Flags().BoolVar(&drainDryRun, "dry-run", false, "Report what would move without moving it")
 	routerCmd.AddCommand(routerReassignCmd, routerDrainAliasesCmd)
