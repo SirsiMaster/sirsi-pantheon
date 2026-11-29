@@ -161,6 +161,7 @@ fi
 # Reject capability/profile drift before pkgbuild or the package signer sees
 # this candidate. The expected capability is a separate CLI argument, not
 # inferred from the copied Info.plist.
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$APP_PATH/Contents/MacOS/sirsi" "$APP_PATH/Contents/MacOS/sirsi-menubar"
 # BEGIN tested pre-sign package-inventory command
 "${BUILD_DIR}/sirsi" package-inventory \
     --app "$APP_PATH" \
@@ -247,6 +248,7 @@ EXPANDED_ROOT="$PAYLOAD_ROOT/expanded-payload"
 python3 -B "${PROJECT_ROOT}/scripts/package_info_contract.py" "$EXPANDED_ROOT/PackageInfo" "$VERSION" "$VERSION"
 python3 -B "${PROJECT_ROOT}/scripts/artifact_modes.py" --payload "$EXPANDED_ROOT/Payload" --check
 /usr/bin/cmp -s "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi" "$EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi" || { echo "ERROR: expanded installer system and app CLI bytes differ" >&2; exit 1; }
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi" "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar" "$EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi"
 if /usr/bin/find "$EXPANDED_ROOT" -type f -name '._*' -print -quit | /usr/bin/grep -q .; then
     echo "ERROR: refusing PKG with AppleDouble files in its expanded payload." >&2
     exit 1

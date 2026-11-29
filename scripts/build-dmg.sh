@@ -146,6 +146,9 @@ cp "${PROJECT_ROOT}/macapp/.build/release/SirsiMenubar" "${BUILD_DIR}/sirsi-menu
 echo "Compiling sirsi CLI..."
 # The macOS CLI links the native vitals surface; disabling CGO here produces a
 # binary that cannot compile the same product that `make build` validates.
+MACOS_CLI_CACHE=$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX)
+echo "Retaining isolated CLI build cache: $MACOS_CLI_CACHE"
+GOCACHE="$MACOS_CLI_CACHE" MACOSX_DEPLOYMENT_TARGET=13.0 \
 CGO_ENABLED=1 GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${BUILD_DIR}/sirsi" ./cmd/sirsi/
 
 # --- Assemble the .app bundle ---
@@ -154,6 +157,7 @@ rm -rf "${BUNDLE_DIR}"
 mkdir -p "${BUNDLE_DIR}/Contents/MacOS" "${BUNDLE_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/sirsi-menubar" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 cp "${BUILD_DIR}/sirsi"         "${BUNDLE_DIR}/Contents/MacOS/sirsi"
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "${ARCH}" "${BUNDLE_DIR}/Contents/MacOS/sirsi" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/Info.plist" "${BUNDLE_DIR}/Contents/Info.plist"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/PkgInfo"    "${BUNDLE_DIR}/Contents/PkgInfo"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/ai.sirsi.pantheon.plist" "${BUNDLE_DIR}/Contents/Resources/ai.sirsi.pantheon.plist"
@@ -279,6 +283,7 @@ else
 fi
 
 # Read-only mode check after signing; never repair an installed/signed bundle.
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "${ARCH}" "${BUNDLE_DIR}/Contents/MacOS/sirsi" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 python3 -B "${PROJECT_ROOT}/scripts/artifact_modes.py" --bundle "${BUNDLE_DIR}" --check
 
 # Verify the final assembled payload through the canonical Go engine before it
