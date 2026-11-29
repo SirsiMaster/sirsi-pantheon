@@ -6,7 +6,30 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestJobLockHeld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "job.lock")
+	if jobLockHeld(path) {
+		t.Fatal("missing lock file counted as a running job")
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if jobLockHeld(path) {
+		t.Fatal("unlocked job counted as running")
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if !jobLockHeld(path) {
+		t.Fatal("job holding its lock not counted as running")
+	}
+}
 
 func TestReadTelemetryRejectsSymlinkedLeaf(t *testing.T) {
 	home := t.TempDir()

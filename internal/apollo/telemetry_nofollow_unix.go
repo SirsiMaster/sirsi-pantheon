@@ -24,3 +24,15 @@ func openTelemetryFile(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// jobLockHeld reports whether a Stack Lab checkout job still holds its flock
+// (apollo-router holds it exactly while the job runs). Our probe holds it for
+// microseconds; the router's starter retries a busy lock for a second.
+func jobLockHeld(path string) bool {
+	f, err := os.Open(path) //nolint:gosec // path under ~/.sirsi/stacklab/jobs
+	if err != nil {
+		return false
+	}
+	defer f.Close() // closing drops our probe lock
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == unix.EWOULDBLOCK
+}

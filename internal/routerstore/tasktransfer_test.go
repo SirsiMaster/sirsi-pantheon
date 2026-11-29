@@ -121,6 +121,137 @@ func TestTransferAliasTasksMovesEveryRowAndKeepsHistory(t *testing.T) {
 	}
 }
 
+func TestTransferAliasTasksDurablyWakesSuccessorForNonterminalRows(t *testing.T) {
+	s := openTestStore(t)
+	for _, task := range []Task{
+		{Agent: "old", TaskID: "pending", Subject: "pending work"},
+		{Agent: "old", TaskID: "blocked", Subject: "blocked work", Status: "blocked"},
+		{Agent: "old", TaskID: "dependency-held", Subject: "unresolved dependency", BlockedBy: "missing"},
+		{Agent: "old", TaskID: "finished", Subject: "finished work"},
+		{Agent: "old", TaskID: "expired-wake", Subject: "expired wake work"},
+	} {
+		if err := s.AddTask(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.exec(`UPDATE tasks SET status='done',result_ref='pr:9' WHERE agent='old' AND task_id='finished'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.exec(`UPDATE wake_events SET status='leased',lease_token='expired-token',lease_expires='2000-01-01T00:00:00Z' WHERE agent='old' AND source_kind='ledger_task' AND source_id='expired-wake' AND status='pending'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TransferAliasTasks("old", "new", "m5@host", "retired lane", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"pending", "expired-wake"} {
+		var count int
+		if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='new' AND source_kind='ledger_task' AND source_id=? AND status='pending'`, id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("successor pending wake count for %s = %d, want 1", id, count)
+		}
+	}
+	var blockedWakes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='new' AND source_kind='ledger_task' AND source_id IN ('blocked','dependency-held')`).Scan(&blockedWakes); err != nil {
+		t.Fatal(err)
+	}
+	if blockedWakes != 0 {
+		t.Fatalf("blocked task received %d successor wakes", blockedWakes)
+	}
+	var doneWakes int
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='new' AND source_kind='ledger_task' AND source_id='finished'`).Scan(&doneWakes); err != nil {
+		t.Fatal(err)
+	}
+	if doneWakes != 0 {
+		t.Fatalf("terminal task received %d successor wakes", doneWakes)
+	}
+	var oldPending, oldDone int
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='old' AND source_kind='ledger_task' AND source_id='pending' AND status='superseded' AND ack_ref='superseded:alias-transferred:new/pending'`).Scan(&oldPending); err != nil {
+		t.Fatal(err)
+	}
+	if oldPending != 1 {
+		t.Fatalf("old pending wake disposition count = %d, want exactly one superseded history row", oldPending)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='old' AND source_kind='ledger_task' AND source_id='finished' AND status='superseded'`).Scan(&oldDone); err != nil {
+		t.Fatal(err)
+	}
+	if oldDone != 1 {
+		t.Fatalf("old completed-task wake disposition count = %d, want one preserved superseded row", oldDone)
+	}
+	var oldExpired int
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='old' AND source_kind='ledger_task' AND source_id='expired-wake' AND status='superseded' AND ack_ref='superseded:alias-transferred:new/expired-wake'`).Scan(&oldExpired); err != nil {
+		t.Fatal(err)
+	}
+	if oldExpired != 1 {
+		t.Fatalf("expired old wake disposition count = %d, want one preserved superseded row", oldExpired)
+	}
+}
+
+func TestTransferAliasTasksDefersForLiveWakeLease(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.AddTask(Task{Agent: "old", TaskID: "pending", Subject: "pending work"}); err != nil {
+		t.Fatal(err)
+	}
+	var eventID string
+	if err := s.db.QueryRow(`SELECT event_id FROM wake_events WHERE agent='old' AND source_kind='ledger_task' AND source_id='pending' AND status='pending' LIMIT 1`).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	leaseUntil := s.clock().UTC().Add(time.Minute).Format(time.RFC3339)
+	if _, err := s.db.Exec(`UPDATE wake_events SET status='leased',lease_token='wake-token',lease_expires=? WHERE event_id=?`, leaseUntil, eventID); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		rep, err := s.TransferAliasTasks("old", "new", "m5@host", "retired lane", dryRun)
+		if err != nil || rep.Skipped != 1 {
+			t.Fatalf("dry_run=%v transfer with live wake lease = %+v, %v", dryRun, rep, err)
+		}
+		if len(rep.Transfers) != 1 || rep.Transfers[0].Outcome != "skipped-leased" {
+			t.Fatalf("dry_run=%v live wake disposition = %+v", dryRun, rep.Transfers)
+		}
+	}
+	if got, err := s.GetTask("old", "pending"); err != nil || got.TaskID != "pending" {
+		t.Fatalf("task moved during live wake delivery: %+v %v", got, err)
+	}
+	var status, token string
+	if err := s.db.QueryRow(`SELECT status,lease_token FROM wake_events WHERE event_id=?`, eventID).Scan(&status, &token); err != nil {
+		t.Fatal(err)
+	}
+	if status != "leased" || token != "wake-token" {
+		t.Fatalf("live wake evidence changed: status=%q token=%q", status, token)
+	}
+}
+
+func TestTransferAliasTasksHoldsWakeLeasedDependencyComponent(t *testing.T) {
+	s := openTestStore(t)
+	for _, id := range []string{"blocker", "child", "independent"} {
+		if err := s.AddTask(Task{Agent: "old", TaskID: id, Subject: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE tasks SET blocked_by='blocker' WHERE agent='old' AND task_id='child'`); err != nil {
+		t.Fatal(err)
+	}
+	until := s.clock().UTC().Add(time.Minute).Format(time.RFC3339)
+	if _, err := s.db.Exec(`UPDATE wake_events SET status='leased',lease_token='wake-token',lease_expires=? WHERE agent='old' AND source_kind='ledger_task' AND source_id='blocker'`, until); err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []bool{true, false} {
+		rep, err := s.TransferAliasTasks("old", "new", "m5@host", "retired lane", preview)
+		if err != nil || rep.Skipped != 2 {
+			t.Fatalf("preview=%v: report=%+v error=%v", preview, rep, err)
+		}
+	}
+	for _, id := range []string{"blocker", "child"} {
+		if _, err := s.GetTask("old", id); err != nil {
+			t.Fatalf("held task %s: %v", id, err)
+		}
+	}
+	if _, err := s.GetTask("new", "independent"); err != nil {
+		t.Fatalf("independent task did not move: %v", err)
+	}
+}
+
 func TestTransferAliasTasksSkipsLiveLeases(t *testing.T) {
 	s := openTestStore(t)
 	for _, id := range []string{"busy", "free"} {
@@ -235,9 +366,9 @@ func aliasClient(url, token, agent string) *RemoteStore {
 	return rs
 }
 
-func TestTransferAliasTasksOverTheWireNeedsScopeOnBothNames(t *testing.T) {
+func TestTransferAliasTasksOverTheWireNeedsSuccessorScope(t *testing.T) {
 	backend, url := aliasServe(t)
-	for name, scope := range map[string][]string{"alias only": {"old"}, "successor only": {"new"}} {
+	for name, scope := range map[string][]string{"alias only": {"old"}, "unrelated": {"other"}} {
 		tok, _, err := backend.MintScopedHostToken("cloud-host", name, scope)
 		if err != nil {
 			t.Fatal(err)
@@ -248,13 +379,13 @@ func TestTransferAliasTasksOverTheWireNeedsScopeOnBothNames(t *testing.T) {
 	if left, _ := backend.ListTasks("old"); len(left) != 1 {
 		t.Fatal("a refused call moved rows")
 	}
-	tok, _, err := backend.MintScopedHostToken("cloud-host", "both", []string{"old", "new"})
+	tok, _, err := backend.MintScopedHostToken("cloud-host", "successor-only", []string{"new"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rep, err := aliasClient(url, tok, "new").TransferAliasTasks("old", "new", "forged-actor", "drain", false)
 	if err != nil || rep.Moved != 1 {
-		t.Fatalf("scoped to both names = %+v, %v", rep, err)
+		t.Fatalf("successor-only scoped session = %+v, %v", rep, err)
 	}
 	a, _ := backend.GetTask("new", "a")
 	if owner := a.Timeline[len(a.Timeline)-1].Owner; owner != "new@cloud-host" {
@@ -289,6 +420,9 @@ func TestRetiredAliasesReadsTheCheckedInRegistry(t *testing.T) {
 	}
 	if aliases["codex-finalwishes"] != "claude-finalwishes-m5" {
 		t.Fatalf("codex-finalwishes alias = %q", aliases["codex-finalwishes"])
+	}
+	if aliases["codex-finalwishes-web"] != "claude-finalwishes-m5" {
+		t.Fatalf("codex-finalwishes-web alias = %q", aliases["codex-finalwishes-web"])
 	}
 	bad := filepath.Join(t.TempDir(), "agents.json")
 	if err := os.WriteFile(bad, []byte(`{"agents":{"a":{}},"aliases":{"a":"a","x":"nobody"}}`), 0o644); err != nil {
@@ -384,6 +518,13 @@ func TestReverseAliasTasksReturnsRowsFromTheAudit(t *testing.T) {
 	if mine, _ := s.GetTask("new", "dup"); mine.Subject != "successor's own" || mine.ResponsibleParty != "new" {
 		t.Fatalf("successor's own row touched: %+v", mine)
 	}
+	var restoredWake int
+	if err := s.db.QueryRow(`SELECT count(*) FROM wake_events WHERE agent='old' AND source_kind='ledger_task' AND source_id='dup' AND status='pending' AND reason='retired-alias task transferred; inspect durable task row'`).Scan(&restoredWake); err != nil {
+		t.Fatal(err)
+	}
+	if restoredWake != 1 {
+		t.Fatalf("reverse transfer created %d durable wake(s) for restored open task, want 1", restoredWake)
+	}
 	if busy, err := s.GetTask("new", "busy"); err != nil || busy.Status != "in-progress" {
 		t.Fatalf("leased row reversed: %+v %v", busy, err)
 	}
@@ -426,14 +567,12 @@ func TestReverseAliasTasksOverTheWireNeedsScopeAndRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = aliasClient(url, tok, "new").ReverseAliasTasks("old", "new", "x", "undo", false)
-	wantLaneScope(t, "reverse with one name in scope", err)
 	if _, err := aliasClient(url, "t0k", "new").ReverseAliasTasks("other", "new", "x", "undo", false); err == nil || !strings.Contains(err.Error(), "not a retired alias") {
 		t.Fatalf("reverse off the registry: %v", err)
 	}
-	rep, err := aliasClient(url, "t0k", "new").ReverseAliasTasks("old", "new", "forged", "undo", false)
+	rep, err := aliasClient(url, tok, "new").ReverseAliasTasks("old", "new", "forged", "undo", false)
 	if err != nil || rep.Moved != 1 {
-		t.Fatalf("operator reverse = %+v, %v", rep, err)
+		t.Fatalf("successor-scoped reverse = %+v, %v", rep, err)
 	}
 	a, _ := backend.GetTask("old", "a")
 	if owner := a.Timeline[len(a.Timeline)-1].Owner; owner != "new@cloud-host" {

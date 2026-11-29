@@ -31,4 +31,7 @@ func TestShippedRegistryAliasesResolve(t *testing.T) {
 	if got := aliases["codex-finalwishes"]; got != "claude-finalwishes-m5" {
 		t.Fatalf("alias codex-finalwishes → %q, want claude-finalwishes-m5", got)
 	}
+	if got := aliases["codex-finalwishes-web"]; got != "claude-finalwishes-m5" {
+		t.Fatalf("alias codex-finalwishes-web → %q, want claude-finalwishes-m5", got)
+	}
 }

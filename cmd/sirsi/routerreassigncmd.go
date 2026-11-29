@@ -149,8 +149,10 @@ alias. Status, attempts, timeline, links, receipt and blocked_by are kept; a
 "transferredFrom" timeline entry and one alias-transfer audit row (router
 task-lease-audit) record each move. Never changes a status and never counts as
 completion. Rows holding a live lease are skipped and reported: release them or
-let them expire, then run again. A row whose id the successor already uses is
-kept as <id>--from-<alias>.
+let them expire, then run again. A live wake-delivery lease also defers the row;
+pending/expired old wake rows are retained as superseded history, and only a
+currently dispatchable moved task gets a successor wake. A row whose id the
+successor already uses is kept as <id>--from-<alias>.
 
 Each report covers a snapshot; another writer can create tasks during a run.
 Repeat the drain and verify the retired alias has no remaining rows before

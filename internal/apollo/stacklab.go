@@ -178,8 +178,9 @@ func readCopies(root string) (moving, recent []StoreCopy) {
 	jobs, _ := filepath.Glob(filepath.Join(root, "jobs", "*.json"))
 	for _, path := range jobs {
 		info, err := os.Stat(path)
-		// ponytail: a job file untouched for an hour is treated as finished; read the pid if that misleads.
-		if err != nil || time.Since(info.ModTime()) > time.Hour {
+		// A job runs exactly while its .lock is flocked (apollo-router checkout_job.go). The .json alone lies when
+		// the job was killed: 2.3.17 M5 showed a dead copy as "Copying now … (running)".
+		if err != nil || !jobLockHeld(strings.TrimSuffix(path, ".json")+".lock") {
 			continue
 		}
 		var job struct {

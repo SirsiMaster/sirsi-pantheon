@@ -49,7 +49,17 @@ func TestReadStackLabStore(t *testing.T) {
 {"ts":"2026-11-29T01:01:00Z","op":"return","repo":"x/y"}
 `)
 
+	// A job whose .json still says "running" but whose lock nobody holds was killed: not "Copying now".
+	if err := os.MkdirAll(filepath.Join(root, "jobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(root, "jobs", "d66db90b48e9e102.json"), `{"ref":"sirsi-apollo/gemma31-q8-f5f3dc92@97cb71ed","state":"running"}`)
+	write(filepath.Join(root, "jobs", "d66db90b48e9e102.lock"), "")
+
 	s := ReadStackLabStore(home)
+	if len(s.MovingNow) != 0 {
+		t.Fatalf("dead job shown as copying: %+v", s.MovingNow)
+	}
 	if len(s.Models) != 1 || !s.Models[0].ApolloDefault || s.Models[0].Variant != "abliterated" || s.Models[0].ServedBy[0] != "Apollo 2.3.15" {
 		t.Fatalf("models = %+v", s.Models)
 	}
