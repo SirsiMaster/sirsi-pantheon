@@ -146,6 +146,9 @@ cp "${PROJECT_ROOT}/macapp/.build/release/SirsiMenubar" "${BUILD_DIR}/sirsi-menu
 echo "Compiling sirsi CLI..."
 # The macOS CLI links the native vitals surface; disabling CGO here produces a
 # binary that cannot compile the same product that `make build` validates.
+MACOS_CLI_CACHE=$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX)
+echo "Retaining isolated CLI build cache: $MACOS_CLI_CACHE"
+GOCACHE="$MACOS_CLI_CACHE" MACOSX_DEPLOYMENT_TARGET=13.0 \
 CGO_ENABLED=1 GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${BUILD_DIR}/sirsi" ./cmd/sirsi/
 
 # --- Assemble the .app bundle ---
@@ -154,6 +157,7 @@ rm -rf "${BUNDLE_DIR}"
 mkdir -p "${BUNDLE_DIR}/Contents/MacOS" "${BUNDLE_DIR}/Contents/Resources"
 cp "${BUILD_DIR}/sirsi-menubar" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 cp "${BUILD_DIR}/sirsi"         "${BUNDLE_DIR}/Contents/MacOS/sirsi"
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "${ARCH}" "${BUNDLE_DIR}/Contents/MacOS/sirsi" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/Info.plist" "${BUNDLE_DIR}/Contents/Info.plist"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/PkgInfo"    "${BUNDLE_DIR}/Contents/PkgInfo"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/ai.sirsi.pantheon.plist" "${BUNDLE_DIR}/Contents/Resources/ai.sirsi.pantheon.plist"
@@ -279,6 +283,7 @@ else
 fi
 
 # Read-only mode check after signing; never repair an installed/signed bundle.
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "${ARCH}" "${BUNDLE_DIR}/Contents/MacOS/sirsi" "${BUNDLE_DIR}/Contents/MacOS/sirsi-menubar"
 python3 -B "${PROJECT_ROOT}/scripts/artifact_modes.py" --bundle "${BUNDLE_DIR}" --check
 
 # Verify the final assembled payload through the canonical Go engine before it
@@ -348,6 +353,20 @@ if [[ "$MODE" == "release" ]]; then
         xcrun stapler validate "${DMG_PATH}"
     fi
 fi
+
+# Bind the final image returned by the signer to the checked app payload.
+(
+    mountpoint=$(/usr/bin/mktemp -d /private/tmp/pantheon-final-dmg.XXXXXXXX)
+    attached=0
+    cleanup_mount() { if [[ "$attached" == 1 ]]; then /usr/bin/hdiutil detach "$mountpoint" >/dev/null; fi; }
+    trap cleanup_mount EXIT
+    /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$DMG_PATH" >/dev/null
+    attached=1
+    final_app="$mountpoint/Pantheon.app"
+    python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$final_app/Contents/MacOS/sirsi" "$final_app/Contents/MacOS/sirsi-menubar"
+    /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi" "$BUNDLE_DIR/Contents/MacOS/sirsi" || { echo "ERROR: final DMG CLI differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi-menubar" "$BUNDLE_DIR/Contents/MacOS/sirsi-menubar" || { echo "ERROR: final DMG menubar differs from signed input" >&2; exit 1; }
+)
 
 echo ""
 echo "${ARTIFACT_LABEL} DMG created: ${DMG_PATH}"

@@ -136,10 +136,11 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// imported signing secrets for the protected v165 route. Its reviewed
 	// workflow bytes and causal route/retry/CI fixtures are pinned deliberately.
 	pinned := map[string]string{
-		"cmd/sirsi/update.go":                  "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
-		"cmd/sirsi/update_app_darwin.go":       "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
-		"scripts/build-dmg.sh":                 "2eae7c74a88e62f47a184d510974c1463baf139e63f9e40614f5d15fcdbe9385",
-		"scripts/build-pkg.sh":                 "82fd6b3377bf42d3be3ea68381f01067f75f7a91a8a470be5f71159be1cc66d6",
+		"cmd/sirsi/update.go":            "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
+		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
+		// macOS 13 CLI target and final executable payload verification.
+		"scripts/build-dmg.sh":                 "803e9a25e0550fd617098595dee63b39d8c2abf9ca220f253e1c537a1c2f27db",
+		"scripts/build-pkg.sh":                 "3b8ed687a4e817921ca9b26635b496168e34b0f54d73337fb67c681bc6fe73fa",
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
