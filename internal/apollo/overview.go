@@ -53,10 +53,11 @@ type OverviewDeploy struct {
 }
 
 type OverviewMode struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Detail  string `json:"detail"`
-	Default bool   `json:"default"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Detail  string   `json:"detail"`
+	Default bool     `json:"default"`
+	For     []string `json:"for,omitempty"`
 }
 
 type OverviewAnswer struct {
@@ -79,11 +80,56 @@ type OverviewMachine struct {
 	CheckedAt      string   `json:"checked_at,omitempty"`
 }
 
-// apolloModes are the three modes `sirsi apollo chat --mode` offers.
+// apolloModes are every Apollo mode, in display order. A Mac lists the ones
+// its installed models can run (modesByBackend).
 var apolloModes = []OverviewMode{
 	{ID: "plain", Name: "Plain", Detail: "Standard mode. Same answer every time."},
-	{ID: "flash", Name: "Flash", Detail: "Fastest. Drafts ahead so answers arrive sooner."},
+	{ID: "flash", Name: "Flash", Detail: "Faster. Drafts ahead, and gives the same answer as Plain."},
+	{ID: "flash-max", Name: "Flash-Max", Detail: "Fastest; same answer every time, but not identical to Apple's MLX."},
 	{ID: "mlx-certified", Name: "MLX-certified", Detail: "Matches Apple's MLX output exactly, for checking results."},
+}
+
+// modesByBackend: Apollo's Gemma engine ("apollo") runs Plain and Flash; its
+// Qwen engine ("apollo-qwen") runs Flash-Max (its default), MLX-certified and Plain.
+var modesByBackend = map[string][]string{
+	"apollo":      {"plain", "flash"},
+	"apollo-qwen": {"plain", "flash-max", "mlx-certified"},
+}
+
+// availableModes lists the modes this Mac's exact Apollo routes can run, each
+// with the model families it applies to (e.g. "Gemma", "Qwen").
+func availableModes(models []routerModel, defaultMode string) []OverviewMode {
+	families := map[string][]string{}
+	for _, m := range models {
+		if !m.Exact || strings.Contains(m.ID, "@") {
+			continue
+		}
+		family, _, _ := strings.Cut(friendlyModel(m.Model).Name, " ")
+		for _, mode := range modesByBackend[m.Backend] {
+			if !contains(families[mode], family) {
+				families[mode] = append(families[mode], family)
+			}
+		}
+	}
+	out := []OverviewMode{}
+	for _, mode := range apolloModes {
+		if f, ok := families[mode.ID]; ok {
+			sort.Strings(f)
+			mode.For = f
+			mode.Default = mode.ID == strings.ToLower(defaultMode)
+			out = append(out, mode)
+		}
+	}
+	return out
+}
+
+func contains(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
 }
 
 var overviewClient = &http.Client{Timeout: 3 * time.Second}
@@ -104,6 +150,7 @@ type routerModel struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Engine  string `json:"engine"`
+	Backend string `json:"backend"`
 	Exact   bool   `json:"exact"`
 	Default bool   `json:"default"`
 }
@@ -155,7 +202,7 @@ type fleetMachine struct {
 // back to Fleet Care's last local state.json so the screen still says what
 // is installed and what to do.
 func ReadOverview(home string) Overview {
-	o := Overview{SchemaVersion: "apollo-overview/v1", Endpoint: RouterBase + "/v1", Modes: append([]OverviewMode(nil), apolloModes...),
+	o := Overview{SchemaVersion: "apollo-overview/v1", Endpoint: RouterBase + "/v1", Modes: []OverviewMode{},
 		Machines: []OverviewMachine{}, ReadAt: time.Now().UTC(), Sources: map[string]string{}}
 
 	var models struct {
@@ -179,6 +226,7 @@ func ReadOverview(home string) Overview {
 	o.Sources["models"] = "GET " + RouterBase + "/v1/models"
 	o.State = "running"
 
+	defaultMode := ""
 	var deployments []routerDeployment
 	if err := getJSON("/v1/deployments", &deployments); err == nil {
 		o.Sources["deployments"] = "GET " + RouterBase + "/v1/deployments"
@@ -193,12 +241,11 @@ func ReadOverview(home string) Overview {
 			o.Deployment = dep
 			o.DefaultModel = friendlyModel(baseModel(d.Model))
 			o.Version = engineVersion(d.Engine)
-			for i := range o.Modes {
-				o.Modes[i].Default = o.Modes[i].ID == strings.ToLower(d.Mode)
-			}
+			defaultMode = d.Mode
 			break
 		}
 	}
+	o.Modes = availableModes(models.Data, defaultMode)
 	for _, m := range models.Data {
 		v := engineVersion(m.Engine)
 		if v == "" {
@@ -324,7 +371,7 @@ var (
 	bitsPattern   = regexp.MustCompile(`(?i)-(\d+)bit$`)
 	family        = regexp.MustCompile(`^(?i)(qwen|gemma|llama|glm)-?`)
 	abliterated   = regexp.MustCompile(`(?i)-abliterated`)
-	instructTuned = regexp.MustCompile(`(?i)-it$`)
+	instructTuned = regexp.MustCompile(`(?i)-it(-|$)`)
 )
 
 // friendlyModel turns "sirsi/gemma-4-12B-it-abliterated-8bit" into
@@ -345,10 +392,16 @@ func friendlyModel(id string) *FriendlyModel {
 		f.VariantNote = "Sirsi's abliterated build: answers without the original model's built-in refusals."
 		name = abliterated.ReplaceAllString(name, "")
 	}
-	name = instructTuned.ReplaceAllString(name, "")
+	name = instructTuned.ReplaceAllString(name, "$1")
 	if m := family.FindStringSubmatch(name); m != nil {
 		name = strings.ToUpper(m[1][:1]) + strings.ToLower(m[1][1:]) + "-" + name[len(m[0]):]
 	}
-	f.Name = strings.ReplaceAll(name, "-", " ") + bits
+	f.Name = strings.ReplaceAll(strings.ReplaceAll(name, "-", " "), "qat", "QAT") + bits
+	switch org, _, _ := strings.Cut(id, "/"); {
+	case strings.Contains(strings.ToUpper(name), "MTP"):
+		f.Variant, f.VariantNote = "helper", "Speed-up helper for Flash-Max; not a chat model on its own."
+	case strings.Contains(org, "comparators"):
+		f.Variant, f.VariantNote = "comparison", "Kept only to compare against; Apollo does not answer with it."
+	}
 	return f
 }

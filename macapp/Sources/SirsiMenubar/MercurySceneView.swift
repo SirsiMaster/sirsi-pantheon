@@ -138,7 +138,7 @@ struct MercuryHardwareScene: View {
             }.monospacedDigit().padding(.top, 35).padding(.bottom, card.family == "laptop" ? 75 : 45)
                 .opacity(ghost ? 0.25 : 1)
             VStack(spacing: 3) {
-                Text(node.id).sirsiFont(22, weight: .semibold)
+                Text(mercuryFriendlyNames(node.id)).sirsiFont(22, weight: .semibold)
                 Text((muted ? "Last reported · " : "") + node.state).sirsiFont(.caption2).foregroundStyle(.secondary)
             }.offset(y: card.height + 8)
         }.saturation(muted ? 0.25 : 1).opacity(muted ? 0.85 : 1)

@@ -9,10 +9,13 @@ import (
 
 func TestFriendlyModel(t *testing.T) {
 	for id, want := range map[string][2]string{
-		"sirsi/gemma-4-12B-it-abliterated-8bit": {"Gemma 4 12B (8-bit)", "abliterated"},
-		"mlx-community/gemma-4-12B-it-8bit":     {"Gemma 4 12B (8-bit)", "original"},
-		"sirsi/Qwen3.8-27B-abliterated-4bit":    {"Qwen 3.8 27B (4-bit)", "abliterated"},
-		"mlx-community/Qwen3.5-9B-4bit":         {"Qwen 3.5 9B (4-bit)", "original"},
+		"sirsi/gemma-4-12B-it-abliterated-8bit":    {"Gemma 4 12B (8-bit)", "abliterated"},
+		"mlx-community/gemma-4-12B-it-8bit":        {"Gemma 4 12B (8-bit)", "original"},
+		"sirsi/Qwen3.8-27B-abliterated-4bit":       {"Qwen 3.8 27B (4-bit)", "abliterated"},
+		"mlx-community/Qwen3.5-9B-4bit":            {"Qwen 3.5 9B (4-bit)", "original"},
+		"mlx-community/Qwen3.8-27B-MTP-8bit":       {"Qwen 3.8 27B MTP (8-bit)", "helper"},
+		"sirsi-apollo/gemma-4-12B-it-qat-q4g32":    {"Gemma 4 12B QAT q4g32", "original"},
+		"sirsi-comparators/unsloth-gemma4-12b-qat": {"unsloth gemma4 12b QAT", "comparison"},
 	} {
 		if f := friendlyModel(id); f.Name != want[0] || f.Variant != want[1] {
 			t.Errorf("%s = %q/%q, want %q/%q", id, f.Name, f.Variant, want[0], want[1])
@@ -25,7 +28,7 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
-			_, _ = w.Write([]byte(`{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","model":"mlx-community/gemma-4-12B-it-8bit","engine":"apollo:2.3.15","exact":true,"default":true},{"id":"sirsi/gemma-4-12B-it-abliterated-8bit","model":"sirsi/gemma-4-12B-it-abliterated-8bit","engine":"apollo:2.3.15","exact":true,"default":true}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","model":"mlx-community/gemma-4-12B-it-8bit","engine":"apollo:2.3.15","backend":"apollo","exact":true,"default":true},{"id":"sirsi/gemma-4-12B-it-abliterated-8bit","model":"sirsi/gemma-4-12B-it-abliterated-8bit","engine":"apollo:2.3.15","backend":"apollo","exact":true,"default":true},{"id":"mlx-community/Qwen3.5-9B-4bit","model":"mlx-community/Qwen3.5-9B-4bit","engine":"apollo:2.3.15","backend":"apollo-qwen","exact":true,"default":true},{"id":"mlx-community/gemma-4-12B-it-4bit","model":"mlx-community/gemma-4-12B-it-4bit","engine":"apple-mlx:0.32.4","backend":"mlx-lm","exact":false,"default":true}]}`))
 		case "/v1/deployments":
 			_, _ = w.Write([]byte(`[{"name":"Apollo 12B Flash","model":"sirsi/gemma-4-12B-it-abliterated-8bit@apollo:2.3.15","engine":"apollo:2.3.15","mode":"flash","default":true,"state":"standby","self_test":{"ok":true,"tok_s":67.9}}]`))
 		case "/v1/activity":
@@ -54,7 +57,12 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	if len(o.Machines) != 2 || !o.Machines[0].ThisMac || o.Machines[0].Name != "M5 (this Mac)" || !o.Machines[0].ServiceHealthy {
 		t.Fatalf("machines = %+v", o.Machines)
 	}
-	if !o.Modes[1].Default || o.Modes[0].Default {
+	var names []string
+	for _, m := range o.Modes {
+		names = append(names, m.Name)
+	}
+	if strings.Join(names, ",") != "Plain,Flash,Flash-Max,MLX-certified" || !o.Modes[1].Default || o.Modes[0].Default ||
+		strings.Join(o.Modes[0].For, ",") != "Gemma,Qwen" || strings.Join(o.Modes[2].For, ",") != "Qwen" {
 		t.Fatalf("modes = %+v", o.Modes)
 	}
 }

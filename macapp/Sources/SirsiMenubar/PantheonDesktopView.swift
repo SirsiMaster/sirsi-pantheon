@@ -315,7 +315,7 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
         case .ra: return "Coordinate workers, messages, claims, and handbacks"
         case .maat: return "Understand findings, resolve issues, and retain the evidence"
         case .activity: return "Completed actions and their retained evidence"
-        case .stackLab: return "Recipes, components, candidates, and releases"
+        case .stackLab: return "Models on this Mac, the hub they come from, and engines"
         case .release: return "Prepare and inspect Pantheon delivery"
         case .threads: return "Active sessions and work across Pantheon"
         case .horus: return "Inspect this Mac’s health and capacity"
