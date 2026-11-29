@@ -11,8 +11,8 @@ struct ApolloOverview: Decodable, Equatable {
     struct Deployment: Decodable, Equatable { let name: String; let mode: String; let state: String; let selfTestOK: Bool?; let selfTestTokS: Double?
         enum CodingKeys: String, CodingKey { case name, mode, state; case selfTestOK = "self_test_ok"; case selfTestTokS = "self_test_tokens_per_second" } }
     struct Mode: Decodable, Equatable, Identifiable { let id: String; let name: String; let detail: String; let `default`: Bool; let `for`: [String]? }
-    struct Answer: Decodable, Equatable { let model: String; let mode: String?; let tokensPerSecond: Double; let endedAt: Int64
-        enum CodingKeys: String, CodingKey { case model, mode; case tokensPerSecond = "tokens_per_second"; case endedAt = "ended_at" } }
+    struct Answer: Decodable, Equatable { let model: String; let mode: String?; let tokensPerSecond: Double; let answers: Int?; let endedAt: Int64
+        enum CodingKeys: String, CodingKey { case model, mode, answers; case tokensPerSecond = "tokens_per_second"; case endedAt = "ended_at" } }
     struct Machine: Decodable, Equatable, Identifiable { let id: String; let name: String; let thisMac: Bool; let chip: String?; let memoryGB: Double?
         let online: Bool; let apolloVersion: String?; let serviceHealthy: Bool; let deployments: [String]?
         enum CodingKeys: String, CodingKey { case id, name, chip, online, deployments
@@ -146,13 +146,13 @@ struct ApolloOverviewView: View {
             tile("Default model", model.name, model.variantNote)
         }
         if let answer = o.lastAnswer {
-            tile("Live speed", String(format: "%.1f tokens/s", answer.tokensPerSecond),
-                 "Last answer \(apolloAgo(answer.endedAt)): \(answer.model)\(answer.mode.flatMap { $0.isEmpty ? nil : ", \($0)" } ?? "")"
-                    + (o.activeRequests > 0 ? " · \(o.activeRequests) answering now" : ""))
-        } else if let deployment = o.deployment, let tokS = deployment.selfTestTokS {
-            tile("Live speed", String(format: "%.1f tokens/s", tokS), "From Apollo's last self-test. No answers yet today.")
+            let count = answer.answers ?? 1
+            tile("Speed · last hour", String(format: "about %.0f tokens/s", answer.tokensPerSecond),
+                 "Typical of \(count == 1 ? "1 answer" : "\(count) answers") in the last hour. Latest \(apolloAgo(answer.endedAt)): \(answer.model)\(answer.mode.flatMap { $0.isEmpty ? nil : ", \($0)" } ?? "")."
+                    + (o.activeRequests > 0 ? " \(o.activeRequests) answering now." : ""))
         } else {
-            tile("Live speed", "No answers yet", "Speed appears after Apollo answers its first question.")
+            tile("Speed · last hour", "No recent answers",
+                 "Speed appears once Apollo writes a longer answer (about 25 words or more). Shorter answers are too quick to measure.")
         }
     }
 

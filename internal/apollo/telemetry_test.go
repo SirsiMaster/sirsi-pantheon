@@ -22,7 +22,8 @@ func TestReadTelemetryFallsBackToApolloRequestLog(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	log := `{"id":"a1","phase":"done","decode_tok_s":67.1,"ended_at":1795913543}
+	log := `{"id":"a1","phase":"done","output_tokens":120,"decode_tok_s":67.1,"ended_at":1795913543}
+{"id":"a0","phase":"done","output_tokens":1,"decode_tok_s":0.97,"ended_at":1795913550}
 {"id":"a2","phase":"failed","decode_tok_s":0,"ended_at":1795913600,"error":"model not installed"}
 not json
 `

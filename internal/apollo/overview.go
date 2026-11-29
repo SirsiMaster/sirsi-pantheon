@@ -63,7 +63,8 @@ type OverviewMode struct {
 type OverviewAnswer struct {
 	Model           string  `json:"model"`
 	Mode            string  `json:"mode,omitempty"`
-	TokensPerSecond float64 `json:"tokens_per_second"`
+	TokensPerSecond float64 `json:"tokens_per_second"` // median over Answers in the last hour
+	Answers         int     `json:"answers"`
 	EndedAt         int64   `json:"ended_at"`
 }
 
@@ -169,12 +170,45 @@ type routerDeployment struct {
 }
 
 type activityRow struct {
-	Model   string  `json:"model"`
-	Engine  string  `json:"engine"`
-	Mode    string  `json:"mode"`
-	Phase   string  `json:"phase"`
-	TokS    float64 `json:"decode_tok_s"`
-	EndedAt float64 `json:"ended_at"`
+	Model        string  `json:"model"`
+	Engine       string  `json:"engine"`
+	Mode         string  `json:"mode"`
+	Phase        string  `json:"phase"`
+	OutputTokens int     `json:"output_tokens"`
+	TokS         float64 `json:"decode_tok_s"`
+	EndedAt      float64 `json:"ended_at"`
+}
+
+// MinMeasuredTokens: a decode rate from a shorter answer (a self-test, a
+// one-word reply) is mostly start-up time, not speed; it is never shown.
+const MinMeasuredTokens = 32
+
+// recentSpeed is the median decode speed of Apollo's completed answers of at
+// least MinMeasuredTokens tokens in the last hour, or nil when there are none.
+func recentSpeed(rows []activityRow, now time.Time) *OverviewAnswer {
+	var speeds []float64
+	var newest *activityRow
+	for i := range rows {
+		r := &rows[i]
+		if r.Phase != "done" || r.TokS <= 0 || r.OutputTokens < MinMeasuredTokens || engineVersion(r.Engine) == "" ||
+			now.Sub(time.Unix(int64(r.EndedAt), 0)) > time.Hour {
+			continue
+		}
+		speeds = append(speeds, r.TokS)
+		if newest == nil || r.EndedAt > newest.EndedAt {
+			newest = r
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+	sort.Float64s(speeds)
+	median := speeds[len(speeds)/2]
+	if len(speeds)%2 == 0 {
+		median = (speeds[len(speeds)/2-1] + speeds[len(speeds)/2]) / 2
+	}
+	return &OverviewAnswer{Model: friendlyModel(baseModel(newest.Model)).Name, Mode: modeName(newest.Mode),
+		TokensPerSecond: median, Answers: len(speeds), EndedAt: int64(newest.EndedAt)}
 }
 
 type fleetMachine struct {
@@ -193,9 +227,14 @@ type fleetMachine struct {
 		Healthy bool   `json:"healthy"`
 	} `json:"services"`
 	Deployments []struct {
-		Name  string `json:"name"`
-		State string `json:"state"`
+		Name       string `json:"name"`
+		State      string `json:"state"`
+		SelfTestOK *bool  `json:"self_test_ok"`
 	} `json:"deployments"`
+	Recipes []struct {
+		Name   string `json:"name"`
+		Cached bool   `json:"cached"`
+	} `json:"recipes"`
 }
 
 // ReadOverview asks the installed Apollo router; when it is down it falls
@@ -266,16 +305,7 @@ func ReadOverview(home string) Overview {
 	if err := getJSON("/v1/activity", &activity); err == nil {
 		o.Sources["activity"] = "GET " + RouterBase + "/v1/activity"
 		o.ActiveRequests = len(activity.Active)
-		var newest *activityRow
-		for i := range activity.Recent {
-			r := &activity.Recent[i]
-			if r.Phase == "done" && r.TokS > 0 && engineVersion(r.Engine) != "" && (newest == nil || r.EndedAt > newest.EndedAt) {
-				newest = r
-			}
-		}
-		if newest != nil {
-			o.LastAnswer = &OverviewAnswer{Model: friendlyModel(baseModel(newest.Model)).Name, Mode: modeName(newest.Mode), TokensPerSecond: newest.TokS, EndedAt: int64(newest.EndedAt)}
-		}
+		o.LastAnswer = recentSpeed(activity.Recent, time.Now())
 	}
 
 	var fleet struct {
@@ -330,10 +360,52 @@ func machineFrom(id string, m fleetMachine, thisMac bool) OverviewMachine {
 			out.ServiceHealthy = s.Healthy
 		}
 	}
+	installed := map[string]bool{}
+	for _, r := range m.Recipes {
+		installed[r.Name] = r.Cached
+	}
 	for _, d := range m.Deployments {
-		out.Deployments = append(out.Deployments, d.Name+" ("+d.State+")")
+		cached, isRecipe := installed[d.Name]
+		name := recipeName(d.Name)
+		switch {
+		case isRecipe && !cached:
+			out.Deployments = append(out.Deployments, name+": model not installed")
+		case d.SelfTestOK != nil && !*d.SelfTestOK:
+			out.Deployments = append(out.Deployments, name+" ("+d.State+", self-test failing)")
+		default:
+			out.Deployments = append(out.Deployments, name+" ("+d.State+")")
+		}
 	}
 	return out
+}
+
+var (
+	recipeFamily = regexp.MustCompile(`^(gemma|qwen|llama|glm)(\d+(?:\.\d+)?)$`)
+	recipeSize   = regexp.MustCompile(`^(e?\d+)b$`)
+)
+
+// recipeName turns a Fleet Care recipe id ("gemma4-12b-4bit", "qwen3-8b",
+// "gemma4-e4b") into "Gemma 4 12B (4-bit)", "Qwen 3 8B", "Gemma 4 E4B".
+// Names that are not recipe ids ("Apollo 12B Flash") are kept.
+func recipeName(id string) string {
+	parts := strings.Split(id, "-")
+	m := recipeFamily.FindStringSubmatch(parts[0])
+	if m == nil {
+		return id
+	}
+	words := []string{strings.ToUpper(m[1][:1]) + m[1][1:], m[2]}
+	suffix := ""
+	for _, p := range parts[1:] {
+		switch {
+		case recipeSize.MatchString(p):
+			words = append(words, strings.ToUpper(p))
+		case strings.HasSuffix(p, "bit"):
+			suffix = " (" + strings.TrimSuffix(p, "bit") + "-bit)"
+		default:
+			words = append(words, strings.ToUpper(p[:1])+p[1:])
+		}
+	}
+	return strings.Join(words, " ") + suffix
 }
 
 func machineName(id string) string {
@@ -372,6 +444,8 @@ var (
 	family        = regexp.MustCompile(`^(?i)(qwen|gemma|llama|glm)-?`)
 	abliterated   = regexp.MustCompile(`(?i)-abliterated`)
 	instructTuned = regexp.MustCompile(`(?i)-it(-|$)`)
+	qatBits       = regexp.MustCompile(`(?i)q(\d+)`)
+	sizeB         = regexp.MustCompile(`\b(\d+)b\b`)
 )
 
 // friendlyModel turns "sirsi/gemma-4-12B-it-abliterated-8bit" into
@@ -393,10 +467,25 @@ func friendlyModel(id string) *FriendlyModel {
 		name = abliterated.ReplaceAllString(name, "")
 	}
 	name = instructTuned.ReplaceAllString(name, "$1")
+	// "…-qat-q4g32" is a quantization-aware 4-bit build; the q4g32 detail
+	// stays in the model ID (shown under Details), not in the name.
+	if i := strings.Index(strings.ToLower(name), "-qat"); i >= 0 {
+		tail := name[i+4:]
+		name = name[:i]
+		if m := qatBits.FindStringSubmatch(tail); m != nil {
+			bits = " (" + m[1] + "-bit, quantization-aware)"
+		} else {
+			bits = " (quantization-aware)"
+		}
+	}
+	maker := ""
+	if p, rest, ok := strings.Cut(name, "-"); ok && strings.EqualFold(p, "unsloth") {
+		name, maker = rest, ", Unsloth build"
+	}
 	if m := family.FindStringSubmatch(name); m != nil {
 		name = strings.ToUpper(m[1][:1]) + strings.ToLower(m[1][1:]) + "-" + name[len(m[0]):]
 	}
-	f.Name = strings.ReplaceAll(strings.ReplaceAll(name, "-", " "), "qat", "QAT") + bits
+	f.Name = sizeB.ReplaceAllString(strings.ReplaceAll(name, "-", " "), "${1}B") + bits + maker
 	switch org, _, _ := strings.Cut(id, "/"); {
 	case strings.Contains(strings.ToUpper(name), "MTP"):
 		f.Variant, f.VariantNote = "helper", "Speed-up helper for Flash-Max; not a chat model on its own."
