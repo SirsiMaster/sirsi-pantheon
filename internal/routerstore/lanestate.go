@@ -235,12 +235,14 @@ func (s *SQLiteStore) laneWakeFailures(agent string) (int, int, error) {
 	return total, unresolved, rows.Err()
 }
 
-// WakeLatencySample is one item's elapsed time from opened to FIRST claim
-// (items.first_claimed_at, set once by ClaimNext/ClaimItem, migration v27),
-// the M0 charter's T4 delivery+claim latency measurement. The former JSON key
-// "lease_updated" is replaced by "first_claimed_at": the old key named the
-// mutable column this report no longer reads.
+// WakeLatencySample is one item's or task's elapsed time from opened/created
+// to FIRST claim (first_claimed_at, set once by the first claim, migration
+// v27), the M0 charter's T4 delivery+claim latency measurement. Kind is "item"
+// or "task"; lanes close items without claiming, so item samples are sparse in
+// production while tasks (claim-id) carry the real signal. For tasks, Agent is
+// tasks.agent and Opened is tasks.created.
 type WakeLatencySample struct {
+	Kind           string  `json:"kind,omitempty"`
 	ID             string  `json:"id"`
 	Agent          string  `json:"agent"`
 	Opened         string  `json:"opened"`
@@ -248,43 +250,52 @@ type WakeLatencySample struct {
 	LatencySeconds float64 `json:"latency_seconds"`
 }
 
-// WakeLatencySamples returns up to limit items that have a first-claim
-// timestamp for agent (every agent if empty), newest-opened first. Items
-// first claimed before v27 have first_claimed_at=” (no backfill, by design)
-// and are excluded, as are never-claimed items. It deliberately does not read
-// lease_updated: RenewLease and StartWork overwrite that column.
+// WakeLatencySamples returns up to limit items, then up to limit tasks, that
+// have a first-claim timestamp for agent (every agent if empty), newest-opened
+// first within each kind. Rows first claimed before v27 have
+// first_claimed_at=” (no backfill, by design) and are excluded, as are
+// never-claimed rows. It deliberately does not read lease_updated: RenewLease
+// and StartWork overwrite that column.
 func (s *SQLiteStore) WakeLatencySamples(agent string, limit int) ([]WakeLatencySample, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 200
 	}
-	query := `SELECT id, to_agent, opened, first_claimed_at FROM items
-		WHERE first_claimed_at <> ''`
-	args := []any{}
-	if agent != "" {
-		query += ` AND to_agent = ?`
-		args = append(args, agent)
-	}
-	query += ` ORDER BY opened DESC LIMIT ?`
-	args = append(args, limit)
-
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("routerstore: wake latency samples: %w", err)
-	}
-	defer rows.Close()
-
 	var out []WakeLatencySample
-	for rows.Next() {
-		var smp WakeLatencySample
-		if err := rows.Scan(&smp.ID, &smp.Agent, &smp.Opened, &smp.FirstClaimedAt); err != nil {
-			return nil, fmt.Errorf("routerstore: scan wake latency sample: %w", err)
+	for _, k := range []struct{ kind, sel, agentCol, openCol string }{
+		{"item", `SELECT id, to_agent, opened, first_claimed_at FROM items`, "to_agent", "opened"},
+		{"task", `SELECT task_id, agent, created, first_claimed_at FROM tasks`, "agent", "created"},
+	} {
+		query := k.sel + ` WHERE first_claimed_at <> ''`
+		args := []any{}
+		if agent != "" {
+			query += ` AND ` + k.agentCol + ` = ?`
+			args = append(args, agent)
 		}
-		o, oerr := time.Parse(time.RFC3339, smp.Opened)
-		u, uerr := time.Parse(time.RFC3339, smp.FirstClaimedAt)
-		if oerr == nil && uerr == nil {
-			smp.LatencySeconds = u.Sub(o).Seconds()
+		query += ` ORDER BY ` + k.openCol + ` DESC LIMIT ?`
+		args = append(args, limit)
+
+		rows, err := s.db.Query(query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("routerstore: wake latency samples: %w", err)
 		}
-		out = append(out, smp)
+		for rows.Next() {
+			smp := WakeLatencySample{Kind: k.kind}
+			if err := rows.Scan(&smp.ID, &smp.Agent, &smp.Opened, &smp.FirstClaimedAt); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("routerstore: scan wake latency sample: %w", err)
+			}
+			o, oerr := time.Parse(time.RFC3339, smp.Opened)
+			u, uerr := time.Parse(time.RFC3339, smp.FirstClaimedAt)
+			if oerr == nil && uerr == nil {
+				smp.LatencySeconds = u.Sub(o).Seconds()
+			}
+			out = append(out, smp)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
-	return out, rows.Err()
+	return out, nil
 }

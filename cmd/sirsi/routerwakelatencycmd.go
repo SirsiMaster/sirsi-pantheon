@@ -21,16 +21,18 @@ var (
 )
 
 // wakeLatencyScope is the A35 statement of exactly what this report measures.
-const wakeLatencyScope = `Measured: first claim minus opened, per item, from the store's own timestamps
-(items.first_claimed_at, written once by the first claim and never by a renew,
-start-work or re-claim after requeue).
-Excluded: items first claimed before schema v27 added the column (no backfill),
-and never-claimed items - neither appears in the percentiles.
+const wakeLatencyScope = `Measured: first claim minus opened (items) or created (tasks), from the store's
+own timestamps (first_claimed_at, written once by the first claim and never by a
+renew, start-work or re-claim after requeue). Items and tasks are reported
+separately: lanes close items without claiming, so item samples may be empty
+while task samples (router task claim-id) carry the signal.
+Excluded: rows first claimed before schema v27 added the column (no backfill),
+and never-claimed items/tasks - neither appears in the percentiles.
 Percentiles are nearest-rank (p95 of n samples is the ceil(0.95*n)-th smallest).`
 
 var routerWakeLatencyCmd = &cobra.Command{
 	Use:   "wake-latency",
-	Short: "Read-only report: opened -> first-claim elapsed time, per item or aggregated",
+	Short: "Read-only report: opened -> first-claim elapsed time, per item and task or aggregated",
 	Long:  "Read-only report of how long items waited between being opened and first being claimed.\n\n" + wakeLatencyScope,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		st, err := routerstore.Resolve()
@@ -51,16 +53,21 @@ var routerWakeLatencyCmd = &cobra.Command{
 			return enc.Encode(samples)
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), wakeLatencyScope)
-		if len(samples) == 0 {
-			fmt.Fprintln(cmd.OutOrStdout(), "no items with a first-claim timestamp")
-			return nil
+		for _, kind := range []string{"item", "task"} {
+			var lat []float64
+			for _, smp := range samples {
+				// An older server returns no kind: those are item samples.
+				if k := smp.Kind; k == kind || (k == "" && kind == "item") {
+					lat = append(lat, smp.LatencySeconds)
+				}
+			}
+			if len(lat) == 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: no %ss with a first-claim timestamp\n", kind, kind)
+				continue
+			}
+			sort.Float64s(lat)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: n=%d  p50=%.1fs  p95=%.1fs  max=%.1fs\n", kind, len(lat), pct(lat, 50), pct(lat, 95), lat[len(lat)-1])
 		}
-		lat := make([]float64, len(samples))
-		for i, smp := range samples {
-			lat[i] = smp.LatencySeconds
-		}
-		sort.Float64s(lat)
-		fmt.Fprintf(cmd.OutOrStdout(), "n=%d  p50=%.1fs  p95=%.1fs  max=%.1fs\n", len(lat), pct(lat, 50), pct(lat, 95), lat[len(lat)-1])
 		return nil
 	},
 }
