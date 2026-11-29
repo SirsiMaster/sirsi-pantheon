@@ -275,7 +275,7 @@ func readFleetState(home string) (fleetMachine, bool) {
 func machineFrom(id string, m fleetMachine, thisMac bool) OverviewMachine {
 	out := OverviewMachine{ID: id, Name: machineName(id), ThisMac: thisMac, Chip: m.System.Chip, MemoryGB: m.System.MemoryGB,
 		Online: m.Online, ApolloVersion: m.App.Version, CheckedAt: m.CheckedAt, Deployments: []string{}}
-	if thisMac {
+	if thisMac && out.Name != "This Mac" {
 		out.Name += " (this Mac)"
 	}
 	for _, s := range m.Services {

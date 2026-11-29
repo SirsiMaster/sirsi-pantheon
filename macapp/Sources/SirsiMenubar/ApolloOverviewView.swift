@@ -146,7 +146,7 @@ struct ApolloOverviewView: View {
         }
         if let answer = o.lastAnswer {
             tile("Live speed", String(format: "%.1f tokens/s", answer.tokensPerSecond),
-                 "Last answer \(apolloAgo(answer.endedAt)): \(answer.model)\(answer.mode.map { ", \($0)" } ?? "")"
+                 "Last answer \(apolloAgo(answer.endedAt)): \(answer.model)\(answer.mode.flatMap { $0.isEmpty ? nil : ", \($0)" } ?? "")"
                     + (o.activeRequests > 0 ? " · \(o.activeRequests) answering now" : ""))
         } else if let deployment = o.deployment, let tokS = deployment.selfTestTokS {
             tile("Live speed", String(format: "%.1f tokens/s", tokS), "From Apollo's last self-test. No answers yet today.")
