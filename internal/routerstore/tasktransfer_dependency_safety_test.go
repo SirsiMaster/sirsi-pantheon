@@ -77,29 +77,35 @@ func TestTransferLateCollisionRollsBackPostgres(t *testing.T) {
 		}
 	}
 	interleaved := false
-	_, err := s.transferAliasTasks("old", "new", "fixture", "review", false, func(id string) {
+	writer := make(chan error, 1)
+	report, err := s.transferAliasTasks("old", "new", "fixture", "review", false, func(id string) {
 		if id != "z-blocker" {
 			return
 		}
 		interleaved = true
-		if err := peer.AddTask(Task{Agent: "new", TaskID: "z-blocker", Subject: "unrelated successor", ResponsibleParty: "new"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := peer.exec(`UPDATE tasks SET status='done' WHERE agent='new' AND task_id='z-blocker'`); err != nil {
-			t.Fatal(err)
+		go func() {
+			writer <- peer.AddTask(Task{Agent: "new", TaskID: "z-blocker", Subject: "unrelated successor", ResponsibleParty: "new"})
+		}()
+		select {
+		case err := <-writer:
+			t.Fatalf("concurrent collision did not wait: %v", err)
+		case <-time.After(100 * time.Millisecond):
 		}
 	})
-	if !interleaved || err == nil {
-		t.Fatalf("drain must reject late collision: interleaved=%v err=%v", interleaved, err)
+	if !interleaved || err != nil || report.Moved != 2 {
+		t.Fatalf("drain with serialized collision: interleaved=%v report=%+v err=%v", interleaved, report, err)
 	}
-	if _, err := s.GetTask("old", "a-child"); err != nil {
-		t.Fatalf("child not rolled back: %v", err)
+	select {
+	case err := <-writer:
+		if err == nil {
+			t.Fatal("concurrent collision replaced moved blocker")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent collision remained blocked")
 	}
-	if _, err := s.GetTask("old", "z-blocker"); err != nil {
-		t.Fatalf("blocker not rolled back: %v", err)
-	}
-	if _, err := s.GetTask("new", "a-child"); err == nil {
-		t.Fatal("partial child move survived rollback")
+	elig, err := s.TaskEligibility("new", "a-child")
+	if err != nil || elig.Claimable || elig.BlockedByState != "task:pending" {
+		t.Fatalf("dependency changed: %+v %v", elig, err)
 	}
 }
 
@@ -287,7 +293,37 @@ func TestReverseDoesNotRebindDependencyToReusedOrigin(t *testing.T) {
 	if rep, err := s.TransferAliasTasks("old", "new", "fixture", "forward", false); err != nil || rep.Moved != 2 {
 		t.Fatalf("forward: %+v %v", rep, err)
 	}
-	if err := s.AddTask(Task{Agent: "old", TaskID: "z-blocker", Subject: "unrelated reused origin"}); err != nil {
+	if err := s.AddTask(Task{Agent: "old", TaskID: "z-blocker", Subject: "unrelated reused origin"}); err == nil {
+		t.Fatal("retired address was accepted by a normal writer")
+	}
+	// Reproduce a pre-existing conflicting row from a legacy or privileged
+	// writer. This isolated fixture temporarily disables only the insert guard
+	// inside its transaction, then restores it before testing reversal.
+	tx, err := s.beginImmediate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	restore := `ALTER TABLE tasks ENABLE TRIGGER tasks_retired_address_guard`
+	if s.dialect().name == "sqlite" {
+		if err := tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='tasks_fence_retired_insert'`).Scan(&restore); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`DROP TRIGGER tasks_fence_retired_insert`); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if _, err := tx.Exec(`ALTER TABLE tasks DISABLE TRIGGER tasks_retired_address_guard`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.insertTask(tx.Exec, Task{Agent: "old", TaskID: "z-blocker", Subject: "unrelated reused origin", Status: "blocked"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(restore); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.exec(`UPDATE tasks SET status='done' WHERE agent='old' AND task_id='z-blocker'`); err != nil {

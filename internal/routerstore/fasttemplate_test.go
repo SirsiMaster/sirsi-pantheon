@@ -123,6 +123,15 @@ func dumpSchemaAndSeed(t *testing.T, s *SQLiteStore) string {
 	_ = rows.Close()
 	for _, tbl := range tables {
 		q := fmt.Sprintf(`SELECT * FROM %q`, tbl)
+		if tbl == "receipt_check_epoch" {
+			// Each fresh store has a different random epoch. Verify its shape,
+			// then compare the stable singleton instead of the random bytes.
+			var epoch string
+			if err := db.QueryRow(`SELECT epoch FROM receipt_check_epoch WHERE singleton=1`).Scan(&epoch); err != nil || len(epoch) != 32 {
+				t.Fatalf("invalid receipt epoch %q: %v", epoch, err)
+			}
+			q = `SELECT singleton FROM receipt_check_epoch`
+		}
 		if tbl == "state" {
 			// Both keys hold the wall-clock moment of the migration by design.
 			q += fmt.Sprintf(` WHERE key NOT IN ('%s','operational_enforcement_since')`, provenanceKey)

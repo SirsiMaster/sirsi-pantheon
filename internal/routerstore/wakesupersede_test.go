@@ -112,6 +112,7 @@ func TestSupersedeStaleWakes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
+			usePostgresFixtureClock(t, s)
 			kind, id := tc.setup(t, s)
 			before := countWakes(t, s)
 			if _, err := s.SupersedeStaleWakes("lane"); err != nil {

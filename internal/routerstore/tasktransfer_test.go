@@ -541,16 +541,13 @@ func TestReverseAliasTasksReturnsRowsFromTheAudit(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("%d reverse audit rows, want 2", n)
 	}
-	// The successor reuses a freed id: a second reverse must not take its new row.
-	if err := s.AddTask(Task{Agent: "new", TaskID: "child", Subject: "successor reused the id"}); err != nil {
-		t.Fatal(err)
+	// Reusing a retired address would let a stale dependency bind to unrelated work.
+	if err := s.AddTask(Task{Agent: "new", TaskID: "child", Subject: "successor reused the id"}); err == nil {
+		t.Fatal("retired task address was reused")
 	}
 	again, err := s.ReverseAliasTasks("old", "new", "m5@host", "undo", false)
 	if err != nil || again.Moved != 0 || again.Skipped != 1 {
 		t.Fatalf("second reverse = %+v, %v", again, err)
-	}
-	if reused, err := s.GetTask("new", "child"); err != nil || reused.Subject != "successor reused the id" {
-		t.Fatalf("successor's reused id taken: %+v %v", reused, err)
 	}
 	// Forward again re-transfers, and a later reverse follows the newest audit.
 	if rep, err := s.TransferAliasTasks("old", "new", "m5@host", "again", false); err != nil || rep.Moved != 2 {

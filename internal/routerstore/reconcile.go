@@ -37,6 +37,21 @@ type ReconcileReport struct {
 // supervision graph. Thread-registration OS truth is reconciled by the router
 // supervisor, which then supplies wakeRoutable to the shared classifier.
 func (s *SQLiteStore) ReconcileOperationalState(agent string, wakeRoutable bool) (ReconcileReport, error) {
+	var report ReconcileReport
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		report, attemptErr = s.reconcileOperationalStateOnce(agent)
+		return attemptErr
+	})
+	if err != nil {
+		return report, err
+	}
+	// Classification happens after commit. Its failure must not replay repairs.
+	report.State, err = s.ClassifyLane(agent, wakeRoutable, 5*time.Minute)
+	return report, err
+}
+
+func (s *SQLiteStore) reconcileOperationalStateOnce(agent string) (ReconcileReport, error) {
 	now := s.clock().UTC()
 	report := ReconcileReport{Agent: agent}
 	tx, err := s.beginImmediate()
@@ -44,6 +59,11 @@ func (s *SQLiteStore) ReconcileOperationalState(agent string, wakeRoutable bool)
 		return report, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Schema upgrades lock this row before changing task and wake triggers.
+	// Follow the same order before this transaction touches either table.
+	if _, err := retiredTaskWakeExclusion(tx); err != nil {
+		return report, err
+	}
 
 	var before int
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM items WHERE to_agent=? AND status IN ('claimed','working') AND lease_expires<>'' AND lease_expires<=?;`, agent, now.Format(time.RFC3339)).Scan(&before); err != nil {
@@ -78,7 +98,7 @@ func (s *SQLiteStore) ReconcileOperationalState(agent string, wakeRoutable bool)
 	}
 	report.ExpiredTaskLeases, _ = rowsAffectedInt(res)
 
-	res, err = expireWakeLeasesTx(tx, now, agent)
+	res, err = s.expireWakeLeasesTx(tx, now, agent)
 	if err != nil {
 		return report, err
 	}
@@ -149,8 +169,7 @@ func (s *SQLiteStore) ReconcileOperationalState(agent string, wakeRoutable bool)
 	if err = tx.Commit(); err != nil {
 		return report, err
 	}
-	report.State, err = s.ClassifyLane(agent, wakeRoutable, 5*time.Minute)
-	return report, err
+	return report, nil
 }
 
 func rowsAffectedInt(result interface{ RowsAffected() (int64, error) }) (int, error) {

@@ -197,6 +197,9 @@ driven by the alias-transfer audit rows (dry-run first, same lease fence).
 			if rep.SnapshotOnly {
 				fmt.Fprintln(out, "  Snapshot only: repeat and verify no source rows remain after writers are quiescent.")
 			}
+			if rep.LegacyEvidenceIncomplete {
+				fmt.Fprintln(out, "  Older transfer evidence is incomplete; some former task addresses cannot be identified.")
+			}
 		}
 		return err
 	},

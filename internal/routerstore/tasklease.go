@@ -2,8 +2,10 @@ package routerstore
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -48,6 +50,16 @@ func (s *SQLiteStore) claimTask(agent, exactTaskID, worker, threadID string, ttl
 // authenticated claim commits its exact session owner with its executable lease.
 // Local injected callers retain the existing sessionless path.
 func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, session string, ttl time.Duration) (*TaskLease, error) {
+	var lease *TaskLease
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		lease, attemptErr = s.claimTaskSessionOnce(agent, exactTaskID, worker, threadID, session, ttl)
+		return attemptErr
+	})
+	return lease, err
+}
+
+func (s *SQLiteStore) claimTaskSessionOnce(agent, exactTaskID, worker, threadID, session string, ttl time.Duration) (*TaskLease, error) {
 	agent = strings.TrimSpace(agent)
 	worker = strings.TrimSpace(worker)
 	threadID = strings.TrimSpace(threadID)
@@ -69,6 +81,10 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 		return nil, fmt.Errorf("routerstore: task claim begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	retiredWakeExclusion, err := retiredTaskWakeExclusion(tx)
+	if err != nil {
+		return nil, err
+	}
 	if err = s.laneClaimGateTx(tx, agent); err != nil {
 		return nil, err
 	}
@@ -79,7 +95,7 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 		status=CASE WHEN attempts>=? THEN 'blocked' ELSE status END,
 		failure_reason=CASE WHEN attempts>=? THEN 'task lease attempts exhausted after expiry without completion' ELSE failure_reason END,
 		lease_token='',lease_expires='',claimed_by='',thread_id='',updated=?
-		WHERE agent=? AND lease_token<>'' AND lease_expires<>'' AND lease_expires<=? AND status='in-progress';`,
+		WHERE agent=? AND lease_token<>'' AND lease_expires<>'' AND `+transferExpiryPredicate(tx, "lease_expires", s.databaseClockSQL())+` AND status='in-progress';`,
 		MaxRetriesPerItem, MaxRetriesPerItem, now.Format(time.RFC3339), agent, now.Format(time.RFC3339)); err != nil {
 		return nil, fmt.Errorf("routerstore: reclaim task leases: %w", err)
 	}
@@ -113,7 +129,11 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 		selectQuery += ` AND t.task_id=?`
 		selectArgs = append(selectArgs, exactTaskID)
 	}
-	selectQuery += ` ORDER BY t.created,t.task_id LIMIT 1;`
+	selectQuery += ` ORDER BY t.created,t.task_id LIMIT 1`
+	if s.dialect().name == "postgres" {
+		selectQuery += ` FOR UPDATE`
+	}
+	selectQuery += `;`
 	err = tx.QueryRow(selectQuery, selectArgs...).Scan(&taskID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if commitErr := tx.Commit(); commitErr != nil {
@@ -124,10 +144,17 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: select task claim: %w", err)
 	}
-	expires := now.Add(ttl)
+	// Selection and writer/row locking can wait; start the lease only after
+	// that wait and refuse to commit an already expired proposed deadline.
+	now = s.clock().UTC()
+	databaseTime, err := s.databaseClockTime(tx)
+	if err != nil {
+		return nil, err
+	}
+	expires := databaseTime.Add(ttl)
 	res, err := tx.Exec(`UPDATE tasks AS t SET status='in-progress',claimed_by=?,thread_id=?,lease_token=?,lease_expires=?,attempts=attempts+1,updated=?,first_claimed_at=CASE WHEN first_claimed_at='' THEN ? ELSE first_claimed_at END
-		WHERE agent=? AND task_id=? AND `+claimableTaskPredicate("t")+`;`,
-		worker, threadID, token, expires.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), agent, taskID)
+		WHERE agent=? AND task_id=? AND `+claimableTaskPredicate("t")+` AND ?>`+s.databaseClockSQL()+`;`,
+		worker, threadID, token, expires.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), agent, taskID, expires.Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: claim task: %w", err)
 	}
@@ -152,7 +179,7 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 	if _, err = tx.Exec(`UPDATE wake_events SET status='acked',ack_ref=?,
 		lease_token='',lease_expires='',updated=?
 		WHERE agent=? AND source_kind='ledger_task' AND source_id=?
-		AND status IN ('pending','leased');`,
+		AND status IN ('pending','leased')`+retiredWakeExclusion+`;`,
 		"task-lease:"+agent+":"+taskID+":"+token, now.Format(time.RFC3339), agent, taskID); err != nil {
 		return nil, fmt.Errorf("routerstore: acknowledge exact task wake: %w", err)
 	}
@@ -160,21 +187,33 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 	if err = tx.QueryRow(`SELECT attempts FROM tasks WHERE agent=? AND task_id=?;`, agent, taskID).Scan(&attempt); err != nil {
 		return nil, fmt.Errorf("routerstore: read task attempt: %w", err)
 	}
+	// Session binding or wake acknowledgement can wait after the claim update.
+	// Do not commit their side effects if that wait consumed the lease.
+	var stillLive int
+	if err := tx.QueryRow(`SELECT count(*) FROM tasks WHERE agent=? AND task_id=? AND status='in-progress' AND lease_token=? AND lease_expires>`+s.databaseClockSQL(), agent, taskID, token).Scan(&stillLive); err != nil {
+		return nil, fmt.Errorf("routerstore: verify task claim deadline: %w", err)
+	}
+	if stillLive != 1 {
+		return nil, ErrLeaseInvalid
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("routerstore: task claim commit: %w", err)
 	}
 	return &TaskLease{Agent: agent, TaskID: taskID, Worker: worker, ThreadID: threadID, Token: token, Expires: expires, Attempt: attempt}, nil
 }
 
-func (s *SQLiteStore) taskLeaseUpdate(agent, taskID, token string, query string, args ...any) error {
-	now := s.clock().UTC()
-	args = append(args, agent, taskID, token, now.Format(time.RFC3339))
-	res, err := s.db.Exec(query+taskLeaseFence+`;`, args...)
-	if err != nil {
-		return fmt.Errorf("routerstore: task lease update: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return ErrLeaseInvalid
+// lockTaskLeaseRow holds the authoritative row across clock sampling and the
+// fenced update; SQLite acquires its writer lock before the read.
+func (s *SQLiteStore) lockTaskLeaseRow(tx *txHandle, agent, taskID string) error {
+	if s.dialect().name == "postgres" {
+		var id string
+		if err := tx.QueryRow(`SELECT task_id FROM tasks WHERE agent=? AND task_id=? FOR UPDATE`, agent, taskID).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+			return ErrLeaseInvalid
+		} else if err != nil {
+			return fmt.Errorf("routerstore: lock task: %w", err)
+		}
+	} else if _, err := tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0`); err != nil {
+		return fmt.Errorf("routerstore: lock task writer: %w", err)
 	}
 	return nil
 }
@@ -182,15 +221,39 @@ func (s *SQLiteStore) taskLeaseUpdate(agent, taskID, token string, query string,
 // RenewTaskLease heartbeats executable ownership. It is a store mutation, so
 // supervisors can distinguish work acknowledgment from session liveness.
 func (s *SQLiteStore) RenewTaskLease(agent, taskID, token string, ttl time.Duration) error {
-	var err error
-	ttl, err = boundedLeaseTTL(ttl)
+	return s.retryWrite(func() error { return s.renewTaskLeaseOnce(agent, taskID, token, ttl) })
+}
+
+func (s *SQLiteStore) renewTaskLeaseOnce(agent, taskID, token string, ttl time.Duration) error {
+	ttl, err := boundedLeaseTTL(ttl)
 	if err != nil {
 		return err
 	}
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
+		return err
+	}
 	now := s.clock().UTC()
-	return s.taskLeaseUpdate(agent, taskID, token,
-		`UPDATE tasks SET lease_expires=?,updated=? WHERE agent=? AND task_id=?`,
-		now.Add(ttl).Format(time.RFC3339), now.Format(time.RFC3339))
+	databaseTime, err := s.databaseClockTime(tx)
+	if err != nil {
+		return err
+	}
+	expires := databaseTime.Add(ttl).Format(time.RFC3339)
+	dbNow := s.databaseClockSQL()
+	res, err := tx.Exec(`UPDATE tasks SET lease_expires=?,updated=? WHERE agent=? AND task_id=?`+taskLeaseFence+` AND lease_expires>`+dbNow+` AND ?>`+dbNow, expires, now.Format(time.RFC3339), agent, taskID, token, now.Format(time.RFC3339), expires)
+	if err != nil {
+		return fmt.Errorf("routerstore: renew task lease: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrLeaseInvalid
+	}
+	return tx.Commit()
 }
 
 // CompleteTaskLease completes the task under the live fence, and only on a
@@ -204,7 +267,7 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 	if err != nil {
 		return err
 	}
-	err = s.completeTaskLeaseTx(agent, taskID, token, receipt, now, false)
+	err = s.completeTaskLeaseTx(agent, taskID, token, receipt, false)
 	var used *receiptUsedError
 	if receipt.Kind != "pr" || !errors.As(err, &used) {
 		return err
@@ -216,16 +279,82 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 		return &receiptUsedError{used.msg + "; shared use refused: " + nerr.Error()}
 	}
 	receipt.Reason = "shared: merged PR description names task " + taskID
-	return s.completeTaskLeaseTx(agent, taskID, token, receipt, now, true)
+	return s.completeTaskLeaseTx(agent, taskID, token, receipt, true)
 }
 
-func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt Receipt, now time.Time, reuseOK bool) error {
+func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt Receipt, reuseOK bool) error {
+	return s.retryWrite(func() error {
+		return s.completeTaskLeaseTxOnce(agent, taskID, token, receipt, s.clock().UTC(), reuseOK)
+	})
+}
+
+func (s *SQLiteStore) completeTaskLeaseTxOnce(agent, taskID, token string, receipt Receipt, now time.Time, reuseOK bool) error {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(`UPDATE tasks SET status='done',result_ref=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=?`+taskLeaseFence+`;`,
+	if s.dialect().name == "postgres" {
+		// Fence the v30 bridge against the schema upgrade.
+		var version int
+		if err := tx.QueryRow(`SELECT version FROM router.schema_version WHERE singleton FOR SHARE`).Scan(&version); err != nil {
+			return fmt.Errorf("routerstore: completion schema: %w", err)
+		}
+		if version != 30 && version != postgresSchemaVersion {
+			return fmt.Errorf("routerstore: completion schema version %d is not supported by this binary", version)
+		}
+		if version == postgresSchemaVersion {
+			var isolation string
+			if err := tx.QueryRow(`SELECT current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
+				return err
+			}
+			if isolation != "read committed" {
+				return fmt.Errorf("routerstore: completion requires read committed isolation, got %q", isolation)
+			}
+			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock_shared(hashtextextended('sirsi-receipt-epoch',782342))`); err != nil {
+				return err
+			}
+			if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
+				return err
+			}
+			now = s.clock().UTC()
+			var live bool
+			if err := tx.QueryRow(`SELECT lease_token=? AND status='in-progress' AND lease_expires>? AND lease_expires>to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM tasks WHERE agent=? AND task_id=?`, token, now.Format(time.RFC3339), agent, taskID).Scan(&live); err != nil {
+				return err
+			}
+			if !live {
+				return ErrLeaseInvalid
+			}
+			if err := s.checkReceiptUniqueTx(tx, agent, taskID, receipt, reuseOK); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(receipt)
+			if err != nil {
+				return err
+			}
+			var result string
+			if err := tx.QueryRow(`SELECT router.complete_task_with_bound_receipt(?,?,?,?,?,?,?)`, agent, taskID, token, s.clock().UTC().Format(time.RFC3339), receipt.String(), string(payload), reuseOK).Scan(&result); err != nil {
+				return fmt.Errorf("routerstore: bound completion: %w", err)
+			}
+			switch result {
+			case "lease-invalid":
+				return ErrLeaseInvalid
+			case "done":
+				return tx.Commit()
+			default:
+				return fmt.Errorf("routerstore: unexpected bound completion result %q", result)
+			}
+		}
+	}
+	// A transaction or a row update can wait behind another writer. Reject a
+	// lease that expired during that wait using the database's current clock,
+	// in addition to the caller's clock; do not bind evidence to an expired lease.
+	if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
+		return err
+	}
+	now = s.clock().UTC()
+	dbNow := s.databaseClockSQL()
+	res, err := tx.Exec(`UPDATE tasks SET status='done',result_ref=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=?`+taskLeaseFence+` AND lease_expires>`+dbNow+`;`,
 		receipt.String(), now.Format(time.RFC3339), agent, taskID, token, now.Format(time.RFC3339))
 	if err != nil {
 		return fmt.Errorf("routerstore: task lease update: %w", err)
@@ -243,15 +372,21 @@ func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt R
 // The attempt counter is retained and the reason is recorded in failure_reason;
 // blocked_by remains reserved exclusively for dependency identity.
 func (s *SQLiteStore) ReleaseTaskLease(agent, taskID, token, reason string) error {
-	now := s.clock().UTC()
+	return s.retryWrite(func() error { return s.releaseTaskLeaseOnce(agent, taskID, token, reason) })
+}
+
+func (s *SQLiteStore) releaseTaskLeaseOnce(agent, taskID, token, reason string) error {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
+		return err
+	}
+	now := s.clock().UTC()
 	var attempts int
-	err = tx.QueryRow(`SELECT attempts FROM tasks WHERE agent=? AND task_id=?`+taskLeaseFence+`;`,
-		agent, taskID, token, now.Format(time.RFC3339)).Scan(&attempts)
+	err = tx.QueryRow(`SELECT attempts FROM tasks WHERE agent=? AND task_id=?`+taskLeaseFence, agent, taskID, token, now.Format(time.RFC3339)).Scan(&attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrLeaseInvalid
 	}
@@ -262,10 +397,14 @@ func (s *SQLiteStore) ReleaseTaskLease(agent, taskID, token, reason string) erro
 	if attempts >= MaxRetriesPerItem {
 		status, failureReason = "blocked", "task lease attempts exhausted: "+strings.TrimSpace(reason)
 	}
-	_, err = tx.Exec(`UPDATE tasks SET status=?,failure_reason=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=?
-		WHERE agent=? AND task_id=?`+taskLeaseFence+`;`, status, failureReason, now.Format(time.RFC3339), agent, taskID, token, now.Format(time.RFC3339))
+	res, err := tx.Exec(`UPDATE tasks SET status=?,failure_reason=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=?`+taskLeaseFence+` AND lease_expires>`+s.databaseClockSQL(), status, failureReason, now.Format(time.RFC3339), agent, taskID, token, now.Format(time.RFC3339))
 	if err != nil {
 		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrLeaseInvalid
 	}
 	return tx.Commit()
 }
@@ -291,10 +430,43 @@ type ExpiredLeaseReclaim struct {
 // case ClaimTask already handles (flip to blocked, never silently reclaimed
 // forever). dryRun reports what WOULD change without writing.
 func (s *SQLiteStore) ReclaimExpiredTaskLeases(dryRun bool) ([]ExpiredLeaseReclaim, error) {
-	now := s.clock().UTC()
-	rows, err := s.db.Query(`SELECT agent,task_id,attempts FROM tasks
-		WHERE lease_token<>'' AND lease_expires<>'' AND lease_expires<=? AND status='in-progress'
-		ORDER BY agent,task_id;`, now.Format(time.RFC3339))
+	if dryRun {
+		return s.reclaimExpiredTaskLeasesOnce(true)
+	}
+	var reclaimed []ExpiredLeaseReclaim
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		reclaimed, attemptErr = s.reclaimExpiredTaskLeasesOnce(false)
+		return attemptErr
+	})
+	return reclaimed, err
+}
+
+func (s *SQLiteStore) reclaimExpiredTaskLeasesOnce(dryRun bool) ([]ExpiredLeaseReclaim, error) {
+	return s.reclaimExpiredTaskLeasesAt(dryRun, s.clock().UTC())
+}
+
+func (s *SQLiteStore) reclaimExpiredTaskLeasesAt(dryRun bool, now time.Time) ([]ExpiredLeaseReclaim, error) {
+	var rows *sql.Rows
+	var tx *txHandle
+	var err error
+	if dryRun {
+		rows, err = s.db.Query(`SELECT agent,task_id,attempts FROM tasks
+			WHERE lease_token<>'' AND lease_expires<>'' AND `+expiryPredicate(s.dialect(), "lease_expires", s.databaseClockSQL())+` AND status='in-progress'
+			ORDER BY agent,task_id;`, now.Format(time.RFC3339))
+	} else {
+		tx, err = s.beginImmediate()
+		if err != nil {
+			return nil, fmt.Errorf("routerstore: reclaim expired task leases begin: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		rows, err = tx.Query(`UPDATE tasks SET
+			status=CASE WHEN attempts>=? THEN 'blocked' ELSE status END,
+			failure_reason=CASE WHEN attempts>=? THEN 'task lease attempts exhausted after expiry without completion' ELSE failure_reason END,
+			lease_token='',lease_expires='',claimed_by='',thread_id='',updated=?
+			WHERE lease_token<>'' AND lease_expires<>'' AND `+expiryPredicate(s.dialect(), "lease_expires", s.databaseClockSQL())+` AND status='in-progress'
+			RETURNING agent,task_id,attempts;`, MaxRetriesPerItem, MaxRetriesPerItem, now.Format(time.RFC3339), now.Format(time.RFC3339))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: find expired task leases: %w", err)
 	}
@@ -312,26 +484,18 @@ func (s *SQLiteStore) ReclaimExpiredTaskLeases(dryRun bool) ([]ExpiredLeaseRecla
 		return nil, rowsErr
 	}
 	rows.Close()
-	if dryRun || len(found) == 0 {
+	if dryRun {
 		return found, nil
-	}
-
-	tx, err := s.beginImmediate()
-	if err != nil {
-		return nil, fmt.Errorf("routerstore: reclaim expired task leases begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err = tx.Exec(`UPDATE tasks SET
-		status=CASE WHEN attempts>=? THEN 'blocked' ELSE status END,
-		failure_reason=CASE WHEN attempts>=? THEN 'task lease attempts exhausted after expiry without completion' ELSE failure_reason END,
-		lease_token='',lease_expires='',claimed_by='',thread_id='',updated=?
-		WHERE lease_token<>'' AND lease_expires<>'' AND lease_expires<=? AND status='in-progress';`,
-		MaxRetriesPerItem, MaxRetriesPerItem, now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
-		return nil, fmt.Errorf("routerstore: reclaim expired task leases: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("routerstore: reclaim expired task leases commit: %w", err)
 	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].Agent != found[j].Agent {
+			return found[i].Agent < found[j].Agent
+		}
+		return found[i].TaskID < found[j].TaskID
+	})
 	return found, nil
 }
 

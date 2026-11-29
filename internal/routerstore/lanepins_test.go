@@ -505,6 +505,7 @@ func TestV29ToV30AddsLanePinsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rewindTaskIdentityV31(t, s)
 	if _, err := s.db.Exec(`DROP INDEX idx_lane_machine_pins_active; DROP TABLE lane_machine_pins; PRAGMA user_version=29;`); err != nil {
 		t.Fatalf("rewind to v29: %v", err)
 	}
@@ -514,8 +515,8 @@ func TestV29ToV30AddsLanePinsEmpty(t *testing.T) {
 		t.Fatalf("v29 to v30 upgrade must apply cleanly: %v", err)
 	}
 	defer func() { _ = s2.Close() }()
-	if v, e := ReadSchemaVersion(path); e != nil || v != 30 {
-		t.Fatalf("post-upgrade version = %d (%v), want 30", v, e)
+	if v, e := ReadSchemaVersion(path); e != nil || v != 32 {
+		t.Fatalf("post-upgrade version = %d (%v), want 32", v, e)
 	}
 	if pins, err := s2.ListLanePins(true); err != nil || len(pins) != 0 {
 		t.Fatalf("upgrade must not pin any lane: %v %v", pins, err)
