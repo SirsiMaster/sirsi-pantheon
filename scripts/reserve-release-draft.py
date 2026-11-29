@@ -10,8 +10,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = 'SirsiMaster/sirsi-pantheon'
+VISIBILITY_WAIT_SECONDS = 5
 
 
 def execute(argv):
@@ -81,7 +83,10 @@ def reserve(version, commit, record, run=execute, persist=lambda record: None):
     # Concurrent release-list changes can shift offset pages and repeat an ID.
     # Discard the entire inconsistent observation and restart bounded read-only
     # discovery; never repeat creation or pick a different release identity.
-    for attempt in range(3):
+    # GitHub's release list is eventually consistent: a draft created a moment
+    # ago can be missing from it (v0.24.175, 11-28). An absent draft is waited
+    # for, bounded and read-only; it is never recreated or substituted.
+    for attempt in range(6):
         same_tag, seen, shifted = [], {}, False
         for page in range(1, 11):
             endpoint = f'repos/{REPO}/releases?per_page=100&page={page}'
@@ -107,9 +112,13 @@ def reserve(version, commit, record, run=execute, persist=lambda record: None):
                 break
         else:
             raise RuntimeError('post-create release discovery incomplete')
-        if not shifted:
+        if not shifted and same_tag:
             break
+        if not shifted:
+            time.sleep(VISIBILITY_WAIT_SECONDS)
     else:
+        if not same_tag and not shifted:
+            raise RuntimeError('reserved release not uniquely visible; reconcile before signing')
         raise RuntimeError('post-create release discovery repeatedly shifted')
     if same_tag != [value]:
         raise RuntimeError('reserved release not uniquely visible; reconcile before signing')
