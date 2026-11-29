@@ -93,7 +93,8 @@ def reconcile(tag, commit, run_id, release_id, expected_artifact_id, run=execute
     if (receipt.get('tag') != tag or receipt.get('commit') != commit or
             receipt.get('release_id') != release_id or receipt.get('creation_attempted') is not True or
             receipt.get('status') != 'create_outcome_unknown' or
-            receipt.get('error') != 'ambiguous post-create release discovery'):
+            receipt.get('error') not in ('ambiguous post-create release discovery',
+                                         'reserved release not uniquely visible; reconcile before signing')):
         raise RuntimeError('retained reservation identity mismatch')
     seen, same_tag = set(), []
     for page in range(1, 11):
