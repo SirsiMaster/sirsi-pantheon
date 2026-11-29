@@ -1,0 +1,14 @@
+#!/bin/sh
+# gh wrapper: injects a fleet-App token so gh never needs a human sign-in.
+self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+real=
+IFS=:
+for d in $PATH; do
+  c=$d/gh
+  [ -x "$c" ] && [ "$c" != "$self" ] && [ "$(cd "$d" && pwd)/gh" != "$self" ] && { real=$c; break; }
+done
+unset IFS
+[ -n "$real" ] || { echo "gh wrapper: real gh not found" >&2; exit 127; }
+GH_TOKEN=$("$(dirname "$self")/sirsi-gh-token") || exit 1
+export GH_TOKEN
+exec "$real" "$@"

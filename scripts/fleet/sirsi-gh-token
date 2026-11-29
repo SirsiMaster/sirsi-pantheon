@@ -1,0 +1,71 @@
+#!/bin/sh
+# sirsi-gh-token — mint (and cache) a 1-hour GitHub App installation token for the
+# private `sirsi-fleet` App. Token goes to stdout ONLY (the one sanctioned output).
+#   sirsi-gh-token                      print token
+#   sirsi-gh-token git-credential get   git credential helper (github.com only)
+# Env: SIRSI_FLEET_KEY_FILE (~/.sirsi/fleet-app.pem), SIRSI_FLEET_APP_ID or
+#      ~/.sirsi/fleet-app.id, SIRSI_FLEET_OWNER (SirsiMaster).
+# JWT pattern copied from scripts/bind/sirsi-bind.sh. Key/JWT/token never in argv.
+set -eu
+
+die() { echo "sirsi-gh-token: $*" >&2; exit 1; }
+
+if [ "${1:-}" = git-credential ]; then
+  [ "${2:-}" = get ] || exit 0              # ignore store/erase
+  host=
+  while IFS= read -r l && [ -n "$l" ]; do
+    case "$l" in host=*) host=${l#host=} ;; esac
+  done
+  [ "$host" = github.com ] || exit 0
+  tok=$("$0") || exit 1
+  printf 'username=x-access-token\npassword=%s\n' "$tok"
+  exit 0
+fi
+
+KEY_FILE=${SIRSI_FLEET_KEY_FILE:-$HOME/.sirsi/fleet-app.pem}
+OWNER=${SIRSI_FLEET_OWNER:-SirsiMaster}
+CACHE_DIR=$HOME/.sirsi/cache
+CACHE=$CACHE_DIR/fleet-gh-token
+
+[ -f "$KEY_FILE" ] || die "key file missing: $KEY_FILE (owner places it; see scripts/fleet/install.sh)"
+perms=$(ls -ld "$KEY_FILE" | cut -c2-10)
+[ "$perms" = "rw-------" ] || [ "$perms" = "r--------" ] || die "key file perms must be 0600 or tighter (got $perms): $KEY_FILE"
+
+now=$(date +%s)
+# Cache line: "<mint-epoch> <token>". Installation tokens live 3600s; reuse while >10min left.
+if [ -f "$CACHE" ]; then
+  read -r t tok < "$CACHE" || true
+  if [ -n "${tok:-}" ] && [ "$((now - t))" -lt 3000 ] 2>/dev/null; then
+    printf '%s\n' "$tok"; exit 0
+  fi
+fi
+
+APP_ID=${SIRSI_FLEET_APP_ID:-}
+[ -n "$APP_ID" ] || { [ -r "$HOME/.sirsi/fleet-app.id" ] && APP_ID=$(tr -d '[:space:]' < "$HOME/.sirsi/fleet-app.id"); }
+[ -n "$APP_ID" ] || die "no app id: set SIRSI_FLEET_APP_ID or write ~/.sirsi/fleet-app.id"
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+header='{"alg":"RS256","typ":"JWT"}'
+# iat backdated 60s (clock skew); exp 9min (GitHub cap is 10).
+payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$APP_ID")
+si="$(printf '%s' "$header" | b64url).$(printf '%s' "$payload" | b64url)"
+sig=$(printf '%s' "$si" | openssl dgst -sha256 -sign "$KEY_FILE" -binary | b64url) || die "signing failed (bad key?)"
+JWT="$si.$sig"
+
+api() { # api METHOD URL  — JWT header via stdin so it never hits argv
+  printf 'Authorization: Bearer %s\n' "$JWT" | curl -fsS -X "$1" -H @- \
+    -H 'Accept: application/vnd.github+json' "https://api.github.com$2"
+}
+
+inst=$(api GET "/users/$OWNER/installation") || die "installation lookup failed for $OWNER (App not installed, or network)"
+iid=$(printf '%s' "$inst" | tr ',' '\n' | sed -n 's/^[{ ]*"id": *\([0-9][0-9]*\).*/\1/p' | head -1)
+[ -n "$iid" ] || die "no installation id in response"
+
+resp=$(api POST "/app/installations/$iid/access_tokens") || die "token mint failed"
+tok=$(printf '%s' "$resp" | tr ',' '\n' | sed -n 's/^[{ ]*"token": *"\([^"]*\)".*/\1/p' | head -1)
+[ -n "$tok" ] || die "no token in response"
+
+umask 077
+mkdir -p "$CACHE_DIR"
+printf '%s %s\n' "$now" "$tok" > "$CACHE.$$" && mv "$CACHE.$$" "$CACHE"
+printf '%s\n' "$tok"
