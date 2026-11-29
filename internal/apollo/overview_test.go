@@ -59,6 +59,12 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	}
 }
 
+func TestFallbackMachineIsNamedThisMacOnce(t *testing.T) {
+	if m := machineFrom("this-mac", fleetMachine{}, true); m.Name != "This Mac" {
+		t.Fatalf("name = %q", m.Name)
+	}
+}
+
 func TestReadOverviewRouterDown(t *testing.T) {
 	old := RouterBase
 	RouterBase = "http://127.0.0.1:1"

@@ -128,7 +128,11 @@ var apolloOverviewCmd = &cobra.Command{
 			fmt.Fprintf(w, "Default setup: %s, %s mode, %s\n", d.Name, d.Mode, d.State)
 		}
 		if a := o.LastAnswer; a != nil {
-			fmt.Fprintf(w, "Last answer: %.1f tokens/s (%s, %s)\n", a.TokensPerSecond, a.Model, a.Mode)
+			label := a.Model
+			if a.Mode != "" {
+				label += ", " + a.Mode
+			}
+			fmt.Fprintf(w, "Last answer: %.1f tokens/s (%s)\n", a.TokensPerSecond, label)
 		}
 		for _, m := range o.Machines {
 			state := "offline"
