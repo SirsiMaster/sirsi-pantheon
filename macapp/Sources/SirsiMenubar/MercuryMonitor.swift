@@ -319,6 +319,19 @@ func mercuryDisplayElapsed(_ elapsed: Double?) -> Double? {
     elapsed.map { max(0, $0 - mercuryDisplayGraceSeconds) }
 }
 
+// Mercury names the Studio "M5-Studio" (chip prefix); people call it "Studio".
+func mercuryFriendlyNames(_ text: String) -> String {
+    text.replacingOccurrences(of: #"\b[A-Za-z0-9]+-Studio\b"#, with: "Studio", options: .regularExpression)
+}
+
+// The transport lamps in one sentence; the raw lamps stay under Details.
+func mercuryTransportSentence(_ lamps: [MercuryMonitorLamp]) -> String {
+    let on = Set(lamps.filter(\.on).map(\.label))
+    let link = on.contains("RDMA") ? "direct memory transfer over Thunderbolt (RDMA)"
+        : on.contains("TCP") ? "ordinary networking (TCP)" : "no link right now"
+    return "Moving by \(link)" + (on.contains("MERCURY") ? ", through Mercury." : ".")
+}
+
 // One plain-English sentence for the top of the Mercury page.
 func mercuryHealthSummary(_ projection: MercuryMonitorProjection?, readFailed: Bool, current: Bool) -> (title: String, detail: String, healthy: Bool) {
     guard !readFailed, let projection else {
@@ -397,7 +410,7 @@ struct MercuryLiveMachinesView: View {
                         ForEach(cable.directions.indices, id: \.self) { index in
                             let direction = cable.directions[index]
                             HStack {
-                                Text("\(direction.from) → \(direction.to)")
+                                Text("\(mercuryFriendlyNames(direction.from)) → \(mercuryFriendlyNames(direction.to))")
                                     .sirsiFont(11, design: .monospaced)
                                 Spacer()
                                 Text(projection.currentRate(for: direction, cable: cable,
@@ -420,7 +433,7 @@ struct MercuryLiveMachinesView: View {
         let current = monitor.error == nil && projection.isCurrent(node, readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(node.name).sirsiFont(14, weight: .semibold)
+                Text(mercuryFriendlyNames(node.name)).sirsiFont(14, weight: .semibold)
                 Text(node.chip ?? "Chip not reported").sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
                 Spacer()
                 Text("Sample \(mercuryObservationTime(node.observed_at))")

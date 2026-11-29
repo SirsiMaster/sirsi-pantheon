@@ -10,7 +10,7 @@ struct ApolloOverview: Decodable, Equatable {
         enum CodingKeys: String, CodingKey { case id, name, variant; case variantNote = "variant_note" } }
     struct Deployment: Decodable, Equatable { let name: String; let mode: String; let state: String; let selfTestOK: Bool?; let selfTestTokS: Double?
         enum CodingKeys: String, CodingKey { case name, mode, state; case selfTestOK = "self_test_ok"; case selfTestTokS = "self_test_tokens_per_second" } }
-    struct Mode: Decodable, Equatable, Identifiable { let id: String; let name: String; let detail: String; let `default`: Bool }
+    struct Mode: Decodable, Equatable, Identifiable { let id: String; let name: String; let detail: String; let `default`: Bool; let `for`: [String]? }
     struct Answer: Decodable, Equatable { let model: String; let mode: String?; let tokensPerSecond: Double; let endedAt: Int64
         enum CodingKeys: String, CodingKey { case model, mode; case tokensPerSecond = "tokens_per_second"; case endedAt = "ended_at" } }
     struct Machine: Decodable, Equatable, Identifiable { let id: String; let name: String; let thisMac: Bool; let chip: String?; let memoryGB: Double?
@@ -109,12 +109,13 @@ struct ApolloOverviewView: View {
                 HStack(alignment: .top, spacing: 10) { tiles(o) }
                 VStack(alignment: .leading, spacing: 10) { tiles(o) }
             }
-            section("Modes") {
+            section("Modes this Mac can run") {
                 ForEach(o.modes) { mode in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(mode.name + (mode.default ? " (default)" : "")).sirsiFont(.subheadline, weight: .semibold)
                             .frame(width: 150, alignment: .leading)
-                        Text(mode.detail).sirsiFont(.caption).foregroundStyle(.secondary)
+                        Text(mode.detail + (mode.for.map { $0.isEmpty ? "" : " For " + $0.joined(separator: " and ") + " models." } ?? ""))
+                            .sirsiFont(.caption).foregroundStyle(.secondary)
                     }
                 }
             }

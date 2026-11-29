@@ -16,19 +16,15 @@ struct MercurySnapshotPresentation: View {
         VStack(alignment: .leading, spacing: 16) {
             if let h = projection.headline {
                 HStack(alignment: .top, spacing: 40) {
-                    headlineCell("WIRE", h.wire, color: .primary)
-                    headlineCell("COMPRESSED", h.compressed, color: h.compressed.number == "—" ? .primary : gold)
-                    headlineCell("GAIN", h.gain, color: .primary)
+                    headlineCell("MOVING NOW", h.wire, color: .primary, whenEmpty: "Nothing moving right now")
+                    headlineCell("WITH COMPRESSION", h.compressed, color: h.compressed.number == "—" ? .primary : gold,
+                                 whenEmpty: "No compressed transfer right now")
+                    headlineCell("SPEED-UP", h.gain, color: .primary, whenEmpty: "Shown when data is compressed")
                 }.frame(maxWidth: .infinity).monospacedDigit().accessibilityElement(children: .combine)
-                Text(currentAggregate ? h.context : "Waiting for a fresh reading…")
+                Text(currentAggregate ? mercuryFriendlyNames(h.context) : "Waiting for a fresh reading…")
                     .sirsiFont(.caption).foregroundStyle(.secondary)
-                if let lamps = h.lamps {
-                    HStack(spacing: 12) {
-                        ForEach(lamps.indices, id: \.self) { i in
-                            Label(lamps[i].label, systemImage: currentAggregate && lamps[i].on ? "circle.fill" : "circle")
-                                .sirsiFont(.caption2).foregroundStyle(gold)
-                        }
-                    }
+                if let lamps = h.lamps, currentAggregate {
+                    Text(mercuryTransportSentence(lamps)).sirsiFont(.caption).foregroundStyle(.secondary)
                 }
                 if let cables = h.cables {
                     Text(currentAggregate ? (cables == 1 ? "1 cable carrying data" : "\(cables) cables carrying data") : "Cable count not available yet")
@@ -58,6 +54,10 @@ struct MercurySnapshotPresentation: View {
                 }
                 DisclosureGroup("Details: raw measurements") {
                     VStack(alignment: .leading, spacing: 10) {
+                        if let lamps = projection.headline?.lamps {
+                            Text("Indicators: " + lamps.map { "\($0.label) \($0.on ? "on" : "off")" }.joined(separator: " · ")
+                                 + " (DECODE = where received data is decompressed: CPU or GPU)")
+                        }
                         Text("Source \(dashboard.source?.host ?? "Unknown") · build \(dashboard.source?.build ?? "Unknown") · generation \(dashboard.generation.map(String.init) ?? "Unknown")")
                         Text("Generated \(timestamp(dashboard.generated_at)) · decimal GB/s. These retained facts are not a current-health or throughput certificate.")
                         ForEach(dashboard.nodes, id: \.id) { node in
@@ -90,10 +90,10 @@ struct MercurySnapshotPresentation: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func headlineCell(_ title: String, _ cell: MercuryMonitorCell, color: Color) -> some View {
+    private func headlineCell(_ title: String, _ cell: MercuryMonitorCell, color: Color, whenEmpty: String) -> some View {
         let number = currentAggregate ? cell.number : "—"
         let unit = currentAggregate ? cell.unit : ""
-        let note = currentAggregate ? cell.note ?? "" : ""
+        let note = currentAggregate ? (number == "—" ? whenEmpty : cell.note ?? "") : ""
         return VStack(alignment: .center, spacing: 10) {
             Text(title).sirsiFont(12, weight: .semibold).tracking(2).foregroundStyle(color)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -113,7 +113,7 @@ struct MercurySnapshotPresentation: View {
             if cable.state == "missing" { Text("\(cable.iface) · Missing peer").sirsiFont(.caption).foregroundStyle(gold) }
             ForEach(cable.directions.indices, id: \.self) { i in
                 let flow = cable.directions[i]
-                Text("\(flow.from) → \(flow.to) · \(directionRate(cable.id, from: flow.from, to: flow.to))")
+                Text("\(mercuryFriendlyNames(flow.from)) → \(mercuryFriendlyNames(flow.to)) · \(directionRate(cable.id, from: flow.from, to: flow.to))")
                     .sirsiFont(.caption).foregroundStyle(flow.color == "out" ? emerald : gold)
             }
         }

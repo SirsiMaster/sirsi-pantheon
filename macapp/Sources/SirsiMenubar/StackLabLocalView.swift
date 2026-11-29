@@ -68,27 +68,34 @@ private struct StackLabLocalFrame: View {
         MaybeScroll {
         VStack(alignment: .leading, spacing: 14) {
             BackBar(title: "Stack Lab")
-            Text("Local workspace").sirsiFont(.title2, weight: .semibold)
-            Text(model.state.map { (model.error == nil ? "" : "Last observed: ") + ($0.enabled ? "Enabled on this Mac" : "Off on this Mac") } ?? "Local state has not been verified")
+            StackLabStoreView(engine: engine)
+            DisclosureGroup {
+              VStack(alignment: .leading, spacing: 12) {
+            Text("Separate from the model store above. These settings only decide whether Pantheon lists its own packaged recipes (ready-made setups). Turning them on never starts a model or connects an account.")
+                .sirsiFont(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(model.state.map { (model.error == nil ? "" : "Last seen: ") + ($0.enabled ? "Recipe list is on" : "Recipe list is off") } ?? "Not checked yet")
                 .sirsiFont(.headline)
-            Text("Stack Lab ships with Pantheon and stays off until you enable it. Provider kind organizes local recipes and evidence; selecting one never invokes a model or connects an account.")
-                .sirsiFont(.subheadline).foregroundStyle(.secondary)
             if let error = model.error { Text(error).sirsiFont(.subheadline).foregroundStyle(.orange) }
-            Picker("Provider kind", selection: $provider) {
-                Text("Local").tag("local")
-                Text("Frontier").tag("frontier")
-                Text("Self-hosted").tag("self-hosted")
+            Picker("Recipes for", selection: $provider) {
+                Text("Models on your Macs").tag("local")
+                Text("Cloud AI services").tag("frontier")
+                Text("Servers you run").tag("self-hosted")
             }.disabled(model.busy)
             HStack {
-                Button("Inspect local state") { Task { await model.inspect(); provider = model.state?.provider ?? provider } }
-                Button(model.state?.enabled == true ? "Save provider kind" : "Enable local Stack Lab") { Task { await model.setEnabled(true, provider: provider) } }
+                Button("Check again") { Task { await model.inspect(); provider = model.state?.provider ?? provider } }
+                Button(model.state?.enabled == true ? "Save" : "Turn on recipe list") { Task { await model.setEnabled(true, provider: provider) } }
                     .disabled(model.busy || model.state == nil || model.error != nil)
                 if model.state?.enabled == true {
-                    Button("Disable") { Task { await model.setEnabled(false, provider: provider) } }.disabled(model.busy)
+                    Button("Turn off") { Task { await model.setEnabled(false, provider: provider) } }.disabled(model.busy)
                 }
             }.buttonStyle(.bordered)
-            Button("Inspect installed recipes") { Task { await model.inspectRecipes() } }
-                .buttonStyle(.bordered).disabled(model.busy || model.state?.enabled != true || model.error != nil)
+            HStack(spacing: 8) {
+                Button("Show recipes") { Task { await model.inspectRecipes() } }
+                    .buttonStyle(.bordered).disabled(model.busy || model.state?.enabled != true || model.error != nil)
+                if model.state?.enabled != true {
+                    Text("Turn on the recipe list first.").sirsiFont(.caption).foregroundStyle(.secondary)
+                }
+            }
             if model.busy { ProgressView("Reading local Stack Lab…") }
             if let catalog = model.catalog {
                 Text(model.error == nil ? "Local structural projection · not remote pin or execution proof" : "Retained local catalogue · freshness unverified").sirsiFont(.caption).foregroundStyle(.secondary)
@@ -100,8 +107,14 @@ private struct StackLabLocalFrame: View {
                 }
                 ForEach(catalog.unknown ?? [], id: \.self) { Text($0).sirsiFont(.caption).foregroundStyle(.orange) }
             }
-            NavLink { StackLabDoctorView(engine: engine) } label: { Label("Fabric wing checks", systemImage: "network") }.buttonStyle(.plain)
-            NavLink { PantheonReleaseWorkspaceView(engine: engine) } label: { Label("Open release workspace", systemImage: "shippingbox") }.buttonStyle(.plain)
+            NavLink { StackLabDoctorView(engine: engine) } label: { Label("Developer check: are Stack Lab's shared component records complete? (needs a project folder)", systemImage: "network") }.buttonStyle(.plain)
+            NavLink { PantheonReleaseWorkspaceView(engine: engine) } label: { Label("Pantheon releases", systemImage: "shippingbox") }.buttonStyle(.plain)
+              }
+              .padding(.top, 8)
+            } label: {
+                Text("Advanced: Pantheon recipe settings").sirsiFont(.headline)
+            }
+            .tint(gold)
             Spacer(minLength: 0)
         }
         .padding(20)
