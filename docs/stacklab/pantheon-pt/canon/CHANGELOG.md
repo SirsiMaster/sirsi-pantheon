@@ -1,5 +1,78 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-28 — v0.24.173 release candidate
+
+- Pending wake-event backlog no longer grows without bound. Wakes are minted by triggers on many transitions but only
+  left `pending` when the supervisor leased them, so items closed or acknowledged by their recipient (and tasks
+  completed or withdrawn) stranded their wakes forever (tens of thousands of rows on the service). The periodic
+  `ReconcileOperationalState` pass now relabels, per agent and at most 5000 rows per kind per pass, pending wakes whose
+  source item is closed/completed/dead_letter or acked, whose source task is done/withdrawn/canceled, and all but the
+  newest pending lane wake, to the new status `superseded` (`ack_ref` = `superseded:source-closed|source-acked|
+  source-done|coalesced`). Rows are never deleted and leased rows are never touched. New reconcile counter
+  `wake_events_superseded`. No schema migration, no trigger change.
+- Refs: ADR-057, ADR-062, task wake-events-pending-backlog-20261128
+- Threads: new reversible `quarantined` status for stale thread records. `sirsi thread quarantine --thread <id> | --stale [--stale-after 1h] [--dry-run]`, `sirsi thread unquarantine --thread <id>`, and `sirsi thread list --quarantined`. Quarantined records are never reaped or pruned, are excluded from live/stale counts, attended-session detection, armed credit and wake targeting, and are listed separately by `sirsi router doctor`. A heartbeat or re-register from the same thread releases the record ("proved alive"). The router service's thread CAS accepts the equal-timestamp transition into and out of `quarantined` (no schema change). `router board-serve` now waits for its own thread close on SIGTERM so Cloud Run instances stop leaving stale `router-board` records. See `docs/user-guides/thread-quarantine.md`.
+- Threads: `sirsi thread quarantine --stale --orphan-hosts` parks stale records of dead Cloud Run hosts (`cloud-board`, `cloud-ra-*`) that no Mac can write. The router service allows exactly one cross-host write: agent `ra` moving a stale (>=1h) live-state row on an unadopted `cloud-*` host to `quarantined` (and back to its recorded prior status), changing nothing else; every other cross-host write is refused as before. Rows are marked `quarantined (orphan host)`. See `docs/user-guides/thread-quarantine.md`.
+- Threads: new hourly supervisor duty `thread-quarantine` (ON by default; `SIRSI_THREAD_QUARANTINE_DUTY=0` turns it off). Each Mac quarantines its OWN threads whose heartbeat has been quiet for 24h (never other hosts, never orphan hosts) and writes a dated snapshot of stale and quarantined threads to `~/.sirsi/evidence/stale-threads/` (newest 30 kept). See `docs/user-guides/thread-quarantine.md`.
+- Router: removed the expired FinalWishes seven-day recipient-limit override (expired 2026-11-28T05:50Z, already inert). A saturated recipient now always takes the escalate-and-refuse path; the `finalwishes_override_admit*` counters are no longer written. `recipientLimitExempt` is unchanged. Task fw-seven-day-override-20261111.
+- Restores the `sirsi maat gate` CLI and its repository source-pattern package on
+  current main (FinalWishes `.githooks/pre-push` calls it). The A–H checks are optional heuristics; ADR-076 remains
+  unallocated. The command has no hook-install mode, and JSON exposes skipped
+  checks separately from completeness. Pre-push fails closed on empty input,
+  incomplete checks, unreviewed secret-policy changes, or a new branch without an
+  explicit ancestor base. Gitleaks receives committed policy snapshots; its
+  heuristic worksheet JSON has no gate verdict fields. Explicit
+  `--lint-only --base <base> --head <head>` reports a distinct `lint-only-range`
+  scope and inspects only changed blobs at the selected head; missing endpoints
+  remain a refusal, never a working-tree fallback. Bare `--lint-only` now refuses
+  unless paired with `--all` or both range endpoints. Git gate subprocesses ignore
+  system/global configuration but continue honoring repository-local Git config.
+  An explicit `--base`/`--head` run now exits nonzero when any step was skipped,
+  as `--pre-push` already did; only `--lint-only` may pass incomplete. A bare
+  unranged `sirsi maat gate` is refused instead of exiting 0. The unused
+  hook-arming code is removed. The H pipe heuristic no longer flags a
+  display-only `tool --version | head` or a verifier word from a different command
+  on the same line.
+- `routerstore`: a later recipient acknowledgement of one of the lane's own items (`items.acked_at`, recipient-only, never delegable) now resolves an older terminal wake failure, so an attended session that reads its inbox without a lease claim is no longer UNROUTABLE. Closes by other agents are not evidence (items record no closer).
+- `routerstore`: a terminal wake failure is now also resolved by any later acknowledged wake for the same lane. Live lanes that finish work by other paths (items closed with `--ack`, tasks completed with receipts) were pinned at UNROUTABLE on the Fabric board by one historical failure.
+- Fleet and router task views now classify canceled and withdrawn records as terminal rather than in-flight work. Their original rows and statuses remain in task history; Fleet exposes a retired count, and retired records do not affect active-work or last-mutation projections. Router doctor uses the shared terminal-status predicate, preserving the distinction between historical disposition and successful completion.
+- Fabric read: lane classification is now one served `ClassifyLanes` call instead of one `ClassifyLane` RPC per lane (47 lanes took ~9 s through 4 workers, near the 15 s web timeout). Results are identical to per-lane `ClassifyLane`. A client talking to an older service (404 "no such store method") falls back to the per-lane path, now with 8 workers instead of 4. The service needs a Cloud Run deploy for the batch path; the Mac client needs a release.
+- CI: `Test extras` now runs on the fabric runners instead of hosted macOS. The self-hosted shell wrapper selects `/Applications/Xcode.app` per process when `xcode-select` points at Command Line Tools, whose Swift cannot build the menubar app. Extras was the slowest PR check on hosted macOS (8.4 min of an 8.5 min run).
+- `ledger`/`dashboard`/`router fleet`: every UNROUTABLE lane now carries a plain-English `reason` (retired/aliased, waiting for an attended session, no worker configured, N wake failures, and so on) plus the ping `verdict`, derived from the same `PingLane` result that decides routability (`router.ReachFromRuntime`, one predicate). Additive: no state-enum or schema change. Shown on the Fabric board and printed by `sirsi router fleet`.
+- `apollo telemetry` and the Apollo screens show the installed Apollo app's real decode tokens/second (its newest completed request in `~/.sirsi/apollo/activity.jsonl`) instead of "Awaiting session" when no `session-telemetry.json` exists.
+- `doctor`: the Mercury RDMA pool counts per-peer pool daemons (`ai.sirsi.mercury-rdma-pool-*.plist`), not only the survey daemon, and the brief prints a `Mercury  RDMA pool: present|missing` line.
+- Mercury screen: refreshes every 2 seconds and no longer goes blank ("STALE") between reads; plain-English health line at the top; technical sources moved behind "Details".
+- `mercury`: the headline counts the cables carrying data (it said 0 while 3 were up during an RDMA pool run).
+- Apollo screen: opens with what a person needs: installed Apollo version, default model by name (abliterated or original), its modes, live tokens/s and the Macs running it. The planner's jargon is rewritten and moved under "Advanced".
+- Apollo catalog and plans use the installed Apollo router on 127.0.0.1:8520 and its default model, not the brain's retired sned :8477 route.
+- Snapshot renders draw buttons instead of yellow placeholders.
+- `sirsi <group> <unknown>` (for example `sirsi stacklab bogus`) now fails with "unknown command" instead of printing help and exiting 0.
+- `sirsi apollo overview [--json]`: Apollo's version, default model, modes, speed and machines in one read.
+- Deep links: `open sirsi-pantheon://open/apollo` (or mercury, stack-lab, any workspace) and `Pantheon --open <workspace>`.
+- Menu-bar menu and Window menu entries for Apollo, Mercury and Stack Lab.
+- ADR-065 rs-37 part C (docs only): the ADR status note, the informer authorization decision note (new section 9) and the Phase-1 sprint plan (per-task status table) now record that option (a') was adopted by Ra on 2026-11-28 for the service-side predicate, that part A shipped as #1463 (enforcement flag default off; enabling is an owner decision), that part B (node-side informer) is pending, and the remaining condition-4 question. Negative controls NC1 is marked covered service-side; NC2 to NC6 are not. The informer census and load-bearing rows are left to part B, and lane-pin mismatch counts have no read surface until a served method exists.
+- Refs: ADR-065
+- CI: the Go suite now runs as four parallel jobs (`internal/maat`, `internal/routerstore`, `cmd/sirsi`, and the other 108 packages), with the non-Go checks in a parallel `Test extras` job. The required check is still the single job named `Test`, which passes only when every part passed and which merges shard coverage into the same `coverage` artifact. Each shard fails loudly if a named package disappears. Before this, PR checks took 15–19 min, mostly one serial `go test -race ./...` (8.6 min).
+- Opt-in enforcement seam for the lane-to-Mac pin (ADR-065 rs-37, option a'). New service-side flag
+  `SIRSI_ROUTER_LANE_PIN_ENFORCE` (read once at `sirsi router serve` start; unset or false = today's report-only
+  behavior exactly; a non-boolean value is a startup error). When on, a served `Wait` whose token's adopted machine
+  id differs from the lane's pinned machine is refused with 403 `ErrLanePinMismatch` (message names the lane, the
+  pinned machine and the token's machine; no token value). Only an exact mismatch refuses: unpinned lanes, tokens
+  with no machine id, and evaluation errors never do. `RemoteStore.ListenNotify` long-polls `Wait`, so it is covered.
+  No schema change, no new verb or credential. Turning the flag on is an owner decision.
+- Refs: ADR-065, docs/design/ADR065_INFORMER_AUTHORIZATION_DECISION.md
+- `sirsi router fabric` (and every `ListActive` caller) no longer falls back to the legacy full-ledger read when
+  `SIRSI_ROUTER_URL` is unset on a cut-over host, as in a LaunchAgent with a minimal environment. `routerstore.Resolve`
+  already recovered the service from `~/.sirsi/router-service.env`, but `routercfg.StoreWake` only looked at the
+  environment and `~/.sirsi/store-wake`, so the store was the service while reads took the slow legacy path (8-10 s
+  `ListActive` returning 5 items instead of 706, plus an empty thread registry). `StoreWake` now also treats
+  `router-service.env` as the cut-over marker. Measured on the M1 with `env -i HOME PATH=/usr/bin:/bin:...`: see the PR.
+- The Fabric snapshot stage now reads open items, tasks and the thread registry concurrently (same calls, same error
+  precedence), so the stage costs the slowest read rather than the sum; the 15 s acquisition ceiling is unchanged.
+- Refs: PANTHEON_RULES.md A35, ADR-062 section 1
+- `sirsi update --app` on hosts whose ledger of record is the router service (https or spool relay) now learns the live ledger schema from the service through the new read-only `LedgerSchemaVersion` store call instead of refusing for lack of a local database; an older or unreachable service still refuses.
+- `sirsi update --app` now initializes the Ma'at failure-memory store on genuine first use (store state exactly uninitialized) instead of refusing; incomplete or damaged stores still refuse.
+
 ## 2026-11-27 — v0.24.172 release candidate
 
 - Release note: v0.24.171 was tagged (83037912) but never published. Its binaries were signed with Developer ID, but notarization failed with keychainLocked on the default keychain, which the release job had switched to its temporary build.keychain. Fixed in this release (the release workflow keeps the login keychain as the default). v0.24.172 carries the same app content as v0.24.166–v0.24.171.
