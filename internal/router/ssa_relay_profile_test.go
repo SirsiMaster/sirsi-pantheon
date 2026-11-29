@@ -49,7 +49,7 @@ func TestRestrictedConsumersAllowOnlyExactMaatLedgerEvidenceAndRelay(t *testing.
 		t.Fatal(err)
 	}
 	wantIDs := map[string]bool{
-		"codex-assiduous": true, "codex-deck": true, "codex-finalwishes": true,
+		"codex-assiduous": true, "codex-deck": true,
 		"codex-finalwishes-web": true, "codex-homebrew": true, "codex-mail": true,
 		"codex-pantheon": true, "codex-porch-and-alley": true,
 		"sirsi-hardware-admin": true, "sirsi-software-admin": true,

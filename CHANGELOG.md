@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+- Router: `codex-finalwishes` is retired into an alias of `claude-finalwishes-m5` (owner, 2026-11-28: FinalWishes authority moved to M5). New mail to the old name delivers to M5; after the registry is re-pinned, `sirsi router drain-aliases` moves its open inbox. The `ai.sirsi.router.wake.codex-finalwishes` lane no longer has a registry entry.
+
 ## [0.24.175] — 2026-11-28
 
 - `stacklab store`: "1 model", not "1 models".
