@@ -32,7 +32,7 @@ func TestReadOverviewFromRouter(t *testing.T) {
 		case "/v1/models":
 			_, _ = w.Write([]byte(`{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","model":"mlx-community/gemma-4-12B-it-8bit","engine":"apollo:2.3.15","backend":"apollo","exact":true,"default":true},{"id":"sirsi/gemma-4-12B-it-abliterated-8bit","model":"sirsi/gemma-4-12B-it-abliterated-8bit","engine":"apollo:2.3.15","backend":"apollo","exact":true,"default":true},{"id":"mlx-community/Qwen3.5-9B-4bit","model":"mlx-community/Qwen3.5-9B-4bit","engine":"apollo:2.3.15","backend":"apollo-qwen","exact":true,"default":true},{"id":"mlx-community/gemma-4-12B-it-4bit","model":"mlx-community/gemma-4-12B-it-4bit","engine":"apple-mlx:0.32.4","backend":"mlx-lm","exact":false,"default":true}]}`))
 		case "/v1/deployments":
-			_, _ = w.Write([]byte(`[{"name":"Apollo 12B Flash","model":"sirsi/gemma-4-12B-it-abliterated-8bit@apollo:2.3.15","engine":"apollo:2.3.15","mode":"flash","default":true,"state":"standby","self_test":{"ok":true,"tok_s":67.9}}]`))
+			_, _ = w.Write([]byte(`[{"name":"Apollo 12B Flash","model":"sirsi/gemma-4-12B-it-abliterated-8bit@apollo:2.3.14","engine":"apollo:2.3.14","mode":"flash","default":true,"state":"standby","self_test":{"ok":true,"tok_s":67.9}}]`))
 		case "/v1/activity":
 			_, _ = w.Write([]byte(`{"active":[],"recent":[{"model":"x@apple-mlx:0.32.4","engine":"apple-mlx:0.32.4","phase":"done","decode_tok_s":0,"ended_at":20},{"model":"mlx-community/Qwen3.8-27B-4bit","engine":"apollo:2.3.15","mode":"plain","phase":"done","decode_tok_s":30.84,"ended_at":10}]}`))
 		case "/v1/fleet":
