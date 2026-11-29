@@ -2931,3 +2931,51 @@ tests also passed (terminals `8b60ad1e97894bae9e4caa07bcf87833` and
 `861d60e9fec04fbb9b76fae60a89db22`. The bounded source review accepted the
 normalization. These checks do not replace hosted CI, package staging/readback,
 Installer, installed-version, or shared-router service evidence.
+### 2026-11-29 — FinalWishes web lane transfer and router release safety
+
+Registered this actual Codex runtime as `sirsi-software-admin` on the isolated
+Pantheon release worktree. Fresh task read showed `maat-router-v181-and-m5-handoff-20261129`
+in progress. Current M5 inbox read returned empty, but its ledger still has
+pending/blocked/in-progress work; Codex FinalWishes web rows are 54 blocked +
+27 done. The web tasks remain assigned to the retired `codex-finalwishes-web`
+identity and are NOT closed or completed.
+
+Found #1513's task transfer already exists in current Pantheon source, while the
+installed CLI/service are older and host registry remains pinned before the new
+alias. The existing transfer preserved task status/receipt/history but failed to
+create a durable wake under the successor. Added `insertAliasTransferWake` to the
+same transaction as forward/reverse namespace re-key for nonterminal rows,
+preserving previous wake rows and avoiding wakes for terminal tasks. New tests
+cover pending, blocked, done and reverse-restored rows. Fresh Ma'at admission
+`20261129T135006Z-m5-sirsi-software-admin-23439227320fd5b9ddf6f085ae4f0535`
+ran `go test ./internal/routerstore ./internal/dispatch ./internal/router -count=1`
+successfully (terminal `/Users/thekryptodragon/.sirsi/evidence/maat-runs/854b6b72cfff480d817be4722d851428/terminal.json`, exit 0, M5 floor share, 2 requested cores).
+
+Candidate also has the alias registry change (remove retired worker entry, map
+it to M5), release-train/CAS safety changes, and a changelog. No PR/commit/push/
+merge/release/deploy or live transfer has occurred. A source-built dry-run was
+correctly refused because the host registry remains pinned to the older main
+snapshot (`a91d31e6`).
+
+Tesla's independent review found stale task-specific wakes and wakes for
+blocked/unclaimable tasks. The candidate now marks pending/expired old wakes as
+superseded history, defers transfer while a wake-delivery lease is live, and
+creates a successor wake only for a dispatchable task. PostgreSQL locks matching
+wake rows; SQLite's immediate transaction serializes the equivalent operation.
+Reverse transfer applies the same treatment. The transfer API now authorizes the
+successor's scoped session only; the server validates the exact alias→successor
+mapping. Alias-only and unrelated scopes are refused. The initial correction
+gate caught a compile error and a stale dual-scope test; both were corrected.
+Final fresh Ma'at gate passed Go tests (routerstore/dispatch/router), vet, release
+consumer-preservation, staged-tag, rollback-serving and release-tag reconciliation
+tests, and diff-check; terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/f718fb19ea08413092358756a6496ca7/terminal.json`.
+Tesla's final re-review is still pending.
+
+Current M5 inbox pull is empty. Raw M5 task-list status conflicts with the
+worker's filtered report: raw state shows 245 pending, 143 blocked, 8 in-progress
+under M5 (plus 1 pending owner and 1 pending M1), while the worker report says
+zero actionable. This is unresolved projection/assignment state, not completion.
+The codex-finalwishes-web ledger remains 54 blocked and 27 done. Transfer remains
+held until the release is published/deployed, host registry is re-pinned, and an
+exact dry-run is reconciled. Unresolved task statuses must stay open under M5.
