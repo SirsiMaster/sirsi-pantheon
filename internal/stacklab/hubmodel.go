@@ -8,18 +8,26 @@ package stacklab
 // hub reachable at all. There is no fallback to Hugging Face or to "current".
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Same id and revision grammar as the hub (router fleet.go reRepo, checkout.go reRev).
@@ -37,10 +45,11 @@ type HubFile struct {
 }
 
 type HubModel struct {
-	Repo     string    `json:"repo"`
-	Revision string    `json:"revision"`
-	Files    []HubFile `json:"files"`
-	Source   string    `json:"source,omitempty"` // the hub URL that answered
+	Repo          string    `json:"repo"`
+	Revision      string    `json:"revision"`
+	Files         []HubFile `json:"files"`
+	Source        string    `json:"source,omitempty"`         // the hub URL that answered
+	EvidenceScope string    `json:"evidence_scope,omitempty"` // set locally, never trusted from hub
 }
 
 // ParseHubRef splits hub:<org>/<name>@<rev>. The revision is required: an
@@ -123,12 +132,22 @@ func (c *HubClient) Resolve(ctx context.Context, ref string) (HubModel, error) {
 
 func decodeHubListing(resp *http.Response, repo, rev string) (HubModel, error) {
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	const maxListingBytes = 64 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxListingBytes+1))
 	if err != nil {
 		return HubModel{}, err
 	}
+	if len(body) > maxListingBytes {
+		return HubModel{}, errors.New("hub listing exceeds size limit")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return HubModel{}, fmt.Errorf("hub refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if !utf8.Valid(body) {
+		return HubModel{}, errors.New("hub listing contains invalid UTF-8")
+	}
+	if err := validateUniqueHubJSON(body); err != nil {
+		return HubModel{}, fmt.Errorf("hub listing: %w", err)
 	}
 	var m HubModel
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -140,12 +159,105 @@ func decodeHubListing(resp *http.Response, repo, rev string) (HubModel, error) {
 	if len(m.Files) == 0 {
 		return HubModel{}, errors.New("hub listing has no files")
 	}
-	for _, f := range m.Files {
-		if f.Name == "" || !reSHA256.MatchString(f.SHA256) {
-			return HubModel{}, fmt.Errorf("hub listing file %q has no sha256", f.Name)
+	var fields struct {
+		Files []struct {
+			Size *int64 `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return HubModel{}, fmt.Errorf("hub listing sizes: %w", err)
+	}
+	// A default macOS volume may collapse case and Unicode normalization.
+	// Treat such names as collisions even if a case-sensitive source permits them.
+	names := make(map[string]string, len(m.Files))
+	fold := cases.Fold()
+	var total int64
+	for i, f := range m.Files {
+		if f.Name == "" || len(f.Name) > 4096 || strings.Count(f.Name, "/") > 255 || strings.ContainsRune(f.Name, '\ufffd') || f.Name == "." || f.Name == ".." || strings.HasPrefix(f.Name, "../") || strings.HasPrefix(f.Name, "/") || path.Clean(f.Name) != f.Name ||
+			strings.Contains(f.Name, `\`) || strings.IndexFunc(f.Name, unicode.IsControl) >= 0 ||
+			!reSHA256.MatchString(f.SHA256) || fields.Files[i].Size == nil || f.Size < 0 || f.Size > math.MaxInt64-total {
+			return HubModel{}, fmt.Errorf("invalid hub listing file %q", f.Name)
+		}
+		canonical := norm.NFD.String(fold.String(f.Name))
+		if prior, exists := names[canonical]; exists {
+			return HubModel{}, fmt.Errorf("colliding hub listing files %q and %q", prior, f.Name)
+		}
+		names[canonical] = f.Name
+		total += f.Size
+	}
+	for name := range names {
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			if original, exists := names[parent]; exists {
+				return HubModel{}, fmt.Errorf("hub listing file %q is also a directory", original)
+			}
 		}
 	}
+	m.EvidenceScope = "hub_listing_only"
 	return m, nil
+}
+
+// encoding/json accepts repeated and case-variant struct keys. Reject them so
+// two readers cannot disagree about which listing or file attributes apply.
+func validateUniqueHubJSON(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var value func(int) error
+	value = func(depth int) error {
+		if depth > 64 {
+			return errors.New("JSON nesting exceeds limit")
+		}
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, compound := tok.(json.Delim)
+		if !compound {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := make(map[string]struct{})
+			fold := cases.Fold()
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, ok := key.(string)
+				if !ok || strings.ContainsRune(name, '\ufffd') {
+					return errors.New("invalid JSON object key")
+				}
+				name = fold.String(name)
+				if _, exists := seen[name]; exists {
+					return fmt.Errorf("duplicate JSON object key %q", name)
+				}
+				seen[name] = struct{}{}
+				if err := value(depth + 1); err != nil {
+					return err
+				}
+			}
+		case '[':
+			for dec.More() {
+				if err := value(depth + 1); err != nil {
+					return err
+				}
+			}
+		default:
+			return errors.New("unexpected JSON delimiter")
+		}
+		_, err = dec.Token()
+		return err
+	}
+	if err := value(0); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return errors.New("multiple JSON values")
+		}
+		return err
+	}
+	return nil
 }
 
 // AdmitModelIngredients is the Ma'at gate: every ref must resolve exactly, or

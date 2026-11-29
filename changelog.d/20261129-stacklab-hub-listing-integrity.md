@@ -1,0 +1,1 @@
+- Stack Lab: reject ambiguous or unsafe model listings and identify successful results as listing-only evidence, without implying checkout or model qualification.
