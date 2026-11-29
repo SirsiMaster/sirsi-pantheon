@@ -93,15 +93,15 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 	if actor == "" || reason == "" {
 		return rep, fmt.Errorf("%w: task transfer needs an actor and a reason", ErrReasonRequired)
 	}
-	type row struct{ id, status, token, expires string }
+	type row struct{ id, status, token, expires, blockedBy string }
 	var rows []row
-	q, err := s.db.Query(`SELECT task_id,status,lease_token,lease_expires FROM tasks WHERE agent=? ORDER BY task_id;`, from)
+	q, err := s.db.Query(`SELECT task_id,status,lease_token,lease_expires,blocked_by FROM tasks WHERE agent=? ORDER BY task_id;`, from)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: list %s tasks: %w", from, err)
 	}
 	for q.Next() {
 		var r row
-		if err := q.Scan(&r.id, &r.status, &r.token, &r.expires); err != nil {
+		if err := q.Scan(&r.id, &r.status, &r.token, &r.expires, &r.blockedBy); err != nil {
 			q.Close()
 			return rep, err
 		}
@@ -123,16 +123,28 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 	}
 	q.Close()
 	// Collisions first: their dependents still under from get blocked_by
-	// rewritten to the suffixed id before they move.
-	// ponytail: a dependent moved in an EARLIER run while its colliding blocker was leased keeps the
-	// bare id; real data has one collision and no dependents on it. Add a post-move rewrite if that changes.
-	sort.SliceStable(rows, func(i, j int) bool { return taken[rows[i].id] && !taken[rows[j].id] })
+	// rewritten to the suffixed id before they move. A colliding blocker that
+	// stays behind (leased) holds its dependents back too, or they would land
+	// pointing at the successor's own task of the same id.
+	collides := make(map[string]bool, len(taken))
+	for id := range taken {
+		collides[id] = true
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return collides[rows[i].id] && !collides[rows[j].id] })
+	held := map[string]bool{}
 
 	now := s.clock().UTC()
 	for _, r := range rows {
 		t := TaskTransfer{FromAgent: from, FromTaskID: r.id, ToAgent: to, ToTaskID: r.id, Status: r.status}
 		if exp, perr := time.Parse(time.RFC3339, r.expires); r.token != "" && (perr != nil || exp.After(now)) {
 			t.Outcome, t.Detail = "skipped-leased", "live lease until "+r.expires
+			held[r.id] = collides[r.id]
+			rep.Skipped++
+			rep.Transfers = append(rep.Transfers, t)
+			continue
+		}
+		if held[r.blockedBy] {
+			t.Outcome, t.Detail = "skipped-blocker-held", "colliding blocker "+r.blockedBy+" is leased and stays under "+from
 			rep.Skipped++
 			rep.Transfers = append(rep.Transfers, t)
 			continue
@@ -153,6 +165,7 @@ func (s *SQLiteStore) TransferAliasTasks(from, to, actor, reason string, dryRun 
 				taken[t.ToTaskID] = true
 				rep.Moved++
 			} else {
+				held[r.id] = collides[r.id]
 				rep.Skipped++
 			}
 		}
@@ -260,6 +273,191 @@ func (s *SQLiteStore) transferTask(from, id, to, actor, reason string) (TaskTran
 	}
 	if err = tx.Commit(); err != nil {
 		return out, fmt.Errorf("routerstore: transfer commit %s/%s: %w", from, id, err)
+	}
+	out.Outcome = "moved"
+	return out, nil
+}
+
+// TaskTransferReverseOp is the task_lease_log op of a reversal's audit row.
+const TaskTransferReverseOp = "alias-transfer-reverse"
+
+type transferAudit struct {
+	FromAgent        string `json:"from_agent"`
+	FromTaskID       string `json:"from_task_id"`
+	ToAgent          string `json:"to_agent"`
+	ToTaskID         string `json:"to_task_id"`
+	ResponsibleParty string `json:"responsible_party"`
+	Collision        bool   `json:"collision"`
+}
+
+// ReverseAliasTasks undoes TransferAliasTasks for one alias pair, driven only
+// by its alias-transfer audit rows: each row still at its audited successor
+// id, whose latest transfer note is that transfer, returns to its original
+// alias id. Live leases and an original id that is in use again are skipped
+// and reported. Same move the other way with its own audit row: never a
+// status change, and re-runnable.
+func (s *SQLiteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	from, to, actor, reason = strings.TrimSpace(from), strings.TrimSpace(to), strings.TrimSpace(actor), strings.TrimSpace(reason)
+	rep := TaskTransferReport{From: to, To: from, DryRun: dryRun, Transfers: []TaskTransfer{}}
+	if from == "" || to == "" || from == to {
+		return rep, fmt.Errorf("%w: task transfer reverse needs two different agents", ErrInvalidInput)
+	}
+	if actor == "" || reason == "" {
+		return rep, fmt.Errorf("%w: task transfer reverse needs an actor and a reason", ErrReasonRequired)
+	}
+	q, err := s.db.Query(`SELECT reason FROM task_lease_log WHERE agent=? AND op=? ORDER BY ts;`, to, TaskTransferOp)
+	if err != nil {
+		return rep, fmt.Errorf("routerstore: list transfer audits: %w", err)
+	}
+	latest := map[string]transferAudit{}
+	for q.Next() {
+		var raw string
+		var a transferAudit
+		if err := q.Scan(&raw); err != nil {
+			q.Close()
+			return rep, err
+		}
+		if json.Unmarshal([]byte(raw), &a) == nil && a.FromAgent == from && a.ToAgent == to && a.FromTaskID != "" && a.ToTaskID != "" {
+			latest[a.ToTaskID] = a
+		}
+	}
+	q.Close()
+	audits := make([]transferAudit, 0, len(latest))
+	original := map[string]string{} // suffixed successor id -> original alias id
+	for _, a := range latest {
+		audits = append(audits, a)
+		if a.Collision {
+			original[a.ToTaskID] = a.FromTaskID
+		}
+	}
+	sort.Slice(audits, func(i, j int) bool { return audits[i].ToTaskID < audits[j].ToTaskID })
+	for _, a := range audits {
+		t, err := s.reverseTask(a, original, actor, reason, dryRun)
+		if err != nil {
+			return rep, err
+		}
+		switch t.Outcome {
+		case "gone":
+			continue // already reversed: nothing to report
+		case "moved":
+			rep.Moved++
+		case "would-move":
+			rep.WouldMove++
+		default:
+			rep.Skipped++
+		}
+		if t.Collision {
+			rep.Collisions++
+		}
+		rep.Transfers = append(rep.Transfers, t)
+	}
+	return rep, nil
+}
+
+func (s *SQLiteStore) reverseTask(a transferAudit, original map[string]string, actor, reason string, dryRun bool) (TaskTransfer, error) {
+	out := TaskTransfer{FromAgent: a.ToAgent, FromTaskID: a.ToTaskID, ToAgent: a.FromAgent, ToTaskID: a.FromTaskID, Collision: a.Collision}
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return out, fmt.Errorf("routerstore: reverse begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	lock := ""
+	if s.dialect().name == "sqlite" {
+		if _, err = tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
+			return out, fmt.Errorf("routerstore: reverse write lock: %w", err)
+		}
+	} else {
+		lock = " FOR UPDATE"
+	}
+	t, _, err := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`+lock+`;`, a.ToAgent, a.ToTaskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		out.Outcome = "gone"
+		return out, nil
+	}
+	if err != nil {
+		return out, fmt.Errorf("routerstore: reverse read %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	out.Status = t.Status
+	// The row at the successor id must be the one this audit moved, and not moved back since.
+	mine := false
+	for _, e := range t.Timeline {
+		switch {
+		case strings.HasPrefix(e.Label, "transferredFrom "+a.FromAgent+"/"+a.FromTaskID+" "):
+			mine = true
+		case strings.HasPrefix(e.Label, "transferredBack "):
+			mine = false
+		}
+	}
+	if !mine {
+		out.Outcome = "gone"
+		return out, nil
+	}
+	var one int
+	switch err := tx.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?;`, a.FromAgent, a.FromTaskID).Scan(&one); {
+	case err == nil:
+		out.Outcome, out.Detail = "skipped-occupied", "original id is in use again"
+		return out, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return out, fmt.Errorf("routerstore: reverse origin check: %w", err)
+	}
+	now := s.clock().UTC()
+	nowS := now.Format(time.RFC3339)
+	if dryRun {
+		var token, expires string
+		if err := tx.QueryRow(`SELECT lease_token,lease_expires FROM tasks WHERE agent=? AND task_id=?;`, a.ToAgent, a.ToTaskID).Scan(&token, &expires); err != nil {
+			return out, err
+		}
+		if exp, perr := time.Parse(time.RFC3339, expires); token != "" && (perr != nil || exp.After(now)) {
+			out.Outcome, out.Detail = "skipped-leased", "live lease until "+expires
+		} else {
+			out.Outcome = "would-move"
+		}
+		return out, nil
+	}
+	// A dependent of a collided row points at its suffixed id; it goes back to the original.
+	blockedBy := t.BlockedBy
+	if orig, ok := original[blockedBy]; ok {
+		blockedBy = orig
+	}
+	label := fmt.Sprintf("transferredBack to %s/%s from %s/%s by %s: %s", a.FromAgent, a.FromTaskID, a.ToAgent, a.ToTaskID, actor, reason)
+	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: actor, Label: label})
+	timeline, err := json.Marshal(t.Timeline)
+	if err != nil {
+		return out, err
+	}
+	dbNow := `strftime('%Y-%m-%dT%H:%M:%SZ','now')`
+	if s.dialect().name == "postgres" {
+		dbNow = `to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+	}
+	// responsible_party returns to the alias only where the forward move rewrote it.
+	set, args := "", []any{a.FromAgent, a.FromTaskID, string(timeline), blockedBy}
+	if a.ResponsibleParty == a.FromAgent {
+		set = `,responsible_party=CASE WHEN responsible_party=? THEN ? ELSE responsible_party END`
+		args = append(args, a.ToAgent, a.FromAgent)
+	}
+	res, err := tx.Exec(`UPDATE tasks SET agent=?,task_id=?,timeline=?,blocked_by=?`+set+`
+		WHERE agent=? AND task_id=? AND (lease_token='' OR (lease_expires<=? AND lease_expires<=`+dbNow+`));`,
+		append(args, a.ToAgent, a.ToTaskID, nowS)...)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: reverse %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		out.Outcome, out.Detail = "skipped-leased", "live lease"
+		return out, nil
+	}
+	if _, err = tx.Exec(`UPDATE state SET key=? WHERE key=?;`, receiptKey(a.FromAgent, a.FromTaskID), receiptKey(a.ToAgent, a.ToTaskID)); err != nil {
+		return out, fmt.Errorf("routerstore: reverse receipt of %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	audit, _ := json.Marshal(map[string]any{
+		"from_agent": a.ToAgent, "from_task_id": a.ToTaskID, "to_agent": a.FromAgent, "to_task_id": a.FromTaskID,
+		"actor": actor, "reason": reason, "status": t.Status, "blocked_by": t.BlockedBy, "collision": a.Collision,
+	})
+	if _, err = tx.Exec(`INSERT INTO task_lease_log(ts,task_id,agent,op,session_id,thread_id,host,verdict,reason) VALUES(?,?,?,?,?,?,?,?,?)`,
+		now.Format(AudienceTS), a.FromTaskID, a.FromAgent, TaskTransferReverseOp, "", "", "", "transferred", string(audit)); err != nil {
+		return out, fmt.Errorf("routerstore: reverse audit %s/%s: %w", a.ToAgent, a.ToTaskID, err)
+	}
+	if err = tx.Commit(); err != nil {
+		return out, fmt.Errorf("routerstore: reverse commit %s/%s: %w", a.ToAgent, a.ToTaskID, err)
 	}
 	out.Outcome = "moved"
 	return out, nil

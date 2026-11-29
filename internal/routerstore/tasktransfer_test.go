@@ -301,3 +301,142 @@ func TestRetiredAliasesReadsTheCheckedInRegistry(t *testing.T) {
 		t.Fatal("no registry was accepted")
 	}
 }
+
+// A colliding blocker that stays behind on a live lease holds its dependents back, so none lands
+// pointing at the successor's own task of the same id; once the blocker moves, both follow correctly.
+func TestTransferAliasTasksHoldsDependentsOfALeasedCollidingBlocker(t *testing.T) {
+	s := openTestStore(t)
+	for _, tk := range []Task{
+		{Agent: "new", TaskID: "dup", Subject: "successor's own"},
+		{Agent: "old", TaskID: "dup", Subject: "alias's"},
+		{Agent: "old", TaskID: "child", Subject: "child", BlockedBy: "dup"},
+	} {
+		if err := s.AddTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ClaimTask("old", "dup", "worker-1", "thr-1", 20*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for _, dry := range []bool{true, false} {
+		rep, err := s.TransferAliasTasks("old", "new", "m5@host", "drain", dry)
+		if err != nil || rep.Skipped != 2 || rep.Moved+rep.WouldMove != 0 {
+			t.Fatalf("dry=%v: %+v, %v", dry, rep, err)
+		}
+	}
+	if _, err := s.GetTask("new", "child"); err == nil {
+		t.Fatal("dependent moved ahead of its leased colliding blocker")
+	}
+	past := s.clock().UTC().Add(-time.Minute).Format(time.RFC3339)
+	if _, err := s.exec(`UPDATE tasks SET lease_expires=? WHERE agent='old' AND task_id='dup'`, past); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.TransferAliasTasks("old", "new", "m5@host", "drain", false); err != nil || rep.Moved != 2 {
+		t.Fatalf("after expiry = %+v, %v", rep, err)
+	}
+	if child, _ := s.GetTask("new", "child"); child.BlockedBy != "dup--from-old" {
+		t.Fatalf("child blocked_by %q, want dup--from-old", child.BlockedBy)
+	}
+}
+
+func TestReverseAliasTasksReturnsRowsFromTheAudit(t *testing.T) {
+	s := openTestStore(t)
+	for _, tk := range []Task{
+		{Agent: "new", TaskID: "dup", Subject: "successor's own", ResponsibleParty: "new"},
+		{Agent: "old", TaskID: "dup", Subject: "alias's", ResponsibleParty: "old"},
+		{Agent: "old", TaskID: "child", Subject: "child", BlockedBy: "dup", ResponsibleParty: "owner"},
+		{Agent: "old", TaskID: "busy", Subject: "busy"},
+	} {
+		if err := s.AddTask(tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.exec(`INSERT INTO state(key,value) VALUES(?,?)`, receiptKey("old", "dup"), `{"kind":"pr"}`); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.TransferAliasTasks("old", "new", "m5@host", "drain", false); err != nil || rep.Moved != 3 {
+		t.Fatalf("forward = %+v, %v", rep, err)
+	}
+	if _, err := s.ClaimTask("new", "busy", "worker-2", "thr-2", 20*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	dry, err := s.ReverseAliasTasks("old", "new", "m5@host", "undo", true)
+	if err != nil || dry.WouldMove != 2 || dry.Skipped != 1 {
+		t.Fatalf("reverse dry run = %+v, %v", dry, err)
+	}
+	if left, _ := s.ListTasks("old"); len(left) != 0 {
+		t.Fatal("reverse dry run moved rows")
+	}
+	rep, err := s.ReverseAliasTasks("old", "new", "m5@host", "undo", false)
+	if err != nil || rep.Moved != 2 || rep.Skipped != 1 {
+		t.Fatalf("reverse = %+v, %v", rep, err)
+	}
+	dup, err := s.GetTask("old", "dup")
+	if err != nil || dup.Subject != "alias's" || dup.ResponsibleParty != "old" || dup.Status != "pending" {
+		t.Fatalf("reversed collision row = %+v, %v", dup, err)
+	}
+	if !strings.HasPrefix(dup.Timeline[len(dup.Timeline)-1].Label, "transferredBack to old/dup") {
+		t.Fatalf("no transferredBack entry: %+v", dup.Timeline)
+	}
+	if child, _ := s.GetTask("old", "child"); child.BlockedBy != "dup" || child.ResponsibleParty != "owner" {
+		t.Fatalf("reversed child = blocked_by %q responsible %s", child.BlockedBy, child.ResponsibleParty)
+	}
+	if mine, _ := s.GetTask("new", "dup"); mine.Subject != "successor's own" || mine.ResponsibleParty != "new" {
+		t.Fatalf("successor's own row touched: %+v", mine)
+	}
+	if busy, err := s.GetTask("new", "busy"); err != nil || busy.Status != "in-progress" {
+		t.Fatalf("leased row reversed: %+v %v", busy, err)
+	}
+	if _, ok, _ := s.GetState(receiptKey("old", "dup")); !ok {
+		t.Fatal("receipt did not come back")
+	}
+	events, _ := s.TaskLeaseEventsSince("old", "", "2000-01-01T00:00:00Z")
+	n := 0
+	for _, e := range events {
+		if e.Op == TaskTransferReverseOp {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d reverse audit rows, want 2", n)
+	}
+	// The successor reuses a freed id: a second reverse must not take its new row.
+	if err := s.AddTask(Task{Agent: "new", TaskID: "child", Subject: "successor reused the id"}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.ReverseAliasTasks("old", "new", "m5@host", "undo", false)
+	if err != nil || again.Moved != 0 || again.Skipped != 1 {
+		t.Fatalf("second reverse = %+v, %v", again, err)
+	}
+	if reused, err := s.GetTask("new", "child"); err != nil || reused.Subject != "successor reused the id" {
+		t.Fatalf("successor's reused id taken: %+v %v", reused, err)
+	}
+	// Forward again re-transfers, and a later reverse follows the newest audit.
+	if rep, err := s.TransferAliasTasks("old", "new", "m5@host", "again", false); err != nil || rep.Moved != 2 {
+		t.Fatalf("re-forward = %+v, %v", rep, err)
+	}
+}
+
+func TestReverseAliasTasksOverTheWireNeedsScopeAndRegistry(t *testing.T) {
+	backend, url := aliasServe(t)
+	if _, err := aliasClient(url, "t0k", "new").TransferAliasTasks("old", "new", "x", "drain", false); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := backend.MintScopedHostToken("cloud-host", "successor only", []string{"new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = aliasClient(url, tok, "new").ReverseAliasTasks("old", "new", "x", "undo", false)
+	wantLaneScope(t, "reverse with one name in scope", err)
+	if _, err := aliasClient(url, "t0k", "new").ReverseAliasTasks("other", "new", "x", "undo", false); err == nil || !strings.Contains(err.Error(), "not a retired alias") {
+		t.Fatalf("reverse off the registry: %v", err)
+	}
+	rep, err := aliasClient(url, "t0k", "new").ReverseAliasTasks("old", "new", "forged", "undo", false)
+	if err != nil || rep.Moved != 1 {
+		t.Fatalf("operator reverse = %+v, %v", rep, err)
+	}
+	a, _ := backend.GetTask("old", "a")
+	if owner := a.Timeline[len(a.Timeline)-1].Owner; owner != "new@cloud-host" {
+		t.Fatalf("reverse actor %q is not the authenticated session", owner)
+	}
+}

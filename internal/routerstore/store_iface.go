@@ -202,6 +202,8 @@ type Store interface {
 	// skipping live leases. Over the wire actor is the authenticated session and the alias is checked
 	// against the service registry.
 	TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
+	// ReverseAliasTasks moves one alias pair's transferred rows back, driven by their audit rows.
+	ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
 	TaskSession(agent, taskID string) (string, error)
 	TouchSession(id string) error
 	UnmetRequirements(owner string) ([]Requirement, error)

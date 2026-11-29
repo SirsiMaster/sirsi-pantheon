@@ -110,6 +110,7 @@ var laneAPI = map[string]laneRule{
 	"RunnableFor":           {agents: []int{0}, item: noItem},
 	// A retired alias drain moves rows between two names: a scoped token needs both in scope.
 	"TransferAliasTasks": {agents: []int{0, 1}, item: noItem},
+	"ReverseAliasTasks":  {agents: []int{0, 1}, item: noItem},
 }
 
 // ObserverScope is a reserved scope entry (no agent id starts with "@"). A token whose scope includes it is a

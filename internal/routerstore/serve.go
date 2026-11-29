@@ -661,7 +661,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	}
 	// A ledger alias drain names the authenticated session as actor, and moves rows only along an alias
 	// the service's own registry declares; the caller's registry is never trusted.
-	if name == "TransferAliasTasks" {
+	if name == "TransferAliasTasks" || name == "ReverseAliasTasks" {
 		if sess.Agent == "" {
 			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": TransferAliasTasks needs an authenticated agent session")
 			return
