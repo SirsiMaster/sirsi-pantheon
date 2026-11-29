@@ -387,6 +387,11 @@ func (rs *RemoteStore) TaskSession(agent, taskID string) (string, error) {
 	return o0, err
 }
 func (rs *RemoteStore) TouchSession(id string) error { return rs.call("TouchSession", []any{id}) }
+func (rs *RemoteStore) TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	var o0 TaskTransferReport
+	err := rs.call("TransferAliasTasks", []any{from, to, actor, reason, dryRun}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) UnmetRequirements(owner string) ([]Requirement, error) {
 	var o0 []Requirement
 	err := rs.call("UnmetRequirements", []any{owner}, &o0)

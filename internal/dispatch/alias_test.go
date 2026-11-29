@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // aliasFacade is testFacade with a retired alias "old-b" → "b" (ADR-072 C5).
@@ -150,5 +152,32 @@ func TestAliasesRefusesBadRegistry(t *testing.T) {
 		if _, err := f.Send("a", "b", "t", "", "x"); err == nil {
 			t.Errorf("%s: send must fail closed on a broken alias map", name)
 		}
+	}
+}
+
+func TestDrainAliasTasksMovesTheRetiredLedger(t *testing.T) {
+	f := aliasFacade(t)
+	for _, id := range []string{"t1", "t2"} {
+		if err := f.store.AddTask(routerstore.Task{Agent: "old-b", TaskID: id, Subject: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.DrainAliasTasks("nobody", "r", true); err == nil {
+		t.Fatal("undeclared actor allowed")
+	}
+	reps, err := f.DrainAliasTasks("a", "owner transfer", true)
+	if err != nil || len(reps) != 1 || reps[0].From != "old-b" || reps[0].To != "b" || reps[0].WouldMove != 2 {
+		t.Fatalf("dry run = %+v, %v", reps, err)
+	}
+	if left, _ := f.store.ListTasks("old-b"); len(left) != 2 {
+		t.Fatal("dry run moved rows")
+	}
+	reps, err = f.DrainAliasTasks("a", "owner transfer", false)
+	if err != nil || reps[0].Moved != 2 {
+		t.Fatalf("drain = %+v, %v", reps, err)
+	}
+	got, err := f.store.GetTask("b", "t1")
+	if err != nil || got.Status != "pending" || got.Timeline[len(got.Timeline)-1].Owner != "a@local" {
+		t.Fatalf("moved row = %+v, %v", got, err)
 	}
 }

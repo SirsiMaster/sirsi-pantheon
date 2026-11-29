@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
@@ -156,6 +158,41 @@ func (f *Facade) DrainAliases(actor string, dryRun bool) ([]DrainResult, error) 
 				r.Err = f.Reassign(actor, it.ID, succ)
 			}
 			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// DrainAliasTasks is the ledger counterpart of DrainAliases: every task row of
+// a retired alias ("aliases" in agents.json; service mail_to is not included)
+// moves to its declared successor. Live-leased rows are skipped and reported.
+// Over the wire the service re-checks the alias against its own registry and
+// stamps the authenticated session as actor.
+func (f *Facade) DrainAliasTasks(actor, reason string, dryRun bool) ([]routerstore.TaskTransferReport, error) {
+	if err := f.ValidateAgent("acting agent", actor); err != nil {
+		return nil, err
+	}
+	aliases, err := routerstore.RetiredAliases(f.registryFile())
+	if err != nil {
+		return nil, err
+	}
+	olds := make([]string, 0, len(aliases))
+	for old := range aliases {
+		olds = append(olds, old)
+	}
+	sort.Strings(olds)
+	var out []routerstore.TaskTransferReport
+	for _, old := range olds {
+		if err := f.ValidateAgent("alias successor", aliases[old]); err != nil {
+			return out, err
+		}
+		rep, err := f.store.TransferAliasTasks(old, aliases[old], actor+"@local", reason, dryRun)
+		out = append(out, rep)
+		if err != nil {
+			return out, err
+		}
+		if rep.Moved > 0 {
+			f.store.NotifyAgent(aliases[old])
 		}
 	}
 	return out, nil
