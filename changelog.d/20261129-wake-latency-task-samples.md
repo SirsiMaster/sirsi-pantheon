@@ -1,0 +1,1 @@
+- router: `sirsi router wake-latency` now also reports task first-claim latency (tasks.created to tasks.first_claimed_at), printed separately from item latency; lanes close items without claiming, so item samples are empty in production.
