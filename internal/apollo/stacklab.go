@@ -113,7 +113,11 @@ func ReadStackLabStore(home string) StackLabStore {
 	s.MovingNow, s.RecentCopies = readCopies(root)
 	s.Engines = readEngines()
 
-	s.Headline = fmt.Sprintf("%d models on this Mac (%.0f GB)", len(s.Models), float64(s.TotalBytes)/1e9)
+	noun := "models"
+	if len(s.Models) == 1 {
+		noun = "model"
+	}
+	s.Headline = fmt.Sprintf("%d %s on this Mac (%.0f GB)", len(s.Models), noun, float64(s.TotalBytes)/1e9)
 	switch {
 	case len(s.Hub.URLs) == 0:
 		s.Advice = "This Mac has no Stack Lab account, so it cannot copy new models. Set it up from Apollo › Fleet Care."
