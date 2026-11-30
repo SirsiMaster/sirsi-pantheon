@@ -1,0 +1,1 @@
+- Harden signer-daemon and signing-transport test fixtures so setup errors, unexpected source changes, or unavailable fake tools fail before execution. These changes affect tests only and do not change signing or publication.
