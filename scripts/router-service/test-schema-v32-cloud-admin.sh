@@ -14,7 +14,7 @@ mkdir "$T/socket"
 LC_ALL=C "$PGBIN/initdb" -D "$T/data" -U fixture_root -A trust --no-locale >"$T/init.log"
 "$PGBIN/pg_ctl" -D "$T/data" -o "-p 55580 -k $T/socket -c listen_addresses=''" -l "$T/pg.log" start -s
 export PGHOST="$T/socket" PGPORT=55580 PGUSER=fixture_root PGDATABASE=postgres
-q() { "$PGBIN/psql" -qtA -v ON_ERROR_STOP=1 -c "$1"; }
+q() { "$PGBIN/psql" -X -qtA -v ON_ERROR_STOP=1 -c "$1"; }
 q 'CREATE ROLE cloudsqlsuperuser NOLOGIN' >/dev/null
 q 'CREATE ROLE postgres LOGIN NOSUPERUSER CREATEROLE CREATEDB' >/dev/null
 q 'GRANT cloudsqlsuperuser TO postgres' >/dev/null
@@ -26,9 +26,9 @@ PGUSER=postgres q 'GRANT router_service TO router_migrator WITH ADMIN OPTION, IN
 export PGDATABASE=router
 q "SELECT roleid::regrole || ':' || admin_option || ':' || inherit_option || ':' || set_option FROM pg_auth_members WHERE member='postgres'::regrole AND roleid IN ('router_migrator'::regrole,'router_service'::regrole) ORDER BY 1"
 [ "$(q "SELECT count(*) FROM pg_auth_members WHERE member='postgres'::regrole AND roleid IN ('router_migrator'::regrole,'router_service'::regrole) AND admin_option AND NOT inherit_option AND NOT set_option")" = 2 ] || { echo 'FAIL creator memberships differ from PostgreSQL 16'; exit 1; }
-PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$BASE_SCHEMA" >"$T/base.log"
+PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$BASE_SCHEMA" >"$T/base.log"
 cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/schema.sql" "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql" >"$T/upgrade.sql"
-if ! PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/upgrade.log" 2>&1; then
+if ! PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/upgrade.log" 2>&1; then
  cat "$T/upgrade.log"; echo 'FAIL documented Cloud SQL postgres creator graph refused'; exit 1
 fi
 . "$ROOT/scripts/router-service/schema-v32-assert.sh"
@@ -72,7 +72,7 @@ for target in router_service router_migrator; do
   [ "$(q "SELECT pg_has_role('postgres','$target','SET')")" = "$expected_set" ] || { echo "FAIL $target indirect $mode SET oracle"; exit 1; }
   [ "$(q "SELECT pg_has_role('postgres','$target','USAGE')")" = "$expected_usage" ] || { echo "FAIL $target indirect $mode inheritance oracle"; exit 1; }
   [ "$(q "SELECT count(*) FROM pg_auth_members WHERE member='postgres'::regrole AND roleid='$target'::regrole AND admin_option AND NOT inherit_option AND NOT set_option")" = 1 ] || { echo 'FAIL original exempt edge changed'; exit 1; }
-  if "$PGBIN/psql" -q -v ON_ERROR_STOP=1 -f "$T/postgres-receipt-check.sql" >"$T/postgres-$target-$mode.log" 2>&1; then echo "FAIL postgres-specific invariant accepted indirect $mode to $target"; exit 1; fi
+  if "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -f "$T/postgres-receipt-check.sql" >"$T/postgres-$target-$mode.log" 2>&1; then echo "FAIL postgres-specific invariant accepted indirect $mode to $target"; exit 1; fi
   if q "$(cat "$ROOT/scripts/router-service/schema-v32-invariants.sql")" >"$T/indirect-invariant.log" 2>&1; then echo "FAIL full invariant accepted indirect $mode to $target"; exit 1; fi
   if verify_schema_v32 >"$T/indirect-readback.log" 2>&1; then echo "FAIL readback accepted indirect $mode to $target"; exit 1; fi
   q 'REVOKE fixture_bridge FROM postgres' >/dev/null

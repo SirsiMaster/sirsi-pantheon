@@ -15,14 +15,14 @@ mkdir "$T/socket"
 LC_ALL=C "$PGBIN/initdb" -D "$T/data" -U postgres -A trust --no-locale >"$T/init.log"
 "$PGBIN/pg_ctl" -D "$T/data" -o "-p 55579 -k $T/socket -c listen_addresses=''" -l "$T/pg.log" start -s
 export PGHOST="$T/socket" PGPORT=55579 PGUSER=postgres PGDATABASE=router
-q() { "$PGBIN/psql" -qtA -v ON_ERROR_STOP=1 -c "$1"; }
+q() { "$PGBIN/psql" -X -qtA -v ON_ERROR_STOP=1 -c "$1"; }
 "$PGBIN/createdb" router
-"$PGBIN/psql" -q -v ON_ERROR_STOP=1 -f "$ROOT/internal/routerstore/pg/roles.sql" >/dev/null
+"$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -f "$ROOT/internal/routerstore/pg/roles.sql" >/dev/null
 q 'ALTER DATABASE router OWNER TO router_migrator' >/dev/null
 # Two first creators, one of which does not use the preflight protocol.
 # Its v33 namespace remains uncommitted while our preflight starts.
 "$PGBIN/createdb" -O router_migrator router_empty
-PGDATABASE=router_empty PGUSER=router_migrator PGAPPNAME=future-first-creator "$PGBIN/psql" -q -v ON_ERROR_STOP=1 -c "BEGIN; CREATE SCHEMA router; CREATE TABLE router.schema_version(singleton boolean PRIMARY KEY DEFAULT true,version integer NOT NULL,applied_at text NOT NULL); INSERT INTO router.schema_version(version,applied_at) VALUES(33,'fixture'); SELECT pg_sleep(2); COMMIT;" >"$T/empty-writer.log" 2>&1 &
+PGDATABASE=router_empty PGUSER=router_migrator PGAPPNAME=future-first-creator "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -c "BEGIN; CREATE SCHEMA router; CREATE TABLE router.schema_version(singleton boolean PRIMARY KEY DEFAULT true,version integer NOT NULL,applied_at text NOT NULL); INSERT INTO router.schema_version(version,applied_at) VALUES(33,'fixture'); SELECT pg_sleep(2); COMMIT;" >"$T/empty-writer.log" 2>&1 &
 firstwriter=$!
 ready=0
 for _ in $(seq 1 100); do
@@ -30,7 +30,7 @@ for _ in $(seq 1 100); do
  sleep 0.05
 done
 [ "$ready" = 1 ] || { echo 'FAIL first creator did not reach uncommitted namespace'; exit 1; }
-if PGDATABASE=router_empty PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-preflight.sql" >"$T/empty-preflight.log" 2>&1; then echo 'FAIL preflight accepted concurrent first creator'; exit 1; fi
+if PGDATABASE=router_empty PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-preflight.sql" >"$T/empty-preflight.log" 2>&1; then echo 'FAIL preflight accepted concurrent first creator'; exit 1; fi
 wait "$firstwriter"
 [ "$(PGDATABASE=router_empty q 'SELECT version FROM router.schema_version')" = 33 ] && [ "$(PGDATABASE=router_empty q "SELECT count(*) FROM information_schema.tables WHERE table_schema='router' AND table_name='tasks'")" = 0 ] || { echo 'FAIL first-creator race changed future schema'; exit 1; }
 echo 'PASS concurrent first creator wins at v33 without v32 DDL'
@@ -38,7 +38,7 @@ echo 'PASS concurrent first creator wins at v33 without v32 DDL'
 # namespace before a competing non-cooperating first creator tries to create it.
 "$PGBIN/createdb" -O router_migrator router_ours
 { cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/schema.sql" "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql"; echo 'SELECT pg_sleep(2);'; } >"$T/first-v32.sql"
-PGDATABASE=router_ours PGUSER=router_migrator PGAPPNAME=v32-first-creator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/first-v32.sql" >"$T/ours-writer.log" 2>&1 &
+PGDATABASE=router_ours PGUSER=router_migrator PGAPPNAME=v32-first-creator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/first-v32.sql" >"$T/ours-writer.log" 2>&1 &
 ourswriter=$!
 ready=0
 for _ in $(seq 1 100); do
@@ -46,16 +46,16 @@ for _ in $(seq 1 100); do
  sleep 0.05
 done
 [ "$ready" = 1 ] || { echo 'FAIL v32 first creator did not reach uncommitted namespace'; cat "$T/ours-writer.log"; exit 1; }
-if PGDATABASE=router_ours PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA router' >"$T/second-creator.log" 2>&1; then echo 'FAIL competing first creator succeeded'; exit 1; fi
+if PGDATABASE=router_ours PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA router' >"$T/second-creator.log" 2>&1; then echo 'FAIL competing first creator succeeded'; exit 1; fi
 wait "$ourswriter"
 [ "$(PGDATABASE=router_ours q 'SELECT version FROM router.schema_version')" = 32 ] || { echo 'FAIL v32 first creation did not commit'; exit 1; }
 echo 'PASS v32 first creator excludes competing namespace creation'
-PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$BASE_SCHEMA" >"$T/base.log"
+PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$BASE_SCHEMA" >"$T/base.log"
 [ "$(q 'SELECT version FROM router.schema_version')" = 30 ] || { echo 'FAIL fixture is not v30'; exit 1; }
 q "INSERT INTO router.state(key,value) VALUES ('fixture:before','preserved')" >/dev/null
 # A concurrent version writer holds the row until v33 commits. The preflight
 # must wait, then reject v33 rather than validating the previous snapshot.
-PGAPPNAME=schema-race-fixture "$PGBIN/psql" -q -v ON_ERROR_STOP=1 -c "BEGIN; UPDATE router.schema_version SET version=33; SELECT pg_sleep(2); COMMIT;" >"$T/race-writer.log" 2>&1 &
+PGAPPNAME=schema-race-fixture "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -c "BEGIN; UPDATE router.schema_version SET version=33; SELECT pg_sleep(2); COMMIT;" >"$T/race-writer.log" 2>&1 &
 writer=$!
 ready=0
 for _ in $(seq 1 100); do
@@ -63,7 +63,7 @@ for _ in $(seq 1 100); do
  sleep 0.05
 done
 [ "$ready" = 1 ] || { echo 'FAIL concurrent writer did not reach locked state'; exit 1; }
-if PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-preflight.sql" >"$T/race-preflight.log" 2>&1; then echo 'FAIL preflight accepted concurrent v33'; exit 1; fi
+if PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-preflight.sql" >"$T/race-preflight.log" 2>&1; then echo 'FAIL preflight accepted concurrent v33'; exit 1; fi
 wait "$writer"
 [ "$(q 'SELECT version FROM router.schema_version')" = 33 ] || { echo 'FAIL concurrent v33 did not commit'; exit 1; }
 q 'UPDATE router.schema_version SET version=30' >/dev/null
@@ -71,16 +71,16 @@ echo 'PASS concurrent v33 writer is serialized and refused'
 # An unsupported future version must be refused before any v32 DDL.
 q 'UPDATE router.schema_version SET version=33' >/dev/null
 cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/schema.sql" "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql" >"$T/upgrade.sql"
-if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/v33.log" 2>&1; then echo 'FAIL v33 was accepted'; exit 1; fi
+if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/v33.log" 2>&1; then echo 'FAIL v33 was accepted'; exit 1; fi
 [ "$(q 'SELECT version FROM router.schema_version')" = 33 ] && [ "$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='router' AND table_name='tasks' AND column_name='row_identity'")" = 0 ] || { echo 'FAIL v33 refusal left v32 DDL'; exit 1; }
 echo 'PASS v33 refused before v32 DDL'
 q 'UPDATE router.schema_version SET version=30' >/dev/null
 # A safety assertion failure must roll back the whole v30->v32 transaction.
 { cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/schema.sql"; echo 'GRANT CREATE ON SCHEMA router TO router_service;'; cat "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql"; } >"$T/unsafe.sql"
-if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/unsafe.sql" >"$T/unsafe.log" 2>&1; then echo 'FAIL unsafe bundle committed'; exit 1; fi
+if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/unsafe.sql" >"$T/unsafe.log" 2>&1; then echo 'FAIL unsafe bundle committed'; exit 1; fi
 [ "$(q 'SELECT version FROM router.schema_version')" = 30 ] && [ "$(q "SELECT count(*) FROM information_schema.columns WHERE table_schema='router' AND table_name='tasks' AND column_name='row_identity'")" = 0 ] && [ "$(q "SELECT value FROM router.state WHERE key='fixture:before'")" = preserved ] || { echo 'FAIL assertion failure was not rolled back'; exit 1; }
 echo 'PASS in-transaction safety assertion rolls back upgrade'
-PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/upgrade.log"
+PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/upgrade.log"
 [ "$(q 'SELECT version FROM router.schema_version')" = 32 ] && [ "$(q "SELECT value FROM router.state WHERE key='fixture:before'")" = preserved ] || { echo 'FAIL v32 did not commit preserving row'; exit 1; }
 tables=$(q "SELECT count(*) FROM information_schema.tables WHERE table_schema='router' AND table_type='BASE TABLE'")
 triggers=$(q "SELECT count(DISTINCT trigger_name) FROM information_schema.triggers WHERE trigger_schema='router'")
@@ -178,20 +178,20 @@ q 'REVOKE UPDATE ON router.task_transfer_custody FROM router_service' >/dev/null
 # Negative control: the previous v32 schema replay REVOKEs ordinary DML but
 # leaves an explicit TRUNCATE grant on an existing protected table untouched.
 q 'GRANT TRUNCATE ON router.task_transfer_custody TO router_service' >/dev/null
-PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/internal/routerstore/pg/schema.sql" >"$T/truncate-replay.log"
+PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/internal/routerstore/pg/schema.sql" >"$T/truncate-replay.log"
 [ "$(q "SELECT has_table_privilege('router_service','router.task_transfer_custody','TRUNCATE')")" = t ] || { echo 'FAIL old schema did not retain explicit TRUNCATE'; exit 1; }
 # Real destructive operation, rolled back inside this disposable fixture.
 q 'BEGIN; SET ROLE router_service; TRUNCATE router.task_transfer_custody; ROLLBACK' >/dev/null
 [ "$(q "SELECT count(*) FROM unnest(ARRAY['INSERT','UPDATE','DELETE']) p WHERE has_table_privilege('router_service','router.task_transfer_custody',p)")" = 0 ] || { echo 'FAIL old DML-only predicate did not pass'; exit 1; }
 if verify_schema_v32 >"$T/truncate.log" 2>&1; then echo 'FAIL retained service TRUNCATE accepted'; exit 1; fi
 if q "$(cat "$ROOT/scripts/router-service/schema-v32-invariants.sql")" >"$T/invariant-truncate.log" 2>&1; then echo 'FAIL transaction invariant accepted retained TRUNCATE'; exit 1; fi
-PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/repair.log"
+PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/repair.log"
 [ "$(q "SELECT has_table_privilege('router_service','router.task_transfer_custody','TRUNCATE')")" = f ] || { echo 'FAIL explicit TRUNCATE repair'; exit 1; }
 if q 'BEGIN; SET ROLE router_service; TRUNCATE router.task_transfer_custody; ROLLBACK' >"$T/truncate-denied.log" 2>&1; then echo 'FAIL repaired service can still TRUNCATE'; exit 1; fi
 echo 'PASS v32 replay preserved old TRUNCATE; new gate rejected and repair revoked it'
 # The real ordered schema bundle must repair known excess grants atomically.
 q 'GRANT TRUNCATE ON router.task_transfer_custody TO router_service,PUBLIC' >/dev/null
-PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/atomic-repair.log"
+PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/atomic-repair.log"
 [ "$(q "SELECT has_table_privilege('router_service','router.task_transfer_custody','TRUNCATE')")" = f ] && [ "$(q "SELECT count(*) FROM aclexplode((SELECT relacl FROM pg_class WHERE oid='router.task_transfer_custody'::regclass)) a WHERE a.grantee=0 AND a.privilege_type='TRUNCATE'")" = 0 ] || { echo 'FAIL ordered bundle did not atomically revoke service/PUBLIC TRUNCATE'; exit 1; }
 # Check every other PostgreSQL 16 non-read table privilege on every protected
 # table, as effective privileges of service. Assertions run post-commit and in
@@ -209,19 +209,19 @@ if verify_schema_v32 >"$T/named-truncate.log" 2>&1; then echo 'FAIL named-reader
 if q "$(cat "$ROOT/scripts/router-service/schema-v32-invariants.sql")" >"$T/invariant-named-truncate.log" 2>&1; then echo 'FAIL invariant accepted named-reader TRUNCATE'; exit 1; fi
 # Named third-party grants are not silently revoked by the migration; they
 # cause the transaction to fail and the original state remains observable.
-if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/named-bundle.log" 2>&1; then echo 'FAIL bundle silently accepted named-reader TRUNCATE'; exit 1; fi
+if PGUSER=router_migrator PGOPTIONS='-c client_min_messages=warning' "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$T/upgrade.sql" >"$T/named-bundle.log" 2>&1; then echo 'FAIL bundle silently accepted named-reader TRUNCATE'; exit 1; fi
 [ "$(q "SELECT has_table_privilege('router_reader','router.task_transfer_custody','TRUNCATE')")" = t ] && [ "$(q 'SELECT version FROM router.schema_version')" = 32 ] || { echo 'FAIL named grant or version changed despite rollback'; exit 1; }
 echo 'PASS named destructive grant blocks schema replay and remains intact'
 q 'REVOKE TRUNCATE ON router.task_transfer_custody FROM router_reader' >/dev/null
 q 'GRANT TRUNCATE ON router.task_transfer_custody TO PUBLIC' >/dev/null
 if verify_schema_v32 >"$T/public-truncate.log" 2>&1; then echo 'FAIL PUBLIC TRUNCATE accepted'; exit 1; fi
 if q "$(cat "$ROOT/scripts/router-service/schema-v32-invariants.sql")" >"$T/invariant-public-truncate.log" 2>&1; then echo 'FAIL invariant accepted PUBLIC TRUNCATE'; exit 1; fi
-PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/public-repair.log"
+PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/public-repair.log"
 for priv in INSERT UPDATE DELETE TRUNCATE REFERENCES TRIGGER; do
  q "GRANT $priv ON router.task_transfer_custody TO PUBLIC" >/dev/null
  if verify_schema_v32 >"$T/public-priv.log" 2>&1; then echo "FAIL PUBLIC $priv accepted"; exit 1; fi
  if q "$(cat "$ROOT/scripts/router-service/schema-v32-invariants.sql")" >"$T/invariant-public-priv.log" 2>&1; then echo "FAIL invariant accepted PUBLIC $priv"; exit 1; fi
- PGUSER=router_migrator "$PGBIN/psql" -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/public-priv-repair.log"
+ PGUSER=router_migrator "$PGBIN/psql" -X -q -1 -v ON_ERROR_STOP=1 -f "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" >"$T/public-priv-repair.log"
  if [ "$(q "SELECT count(*) FROM aclexplode((SELECT relacl FROM pg_class WHERE oid='router.task_transfer_custody'::regclass)) a WHERE a.grantee=0 AND a.privilege_type='$priv'")" != 0 ]; then echo "FAIL repair retained PUBLIC $priv"; exit 1; fi
 done
 for priv in REFERENCES TRIGGER; do
@@ -264,7 +264,7 @@ while [ "$#" -gt 0 ]; do
    *) args+=("$1"); shift ;;
  esac
 done
-exec "$REAL_PSQL" "${args[@]}"
+exec "$REAL_PSQL" -X "${args[@]}"
 SHIM
 chmod +x "$T/bin/psql"
 PGOPTIONS='-c client_min_messages=warning' PATH="$T/bin:$PATH" TEST_SOCKET="$T/socket" TEST_BUNDLE="$T/apply.sql" REAL_PSQL="$PGBIN/psql" SVCPW=fixture /bin/sh "$T/job.sh" >"$T/job.out"
