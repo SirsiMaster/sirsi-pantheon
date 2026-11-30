@@ -161,6 +161,7 @@ fi
 # Reject capability/profile drift before pkgbuild or the package signer sees
 # this candidate. The expected capability is a separate CLI argument, not
 # inferred from the copied Info.plist.
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$APP_PATH/Contents/MacOS/sirsi" "$APP_PATH/Contents/MacOS/sirsi-menubar"
 # BEGIN tested pre-sign package-inventory command
 "${BUILD_DIR}/sirsi" package-inventory \
     --app "$APP_PATH" \
@@ -247,6 +248,7 @@ EXPANDED_ROOT="$PAYLOAD_ROOT/expanded-payload"
 python3 -B "${PROJECT_ROOT}/scripts/package_info_contract.py" "$EXPANDED_ROOT/PackageInfo" "$VERSION" "$VERSION"
 python3 -B "${PROJECT_ROOT}/scripts/artifact_modes.py" --payload "$EXPANDED_ROOT/Payload" --check
 /usr/bin/cmp -s "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi" "$EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi" || { echo "ERROR: expanded installer system and app CLI bytes differ" >&2; exit 1; }
+python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi" "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar" "$EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi"
 if /usr/bin/find "$EXPANDED_ROOT" -type f -name '._*' -print -quit | /usr/bin/grep -q .; then
     echo "ERROR: refusing PKG with AppleDouble files in its expanded payload." >&2
     exit 1
@@ -298,5 +300,15 @@ else
         exit 1
     fi
     echo "Development PKG is unsigned and must not be distributed as a commercial installer." >&2
+fi
+if [[ "$MODE" == "release" ]]; then
+    FINAL_EXPANDED_ROOT="$PAYLOAD_ROOT/final-signed-payload"
+    /usr/sbin/pkgutil --expand-full "$PKG_PATH" "$FINAL_EXPANDED_ROOT"
+    FINAL_APP="$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"
+    FINAL_SYSTEM_CLI="$FINAL_EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi"
+    python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$FINAL_APP/Contents/MacOS/sirsi" "$FINAL_APP/Contents/MacOS/sirsi-menubar" "$FINAL_SYSTEM_CLI"
+    /usr/bin/cmp -s "$FINAL_APP/Contents/MacOS/sirsi" "$APP_PATH/Contents/MacOS/sirsi" || { echo "ERROR: signed PKG app CLI differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$FINAL_APP/Contents/MacOS/sirsi-menubar" "$APP_PATH/Contents/MacOS/sirsi-menubar" || { echo "ERROR: signed PKG menubar differs from signed input" >&2; exit 1; }
+    /usr/bin/cmp -s "$FINAL_SYSTEM_CLI" "$APP_PATH/Contents/MacOS/sirsi" || { echo "ERROR: signed PKG system CLI differs from signed input" >&2; exit 1; }
 fi
 echo "${ARTIFACT_LABEL} PKG created: $PKG_PATH"

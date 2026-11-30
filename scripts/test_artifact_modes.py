@@ -42,7 +42,11 @@ class ArtifactModesTests(unittest.TestCase):
         # The DMG, local app and Makefile bundle all copy this one full-app plist.
         for relative in ("Makefile", "macapp/build-app.sh", "scripts/build-dmg.sh"):
             with self.subTest(builder=relative):
-                self.assertIn("cmd/sirsi-menubar/bundle/Info.plist", (repo / relative).read_text())
+                source = (repo / relative).read_text()
+                self.assertIn("cmd/sirsi-menubar/bundle/Info.plist", source)
+                self.assertRegex(source, rf"MACOSX_DEPLOYMENT_TARGET\s*:?=\s*{re.escape(expected_minimum)}")
+                self.assertIn("verify-macos-executables.py", source)
+                self.assertIn(f"pantheon-go-macos{match.group(1)}", source)
 
         # A stale metadata fixture must fail the same deployment-floor oracle.
         stale = dict(plist)

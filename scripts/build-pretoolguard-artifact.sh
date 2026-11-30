@@ -25,8 +25,13 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 GOWORK=off \
   go build -trimpath -o "$dir/sirsi-display-power-guard" ./cmd/sirsi-pretoolguard
 # The installer needs the supported libSystem ACL bridge; a no-cgo build
 # intentionally refuses metadata inspection and is not an install artifact.
+GOCACHE="$dir/go-cache-macos13" MACOSX_DEPLOYMENT_TARGET=13.0 \
 CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 GOWORK=off \
   go build -trimpath -o "$dir/sirsi-pretoolguard-install" ./cmd/sirsi-pretoolguard-install
+# Do not silently ship an installer that the app's supported macOS versions
+# cannot start. Use a fresh cache because cached cgo objects can target the host.
+minimum=$(/usr/bin/xcrun vtool -show-build "$dir/sirsi-pretoolguard-install" | /usr/bin/awk '$1 == "minos" { print $2 }')
+[[ "$minimum" == 13.0 ]] || { echo "installer macOS minimum is not 13.0: $minimum" >&2; exit 1; }
 printf 'source_commit=%s\n' "$actual" > "$dir/source.txt"
 shasum -a 256 "$dir/sirsi-display-power-guard" > "$dir/unsigned.sha256"
 shasum -a 256 "$dir/sirsi-pretoolguard-install" > "$dir/installer-unsigned.sha256"
