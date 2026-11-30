@@ -58,11 +58,12 @@ api() { # api METHOD URL  — JWT header via stdin so it never hits argv
 }
 
 inst=$(api GET "/users/$OWNER/installation") || die "installation lookup failed for $OWNER (App not installed, or network)"
-iid=$(printf '%s' "$inst" | tr ',' '\n' | sed -n 's/^[{ ]*"id": *\([0-9][0-9]*\).*/\1/p' | head -1)
+# plutil reads top-level keys only (the nested account object also has an "id").
+iid=$(printf '%s' "$inst" | plutil -extract id raw -o - - 2>/dev/null)
 [ -n "$iid" ] || die "no installation id in response"
 
 resp=$(api POST "/app/installations/$iid/access_tokens") || die "token mint failed"
-tok=$(printf '%s' "$resp" | tr ',' '\n' | sed -n 's/^[{ ]*"token": *"\([^"]*\)".*/\1/p' | head -1)
+tok=$(printf '%s' "$resp" | plutil -extract token raw -o - - 2>/dev/null)
 [ -n "$tok" ] || die "no token in response"
 
 umask 077

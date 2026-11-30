@@ -11,10 +11,16 @@ for f in sirsi-gh-token gh signin-check.sh; do
 done
 key="credential.https://github.com.helper"
 want="!$bin/sirsi-gh-token git-credential"
-# --get-all so other helpers (e.g. gh's) stay; only add ours if absent.
-if git config --global --get-all "$key" | grep -qxF "$want"; then
+# git runs every matching helper in order and the first password wins, so a stale
+# osxkeychain / gh helper would beat ours. Reset the list: ["", ours]. Generic credential.helper untouched.
+cur=$(git config --global --get-all "$key" || true)
+if [ "$cur" = "
+$want" ]; then
   echo "unchanged: git $key"
 else
-  git config --global --add "$key" "$want" && echo "added: git $key = $want"
+  git config --global --unset-all "$key" || true
+  git config --global --add "$key" "" && git config --global --add "$key" "$want" \
+    && echo "set: git $key = [\"\", $want] (previous values removed: ${cur:-none})"
 fi
+[ "$(command -v gh 2>/dev/null)" = "$bin/gh" ] || echo "warning: $bin/gh is not first on PATH; interactive shells and launchd lanes will still use the personal gh (no rc/plist edited)"
 [ -f "$HOME/.sirsi/fleet-app.pem" ] || echo "note: key not present yet (owner step): $HOME/.sirsi/fleet-app.pem"
