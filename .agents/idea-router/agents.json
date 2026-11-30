@@ -1191,6 +1191,8 @@
     "codex-home": "claude-home",
     "codex-finalwishes": "claude-finalwishes-m5",
     "codex-finalwishes-web": "claude-finalwishes-m5",
+    "codex-finalwishes-media-generation": "claude-finalwishes-m5",
+    "codex-fw-estate-repair": "claude-finalwishes-m5",
     "ssa": "sirsi-software-admin",
     "m5-apollo-rail": "claude-apollo-m5-rail",
     "claude-io-cylton": "mercury",
