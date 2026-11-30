@@ -18,9 +18,10 @@ jq -e --arg tag "$TAG" --arg expected "$EXPECTED" '
     (.metadata.generation|tostring)==(.status.observedGeneration|tostring);
   def valid_traffic:
     type=="array" and all(.[]; type=="object" and
-      (.revisionName|type)=="string" and (.revisionName|length)>0 and
+      (.revisionName|type)=="string" and (.revisionName|test("^[a-z]([-a-z0-9]*[a-z0-9])?$")) and
       (((.percent|type)=="number" and .percent>=0 and .percent<=100 and (.percent|floor)==.percent) or
-       (.percent==null and ((.tag|type)=="string" and (.tag|length)>0))));
+       .percent==null) and
+      ((.tag==null) or ((.tag|type)=="string" and (.tag|length)>0)));
   if (coherent_gen|not) then error("service generation is not observed")
   elif (.spec.traffic|valid_traffic|not) or (.status.traffic|valid_traffic|not) then error("invalid service traffic")
   elif ([.status.traffic[]|select(.percent>0)] as $s | ($s|length)==1 and $s[0].percent==100 and $s[0].revisionName==$expected | not) then error("serving revision changed")

@@ -3021,3 +3021,45 @@ independent review; no Cloud Run revision or traffic changed. The live transfer
 API still rejects the aliases, and direct M5 messaging remains refused by the
 139 stale-started-record saturation guard. Keep rows/statuses unchanged until a
 reviewed clean-source stage and separately authorized promotion are completed.
+
+### 2026-11-30 — Cloud Run alias promotion and transfer readback
+
+PR #1531 (`bfa51272a2541c02cb2fff6230a833e15f21199d`) merged as
+`46f9e2a823fbdaad99ed4b537d1038b4a0789f64`. Independent `claude-home` review
+returned ACCEPT for the exact PR head; required CI contexts passed. A fresh
+Ma'at stage-only admission built and health-probed a zero-traffic tagged
+revision. The subsequent guarded stage/promote path built a second revision
+and successfully shifted 100% of traffic, but then refused tag removal because
+the Cloud Run desired spec contains a valid untagged revision whose percent is
+omitted. The rollback helper encountered the same overly strict parser and
+failed closed without a rollback update. No assertion is made that the command
+completed cleanly; exact Ma'at terminal is
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/bf5d63059ac94a8a98e21dcb8d5b7d76/terminal.json`.
+Read-only Cloud Run inspection confirms the new revision
+`sirsi-router-s-5ba32f6134e6c181a4cbb68c` is Ready and serves 100%, old serving
+revision remains tagged at zero, and digest is
+`sha256:6a425a23b2ba235edd72dd2353dbd5006b408a93dbb06250a76228696bcdd631`.
+
+Using the canonical authenticated router client, task-drain dry-runs showed
+one open row under `codex-finalwishes-media-generation` and three under
+`codex-fw-estate-repair`, all targeting `claude-finalwishes-m5` with no live
+leases/collisions. Applied each named alias separately. Readback shows all four
+under M5 with unchanged statuses (in-progress, pending, two blocked), and
+`task why` confirms the first two row predicates claimable while the blocked
+rows remain unclaimable with their existing reasons. No row was completed and
+no task was claimed as M5. Inbox-level alias dry-run moved zero; M5 inbox is
+still empty. Global router status has 638 open messages; no global-clear claim.
+
+Follow-up source branch `codex/router-null-spec-traffic-guard-20261130` accepts
+valid Cloud Run untagged omitted/null percentages as zero in stage post-probe
+validation, tag removal and version-bound traffic-set/rollback validation. It
+adds synthetic end-to-end controls for a valid untagged null-percent target
+surviving stage/promotion/tag removal and for rollback with an untagged omitted
+target. Changelog and Thoth were updated. Fresh Ma'at admission passed
+`traffic-target.test.sh`, `staged-tag.test.sh`, `rollback-serving.test.sh`, and
+`git diff --check` (terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/ccc65ca85ba74c86bca52a376ed04510/terminal.json`).
+The earlier attempt failed because the first correction omitted the
+set-traffic-target status validator; that defect is fixed in the passing tree.
+Source review/PR and cleanup-tag mutation remain pending. Current serving state
+and the leftover stage tag remain as observed above.

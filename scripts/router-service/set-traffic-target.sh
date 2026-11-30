@@ -14,7 +14,7 @@ version="$(jq -er '
 ' <<<"$service")" || { echo "traffic: missing service version; no update attempted" >&2; exit 1; }
 current="$(jq -er '
   if (.status.traffic | type) != "array" then error("missing status traffic") else .status.traffic end
-  | if all(.[]; type == "object" and ((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent or (.percent == null and (.tag | type == "string" and length > 0)))) then . else error("invalid status traffic") end
+  | if all(.[]; type == "object" and (.revisionName | type == "string" and length > 0) and (((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent) or .percent == null) and ((.tag == null) or (.tag | type == "string" and length > 0))) then . else error("invalid status traffic") end
   | [ .[] | select((.percent // 0) > 0) ]
   | if length == 1 and .[0].percent == 100 and (.[0].revisionName | type == "string") then .[0].revisionName else error("serving target is split or unknown") end
 ' <<<"$service")" || { echo "traffic: serving target is split or unknown; no update attempted" >&2; exit 1; }
@@ -26,7 +26,7 @@ generation_ok="$(jq -er '
 ' <<<"$service")" || { echo "traffic: desired and observed service generations differ; no update attempted" >&2; exit 1; }
 spec_current="$(jq -er '
   if (.spec.traffic | type) != "array" then error("missing desired traffic") else .spec.traffic end
-  | if all(.[]; type == "object" and (.revisionName | type == "string" and length > 0) and (((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent) or (.percent == null and (.tag | type == "string" and length > 0)))) then . else error("invalid desired traffic") end
+  | if all(.[]; type == "object" and (.revisionName | type == "string" and length > 0) and (((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent) or .percent == null) and ((.tag == null) or (.tag | type == "string" and length > 0))) then . else error("invalid desired traffic") end
   | [ .[] | select((.percent // 0) > 0 and .tag == null) ]
   | if length == 1 and .[0].percent == 100 then .[0].revisionName else error("desired traffic is split or floating") end
 ' <<<"$service")" || { echo "traffic: desired traffic is not a fixed 100% revision; no update attempted" >&2; exit 1; }
@@ -38,7 +38,7 @@ trap 'rm -f "$manifest"' EXIT
 jq -e --arg expected "$EXPECTED" --arg target "$TARGET" --arg version "$version" '
   if .metadata.name != "sirsi-router" or .metadata.resourceVersion != $version or (.spec.traffic | type) != "array" then error("invalid service spec") else . end
   | .spec.traffic as $traffic
-  | if ($traffic | all(.[]; type == "object" and (.revisionName | type == "string" and length > 0) and (((.percent | type == "number" and . >= 0 and . <= 100 and floor == .)) or (.percent == null and (.tag | type == "string" and length > 0))))) then . else error("invalid configured traffic") end
+  | if ($traffic | all(.[]; type == "object" and (.revisionName | type == "string" and length > 0) and (((.percent | type == "number" and . >= 0 and . <= 100 and floor == .)) or .percent == null) and ((.tag == null) or (.tag | type == "string" and length > 0)))) then . else error("invalid configured traffic") end
   | if ([ $traffic[] | select(.revisionName == $expected and .tag == null and .percent == 100) ] | length) != 1 then error("expected untagged serving revision absent from spec") else . end
   | .spec.traffic = ([ $traffic[] | if .tag != null then . else .percent = (if .revisionName == $target then 100 else 0 end) end ] | if any(.[]; .revisionName == $target and .tag == null) then . else . + [{revisionName:$target,percent:100}] end)
   | {apiVersion:(.apiVersion // "serving.knative.dev/v1"),kind:(.kind // "Service"),metadata:({name:.metadata.name,namespace:.metadata.namespace,resourceVersion:.metadata.resourceVersion,labels:(.metadata.labels // {}),annotations:(.metadata.annotations // {})}|with_entries(select(.value != null))),spec:.spec}

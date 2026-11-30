@@ -18,7 +18,7 @@ fi
 if [ "$1 $2 $3 $4" = "run services describe sirsi-router" ]; then
   rev="$(<"$MOCK_TRAFFIC_STATE")"
   version="$(<"$MOCK_VERSION_STATE")"
-  jq -cn --arg rev "$rev" --arg version "$version" '{apiVersion:"serving.knative.dev/v1",kind:"Service",metadata:{name:"sirsi-router",namespace:"demo",resourceVersion:$version,generation:1},spec:{traffic:[{revisionName:$rev,percent:100}]},status:{observedGeneration:1,traffic:[{revisionName:$rev,percent:100}]}}'
+  jq -cn --arg rev "$rev" --arg version "$version" '{apiVersion:"serving.knative.dev/v1",kind:"Service",metadata:{name:"sirsi-router",namespace:"demo",resourceVersion:$version,generation:1},spec:{traffic:[{revisionName:$rev,percent:100},{revisionName:"stale-untagged"}]},status:{observedGeneration:1,traffic:[{revisionName:$rev,percent:100},{revisionName:"stale-untagged"}]}}'
   if [ "${MOCK_RACE_AFTER_DESCRIBE:-0}" = 1 ]; then
     printf 'other-rev\n' >"$MOCK_TRAFFIC_STATE"
     printf 'v2\n' >"$MOCK_VERSION_STATE"
