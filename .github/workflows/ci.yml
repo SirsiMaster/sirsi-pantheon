@@ -337,6 +337,11 @@ jobs:
           sentinel_dir=$(mktemp -d /tmp/pantheon-ci-psqlrc.XXXXXXXX)
           export PSQLRC="$sentinel_dir/protected-rc"
           printf '\\! touch "%s"\n' "$sentinel_dir/unexpected" > "$PSQLRC"
+          if refusal=$(bash scripts/check-pg-schema.sh 2>&1); then
+            echo 'ERROR: standalone schema checker accepted conflicting connection settings' >&2
+            exit 1
+          fi
+          [[ "$refusal" == *'unset PGHOSTADDR and PGSERVICE'* ]] || { echo "$refusal" >&2; exit 1; }
           bash scripts/ci-postgres-socket.test.sh
           bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
           export BASE_SCHEMA="$PWD/internal/routerstore/testdata/pg-schema-v30.sql"
