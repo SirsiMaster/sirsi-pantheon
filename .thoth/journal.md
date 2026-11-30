@@ -2994,7 +2994,30 @@ Fresh Ma'at-admitted `go test ./internal/dispatch -count=1` and
 `go vet ./internal/dispatch` passed (terminal
 `c22a8af34c334607a512a12671ab8576`). A direct router handoff to M5 was refused
 without appending because the saturation guard reports 139 stale started
-records (limit 99). No task row was transferred or marked done; no PR, push,
-merge, service deployment, or host re-pin has occurred. Next: independent
-review, normal merge/deploy/re-pin, dry-run alias drain, then M5 claims and
-works each row with evidence; preserve original statuses and blockers.
+records (limit 99). No task row was transferred or marked done. PR, merge and
+host re-pin occurred later; see the following continuation for current state.
+
+### 2026-11-30 — Alias service registry and Cloud Run traffic preflight
+
+PR #1530 (`2b271a4a5dc9bf92308fb5879af63bf14a01f56c`) merged as
+`2cb68f1dd7baa3c9c7746df1c090bfe91e516816`; hosted checks and independent
+`claude-home` source review passed. The host registry now pins that merged
+origin/main snapshot. The live task-transfer endpoint still rejects the new
+aliases, confirming the service image has not incorporated the packaged
+recipient registry. The four original task rows remain untouched.
+
+Ma'at-admitted `stage.sh --stage-only` stopped before image build or mutation:
+`traffic-target.sh` refused the live service status because it contains an
+untagged revision with omitted `percent`. Read-only Cloud Run output showed one
+explicit 100% serving revision plus that entry. Google's official Cloud Run v2
+API states omitted traffic `percent` defaults to zero. A follow-up change in
+`scripts/router-service/traffic-target.sh` now accepts omitted/null percent as
+zero only after requiring valid revision identities, and still requires one
+explicit 100% serving target. Synthetic traffic-target tests pass under Ma'at
+terminal `b424d0f8d3e949478157fa9d789a2f59`; controls cover untagged omitted/null
+zero entries and missing-revision refusal. `stage.test.sh` was not reached
+because it enforces clean committed source. This follow-up remains local pending
+independent review; no Cloud Run revision or traffic changed. The live transfer
+API still rejects the aliases, and direct M5 messaging remains refused by the
+139 stale-started-record saturation guard. Keep rows/statuses unchanged until a
+reviewed clean-source stage and separately authorized promotion are completed.
