@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.183] — 2026-11-29
+
+- Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
+
+- Add optional fleet GitHub App token and sign-in helpers, including a Git credential helper and an alert-only sign-in check. The helpers require separately configured App credentials; fleet installation and sign-in behavior have not been verified by this release preparation.
+
 ## [0.24.182] — 2026-11-29
 
 - Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.

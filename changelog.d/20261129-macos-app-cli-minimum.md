@@ -1,1 +1,0 @@
-- Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
