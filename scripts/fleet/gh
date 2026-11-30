@@ -1,14 +1,26 @@
 #!/bin/sh
 # gh wrapper: injects a fleet-App token so gh never needs a human sign-in.
-self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+# resolve: follow symlinks to the final file path.
+resolve() {
+  p=$1
+  while [ -L "$p" ]; do
+    l=$(readlink "$p"); case $l in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+  done
+  echo "$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")"
+}
+self=$(resolve "$0")
 real=
 IFS=:
-for d in $PATH; do
-  c=$d/gh
-  [ -x "$c" ] && [ "$c" != "$self" ] && [ "$(cd "$d" && pwd)/gh" != "$self" ] && { real=$c; break; }
+for c in $(echo "$PATH" | sed 's#:#/gh:#g')/gh /opt/homebrew/bin/gh /usr/local/bin/gh; do
+  [ -x "$c" ] && [ ! -d "$c" ] && [ "$(resolve "$c")" != "$self" ] && { real=$c; break; }
 done
 unset IFS
 [ -n "$real" ] || { echo "gh wrapper: real gh not found" >&2; exit 127; }
-GH_TOKEN=$("$(dirname "$self")/sirsi-gh-token") || exit 1
+tok=
+for t in "$(dirname "$0")/sirsi-gh-token" "$(dirname "$self")/sirsi-gh-token" "$HOME/.sirsi/bin/sirsi-gh-token"; do
+  [ -x "$t" ] && { tok=$t; break; }
+done
+[ -n "$tok" ] || { echo "gh wrapper: sirsi-gh-token not found" >&2; exit 127; }
+GH_TOKEN=$("$tok") || exit 1
 export GH_TOKEN
 exec "$real" "$@"
