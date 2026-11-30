@@ -4,7 +4,7 @@
 #
 # CLAIM (A35): internal/routerstore/pg/{roles,schema}.sql apply cleanly as
 # router_migrator on an empty database; every table, partial unique index and
-# trigger from SQLite schema v16 exists; a wake_event is emitted in the same
+# required v32 safety triggers exist and are enabled; a wake_event is emitted in the same
 # transaction as an item insert; router_service cannot run DDL.
 #
 # Needs a reachable Postgres. Connection comes from PGHOST/PGPORT/PGUSER (a
@@ -28,7 +28,7 @@ psqlq -d "$DB" -c "DROP ROLE IF EXISTS router_service; DROP ROLE IF EXISTS route
 psqlq -d "$DB" -c "CREATE ROLE router_migrator LOGIN CREATEDB CREATEROLE; CREATE ROLE router_service LOGIN CREATEDB CREATEROLE;" >/dev/null
 psqlq -d "$DB" -c "ALTER DATABASE $DB OWNER TO router_migrator;" >/dev/null
 attrs() { psqlq -d "$DB" -c "SELECT rolsuper||' '||rolcreaterole||' '||rolcreatedb||' '||rolbypassrls FROM pg_roles WHERE rolname='router_service';"; }
-bundle="$(mktemp)"; cat "$ROOT/internal/routerstore/pg/roles.sql" "$ROOT/internal/routerstore/pg/schema.sql" > "$bundle"
+bundle="$(mktemp)"; cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/roles.sql" "$ROOT/internal/routerstore/pg/schema.sql" "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql" > "$bundle"
 # Negative control first: without ADMIN OPTION on router_service the migrator's ALTER ROLE is refused
 # (PostgreSQL 16 user.c AlterRole) and, because the bundle is one transaction, nothing lands.
 if PGUSER=router_migrator psqlq -1 -d "$DB" -f "$bundle" >/dev/null 2>&1; then
@@ -49,10 +49,10 @@ version=$(psqlq -d "$DB" -c "SELECT version FROM router.schema_version;")
 # information_schema.triggers lists one row per (trigger, event); count distinct names.
 trigger_names=$(psqlq -d "$DB" -c "SELECT count(DISTINCT trigger_name) FROM information_schema.triggers WHERE trigger_schema='router';")
 
-[ "$tables" = 20 ]        || { echo "FAIL: expected 20 tables (19 + schema_version), got $tables"; exit 1; }
-[ "$trigger_names" = 12 ] || { echo "FAIL: expected 12 triggers, got $trigger_names"; exit 1; }
-[ "$partial" -ge 5 ]      || { echo "FAIL: expected >=5 partial indexes, got $partial"; exit 1; }
-[ "$version" = 30 ]       || { echo "FAIL: schema_version should pair with SQLite v30, got $version"; exit 1; }
+# Use the same post-commit verifier as the deployed schema job.
+q() { psqlq -d "$DB" -c "$1"; }
+. "$ROOT/scripts/router-service/schema-v32-assert.sh"
+verify_schema_v32
 
 # Behaviour: an open item emits exactly one wake event (trigger), as
 # router_service, and a duplicate event_key is ignored (ON CONFLICT DO NOTHING).
@@ -72,7 +72,7 @@ got=$(PGUSER=router_service psqlq -d "$DB" <<'SQL'
 SET search_path = router;
 INSERT INTO items(id,from_agent,to_agent,title,opened) VALUES('it-2','a','b','t','2026-01-01T00:00:00Z');
 UPDATE wake_events SET status='leased' WHERE source_id='it-2';
-UPDATE items SET lease_token='tok' WHERE id='it-2';
+UPDATE items SET status='claimed',lease_token='tok',lease_expires='2099-01-01T00:00:00Z' WHERE id='it-2';
 SELECT status||':'||ack_ref FROM wake_events WHERE source_id='it-2';
 SQL
 )
