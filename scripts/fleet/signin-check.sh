@@ -5,7 +5,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 dead() { rc=1; }
 
 if command -v gh >/dev/null 2>&1; then
-  if login=$(gh api user -q .login 2>/dev/null); then echo "github: OK ($login)"
+  # An App installation token gets 403 on `gh api user`; probe a repo instead.
+  if gh api "repos/${SIRSI_FLEET_OWNER:-SirsiMaster}/sirsi-pantheon" -q .full_name >/dev/null 2>&1; then echo "github: OK (via $(command -v gh))"
   else echo "github: DEAD (401)"; dead; fi
 else echo "github: absent"; fi
 

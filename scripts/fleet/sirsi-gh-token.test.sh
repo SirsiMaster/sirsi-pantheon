@@ -40,3 +40,29 @@ password=ghs_FAKE" ] || fail "credential output wrong: $out"
 out=$(printf 'protocol=https\nhost=example.com\n\n' | sh "$S" git-credential get)
 [ -z "$out" ] || fail "emitted creds for other host"
 echo "PASS: git-credential github.com only"
+
+# --- install.sh (fresh HOME so the earlier fixtures stay untouched) ---
+I="$here/install.sh"
+H=$(mktemp -d); trap 'rm -rf "$T" "$H"' EXIT
+mkdir -p "$H/.sirsi"
+if HOME=$H GIT_CONFIG_GLOBAL=$H/gitconfig sh "$I" >/dev/null 2>&1; then fail "install ran without key"; fi
+echo "PASS: install refuses without key"
+echo dummy > "$H/.sirsi/fleet-app.pem"; chmod 600 "$H/.sirsi/fleet-app.pem"
+printf 'export FOO=1' > "$H/.zshrc"   # no trailing newline on purpose
+HOME=$H GIT_CONFIG_GLOBAL=$H/gitconfig sh "$I" >/dev/null 2>&1 || fail "install failed"
+HOME=$H GIT_CONFIG_GLOBAL=$H/gitconfig sh "$I" >/dev/null 2>&1 || fail "install rerun failed"
+for rc in .zshenv .zprofile .zshrc; do
+  [ "$(grep -c 'sirsi-fleet gh wrapper' "$H/$rc")" = 1 ] || fail "$rc: marker not exactly once"
+  [ "$(tail -n1 "$H/$rc")" = 'export PATH="$HOME/.sirsi/fleet-bin:$PATH"  # sirsi-fleet gh wrapper' ] || fail "$rc: PATH line not last/exact"
+done
+for f in gh sirsi-gh-token; do
+  [ "$(readlink "$H/.sirsi/fleet-bin/$f")" = "$H/.sirsi/bin/$f" ] || fail "symlink $f wrong"
+done
+echo "PASS: install appends once to 3 rc files, creates symlinks"
+
+# --- gh wrapper via the fleet-bin symlink: must skip itself, find the stub gh, and the token ---
+mkdir -p "$H/real"; printf '#!/bin/sh\necho "real-gh token=$GH_TOKEN $*"\n' > "$H/real/gh"; chmod +x "$H/real/gh"
+cp "$S" "$H/.sirsi/bin/sirsi-gh-token"; cp "$T/.sirsi/fleet-app.pem" "$T/.sirsi/fleet-app.id" "$H/.sirsi/"
+out=$(HOME=$H PATH="$H/.sirsi/fleet-bin:$H/real:$T/stub:/usr/bin:/bin" "$H/.sirsi/fleet-bin/gh" repo view) || fail "wrapper failed"
+[ "$out" = "real-gh token=ghs_FAKE repo view" ] || fail "wrapper output wrong: $out"
+echo "PASS: gh wrapper resolves past its own symlink"
