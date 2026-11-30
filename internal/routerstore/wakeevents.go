@@ -118,7 +118,6 @@ func (s *SQLiteStore) claimWakeEventForOnce(agent string, ttl time.Duration) (*W
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
-	now := s.clock().UTC()
 	token, err := newToken()
 	if err != nil {
 		return nil, err
@@ -133,7 +132,7 @@ func (s *SQLiteStore) claimWakeEventForOnce(agent string, ttl time.Duration) (*W
 		return nil, err
 	}
 	// Wake scheduling and expiry use the same database time as the lease.
-	now, err = s.databaseClockTime(tx)
+	now, err := s.databaseClockTime(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +535,6 @@ func (s *SQLiteStore) FailWakeEvent(eventID, token, failure string) error {
 }
 
 func (s *SQLiteStore) failWakeEventOnce(eventID, token, failure string) error {
-	now := s.clock().UTC()
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return err
@@ -569,7 +567,7 @@ func (s *SQLiteStore) failWakeEventOnce(eventID, token, failure string) error {
 	if parseErr != nil || !expires.After(dbNow) {
 		return ErrLeaseInvalid
 	}
-	now = dbNow
+	now := dbNow
 	clockPredicate := `julianday(?)>julianday(` + s.databaseClockSQL() + `)`
 	if tx.d.name == "postgres" {
 		clockPredicate = `?::timestamptz>(` + s.databaseClockSQL() + `)::timestamptz`

@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -122,7 +121,7 @@ func TestPrototypeVersionShareLockFencesUpgrade(t *testing.T) {
 		t.Fatal("upgrade remained blocked")
 	}
 	if version != postgresSchemaVersion {
-		t.Fatal(fmt.Sprintf("unexpected version %d", version))
+		t.Fatalf("unexpected version %d", version)
 	}
 }
 

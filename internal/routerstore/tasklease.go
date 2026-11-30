@@ -284,11 +284,11 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 
 func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt Receipt, reuseOK bool) error {
 	return s.retryWrite(func() error {
-		return s.completeTaskLeaseTxOnce(agent, taskID, token, receipt, s.clock().UTC(), reuseOK)
+		return s.completeTaskLeaseTxOnce(agent, taskID, token, receipt, reuseOK)
 	})
 }
 
-func (s *SQLiteStore) completeTaskLeaseTxOnce(agent, taskID, token string, receipt Receipt, now time.Time, reuseOK bool) error {
+func (s *SQLiteStore) completeTaskLeaseTxOnce(agent, taskID, token string, receipt Receipt, reuseOK bool) error {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return err
@@ -317,7 +317,7 @@ func (s *SQLiteStore) completeTaskLeaseTxOnce(agent, taskID, token string, recei
 			if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
 				return err
 			}
-			now = s.clock().UTC()
+			now := s.clock().UTC()
 			var live bool
 			if err := tx.QueryRow(`SELECT lease_token=? AND status='in-progress' AND lease_expires>? AND lease_expires>to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM tasks WHERE agent=? AND task_id=?`, token, now.Format(time.RFC3339), agent, taskID).Scan(&live); err != nil {
 				return err
@@ -352,7 +352,7 @@ func (s *SQLiteStore) completeTaskLeaseTxOnce(agent, taskID, token string, recei
 	if err := s.lockTaskLeaseRow(tx, agent, taskID); err != nil {
 		return err
 	}
-	now = s.clock().UTC()
+	now := s.clock().UTC()
 	dbNow := s.databaseClockSQL()
 	res, err := tx.Exec(`UPDATE tasks SET status='done',result_ref=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=?`+taskLeaseFence+` AND lease_expires>`+dbNow+`;`,
 		receipt.String(), now.Format(time.RFC3339), agent, taskID, token, now.Format(time.RFC3339))
