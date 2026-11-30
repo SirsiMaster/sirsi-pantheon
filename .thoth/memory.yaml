@@ -1,13 +1,24 @@
 # 𓁟 Thoth — Project Memory for Sirsi Pantheon
-# 2026-11-30 Codex-to-M5 ledger handoff: PR #1530 merged as 2cb68f1 and this
-# host pins that origin/main snapshot. Live Cloud Run task transfer still
-# rejects the new aliases; four rows remain unchanged. Direct M5 message refused
-# by saturation (139 stale started records, limit 99). Ma'at stage-only stopped
-# before build/deploy because traffic preflight rejected an untagged revision
-# with omitted percent; official Cloud Run v2 semantics say omitted percent is
-# zero. A local preflight/test fix awaits independent review; synthetic tests
-# pass. No service revision or traffic changed. Next: review, CI, stage, separate
-# promotion, then status-preserving drain and M5 claim/work. No completion claim.
+# 2026-11-30: PR #1530 merged as 2cb68f1 and #1531 as 46f9e2a. Cloud Run
+# revision sirsi-router-s-5ba32f6134e6c181a4cbb68c is healthy and serves 100%;
+# image digest 6a425a23b2ba235edd72dd2353dbd5006b408a93dbb06250a76228696bcdd631.
+# Ma'at stage-only exact 46f9 succeeded (terminal 51efe72c16ae4ef280d721c7c34e806e).
+# Guarded promotion shifted traffic successfully, but post-promotion tag removal
+# refused Cloud Run's valid untagged/null spec entry; its rollback guard also
+# failed closed. Terminal bf5d63059ac94a8a98e21dcb8d5b7d76 is child_failed,
+# not a rollback claim. Readback confirms new revision healthy at 100%; prior
+# serving revision remains tagged at zero. Follow-up branch
+# codex/router-null-spec-traffic-guard-20261130 fixes stage/tag-remove/CAS-rollback
+# validation for omitted/null zero fields; traffic-target, staged-tag, and rollback
+# synthetic tests pass fresh Ma'at terminal ccc65ca85ba74c86bca52a376ed04510.
+# Source review/PR and cleanup-tag mutation remain pending; no follow-up traffic
+# mutation has occurred.
+# Live alias task-transfer dry-runs mapped the four expected records. Actual
+# router task drain moved all four to claude-finalwishes-m5 with status/history
+# preserved: 1 in-progress, 1 pending, 2 blocked; none completed. M5 inbox remains
+# empty. Global router still has 638 open messages; this is not a global-clear
+# claim. Two rows have claimable row predicates; the two blocked rows keep their
+# external blockers. No M5 claim is impersonated. See journal 2026-11-30.
 # Nov29 M5 handoff continuation: source/main already contains PR1513's task-ledger
 # alias transfer, but the installed v0.24.181 CLI/service do not expose it and
 # the host registry is pinned before the new web alias. Isolated release branch

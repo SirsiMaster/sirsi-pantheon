@@ -107,8 +107,10 @@ staged_target() {
   target=$(jq -ser --arg tag "$TAG" --arg prev "$PREV" --arg expected "$EXPECTED" '
     if length != 1 or .[0].metadata.name != "sirsi-router" or (.[0].status.traffic | type) != "array" then error("invalid service") else .[0].status.traffic end
     | if all(.[]; type == "object" and
+        (.revisionName | type == "string" and test("^[a-z]([-a-z0-9]*[a-z0-9])?$")) and
         (((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent)
-         or (.percent == null and (.tag | type == "string" and length > 0)))) then . else error("invalid traffic") end
+         or .percent == null) and
+        ((.tag == null) or (.tag | type == "string" and length > 0))) then . else error("invalid traffic") end
     | . as $traffic
     | [ $traffic[] | select((.percent // 0) > 0) ] as $serving
     | [ $traffic[] | select(.tag == $tag) ] as $staged
