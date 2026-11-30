@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-11-29 — v0.24.183 release candidate
+
+- Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
+- Add optional fleet GitHub App token and sign-in helpers, including a Git credential helper and an alert-only sign-in check. The helpers require separately configured App credentials; fleet installation and sign-in behavior have not been verified by this release preparation.
+
 ## 2026-11-29 — v0.24.182 release candidate
 
 - Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.
