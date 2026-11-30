@@ -1,4 +1,14 @@
 # 𓁟 Thoth — Project Memory for Sirsi Pantheon
+# 2026-11-30 Codex-to-M5 ledger handoff: local candidate e5766014 adds the two
+# missing retired aliases `codex-finalwishes-media-generation` and
+# `codex-fw-estate-repair` → `claude-finalwishes-m5`, with a shipped-registry
+# test and changelog. Fresh admitted dispatch package test/vet PASS (terminal
+# c22a8af34c334607a512a12671ab8576; focused test terminal
+# afa8a943f5c64b9eaef49f2fdcabd338). Not pushed/merged/re-pinned; no ledger
+# rows transferred. M5 inbox direct handoff was refused by router saturation:
+# 139 stale started records vs limit 99. Four nonterminal rows remain in old
+# sub-lanes; transfer must preserve status/blockers/evidence and M5 must claim
+# them after the supported alias drain. No completion claimed.
 # Nov29 M5 handoff continuation: source/main already contains PR1513's task-ledger
 # alias transfer, but the installed v0.24.181 CLI/service do not expose it and
 # the host registry is pinned before the new web alias. Isolated release branch

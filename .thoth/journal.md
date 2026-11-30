@@ -2979,3 +2979,22 @@ zero actionable. This is unresolved projection/assignment state, not completion.
 The codex-finalwishes-web ledger remains 54 blocked and 27 done. Transfer remains
 held until the release is published/deployed, host registry is re-pinned, and an
 exact dry-run is reconciled. Unresolved task statuses must stay open under M5.
+
+## 2026-11-30 — Retired FinalWishes sub-lane alias candidate
+
+The user directed that remaining FinalWishes work formerly keyed to Codex be
+owned and worked by `claude-finalwishes-m5`. A fresh router query found four
+unfinished task rows still keyed to `codex-finalwishes-media-generation` and
+`codex-fw-estate-repair`; the shipped registry only maps the parent Codex
+FinalWishes aliases, so `task drain-aliases` correctly could not move these
+rows. I added the two exact aliases to `.agents/idea-router/agents.json`,
+extended the shipped-registry alias test, and added a changelog fragment in
+local commit `e5766014` on `codex/retired-finalwishes-sublanes-to-m5-20261130`.
+Fresh Ma'at-admitted `go test ./internal/dispatch -count=1` and
+`go vet ./internal/dispatch` passed (terminal
+`c22a8af34c334607a512a12671ab8576`). A direct router handoff to M5 was refused
+without appending because the saturation guard reports 139 stale started
+records (limit 99). No task row was transferred or marked done; no PR, push,
+merge, service deployment, or host re-pin has occurred. Next: independent
+review, normal merge/deploy/re-pin, dry-run alias drain, then M5 claims and
+works each row with evidence; preserve original statuses and blockers.
