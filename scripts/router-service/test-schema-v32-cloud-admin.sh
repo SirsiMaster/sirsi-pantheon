@@ -3,7 +3,11 @@ set -euo pipefail
 : "${BASE_SCHEMA:?set BASE_SCHEMA to the v30 schema file}"
 ROOT=$(git rev-parse --show-toplevel)
 PGBIN=${PGBIN:-$(dirname "$(command -v pg_ctl)")}
-T=$(mktemp -d)
+# Never let inherited libpq settings redirect fixture SQL to another server.
+for name in $(compgen -e); do
+  case "$name" in PG*) [[ "$name" == PGBIN ]] || unset "$name";; esac
+done
+T=$(mktemp -d /tmp/pantheon-schema-test.XXXXXXXX)
 cleanup() { "$PGBIN/pg_ctl" -D "$T/data" stop -m fast -s >/dev/null 2>&1 || true; rm -rf "$T"; }
 trap cleanup EXIT
 mkdir "$T/socket"
