@@ -331,11 +331,17 @@ jobs:
       # instead of skipping silently (A35 — CI green must mean this ran).
       - name: Router store on PostgreSQL (ADR-062)
         run: |
+          # Poison ambient libpq/psql configuration: each disposable fixture
+          # must select its own socket and ignore client startup files.
+          export PGHOSTADDR=invalid-fixture-address PGSERVICE=missing-fixture
+          export PSQLRC="$RUNNER_TEMP/pantheon-ci-psqlrc"
+          printf '\\! touch "%s"\n' "$RUNNER_TEMP/pantheon-ci-psqlrc-executed" > "$PSQLRC"
           bash scripts/ci-postgres-socket.test.sh
           bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
           export BASE_SCHEMA="$PWD/internal/routerstore/testdata/pg-schema-v30.sql"
           bash scripts/router-service/test-schema-v32-assert.sh
           bash scripts/router-service/test-schema-v32-cloud-admin.sh
+          test ! -e "$RUNNER_TEMP/pantheon-ci-psqlrc-executed"
 
       # ADR-057: ADR numbers are allocated through the router store, not by
       # counting files. Two documents claiming one number makes every citation
