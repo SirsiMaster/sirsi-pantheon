@@ -1,0 +1,1 @@
+- CI: the required `Build (self-hosted, macOS, ARM64, 1.25)` check is now a single non-matrix job that runs on the self-hosted `pantheon-ci` runners instead of queueing on hosted macOS. The duplicate hosted `branch-protection-build` compatibility job is removed.

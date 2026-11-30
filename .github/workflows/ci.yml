@@ -413,40 +413,45 @@ jobs:
           path: coverage.out
 
   build:
-    # Keep the published branch-protection context truthful while the runner
-    # migration is in progress; this job currently executes on hosted macOS.
+    # The name is the exact status context branch protection requires. Not a
+    # matrix: GitHub appends the matrix values to a matrix job's context.
     name: Build (self-hosted, macOS, ARM64, 1.25)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [macos-15]
-        go-version: ['1.25']
+    timeout-minutes: 20
+    runs-on: [self-hosted, macOS, ARM64, pantheon-ci]
+    defaults:
+      run:
+        # Strips the owner session settings (live relay URL, SSH agent) self-hosted runners inherit.
+        shell: bash scripts/ci-self-hosted-shell.sh {0}
+    # Same per-job CPU cap as test-go (see there).
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          # matrix.go-version is only the required status-check label; the toolchain follows go.mod
+          # The toolchain follows go.mod; "1.25" in the job name is only the required status-check label.
           go-version-file: go.mod
-          cache: true
+          # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
+          cache: false
 
       - name: Build sirsi
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/sirsi/
+        run: bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/
 
       - name: Build sirsi-agent
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi-agent${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/sirsi-agent/
+        run: bash scripts/ci-private-sdk.sh go build -o sirsi-agent ./cmd/sirsi-agent/
         env:
           CGO_ENABLED: '0'
 
       # Builds passing is not the same as the CLI working. Actually EXECUTE the
-      # built binary on every OS: prove it runs, JSON marshals, and every core
+      # built binary: prove it runs, JSON marshals, and every core
       # command is registered + its help renders. Non-destructive only — no
       # clean/purge apply, only --help and read-only commands.
-      - name: Runtime smoke (execute the built CLI per OS)
-        shell: bash
+      - name: Runtime smoke (execute the built CLI)
         run: |
           set -euo pipefail
-          BIN="./sirsi${{ matrix.os == 'windows-latest' && '.exe' || '' }}"
+          BIN="./sirsi"
           echo "== runtime smoke: $BIN on ${{ runner.os }} =="
           "$BIN" version
           "$BIN" version --json >/dev/null
@@ -459,8 +464,7 @@ jobs:
           "$BIN" setup --json >/dev/null 2>&1 || echo "::warning::'setup --json' non-zero on ${{ runner.os }}"
           echo "✅ runtime smoke passed on ${{ runner.os }}"
 
-      - name: Binary size guard (Unix)
-        if: matrix.os != 'windows-latest'
+      - name: Binary size guard
         run: |
           SIRSI_SIZE=$(stat -f%z sirsi 2>/dev/null || stat -c%s sirsi)
           AGENT_SIZE=$(stat -f%z sirsi-agent 2>/dev/null || stat -c%s sirsi-agent)
@@ -472,28 +476,3 @@ jobs:
           if [ "$AGENT_SIZE" -gt 12582912 ]; then
             echo "::warning::sirsi-agent binary exceeds 12MB (${AGENT_SIZE} bytes)"
           fi
-
-      - name: Binary size guard (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          $p_size = (Get-Item sirsi.exe).Length
-          $a_size = (Get-Item sirsi-agent.exe).Length
-          Write-Host "sirsi: $p_size bytes"
-          Write-Host "sirsi-agent: $a_size bytes"
-          if ($p_size -gt 26214400) { Write-Output "::warning::sirsi binary exceeds 25MB ($p_size bytes)" }
-          if ($a_size -gt 12582912) { Write-Output "::warning::sirsi-agent binary exceeds 12MB ($a_size bytes)" }
-
-  # Compatibility check for the repository's existing required-status context.
-  # The matrix build above remains the authoritative cross-platform build; this
-  # exact-name check keeps main mergeable while branch protection is migrated.
-  branch-protection-build:
-    name: Build (self-hosted, macOS, ARM64, 1.25)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Build CLI for required status context
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/
