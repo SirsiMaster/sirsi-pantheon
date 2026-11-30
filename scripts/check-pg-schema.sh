@@ -14,8 +14,14 @@ set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 DB="routerstore_check_$$"
+# This destructive fixture is explicitly addressed by PGHOST/PGPORT/PGUSER.
+# Reject libpq alternatives that can silently redirect that connection.
+if [[ -n "${PGHOSTADDR:-}" || -n "${PGSERVICE:-}" ]]; then
+  echo "ERROR: unset PGHOSTADDR and PGSERVICE; select the test server with PGHOST/PGPORT/PGUSER" >&2
+  exit 1
+fi
 export PGHOST="${PGHOST:-127.0.0.1}" PGPORT="${PGPORT:-5432}" PGUSER="${PGUSER:-postgres}"
-psqlq() { psql -v ON_ERROR_STOP=1 -qtA "$@"; }
+psqlq() { psql -X -v ON_ERROR_STOP=1 -qtA "$@"; }
 
 cleanup() { psqlq -d postgres -c "DROP DATABASE IF EXISTS $DB;" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -79,7 +85,7 @@ SQL
 [ "$got" = "acked:router-lease:it-2:tok" ] || { echo "FAIL: claim did not ack the wake event (got '$got')"; exit 1; }
 
 # Least privilege: the service role cannot run DDL in the router schema.
-if PGUSER=router_service psql -qtA -d "$DB" -c "CREATE TABLE router.should_fail(x int);" >/dev/null 2>&1; then
+if PGUSER=router_service psql -X -qtA -d "$DB" -c "CREATE TABLE router.should_fail(x int);" >/dev/null 2>&1; then
   echo "FAIL: router_service was able to CREATE TABLE — least privilege is not enforced"; exit 1
 fi
 

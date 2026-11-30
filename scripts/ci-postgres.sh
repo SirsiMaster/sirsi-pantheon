@@ -16,6 +16,9 @@
 #
 # Usage: bash scripts/ci-postgres.sh          (start → checks → tests → stop)
 set -euo pipefail
+for name in $(compgen -e); do
+  case "$name" in PG*) unset "$name";; esac
+done
 export LC_ALL=C   # macOS: under a Unicode locale the postmaster "becomes multithreaded during startup" and refuses to start
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -45,15 +48,15 @@ if ! pg_ctl -D "$DATA" -o "-p $PORT -k $SOCK -c listen_addresses=''" -l "$DATA/p
   fi
   exit 1
 fi
-for i in $(seq 1 30); do psql -d postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
-psql -d postgres -qtAc 'select 1' >/dev/null || { echo "FAIL: postgres did not come up"; cat "$DATA/pg.log"; exit 1; }
-echo "postgres $(psql -d postgres -qtAc 'show server_version') on :$PORT"
+for i in $(seq 1 30); do psql -X -d postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 1; done
+psql -X -d postgres -qtAc 'select 1' >/dev/null || { echo "FAIL: postgres did not come up"; cat "$DATA/pg.log"; exit 1; }
+echo "postgres $(psql -X -d postgres -qtAc 'show server_version') on :$PORT"
 
 # 1. schema + behaviour + least-privilege (with its negative controls)
 bash "$ROOT/scripts/check-pg-schema.sh"
 
 # 2. the whole routerstore suite on the Postgres driver
-psql -d postgres -qtAc "CREATE DATABASE routerstore_test ENCODING 'UTF8' TEMPLATE template0" >/dev/null
+psql -X -d postgres -qtAc "CREATE DATABASE routerstore_test ENCODING 'UTF8' TEMPLATE template0" >/dev/null
 ( cd "$ROOT" && SIRSI_TEST_PG_DSN="postgres://sirsi@/routerstore_test?host=$SOCK&port=$PORT" go test ./internal/routerstore/ -count=1 )
 echo "OK: routerstore suite green on PostgreSQL"
 
