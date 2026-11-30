@@ -226,6 +226,13 @@ struct PantheonDesktopView: View {
                     Label("\(section.title) home", systemImage: "arrow.uturn.backward")
                 }.buttonStyle(.borderless).sirsiFont(12)
             }
+            if section == .apollo {
+                Picker("Apollo view", selection: $session.apolloPage) {
+                    ForEach(ApolloPage.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+                .accessibilityLabel("Apollo view: Apollo, Details or Run planner")
+            }
             // Refresh belongs to the active workflow, whose inputs it retains.
             // Replacing the root here would destroy edited plans and case context.
         }.padding(.horizontal, 26).padding(.vertical, 20)
@@ -266,7 +273,12 @@ struct PantheonDesktopView: View {
     @ViewBuilder private func workspaceView(_ workspace: PantheonWorkspace) -> some View {
         switch workspace {
         case .command: PantheonControlCenterView(engine: engine)
-        case .apollo: session.apolloPlanner(engine: engine)
+        case .apollo:
+            switch session.apolloPage {
+            case .apollo: ApolloModuleView(controller: session.apolloWeb, engine: engine)
+            case .details: ScrollView { ApolloOverviewView(engine: engine).padding(16) }
+            case .planner: session.apolloPlanner(engine: engine)
+            }
         case .mercury: MercuryWorkspaceView(engine: engine)
         case .maat:
             MaatWorkspaceView(engine: engine, preloadedCasebook: maatCasebookPreview,

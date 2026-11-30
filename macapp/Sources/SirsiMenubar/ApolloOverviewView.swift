@@ -132,8 +132,6 @@ struct ApolloOverviewView: View {
                 ForEach((o.sources ?? [:]).sorted(by: { $0.key < $1.key }), id: \.key) { source in
                     detail("Source: " + source.key, source.value)
                 }
-                Text("Same data on the command line: sirsi apollo overview")
-                    .sirsiFont(.caption, design: .monospaced).foregroundStyle(.secondary).textSelection(.enabled)
             }
             .padding(.top, 6)
         }
