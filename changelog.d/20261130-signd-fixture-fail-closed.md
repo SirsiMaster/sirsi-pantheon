@@ -1,1 +1,1 @@
-- Harden signer-daemon test fixture setup so missing or altered fake tools fail before the isolated fixture starts; fixture setup errors are reported instead of ignored. This affects tests only and does not change signing or publication.
+- Harden signer-daemon and signing-transport test fixtures so setup errors, unexpected source changes, or unavailable fake tools fail before execution. These changes affect tests only and do not change signing or publication.

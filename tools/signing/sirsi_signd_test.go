@@ -75,7 +75,7 @@ func fixtureStartupFilesAbsent(paths []string) error {
 // contains no host directory, so a missing shim cannot fall through to one.
 func installFixtureUtilities(bin string) (map[string]string, error) {
 	links := make(map[string]string)
-	for _, name := range []string{"awk", "cat", "cut", "date", "find", "grep", "head", "mkdir", "mktemp", "mv", "rm", "rmdir", "sed", "shasum", "sleep", "sort", "touch", "tr", "xargs"} {
+	for _, name := range []string{"awk", "cat", "chmod", "cut", "date", "find", "grep", "head", "ls", "mkdir", "mktemp", "mv", "perl", "rm", "rmdir", "sed", "sh", "shasum", "sleep", "sort", "touch", "tr", "xargs"} {
 		var target string
 		for _, dir := range []string{"/usr/bin", "/bin"} {
 			p := filepath.Join(dir, name)
@@ -115,6 +115,20 @@ func fixtureEnvAllowed(entries []string) bool {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+
+func fixtureSystemZsh(t *testing.T) string {
+	t.Helper()
+	for _, path := range []string{"/bin/zsh", "/usr/bin/zsh"} {
+		if _, err := exec.LookPath(path); err == nil {
+			if err := fixtureStartupFilesAbsent(fixtureZshStartupPaths); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}
+	}
+	t.Skip("signing fixtures require system zsh")
+	return ""
+}
 
 func TestFixtureShimValidation(t *testing.T) {
 	const want = "#!/bin/sh\nexit 97\n"
@@ -234,19 +248,7 @@ func runSignd(t *testing.T, codesignFails int, failText string, setup func(home 
 
 func runSigndOptions(t *testing.T, codesignFails int, failText string, setup func(home string), globDots bool, env ...string) signdRun {
 	t.Helper()
-	zsh := ""
-	for _, path := range []string{"/bin/zsh", "/usr/bin/zsh"} {
-		if _, err := exec.LookPath(path); err == nil {
-			zsh = path
-			break
-		}
-	}
-	if zsh == "" {
-		t.Skip("signing daemon requires zsh")
-	}
-	if err := fixtureStartupFilesAbsent(fixtureZshStartupPaths); err != nil {
-		t.Fatal(err)
-	}
+	zsh := fixtureSystemZsh(t)
 	src, err := os.ReadFile("sirsi-signd.sh")
 	if err != nil {
 		t.Fatal(err)
