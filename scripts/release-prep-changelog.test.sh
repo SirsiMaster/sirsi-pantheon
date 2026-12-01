@@ -35,4 +35,5 @@ grep -q 'continuation-tail-121\.' "$T/docs/stacklab/pantheon-pt/canon/CHANGELOG.
 echo "$new" | grep -q 'plain-fragment-137' || { echo "FAIL: plain-paragraph fragment silently dropped"; exit 1; }
 echo "$new" | grep -q 'plain-continuation-137' || { echo "FAIL: plain-paragraph continuation silently dropped"; exit 1; }
 echo "$new" | grep -q 'variant-new-137' || { echo "FAIL: shared prefix hid a distinct new note"; exit 1; }
+python3 "$(dirname "$SCRIPT")/test_release_prep_existing_version.py"
 echo "ok: release-prep cuts every Unreleased block"

@@ -8,7 +8,9 @@ SCRIPT = pathlib.Path(__file__).with_name("release-prep-changelog.py")
 
 class ExistingVersionTest(unittest.TestCase):
     def fixture(self, changelog=None, canon=None):
-        root = pathlib.Path(tempfile.mkdtemp(prefix="pantheon-release-prep-test-"))
+        fixture = tempfile.TemporaryDirectory(prefix="pantheon-release-prep-test-")
+        self.addCleanup(fixture.cleanup)
+        root = pathlib.Path(fixture.name)
         (root / "docs/stacklab/pantheon-pt/canon").mkdir(parents=True)
         (root / "CHANGELOG.md").write_text(changelog or (
             "# Changelog\n\n## [Unreleased]\n\n- Later fix\n\n"
