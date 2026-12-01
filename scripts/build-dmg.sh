@@ -276,7 +276,20 @@ if [[ "$MODE" == "release" ]]; then
         done
         codesign --force --options runtime --timestamp --sign "${DEVELOPER_ID_APPLICATION}" "${BUNDLE_DIR}"
         codesign --verify --deep --strict --verbose=2 "${BUNDLE_DIR}"
+        # Apple accepts an app bundle for notarization inside a zip. Submit
+        # the signed app before either outer container is assembled, then
+        # staple the ticket to the app itself for offline verification.
+        (
+            archive_dir=$(/usr/bin/mktemp -d /private/tmp/pantheon-app-notary.XXXXXXXX)
+            trap '/bin/rm -f "$archive_dir/Pantheon.zip"; /bin/rmdir "$archive_dir"' EXIT
+            /usr/bin/ditto -c -k --keepParent "$BUNDLE_DIR" "$archive_dir/Pantheon.zip"
+            "${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "$archive_dir/Pantheon.zip"
+            /usr/bin/xcrun stapler staple "$BUNDLE_DIR"
+        )
     fi
+    # The remote service must return a stapled app too; a signed and notarized
+    # outer image alone does not prove the embedded app carries its ticket.
+    /usr/bin/xcrun stapler validate "$BUNDLE_DIR"
 else
     echo "Signing ad-hoc development bundle (not distributable)."
     codesign --force --deep --sign - "${BUNDLE_DIR}"
@@ -363,6 +376,7 @@ fi
     /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$DMG_PATH" >/dev/null
     attached=1
     final_app="$mountpoint/Pantheon.app"
+    if [[ "$MODE" == "release" ]]; then /usr/bin/xcrun stapler validate "$final_app"; fi
     python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$final_app/Contents/MacOS/sirsi" "$final_app/Contents/MacOS/sirsi-menubar"
     /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi" "$BUNDLE_DIR/Contents/MacOS/sirsi" || { echo "ERROR: final DMG CLI differs from signed input" >&2; exit 1; }
     /usr/bin/cmp -s "$final_app/Contents/MacOS/sirsi-menubar" "$BUNDLE_DIR/Contents/MacOS/sirsi-menubar" || { echo "ERROR: final DMG menubar differs from signed input" >&2; exit 1; }

@@ -245,6 +245,9 @@ COPYFILE_DISABLE=1 /usr/bin/pkgbuild "${PKGBUILD_ARGS[@]}"
 # survived the package boundary.
 EXPANDED_ROOT="$PAYLOAD_ROOT/expanded-payload"
 /usr/sbin/pkgutil --expand-full "$PKG_PATH" "$EXPANDED_ROOT"
+if [[ "$MODE" == "release" ]]; then
+    /usr/bin/xcrun stapler validate "$EXPANDED_ROOT/Payload/Applications/Pantheon.app"
+fi
 python3 -B "${PROJECT_ROOT}/scripts/package_info_contract.py" "$EXPANDED_ROOT/PackageInfo" "$VERSION" "$VERSION"
 python3 -B "${PROJECT_ROOT}/scripts/artifact_modes.py" --payload "$EXPANDED_ROOT/Payload" --check
 /usr/bin/cmp -s "$EXPANDED_ROOT/Payload/Applications/Pantheon.app/Contents/MacOS/sirsi" "$EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi" || { echo "ERROR: expanded installer system and app CLI bytes differ" >&2; exit 1; }
@@ -304,6 +307,7 @@ fi
 if [[ "$MODE" == "release" ]]; then
     FINAL_EXPANDED_ROOT="$PAYLOAD_ROOT/final-signed-payload"
     /usr/sbin/pkgutil --expand-full "$PKG_PATH" "$FINAL_EXPANDED_ROOT"
+    /usr/bin/xcrun stapler validate "$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"
     FINAL_APP="$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"
     FINAL_SYSTEM_CLI="$FINAL_EXPANDED_ROOT/Payload/usr/local/libexec/sirsi-pantheon/sirsi"
     python3 -B "${PROJECT_ROOT}/scripts/verify-macos-executables.py" "$ARCH" "$FINAL_APP/Contents/MacOS/sirsi" "$FINAL_APP/Contents/MacOS/sirsi-menubar" "$FINAL_SYSTEM_CLI"

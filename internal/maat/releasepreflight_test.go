@@ -139,8 +139,9 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		"cmd/sirsi/update.go":            "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
 		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
 		// macOS 13 CLI target and final executable payload verification.
-		"scripts/build-dmg.sh":                 "803e9a25e0550fd617098595dee63b39d8c2abf9ca220f253e1c537a1c2f27db",
-		"scripts/build-pkg.sh":                 "3b8ed687a4e817921ca9b26635b496168e34b0f54d73337fb67c681bc6fe73fa",
+		"scripts/build-dmg.sh":                 "a30de50b3d7a0b664c0ad54b07fc7003ec966e516730f8c70933bd8df78198e3",
+		"scripts/build-pkg.sh":                 "21e7db271bcefc8f1dda7e73928e4b0052de17fc5ffc7c0805e7be5427718da9",
+		"scripts/publish-release-assets.py":    "08e1f43c0f8ea27542009344728401689f321e6d8e9793312ea0aaea4bf6edc9",
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
@@ -190,6 +191,12 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"notary-wait", "scripts/notarize-release-artifact.sh", `--timeout 20m --wait`, "delegated-notarization-contract"},
 		{"notary-failure", "scripts/notarize-release-artifact.sh", `exit "$status"`, "delegated-notarization-contract"},
 		{"staple-validation", "scripts/build-dmg.sh", `xcrun stapler validate "${DMG_PATH}"`, "dmg-explicit-artifact-mode"},
+		{"app-archive-notarization", "scripts/build-dmg.sh", `"${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "$archive_dir/Pantheon.zip"`, "dmg-explicit-artifact-mode"},
+		{"app-stapling", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler staple "$BUNDLE_DIR"`, "dmg-explicit-artifact-mode"},
+		{"app-ticket-before-packaging", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler validate "$BUNDLE_DIR"`, "dmg-explicit-artifact-mode"},
+		{"image-app-ticket", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler validate "$final_app"`, "dmg-explicit-artifact-mode"},
+		{"package-app-ticket", "scripts/build-pkg.sh", `/usr/bin/xcrun stapler validate "$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"`, "pkg-explicit-artifact-mode"},
+		{"publication-app-ticket", "scripts/publish-release-assets.py", `["/usr/bin/xcrun", "stapler", "validate", str(app)]`, "publication-app-ticket"},
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
 		{"selected-keychain-existence", ".github/workflows/release.yml", `test -f "$KEYCHAIN"`, "installer-identity-keychain-preflight"},
 		{"selected-keychain-absence-refusal", ".github/workflows/release.yml", `|| { echo "Selected signing keychain is absent: $KEYCHAIN" >&2; exit 1; }`, "installer-identity-keychain-preflight"},
