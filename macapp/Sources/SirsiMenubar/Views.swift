@@ -1327,7 +1327,9 @@ func findingDisplayTitle(check: String) -> String {
 // diagnostic identifier.  Keep the compatibility surface closed: only these
 // audited native actions may be recovered from the identifier, never prose or
 // a command copied out of the diagnostic.
-func legacyDiagnosticRepairArgs(check: String, severity: Int) -> [String]? {
+func legacyDiagnosticRepairArgs(check: String, severity: Int, resolution: String? = nil) -> [String]? {
+    // This fallback is only for older CLIs that did not provide a disposition.
+    guard resolution == nil else { return nil }
     switch check {
     case "binary-drift":
         return ["self-update"]
@@ -1402,7 +1404,8 @@ struct FindingView: View {
     // and current severity. Everything else stays in the native Ma'at route.
     private var legacyNativeRepairArgs: [String]? {
         guard observedFinding.fix?.isEmpty != false else { return nil }
-        return legacyDiagnosticRepairArgs(check: observedFinding.check, severity: observedFinding.severity)
+        return legacyDiagnosticRepairArgs(check: observedFinding.check, severity: observedFinding.severity,
+                                          resolution: observedFinding.resolution)
     }
 
     // A generic health observation cannot safely choose or widen a cleanup

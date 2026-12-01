@@ -76,6 +76,7 @@ type DriftReport struct {
 	Siblings   []Sibling    `json:"siblings"`
 	D2Mismatch []Sibling    `json:"d2_mismatch,omitempty"`
 	D3PathBin  string       `json:"d3_path_bin,omitempty"`
+	Incomplete bool         `json:"incomplete,omitempty"`
 	Healthy    bool         `json:"healthy"`
 }
 
@@ -85,7 +86,7 @@ func (r *DriftReport) Summary() string {
 	if r == nil {
 		return "unknown"
 	}
-	if r.Healthy {
+	if r.Healthy && !r.Incomplete {
 		return fmt.Sprintf("%s in sync", r.Self.Version)
 	}
 	var parts []string
@@ -94,6 +95,9 @@ func (r *DriftReport) Summary() string {
 	}
 	if r.D3PathBin != "" {
 		parts = append(parts, "PATH binary differs: "+r.D3PathBin)
+	}
+	if r.Incomplete {
+		parts = append(parts, "some binary versions could not be verified")
 	}
 	if len(parts) == 0 {
 		return "drift detected"
@@ -236,6 +240,10 @@ func discoverContext(ctx context.Context, selfPath string) ([]Sibling, error) {
 }
 
 func discoverWithProbe(ctx context.Context, selfPath string, probe func(context.Context, string) (version.Info, error)) ([]Sibling, error) {
+	return discoverWithProbeAndStat(ctx, selfPath, probe, os.Stat)
+}
+
+func discoverWithProbeAndStat(ctx context.Context, selfPath string, probe func(context.Context, string) (version.Info, error), stat func(string) (os.FileInfo, error)) ([]Sibling, error) {
 	var siblings []Sibling
 	seen := map[string]bool{}
 	selfClean := filepath.Clean(selfPath)
@@ -248,8 +256,15 @@ func discoverWithProbe(ctx context.Context, selfPath string, probe func(context.
 			if seen[clean] {
 				continue
 			}
-			fi, err := os.Stat(clean)
-			if err != nil || fi.IsDir() {
+			fi, err := stat(clean)
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					seen[clean] = true
+					siblings = append(siblings, Sibling{Info: version.Info{Binary: name, Path: clean}, Method: DetectMethod(clean), Err: fmt.Sprintf("inspect binary: %v", err)})
+				}
+				continue
+			}
+			if fi.IsDir() {
 				continue
 			}
 			seen[clean] = true
@@ -307,12 +322,18 @@ func BuildReport(self version.Info, siblings []Sibling, pathBin string) *DriftRe
 
 func buildReport(ctx context.Context, self version.Info, siblings []Sibling, pathBin string) *DriftReport {
 	r := &DriftReport{Self: self, Siblings: siblings}
+	selfVersion := strings.TrimSpace(self.Version)
+	selfStamped := selfVersion != "" && selfVersion != "dev"
+	if !selfStamped {
+		r.Incomplete = true
+	}
 	for _, s := range siblings {
 		// Only compare when the sibling reported a real, stamped version.
-		if s.Err != "" || s.Version == "" || s.Version == "dev" {
+		if strings.TrimSpace(s.Err) != "" || strings.TrimSpace(s.Version) == "" || strings.TrimSpace(s.Version) == "dev" {
+			r.Incomplete = true
 			continue
 		}
-		if s.Version != self.Version {
+		if selfStamped && s.Version != self.Version {
 			r.D2Mismatch = append(r.D2Mismatch, s)
 		}
 	}
@@ -326,6 +347,6 @@ func buildReport(ctx context.Context, self version.Info, siblings []Sibling, pat
 			r.D3PathBin = filepath.Clean(pathBin)
 		}
 	}
-	r.Healthy = len(r.D2Mismatch) == 0 && r.D3PathBin == ""
+	r.Healthy = !r.Incomplete && len(r.D2Mismatch) == 0 && r.D3PathBin == ""
 	return r
 }
