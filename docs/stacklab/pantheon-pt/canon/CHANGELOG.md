@@ -25,6 +25,7 @@
 - Fix the fleet GitHub login helper found during the three-Mac hand install: the `gh` wrapper now falls back to `/opt/homebrew/bin/gh` and `/usr/local/bin/gh` in non-login shells, resolves symlinks so it never selects itself, and finds `sirsi-gh-token` beside itself or in `~/.sirsi/bin`; `install.sh` creates `~/.sirsi/fleet-bin` symlinks, appends the PATH line last in `.zshenv`/`.zprofile`/`.zshrc` once, verifies a login shell resolves fleet `gh`, and refuses to reset the git credential helper when `~/.sirsi/fleet-app.pem` is missing; `signin-check.sh` probes a repo instead of `gh api user`, which App installation tokens cannot call.
 - Retire two remaining FinalWishes Codex sub-lane names to `claude-finalwishes-m5` in the shared router registry. Moving existing ledger rows is a separate operation; the task-transfer safety correction remains under review. A transfer does not mark work complete.
 - CI: the required `Build (self-hosted, macOS, ARM64, 1.25)` check is now a single non-matrix job that runs on the self-hosted `pantheon-ci` runners instead of queueing on hosted macOS. The duplicate hosted `branch-protection-build` compatibility job is removed.
+- Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
 
 ## 2026-11-29 — v0.24.182 release candidate
 

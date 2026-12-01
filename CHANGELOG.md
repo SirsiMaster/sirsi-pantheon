@@ -46,6 +46,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - CI: the required `Build (self-hosted, macOS, ARM64, 1.25)` check is now a single non-matrix job that runs on the self-hosted `pantheon-ci` runners instead of queueing on hosted macOS. The duplicate hosted `branch-protection-build` compatibility job is removed.
 
+- Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
+
 ## [0.24.182] — 2026-11-29
 
 - Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.
