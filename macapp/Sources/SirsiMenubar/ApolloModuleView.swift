@@ -36,6 +36,12 @@ extension ApolloOrigin {
 
 enum ApolloPageLoad: Equatable { case idle, loading, loaded, failed }
 
+enum ApolloHTTPResponse {
+    static func failed(status: Int, isMainFrame: Bool) -> Bool {
+        isMainFrame && !(200..<300).contains(status)
+    }
+}
+
 enum ApolloModuleState: Equatable {
     case checking, notInstalled, notRunning, starting, unreachable, ready
 
@@ -61,6 +67,8 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     @Published private(set) var overview: String?
     @Published private(set) var note: String?
     var state: ApolloModuleState { .resolve(overview: overview, page: load) }
+    private var activeNavigation: WKNavigation?
+    private var rejectedMainResponse = false
 
     private let makeDataStore: @MainActor () -> WKWebsiteDataStore
     private let openExternal: (URL) -> Void
@@ -139,15 +147,32 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     func webView(_ w: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         guard ApolloOrigin.allows(response.response.url) else { return decisionHandler(.cancel) }
+        if let http = response.response as? HTTPURLResponse,
+           ApolloHTTPResponse.failed(status: http.statusCode, isMainFrame: response.isForMainFrame) {
+            rejectedMainResponse = true
+            load = .failed
+            return decisionHandler(.cancel)
+        }
         let attachment = (response.response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") == true
         decisionHandler(response.canShowMIMEType && !attachment ? .allow : .download)
     }
 
-    func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) { load = .loading }
-    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { load = .loaded }
-    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { failed(e) }
-    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { failed(e) }
+    func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        activeNavigation = n
+        rejectedMainResponse = false
+        load = .loading
+    }
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        guard n === activeNavigation else { return }
+        load = rejectedMainResponse ? .failed : .loaded
+    }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
+        guard n === activeNavigation else { return }; failed(e)
+    }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+        guard n === activeNavigation else { return }; failed(e)
+    }
     private func failed(_ e: Error) {
         if (e as NSError).code == NSURLErrorCancelled { return } // our own policy cancel, not a failure
         load = .failed

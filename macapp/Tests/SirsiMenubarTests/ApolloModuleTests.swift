@@ -51,6 +51,16 @@ final class ApolloModuleTests: XCTestCase {
         for o in [nil, "running", "not_running", "not_installed"] { XCTAssertEqual(S.resolve(overview: o, page: .loaded), .ready) }
     }
 
+    func testHTTPFailuresOnlyChangeMainPageReadiness() {
+        for status in [200, 201, 204, 299] {
+            XCTAssertFalse(ApolloHTTPResponse.failed(status: status, isMainFrame: true))
+        }
+        for status in [300, 404, 500, 503] {
+            XCTAssertTrue(ApolloHTTPResponse.failed(status: status, isMainFrame: true))
+            XCTAssertFalse(ApolloHTTPResponse.failed(status: status, isMainFrame: false))
+        }
+    }
+
     @MainActor func testPageSurvivesModuleSwitchesBecauseTheSessionOwnsIt() {
         let name = "ApolloModuleTests." + UUID().uuidString
         let store = UserDefaults(suiteName: name)!
