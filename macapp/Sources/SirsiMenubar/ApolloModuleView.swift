@@ -225,11 +225,12 @@ enum ApolloPage: String, CaseIterable, Identifiable {
 
     // MARK: downloads (always through a save panel, only from the exact origin)
 
-    func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename: String,
-                  completionHandler: @escaping (URL?) -> Void) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedFilename
-        panel.begin { completionHandler($0 == .OK ? panel.url : nil) }
+    func download(_ d: WKDownload, decideDestinationUsing r: URLResponse, suggestedFilename: String) async -> URL? {
+        await withCheckedContinuation { continuation in
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = suggestedFilename
+            panel.begin { continuation.resume(returning: $0 == .OK ? panel.url : nil) }
+        }
     }
 
     func download(_ d: WKDownload, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
