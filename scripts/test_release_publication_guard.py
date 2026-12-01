@@ -1047,9 +1047,7 @@ class GuardReleaseSourceContractTests(unittest.TestCase):
         def step(name):
             return self.workflow.split("      - name: " + name, 1)[1].split("\n      - name:", 1)[0]
 
-        for name in ("Import Developer ID signing identities",
-                     "Resolve enrolled or imported Developer ID identity",
-                     "Preflight imported Developer ID Installer identity",
+        for name in ("Select delegated signing client",
                      "Build + sign + notarize DMG and PKG",
                      "Preserve exact first-attempt publication inputs",
                      "Upload exact first-attempt publication inputs"):

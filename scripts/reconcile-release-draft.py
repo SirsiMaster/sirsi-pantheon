@@ -19,6 +19,8 @@ SKIPPED = ('Import Developer ID signing identities',
            'Resolve enrolled or imported Developer ID identity',
            'Preflight imported Developer ID Installer identity',
            'Build + sign + notarize DMG and PKG (arm64 — Apple silicon)')
+DELEGATED_SKIPPED = ('Select delegated signing client',
+                     'Build + sign + notarize DMG and PKG (arm64 — Apple silicon)')
 
 
 def execute(argv):
@@ -70,7 +72,7 @@ def reconcile(tag, commit, run_id, release_id, expected_artifact_id, run=execute
     def step(name, outcome):
         matches = [item for item in steps if item.get('name') == name]
         return len(matches) == 1 and matches[0].get('status') == 'completed' and matches[0].get('conclusion') == outcome
-    if not step('Reserve exact source-bound release draft', 'failure') or not all(step(name, 'skipped') for name in SKIPPED):
+    if not step('Reserve exact source-bound release draft', 'failure') or not any(all(step(name, 'skipped') for name in names) for names in (SKIPPED, DELEGATED_SKIPPED)):
         raise RuntimeError('pre-sign failure not established')
     artifact_name = f'pantheon-reservation-{run_id}'
     artifacts = api(f'repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100')

@@ -132,9 +132,8 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// No copied script is executed. Future route changes must deliberately
 	// update this provenance and the observer together.
 	// The v165 native continuation reuses the exact enrolled v164 pair and
-	// preserves legacy keychain checks while excluding their execution and
-	// imported signing secrets for the protected v165 route. Its reviewed
-	// workflow bytes and causal route/retry/CI fixtures are pinned deliberately.
+	// retains the enrolled v164 pair. The current workflow delegates all tags
+	// without importing credentials; its route and retry fixtures are pinned deliberately.
 	pinned := map[string]string{
 		"cmd/sirsi/update.go":            "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
 		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
@@ -145,7 +144,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
-		".github/workflows/release.yml": "1a9af4fbadd53039a7eb91f4778d56ea0c754a156830dcefb9d07fa7126bb988",
+		".github/workflows/release.yml": "80e2a1c8550516a7bf73767ceb4bf05490d3c7e7de8f4582c2631b75ef5e6155",
 		"tools/signing/sirsi-sign":      "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba",
 	}
 	for _, requirement := range releaseContractRequirements {
@@ -198,9 +197,9 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"package-app-ticket", "scripts/build-pkg.sh", `/usr/bin/xcrun stapler validate "$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"`, "pkg-explicit-artifact-mode"},
 		{"publication-app-ticket", "scripts/publish-release-assets.py", `["/usr/bin/xcrun", "stapler", "validate", str(app)]`, "publication-app-ticket"},
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
-		{"selected-keychain-existence", ".github/workflows/release.yml", `test -f "$KEYCHAIN"`, "installer-identity-keychain-preflight"},
-		{"selected-keychain-absence-refusal", ".github/workflows/release.yml", `|| { echo "Selected signing keychain is absent: $KEYCHAIN" >&2; exit 1; }`, "installer-identity-keychain-preflight"},
-		{"selected-keychain-comparison", ".github/workflows/release.yml", `if [ "$IMPORTED_INSTALLER" != "$DEVELOPER_ID_INSTALLER" ]; then`, "installer-identity-keychain-preflight"},
+		{"delegated-client", ".github/workflows/release.yml", `      - name: Select delegated signing client`, "delegated-workflow-signing"},
+		{"delegated-enforced", ".github/workflows/release.yml", `[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`, "delegated-workflow-signing"},
+		{"delegated-daemon", ".github/workflows/release.yml", `launchctl print "gui/$(id -u)/ai.sirsi.signd"`, "delegated-workflow-signing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := makeReleaseContractFixture(t, false)

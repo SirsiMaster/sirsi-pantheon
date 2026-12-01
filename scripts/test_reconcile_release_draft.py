@@ -64,6 +64,22 @@ class ReconciliationFixtureTests(unittest.TestCase):
         self.assertTrue(any(call[-1].endswith('/artifacts/17/zip') for call in calls))
         self.assertFalse(any('--method' in call or '-X' in call for call in calls))
 
+    def test_delegated_presign_and_missing_or_executed_signing(self):
+        def delegated(data):
+            steps = data['jobs']['jobs'][0]['steps']
+            del steps[1:]
+            steps.extend({'name': name, 'status': 'completed', 'conclusion': 'skipped'}
+                         for name in module.DELEGATED_SKIPPED)
+        invoke, _ = self.fixture(mutation=delegated)
+        self.assertEqual(invoke()['status'], 'reconciliation_review_required')
+        for change in (lambda steps: steps.pop(), lambda steps: steps[1].update(conclusion='success')):
+            def mutate(data):
+                delegated(data)
+                change(data['jobs']['jobs'][0]['steps'])
+            invoke, _ = self.fixture(mutation=mutate)
+            with self.assertRaises(RuntimeError):
+                invoke()
+
     def test_not_uniquely_visible_receipt_still_requires_exact_readback(self):
         error = 'reserved release not uniquely visible; reconcile before signing'
         invoke, calls = self.fixture(mutation=lambda d: d['receipt'].update(error=error))
