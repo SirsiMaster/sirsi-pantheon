@@ -1,0 +1,1 @@
+- Router: preserve task dependency identity and live leases when transferring or reversing a retired alias's tasks; report each drain as a snapshot and leave unresolved dependency components for reconciliation.

@@ -165,6 +165,7 @@ func TestClassifyLanePaddedPlaceholderIsNotCompletionEvidence(t *testing.T) {
 
 func TestClassifyLaneIntegrityFailureStillBlocksRunnableLane(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	if err := s.MarkRequirementAudit("codex-home", "audit://current"); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 
 func TestExactTaskClaimAcknowledgesOnlyItsSourceWake(t *testing.T) {
 	s := newTestStore(t)
+	s.now = func() time.Time { return time.Now().UTC() }
 	_ = s.AddTask(Task{Agent: "codex-home", TaskID: "A", Subject: "a"})
 	_ = s.AddTask(Task{Agent: "codex-home", TaskID: "B", Subject: "b"})
 	events, _ := s.ListWakeEvents("codex-home")

@@ -331,8 +331,25 @@ jobs:
       # instead of skipping silently (A35 — CI green must mean this ran).
       - name: Router store on PostgreSQL (ADR-062)
         run: |
+          # Poison ambient libpq/psql configuration: each disposable fixture
+          # must select its own socket and ignore client startup files.
+          export PGHOSTADDR=invalid-fixture-address PGSERVICE=missing-fixture
+          sentinel_dir=$(mktemp -d /tmp/pantheon-ci-psqlrc.XXXXXXXX)
+          export PSQLRC="$sentinel_dir/protected-rc"
+          printf '\\! touch "%s"\n' "$sentinel_dir/unexpected" > "$PSQLRC"
+          for omitted in PGSERVICE PGHOSTADDR; do
+            if refusal=$(env -u "$omitted" bash scripts/check-pg-schema.sh 2>&1); then
+              echo "ERROR: standalone schema checker accepted a conflicting setting with $omitted absent" >&2
+              exit 1
+            fi
+            [[ "$refusal" == *'unset PGHOSTADDR and PGSERVICE'* ]] || { echo "$refusal" >&2; exit 1; }
+          done
           bash scripts/ci-postgres-socket.test.sh
           bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
+          export BASE_SCHEMA="$PWD/internal/routerstore/testdata/pg-schema-v30.sql"
+          bash scripts/router-service/test-schema-v32-assert.sh
+          bash scripts/router-service/test-schema-v32-cloud-admin.sh
+          test ! -e "$sentinel_dir/unexpected"
 
       # ADR-057: ADR numbers are allocated through the router store, not by
       # counting files. Two documents claiming one number makes every citation

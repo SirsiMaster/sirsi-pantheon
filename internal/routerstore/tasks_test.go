@@ -34,6 +34,7 @@ func TestTaskLifecycle(t *testing.T) {
 
 func TestTaskExecutionTransitionsRequireLease(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	if err := s.AddTask(Task{Agent: "codex-home", TaskID: "R1", Subject: "enforce work"}); err != nil {
 		t.Fatal(err)
 	}

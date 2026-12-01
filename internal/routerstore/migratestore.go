@@ -44,13 +44,17 @@ var migratedTables = []migratedTable{
 	{"items", []string{"id"}},
 	{"agents", []string{"id"}},
 	{"state", []string{"key"}},
+	{"receipt_check_generation", []string{"key"}},
 	{"breakers", []string{"domain"}},
 	{"send_quota", []string{"sender", "bucket"}},
 	{"counters", []string{"name"}},
 	{"tasks", []string{"agent", "task_id"}},
+	{"task_transfer_custody", []string{"transfer_id"}},
+	{"task_transfer_legacy_audit", []string{"audit_id"}},
 	{"identifiers", []string{"namespace", "number"}},
 	{"requirements", []string{"req_id"}},
 	{"wake_events", []string{"event_id"}},
+	{"wake_task_binding", []string{"event_id"}},
 	{"threads", []string{"thread_id"}},
 	{"sessions", []string{"session_id"}},
 	{"lease_sessions", []string{"kind", "key"}},
@@ -65,8 +69,12 @@ var migratedTables = []migratedTable{
 
 // unmigratedTables are left out on purpose; TestMigratedTablesCoverSchema refuses any other omission.
 var unmigratedTables = map[string]string{
-	"audience_log":   "append-only gate diagnostic log, no primary key; not recovery state",
-	"task_lease_log": "append-only lease diagnostic log, no primary key; not recovery state",
+	"audience_log":              "append-only gate diagnostic log, no primary key; not recovery state",
+	"task_lease_log":            "append-only lease diagnostic log, no primary key; not recovery state",
+	"wake_legacy_failure_scope": "transaction-local legacy wake failure scope; never migrated",
+	"task_transfer_scope":       "transaction-local component move plans; never copied",
+	"task_transfer_lane_guard":  "PostgreSQL local synchronization generations; start fresh on the destination",
+	"receipt_check_epoch":       "destination-local verification epoch; rotate atomically after each successful import",
 }
 
 // MigrateOptions tune MigrateStore.
@@ -251,6 +259,21 @@ const conflictKeysCap = 20
 func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, error) {
 	dryRun := opts.DryRun
 	rep := MigrateReport{DryRun: dryRun, Wrote: map[string]int{}, WouldWrite: map[string]int{}, Conflicts: map[string][]string{}, ConflictCount: map[string]int{}}
+	for _, endpoint := range []struct {
+		name  string
+		store *SQLiteStore
+	}{{"source", src}, {"destination", dst}} {
+		if endpoint.store.dialect().name != "postgres" {
+			continue
+		}
+		version, err := endpoint.store.LedgerSchemaVersion()
+		if err != nil {
+			return rep, err
+		}
+		if version != postgresSchemaVersion {
+			return rep, fmt.Errorf("routerstore: %s migration requires schema %d; current schema is %d", endpoint.name, postgresSchemaVersion, version)
+		}
+	}
 	// Pre-flight: NUL bytes. Listed always; fatal unless scrubbing.
 	unscrubbed, err := canonicalDump(src, false)
 	if err != nil {
@@ -314,6 +337,14 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 		w = tx
 		// Rollback after a successful Commit is a harmless ErrTxDone.
 		defer func() { _ = tx.Rollback() }()
+		if dst.dialect().name == "postgres" {
+			// Receipt verifiers take the shared side before their final check.
+			// Lock before destination tables, and keep it until epoch rotation
+			// and commit, so no observation can straddle this import.
+			if _, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtextextended('sirsi-receipt-epoch',782342))`); err != nil {
+				return rep, fmt.Errorf("lock receipt import epoch: %w", err)
+			}
+		}
 	}
 	for _, td := range ordered {
 		if len(td.rows) == 0 {
@@ -326,6 +357,22 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 			continue
 		}
 		pkIdx := pkIndexes(td.Table, cols)
+		var restoreIdentityGuard func() error
+		if td.Table == "tasks" && len(dataRows) > 0 {
+			var guardErr error
+			restoreIdentityGuard, guardErr = suspendTaskIdentityGuardForImport(tx, dst.dialect().name)
+			if guardErr != nil {
+				return rep, fmt.Errorf("prepare task identity import: %w", guardErr)
+			}
+		}
+		var restoreWakeGuard func() error
+		if (td.Table == "wake_events" || td.Table == "tasks") && len(dataRows) > 0 {
+			var guardErr error
+			restoreWakeGuard, guardErr = suspendWakeInsertGuardForImport(tx, dst.dialect().name)
+			if guardErr != nil {
+				return rep, fmt.Errorf("prepare historical wake import: %w", guardErr)
+			}
+		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")
 		// INSERT OR IGNORE is rewritten to ON CONFLICT DO NOTHING on Postgres.
 		q := "INSERT OR IGNORE INTO " + td.Table + "(" + strings.Join(cols, ",") + ") VALUES(" + placeholders + ")"
@@ -342,6 +389,17 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 					ki = i
 				case "value":
 					vi = i
+				}
+			}
+			var restoreReceiptGeneration func() error
+			for _, r := range dataRows {
+				if strings.HasPrefix(fmt.Sprint(r[ki]), receiptStatePrefix) {
+					var guardErr error
+					restoreReceiptGeneration, guardErr = suspendReceiptGenerationForImport(tx, dst.dialect().name)
+					if guardErr != nil {
+						return rep, fmt.Errorf("prepare receipt generation import: %w", guardErr)
+					}
+					break
 				}
 			}
 			for _, r := range dataRows {
@@ -366,6 +424,11 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 				}
 				rep.Wrote[td.Table]++
 			}
+			if restoreReceiptGeneration != nil {
+				if err := restoreReceiptGeneration(); err != nil {
+					return rep, fmt.Errorf("restore receipt generation after import: %w", err)
+				}
+			}
 			continue
 		}
 		for _, r := range dataRows {
@@ -374,6 +437,64 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 					if str, ok := r[i].(string); ok && strings.ContainsRune(str, 0) {
 						r[i] = strings.ReplaceAll(str, "\x00", "")
 					}
+				}
+			}
+			if td.Table == "tasks" {
+				// BEFORE INSERT guards fire before ON CONFLICT. Existing keys are
+				// skipped; the final full snapshot hash still rejects changed rows.
+				var agentIdx, idIdx int = -1, -1
+				for i, col := range cols {
+					if col == "agent" {
+						agentIdx = i
+					}
+					if col == "task_id" {
+						idIdx = i
+					}
+				}
+				if agentIdx < 0 || idIdx < 0 {
+					return rep, errors.New("tasks missing identity columns")
+				}
+				var exists int
+				err := w.QueryRow(`SELECT 1 FROM tasks WHERE agent=? AND task_id=?`, r[agentIdx], r[idIdx]).Scan(&exists)
+				if err == nil {
+					rep.ConflictCount[td.Table]++
+					if len(rep.Conflicts[td.Table]) < conflictKeysCap {
+						rep.Conflicts[td.Table] = append(rep.Conflicts[td.Table], fmt.Sprint(r[agentIdx])+"/"+fmt.Sprint(r[idIdx]))
+					}
+					continue
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return rep, fmt.Errorf("inspect existing task: %w", err)
+				}
+			}
+			if td.Table == "wake_events" {
+				// BEFORE INSERT safety guards run before ON CONFLICT. On an
+				// idempotent import, avoid reinserting a historical wake that is
+				// already present, including one at a now-retired address. The
+				// final full-dump hash still rejects any differing row or key.
+				idIdx, keyIdx := -1, -1
+				for i, col := range cols {
+					if col == "event_id" {
+						idIdx = i
+					}
+					if col == "event_key" {
+						keyIdx = i
+					}
+				}
+				if idIdx < 0 || keyIdx < 0 {
+					return rep, errors.New("wake_events missing event identity columns")
+				}
+				var exists int
+				err := w.QueryRow(`SELECT 1 FROM wake_events WHERE event_id=? OR event_key=? LIMIT 1`, r[idIdx], r[keyIdx]).Scan(&exists)
+				if err == nil {
+					rep.ConflictCount[td.Table]++
+					if len(rep.Conflicts[td.Table]) < conflictKeysCap {
+						rep.Conflicts[td.Table] = append(rep.Conflicts[td.Table], fmt.Sprint(r[idIdx]))
+					}
+					continue
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return rep, fmt.Errorf("inspect existing wake event: %w", err)
 				}
 			}
 			res, xerr := w.Exec(q, r...)
@@ -391,6 +512,16 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 					key = append(key, fmt.Sprint(r[pi]))
 				}
 				rep.Conflicts[td.Table] = append(rep.Conflicts[td.Table], strings.Join(key, "/"))
+			}
+		}
+		if restoreIdentityGuard != nil {
+			if err := restoreIdentityGuard(); err != nil {
+				return rep, fmt.Errorf("restore task identity guard after import: %w", err)
+			}
+		}
+		if restoreWakeGuard != nil {
+			if err := restoreWakeGuard(); err != nil {
+				return rep, fmt.Errorf("restore wake insert guard after import: %w", err)
 			}
 		}
 	}
@@ -438,10 +569,181 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 		}
 		return rep, fmt.Errorf("routerstore: destination dump %s != source dump %s — rolled back (%s)", dd.SHA256[:12], before.SHA256[:12], strings.Join(rep.Notes, "; "))
 	}
+	epochExpr := `lower(hex(randomblob(16)))`
+	if dst.dialect().name == "postgres" {
+		epochExpr = `gen_random_uuid()::text`
+	}
+	res, err := tx.Exec(`UPDATE receipt_check_epoch SET epoch=` + epochExpr)
+	if err != nil {
+		return rep, fmt.Errorf("rotate receipt verification epoch: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return rep, fmt.Errorf("rotate receipt verification epoch: expected one row, got %d: %v", n, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return rep, fmt.Errorf("commit destination: %w", err)
 	}
 	return rep, nil
+}
+
+// The ledger copy is already explicitly quiesced and transactionally checked.
+// Temporarily suspend identity assignment only inside that same transaction so
+// copied task identities remain byte-for-byte identical. SQLite schema changes
+// are transactional; PostgreSQL ALTER TABLE takes an exclusive table lock and
+// requires the table owner. Any error rolls back both data and guard state.
+func suspendTaskIdentityGuardForImport(tx *txHandle, dialect string) (func() error, error) {
+	switch dialect {
+	case "sqlite":
+		names := []string{"tasks_reject_supplied_identity", "tasks_fence_retired_insert"}
+		var definitions []string
+		for _, name := range names {
+			var definition string
+			if err := tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?`, name).Scan(&definition); err != nil {
+				return nil, err
+			}
+			if definition == "" {
+				return nil, errors.New("task import guard definition is empty")
+			}
+			definitions = append(definitions, definition)
+			if _, err := tx.Exec(`DROP TRIGGER ` + name); err != nil {
+				return nil, err
+			}
+		}
+		return func() error {
+			for _, definition := range definitions {
+				if _, err := tx.Exec(definition); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, nil
+	case "postgres":
+		if _, err := tx.Exec(`LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return nil, fmt.Errorf("lock task table for identity import: %w", err)
+		}
+		names := []string{"tasks_identity_guard", "tasks_retired_address_guard"}
+		for _, name := range names {
+			if err := requireOrdinaryPostgresTrigger(tx, "tasks", name); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec(`ALTER TABLE tasks DISABLE TRIGGER ` + name); err != nil {
+				return nil, fmt.Errorf("requires the task table owner: %w", err)
+			}
+		}
+		return func() error {
+			for _, name := range names {
+				if _, err := tx.Exec(`ALTER TABLE tasks ENABLE TRIGGER ` + name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported task identity import dialect %q", dialect)
+	}
+}
+
+// Historical events can predate a retired-address reservation. A quiesced,
+// owner-authorized import preserves them verbatim and checks the complete
+// snapshot hash before commit; it must not enable ordinary forged inserts.
+func suspendWakeInsertGuardForImport(tx *txHandle, dialect string) (func() error, error) {
+	switch dialect {
+	case "sqlite":
+		var definition string
+		if err := tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='wakes_fence_retired_insert'`).Scan(&definition); err != nil {
+			return nil, err
+		}
+		if definition == "" {
+			return nil, errors.New("wake insert guard definition is empty")
+		}
+		if _, err := tx.Exec(`DROP TRIGGER wakes_fence_retired_insert`); err != nil {
+			return nil, err
+		}
+		return func() error { _, err := tx.Exec(definition); return err }, nil
+	case "postgres":
+		if _, err := tx.Exec(`LOCK TABLE wake_events IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return nil, fmt.Errorf("lock wake table for historical import: %w", err)
+		}
+		if err := requireOrdinaryPostgresTrigger(tx, "wake_events", "wakes_retired_address_guard"); err != nil {
+			return nil, err
+		}
+		var allowed bool
+		if err := tx.QueryRow(`SELECT pg_has_role(CASE WHEN current_setting('role')='none' THEN session_user ELSE current_setting('role') END,'router_migrator','MEMBER')`).Scan(&allowed); err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, errors.New("historical wake import requires router_migrator")
+		}
+		if _, err := tx.Exec(`SELECT set_config('router.historical_wake_import','on',true)`); err != nil {
+			return nil, err
+		}
+		return func() error {
+			_, err := tx.Exec(`SELECT set_config('router.historical_wake_import','off',true)`)
+			return err
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported wake import dialect %q", dialect)
+	}
+}
+
+func requireOrdinaryPostgresTrigger(tx *txHandle, table, trigger string) error {
+	var mode string
+	err := tx.QueryRow(`SELECT t.tgenabled::text FROM pg_catalog.pg_trigger t
+ JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='router' AND c.relname=? AND t.tgname=? AND NOT t.tgisinternal`, table, trigger).Scan(&mode)
+	if err != nil {
+		return fmt.Errorf("inspect %s trigger %s: %w", table, trigger, err)
+	}
+	if mode != "O" {
+		return fmt.Errorf("routerstore: %s trigger %s has unexpected enable mode %q", table, trigger, mode)
+	}
+	return nil
+}
+
+// The generation sidecar is copied and hash-verified with state. Disable only
+// its triggers while restoring that same snapshot, in the destination's
+// quiesced owner transaction; rollback restores trigger definitions or mode.
+func suspendReceiptGenerationForImport(tx *txHandle, dialect string) (func() error, error) {
+	switch dialect {
+	case "sqlite":
+		var definitions []string
+		for _, name := range []string{"receipt_generation_insert", "receipt_generation_update", "receipt_generation_delete"} {
+			var definition string
+			if err := tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?`, name).Scan(&definition); err != nil {
+				return nil, err
+			}
+			if definition == "" {
+				return nil, fmt.Errorf("receipt generation trigger %s is empty", name)
+			}
+			definitions = append(definitions, definition)
+			if _, err := tx.Exec(`DROP TRIGGER ` + name); err != nil {
+				return nil, err
+			}
+		}
+		return func() error {
+			for _, definition := range definitions {
+				if _, err := tx.Exec(definition); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, nil
+	case "postgres":
+		if _, err := tx.Exec(`LOCK TABLE state IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return nil, fmt.Errorf("lock state for receipt import: %w", err)
+		}
+		if err := requireOrdinaryPostgresTrigger(tx, "state", "receipt_generation"); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`ALTER TABLE state DISABLE TRIGGER receipt_generation`); err != nil {
+			return nil, fmt.Errorf("requires the state table owner: %w", err)
+		}
+		return func() error { _, err := tx.Exec(`ALTER TABLE state ENABLE TRIGGER receipt_generation`); return err }, nil
+	default:
+		return nil, fmt.Errorf("unsupported receipt import dialect %q", dialect)
+	}
 }
 
 // pkIndexes maps a table's PK column names to their positions in cols.
