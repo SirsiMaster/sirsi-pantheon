@@ -106,6 +106,14 @@ func (c *HubClient) Resolve(ctx context.Context, ref string) (HubModel, error) {
 	if c == nil || len(c.URLs) == 0 {
 		return HubModel{}, fmt.Errorf("%s: no Stack Lab hub configured", ref)
 	}
+	if c.HTTP == nil {
+		return HubModel{}, fmt.Errorf("%s: no Stack Lab HTTP client configured", ref)
+	}
+	// A hub response is authoritative for this attempt, including a redirect.
+	// Never send the account token to a redirect target; copying preserves the
+	// caller's transport and timeout without mutating its shared client.
+	client := *c.HTTP
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	org, name, _ := strings.Cut(repo, "/")
 	path := "/hub/v1/models/" + url.PathEscape(org) + "/" + url.PathEscape(name) + "?rev=" + url.QueryEscape(rev)
 	var last error
@@ -115,7 +123,7 @@ func (c *HubClient) Resolve(ctx context.Context, ref string) (HubModel, error) {
 			return HubModel{}, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Token)
-		resp, err := c.HTTP.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			last = err
 			continue
