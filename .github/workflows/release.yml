@@ -15,16 +15,17 @@ concurrency:
   group: pantheon-release-${{ github.ref }}
   cancel-in-progress: false
 
-# Same read-only private SDK credentials as ci.yml (#1109): every Go build of cmd/sirsi needs
-# github.com/SirsiMaster/sirsi-inference. Tag pushes are 'push' events, which the wrapper trusts.
+# Never materialize private SDK keys in release jobs. The setup-go cache must
+# contain the pinned private modules; a miss fails closed before publication.
 env:
-  APOLLO_CI_INFERENCE_READ_KEY: ${{ secrets.APOLLO_CI_INFERENCE_READ_KEY }}
-  APOLLO_CI_MERCURY_READ_KEY: ${{ secrets.APOLLO_CI_MERCURY_READ_KEY }}
+  PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'
 
 jobs:
   release:
     name: Verify Source for Native macOS Release
-    runs-on: ubuntu-latest
+    # The hosted macOS module cache contains the pinned private SDK; the
+    # standard Linux cache does not. A cache miss fails before signing.
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,8 +52,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, m1]
     needs: release
     # Fail fast instead of burning the 6h GitHub-Actions ceiling: if the signing
-    # path wedges (a missing/invalid Developer-ID cert or app-specific password
-    # makes `security import`/`codesign`/`notarytool --wait` hang), this caps the
+    # path wedges (for example, a signer or notarization wait), this caps the
     # job at 30m. A 5h20m hung DMG job (run 27873488895) is what motivated this.
     timeout-minutes: 30
     steps:
@@ -126,6 +126,16 @@ jobs:
           }
           launchctl print "gui/$(id -u)/ai.sirsi.signd" >/dev/null
 
+      - name: Verify delegated signer before reserving a draft
+        if: github.run_attempt == 1 && github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165'
+        run: |
+          set -euo pipefail
+          test -x tools/signing/sirsi-sign || { echo 'delegated signing client is unavailable' >&2; exit 1; }
+          cmp -s "$HOME/sirsi-sign/bin/sirsi-signd.sh" tools/signing/sirsi-signd.sh || {
+            echo 'installed signer does not match release source' >&2; exit 1;
+          }
+          launchctl print "gui/$(id -u)/ai.sirsi.signd" >/dev/null
+
       - name: Reserve exact source-bound release draft
         if: github.run_attempt == 1
         env:
@@ -152,108 +162,14 @@ jobs:
           name: pantheon-reservation-${{ github.run_id }}
           path: ${{ runner.temp }}
 
-      - name: Import Developer ID signing identities
-        id: keychain_setup
-        if: github.run_attempt == 1 && github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165'
-        env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
-          KEYCHAIN_PWD: ${{ secrets.KEYCHAIN_PWD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${MACOS_CERTIFICATE:-}" ]]; then
-            : "${MACOS_CERTIFICATE_PWD:?MACOS_CERTIFICATE_PWD is required when MACOS_CERTIFICATE is supplied}"
-            : "${KEYCHAIN_PWD:?KEYCHAIN_PWD is required when MACOS_CERTIFICATE is supplied}"
-            echo "$MACOS_CERTIFICATE" | base64 --decode > certificate.p12
-            security create-keychain -p "$KEYCHAIN_PWD" build.keychain
-            echo "cleanup=true" >> "$GITHUB_OUTPUT"
-            echo "PANTHEON_SIGNING_MODE=imported-secret" >> "$GITHUB_ENV"
-            # Never make build.keychain the user's DEFAULT keychain. The enrolled
-            # signing service on this Mac (sirsi-signd) runs in the same user's
-            # session; notarytool resolves its saved profile through the default
-            # keychain, which this job's temporary keychain makes "locked" for it
-            # (v0.24.166-171 never published). Steps here name "$KEYCHAIN" explicitly.
-            security unlock-keychain -p "$KEYCHAIN_PWD" build.keychain
-            security import certificate.p12 -k build.keychain -P "$MACOS_CERTIFICATE_PWD" -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
-            security set-key-partition-list -S apple-tool:,apple:,codesign:,productbuild: -s -k "$KEYCHAIN_PWD" build.keychain
-            # Keep the temporary keychain visible to every signing command.
-            security list-keychains -d user -s build.keychain \
-              "$HOME/Library/Keychains/login.keychain-db" \
-              /Library/Keychains/System.keychain
-            rm certificate.p12
-            echo "PANTHEON_SIGNING_KEYCHAIN=$HOME/Library/Keychains/build.keychain-db" >> "$GITHUB_ENV"
-          else
-            # Self-hosted release runners may already be enrolled with the
-            # owner-approved Developer ID identities. Do not export, import,
-            # or copy private key material in this mode.
-            LOGIN_KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
-            test -f "$LOGIN_KEYCHAIN" \
-              || { echo "MACOS_CERTIFICATE is empty and the enrolled login keychain is absent" >&2; exit 1; }
-            echo "cleanup=true" >> "$GITHUB_OUTPUT"
-            security default-keychain -s "$LOGIN_KEYCHAIN"
-            security list-keychains -d user -s "$LOGIN_KEYCHAIN" /Library/Keychains/System.keychain
-            echo "PANTHEON_SIGNING_KEYCHAIN=$LOGIN_KEYCHAIN" >> "$GITHUB_ENV"
-            echo "PANTHEON_SIGNING_MODE=enrolled-login-keychain" >> "$GITHUB_ENV"
-            SIGN_CLIENT="${GITHUB_WORKSPACE}/tools/signing/sirsi-sign"
-            [[ -x "$SIGN_CLIENT" ]] || SIGN_CLIENT="$(command -v sirsi-sign || true)"
-            test -n "$SIGN_CLIENT" && test -x "$SIGN_CLIENT" \
-              || { echo "Enrolled signing fallback requires the canonized sirsi-sign client" >&2; exit 1; }
-            echo "PANTHEON_SIGNING_EXECUTION=remote-service" >> "$GITHUB_ENV"
-            echo "PANTHEON_SIGN_CLIENT=$SIGN_CLIENT" >> "$GITHUB_ENV"
-            echo "Using the enrolled login keychain; no certificate material was imported."
-          fi
-
-      - name: Select v164 delegated signing client
-        if: github.run_attempt == 1 && (github.ref == 'refs/tags/v0.24.164' || github.ref == 'refs/tags/v0.24.165')
+      - name: Select delegated signing client
+        if: github.run_attempt == 1
         run: |
           set -euo pipefail
           SIGN_CLIENT="${GITHUB_WORKSPACE}/tools/signing/sirsi-sign"
           test -x "$SIGN_CLIENT" || { echo 'delegated signing client is unavailable' >&2; exit 1; }
           echo "PANTHEON_SIGNING_EXECUTION=remote-service" >> "$GITHUB_ENV"
           echo "PANTHEON_SIGN_CLIENT=$SIGN_CLIENT" >> "$GITHUB_ENV"
-
-      - name: Resolve enrolled or imported Developer ID identity
-        if: github.run_attempt == 1 && github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165'
-        run: |
-          set -euo pipefail
-          KEYCHAIN="${PANTHEON_SIGNING_KEYCHAIN:?Signing keychain was not selected}"
-          test -f "$KEYCHAIN" \
-            || { echo "Selected signing keychain is absent: $KEYCHAIN" >&2; exit 1; }
-          ID=$(security find-identity -v -p codesigning "$KEYCHAIN" \
-            | awk -F '"' '/Developer ID Application:.*\(9D382WV988\)/{print $2; exit}')
-          if [ -z "$ID" ]; then
-            echo "Selected signing keychain does not contain a usable Team 9D382WV988 Developer ID Application identity" >&2
-            exit 1
-          fi
-          echo "DEVELOPER_ID_APPLICATION=$ID" >> "$GITHUB_ENV"
-          echo "Resolved Developer ID Application identity using ${PANTHEON_SIGNING_MODE}."
-
-      - name: Preflight imported Developer ID Installer identity
-        if: github.run_attempt == 1 && github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165'
-        env:
-          DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
-        run: |
-          set -euo pipefail
-          : "${DEVELOPER_ID_INSTALLER:?DEVELOPER_ID_INSTALLER is required for the commercial Pantheon PKG}"
-          case "$DEVELOPER_ID_INSTALLER" in
-            "Developer ID Installer: "*"(9D382WV988)") ;;
-            *)
-              echo "DEVELOPER_ID_INSTALLER must name a Team 9D382WV988 Developer ID Installer identity" >&2
-              exit 1
-              ;;
-          esac
-          KEYCHAIN="${PANTHEON_SIGNING_KEYCHAIN:?Signing keychain was not selected}"
-          IMPORTED_INSTALLER="$(security find-identity -v "$KEYCHAIN" \
-            | awk -F '\"' '/Developer ID Installer:.*\(9D382WV988\)/{print $2; exit}')"
-          if [ -z "$IMPORTED_INSTALLER" ]; then
-            echo "Selected signing keychain does not contain a usable Team 9D382WV988 Developer ID Installer identity" >&2
-            exit 1
-          fi
-          if [ "$IMPORTED_INSTALLER" != "$DEVELOPER_ID_INSTALLER" ]; then
-            echo "Configured Developer ID Installer identity does not match the selected signing keychain" >&2
-            exit 1
-          fi
-          echo "Developer ID Installer identity preflight passed."
 
       - name: Build + sign + notarize DMG and PKG (arm64 — Apple silicon)
         if: github.run_attempt == 1
@@ -265,15 +181,11 @@ jobs:
           PANTHEON_BUILD_JOBS: "1"
           PANTHEON_APOLLO_CAPABILITY: disabled
           BUILD_VERSION: ${{ steps.version.outputs.VERSION }}
-          DEVELOPER_ID_INSTALLER: ${{ (github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' && secrets.DEVELOPER_ID_INSTALLER) || '' }}
-          APPLE_ID: ${{ (github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' && secrets.APPLE_ID) || '' }}
-          APPLE_TEAM_ID: ${{ (github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' && secrets.APPLE_TEAM_ID) || '' }}
-          APPLE_APP_PASSWORD: ${{ (github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' && secrets.APPLE_APP_PASSWORD) || '' }}
         run: |
           set -euo pipefail
-          if [[ "${PANTHEON_SIGNING_EXECUTION:-}" != remote-service ]]; then
-            : "${DEVELOPER_ID_INSTALLER:?DEVELOPER_ID_INSTALLER is required for the commercial Pantheon PKG}"
-          fi
+          [[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] || {
+            echo 'delegated signing is required for the commercial Pantheon release' >&2; exit 1;
+          }
           # The legacy runner-start rail-lock hook is not a resource grant.
           # Register this job's actual native executor, acquire/maintain its own
           # canonical CPU grant, and retain cleanup evidence before publishing.
@@ -414,34 +326,19 @@ jobs:
             ${{ env.PANTHEON_GUARD_ATTEMPT }}/**/normalized.*/output
           if-no-files-found: warn
 
-      - name: Restore login keychain as default (always)
-        if: always() && steps.m1_binding.outputs.accepted == 'true' && steps.keychain_setup.outputs.cleanup == 'true'
-        run: |
-          # 2026-09-27: this job runs on self-hosted macOS runners (m1-pantheon,
-          # M5). The "Import signing certificate" step sets build.keychain as the
-          # DEFAULT keychain and nothing restored it, so after every release the
-          # runner's default stayed build.keychain — a temporary, locked keychain.
-          # Any later process touching the default keychain (a watch loop, the git
-          # credential helper, assistantd) then re-prompted endlessly for a locked
-          # keychain on the developer's own Mac. Restore it only after the M1 guard
-          # passed and keychain setup recorded a mutation; later failures still clean up.
-          LOGIN="$HOME/Library/Keychains/login.keychain-db"
-          if [ -f "$LOGIN" ]; then
-            security default-keychain -s "$LOGIN" 2>/dev/null || true
-            security list-keychains -d user -s "$LOGIN" "/Library/Keychains/System.keychain" 2>/dev/null || true
-          fi
-          if [[ "${PANTHEON_SIGNING_MODE:-}" == "imported-secret" ]]; then
-            security delete-keychain build.keychain 2>/dev/null || true
-          fi
-
   bump-cask:
     name: Publish canonical Homebrew Cask (DMG SHA256)
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     needs: menubar
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+
+      - name: Setup Go for cached cask tooling
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: Extract version from tag
         id: version
@@ -483,7 +380,7 @@ jobs:
 
           # Get current blob SHA (required for GitHub API file update)
           BLOB_SHA=$(gh api "repos/${REPO}/contents/${CASK_PATH}" --jq '.sha')
-          CONTENT=$(base64 -w0 sirsi-pantheon.rb)
+          CONTENT=$(base64 < sirsi-pantheon.rb | tr -d '\n')
 
           gh api "repos/${REPO}/contents/${CASK_PATH}" \
             -X PUT \

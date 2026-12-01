@@ -107,18 +107,14 @@ done
     echo "release workflow does not explicitly declare the published native-disabled Apollo capability" >&2
     exit 1
 }
-/usr/bin/grep -Fq 'DEVELOPER_ID_INSTALLER is required for the commercial Pantheon PKG' "$workflow" || {
-    echo "release workflow does not fail closed when installer signing is unavailable" >&2
-    exit 1
+/usr/bin/grep -Fq 'delegated signing is required for the commercial Pantheon release' "$workflow" || {
+    echo "release workflow does not require delegated signing" >&2; exit 1;
 }
-/usr/bin/grep -Fq 'Preflight imported Developer ID Installer identity' "$workflow" || {
-    echo "release workflow does not preflight the protected Installer identity before packaging" >&2
-    exit 1
-}
-/usr/bin/grep -Fq 'Selected signing keychain does not contain a usable Team 9D382WV988 Developer ID Installer identity' "$workflow" || {
-    echo "release workflow does not verify Installer identity availability in its temporary keychain" >&2
-    exit 1
-}
+for forbidden in 'secrets.MACOS_CERTIFICATE' 'secrets.MACOS_CERTIFICATE_PWD' 'secrets.KEYCHAIN_PWD' 'secrets.APPLE_APP_PASSWORD' 'secrets.APOLLO_CI_INFERENCE_READ_KEY' 'secrets.APOLLO_CI_MERCURY_READ_KEY' 'security import certificate.p12' 'security create-keychain'; do
+    if /usr/bin/grep -Fq "$forbidden" "$workflow"; then
+        echo "release workflow exposes signing material: $forbidden" >&2; exit 1
+    fi
+done
 for required in \
     'test -f "${PANTHEON_RELEASE_INPUTS:?}/bin/SirsiPantheon-${BUILD_VERSION}-arm64.dmg"' \
     'test -f "${PANTHEON_RELEASE_INPUTS:?}/bin/SirsiPantheon-${BUILD_VERSION}-arm64.pkg"' \

@@ -38,9 +38,9 @@ func TestReleaseSourcePreflightNextActionDoesNotDiagnoseCredentials(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	const control = `if [ "$IMPORTED_INSTALLER" != "$DEVELOPER_ID_INSTALLER" ]; then`
+	const control = `      - name: Select delegated signing client`
 	if strings.Count(string(raw), control) != 1 {
-		t.Fatal("selected-keychain identity comparison mutation target changed")
+		t.Fatal("delegated signer mutation target changed")
 	}
 	if err := os.WriteFile(workflow, []byte(strings.Replace(string(raw), control, "REMOVED_CONTROL", 1)), 0o600); err != nil {
 		t.Fatal(err)
@@ -49,7 +49,7 @@ func TestReleaseSourcePreflightNextActionDoesNotDiagnoseCredentials(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if observation.Verdict.Gate != maat.GateBlock || len(observation.Verdict.Findings) != 1 || observation.Verdict.Findings[0].ID != "installer-identity-keychain-preflight" {
+	if observation.Verdict.Gate != maat.GateBlock || len(observation.Verdict.Findings) != 1 || observation.Verdict.Findings[0].ID != "delegated-workflow-signing" {
 		t.Fatalf("expected exactly the removed source control: %+v", observation.Verdict)
 	}
 	view := Build([]maat.Decision{{
@@ -66,7 +66,7 @@ func TestReleaseSourcePreflightNextActionDoesNotDiagnoseCredentials(t *testing.T
 		t.Fatalf("unexpected executable/automatic recovery: %+v", action)
 	}
 	correction := action.Steps[1].Detail
-	if correction != observation.Verdict.Findings[0].FixHint || !strings.Contains(correction, "Restore the workflow's selected-keychain") || !strings.Contains(correction, "does not establish a missing certificate") || !strings.Contains(correction, "separate public certificate-readiness") {
+	if correction != observation.Verdict.Findings[0].FixHint || !strings.Contains(correction, "Restore the workflow's delegated signer") || !strings.Contains(correction, "does not establish signer readiness") || !strings.Contains(correction, "qualified release route") {
 		t.Fatalf("untruthful source/credential recovery: %+v", action)
 	}
 	for _, prescription := range []string{"Provide the matching", "import a certificate", "export a certificate", "APPLE_APP_PASSWORD"} {

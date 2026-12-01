@@ -20,22 +20,24 @@ def copy_selector(repo):
 
 
 class ReleaseAdmissionContract(unittest.TestCase):
-    def test_v164_delegates_without_importing_signing_material(self):
+    def test_all_releases_delegate_without_importing_signing_material(self):
         source = (ROOT / '.github/workflows/release.yml').read_text()
-        setup = source.split('      - name: Import Developer ID signing identities', 1)[1].split('      - name:', 1)[0]
-        delegated = source.split('      - name: Select v164 delegated signing client', 1)[1].split('      - name:', 1)[0]
-        self.assertIn("github.ref != 'refs/tags/v0.24.164'", setup)
-        self.assertIn("github.ref == 'refs/tags/v0.24.164'", delegated)
+        self.assertIn("PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'", source)
+        delegated = source.split('      - name: Select delegated signing client', 1)[1].split('      - name:', 1)[0]
+        self.assertIn('if: github.run_attempt == 1', delegated)
         self.assertIn('PANTHEON_SIGNING_EXECUTION=remote-service', delegated)
-        self.assertNotIn('secrets.', delegated)
-        self.assertNotIn('security ', delegated)
+        for forbidden in ('secrets.MACOS_CERTIFICATE', 'secrets.KEYCHAIN_PWD', 'secrets.APPLE_APP_PASSWORD',
+                          'secrets.APOLLO_CI_INFERENCE_READ_KEY', 'secrets.APOLLO_CI_MERCURY_READ_KEY',
+                          'security create-keychain', 'security import certificate.p12'):
+            self.assertNotIn(forbidden, source)
         self.assertLess(source.index('      - name: Verify v164 release supervisor before reserving a draft'),
                         source.index('      - name: Reserve exact source-bound release draft'))
-        signer = source.split('      - name: Verify v164 signer before reserving a draft', 1)[1].split('      - name:', 1)[0]
-        self.assertIn('cmp -s "$HOME/sirsi-sign/bin/sirsi-signd.sh" tools/signing/sirsi-signd.sh', signer)
-        self.assertIn('launchctl print', signer)
-        self.assertLess(source.index('      - name: Verify v164 signer before reserving a draft'),
-                        source.index('      - name: Reserve exact source-bound release draft'))
+        for name in ('Verify v164 signer before reserving a draft', 'Verify delegated signer before reserving a draft'):
+            signer = source.split('      - name: ' + name, 1)[1].split('      - name:', 1)[0]
+            self.assertIn('cmp -s "$HOME/sirsi-sign/bin/sirsi-signd.sh" tools/signing/sirsi-signd.sh', signer)
+            self.assertIn('launchctl print', signer)
+            self.assertLess(source.index('      - name: ' + name),
+                            source.index('      - name: Reserve exact source-bound release draft'))
 
     def test_v164_excludes_npm_before_job_starts(self):
         source = (ROOT / '.github/workflows/release.yml').read_text()
@@ -153,7 +155,7 @@ class ReleaseAdmissionContract(unittest.TestCase):
             copy_selector(repo)
             env = dict(os.environ, HOME=home, GITHUB_REF='refs/tags/v0.24.162',
                        BUILD_VERSION='0.24.162', GITHUB_RUN_ID='fixture',
-                       GITHUB_RUN_ATTEMPT='1', DEVELOPER_ID_INSTALLER='fixture-only')
+                       GITHUB_RUN_ATTEMPT='1', PANTHEON_SIGNING_EXECUTION='remote-service')
             result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell],
                                     cwd=repo, env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 63, result.stderr)
@@ -170,6 +172,18 @@ class ReleaseAdmissionContract(unittest.TestCase):
             self.assertEqual(result.stdout, '')
             self.assertIn('does not match release source', result.stderr)
 
+    def test_direct_signing_is_rejected_before_supervision(self):
+        source = (ROOT / '.github/workflows/release.yml').read_text()
+        block = source.split('      - name: Build + sign + notarize', 1)[1].split('      - name:', 1)[0]
+        shell = textwrap.dedent(block.split('        run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, PANTHEON_SIGNING_EXECUTION='direct')
+            result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell],
+                                    env=env, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('delegated signing is required', result.stderr)
+            self.assertEqual(result.stdout, '')
+
     def test_missing_installed_supervisor_never_runs_payload(self):
         source = (ROOT / '.github/workflows/release.yml').read_text()
         block = source.split('      - name: Build + sign + notarize', 1)[1].split('      - name:', 1)[0]
@@ -178,7 +192,7 @@ class ReleaseAdmissionContract(unittest.TestCase):
             copy_selector(Path(home))
             env = dict(os.environ, HOME=home, GITHUB_RUN_ID='fixture',
                        GITHUB_REF='refs/tags/v0.24.162', BUILD_VERSION='0.24.162',
-                       GITHUB_RUN_ATTEMPT='1', DEVELOPER_ID_INSTALLER='fixture-only')
+                       GITHUB_RUN_ATTEMPT='1', PANTHEON_SIGNING_EXECUTION='remote-service')
             result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell],
                                     env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 1, result.stderr)

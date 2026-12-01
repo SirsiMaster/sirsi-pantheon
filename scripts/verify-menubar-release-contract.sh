@@ -114,44 +114,8 @@ require_run_line '          ACTUAL_HW_MODEL=$(/usr/sbin/sysctl -n hw.model) || {
 require_run_line '          [[ "$ACTUAL_HW_MODEL" == "MacBookPro18,1" ]] || { echo "requires qualified M1 model MacBookPro18,1" >&2; exit 1; }' "qualified_m1_model_check"
 require_run_line '          echo "accepted=true" >> "$GITHUB_OUTPUT"' "successful_binding_output"
 
-KEYCHAIN_SETUP_STEP="$(awk '
-    $0 == "      - name: Import Developer ID signing identities" { in_step = 1 }
-    in_step && /^      - / && $0 != "      - name: Import Developer ID signing identities" { exit }
-    in_step { print }
-' <<< "$MENUBAR_JOB")"
-KEYCHAIN_SETUP_ACTIVE="$(sed '/^[[:space:]]*#/d' <<< "$KEYCHAIN_SETUP_STEP")"
-require_text '^        id: keychain_setup$' "$KEYCHAIN_SETUP_ACTIVE" "keychain_cleanup_marker_step_id"
-KEYCHAIN_CLEANUP_MARKER_COUNT="$(grep -Fc 'echo "cleanup=true" >> "$GITHUB_OUTPUT"' <<< "$KEYCHAIN_SETUP_ACTIVE" || true)"
-if [[ "$KEYCHAIN_CLEANUP_MARKER_COUNT" != 2 ]]; then
-    echo "menubar_release_contract accepted=false keychain_cleanup_markers count=${KEYCHAIN_CLEANUP_MARKER_COUNT}" >&2
-    exit 1
-fi
-if ! awk '
-    /security create-keychain -p "\$KEYCHAIN_PWD" build.keychain/ { created = NR }
-    /echo "cleanup=true" >> "\$GITHUB_OUTPUT"/ && !imported_marker { marker = NR; imported_marker = 1 }
-    END { exit !(created && marker > created) }
-' <<< "$KEYCHAIN_SETUP_ACTIVE"; then
-    echo "menubar_release_contract accepted=false missing_imported_keychain_ownership_marker file=${RELEASE_WORKFLOW}" >&2
-    exit 1
-fi
-if ! awk '
-    /test -f "\$LOGIN_KEYCHAIN"/ { login_test = NR }
-    /echo "cleanup=true" >> "\$GITHUB_OUTPUT"/ && login_test && !login_marker { login_marker = NR }
-    /security default-keychain -s "\$LOGIN_KEYCHAIN"/ { login_default = NR }
-    END { exit !(login_test && login_marker > login_test && login_default > login_marker) }
-' <<< "$KEYCHAIN_SETUP_ACTIVE"; then
-    echo "menubar_release_contract accepted=false missing_enrolled_keychain_ownership_marker file=${RELEASE_WORKFLOW}" >&2
-    exit 1
-fi
-
-CLEANUP_STEP="$(awk '
-    $0 == "      - name: Restore login keychain as default (always)" { in_step = 1 }
-    in_step && /^      - / && $0 != "      - name: Restore login keychain as default (always)" { exit }
-    in_step { print }
-' <<< "$MENUBAR_JOB")"
-CLEANUP_STEP_ACTIVE="$(sed '/^[[:space:]]*#/d' <<< "$CLEANUP_STEP")"
-require_cleanup_step_line "        if: always() && steps.m1_binding.outputs.accepted == 'true' && steps.keychain_setup.outputs.cleanup == 'true'" "binding_and_keychain_scoped_cleanup"
-require_cleanup_step_line '        run: |' "unconditional_post_binding_cleanup_body"
+require '      - name: Select delegated signing client' "$RELEASE_WORKFLOW" "delegated_signer_selection"
+reject 'secrets\.MACOS_CERTIFICATE|security create-keychain|security import certificate\.p12' "$RELEASE_WORKFLOW" "credential_copy"
 
 require '^PANTHEON_BUILD_JOBS="\$\{PANTHEON_BUILD_JOBS:-1\}"' "$DMG_SCRIPT" "native_swift_job_default"
 require '^\s*\( cd "\$\{PROJECT_ROOT\}/macapp" && swift build -c release --jobs "\$\{PANTHEON_BUILD_JOBS\}" \)' "$DMG_SCRIPT" "native_swift_release_build"
