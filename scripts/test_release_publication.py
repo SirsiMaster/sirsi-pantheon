@@ -57,7 +57,8 @@ class FakeGH:
             out = ("Status: signed by a developer certificate issued by Apple\n"
                    "Developer ID Installer: Owned Fixture (" + team + ")\n").encode()
         elif argv[0] == "/usr/bin/xcrun":
-            if self.fail == "staple" or (self.fail == "app-staple" and argv[-1].endswith(".app")):
+            is_app = argv[-1].endswith(".app")
+            if (self.fail == "staple" and not is_app) or (self.fail == "app-staple" and is_app):
                 code = 1
         elif self.is_create(argv) and argv[:2] == ["gh", "api"]:
             expected = [
@@ -670,6 +671,10 @@ class ReleasePublicationTests(unittest.TestCase):
                 with self.assertRaises(publication.Refusal):
                     self.publish(fake)
                 self.assertEqual(fake.mutations(), [])
+                if defect == "staple":
+                    self.assertTrue(any(
+                        a[:3] == ["/usr/bin/xcrun", "stapler", "validate"] and a[-1].endswith(".dmg")
+                        for a in fake.calls))
 
     def test_unobserved_public_release_stays_unknown_on_lookup_or_verifier_failure(self):
         for defect in ("lookup", "signature"):
