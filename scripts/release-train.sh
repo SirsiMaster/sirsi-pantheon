@@ -45,7 +45,13 @@ git fetch -q origin main || die "fetch main failed"
 # Refuse a local target collision and an already-published remote target, but
 # do not make unrelated stale tags block a new commercial release.
 git show-ref --verify --quiet "refs/tags/v$VERSION" && die "local tag v$VERSION already exists"
-git ls-remote --exit-code --refs origin "refs/tags/v$VERSION" >/dev/null 2>&1 && die "remote tag v$VERSION already exists"
+tag_probe=0
+git ls-remote --exit-code --refs origin "refs/tags/v$VERSION" >/dev/null 2>&1 || tag_probe=$?
+case "$tag_probe" in
+  0) die "remote tag v$VERSION already exists" ;;
+  2) ;; # Git reports a successful query with no matching ref as status 2.
+  *) die "could not verify whether remote tag v$VERSION exists" ;;
+esac
 git rev-parse -q --verify "origin/main" >/dev/null || die "no origin/main"
 # A previous run that stopped before its push leaves a local release branch (and a temp worktree)
 # behind, and `git worktree add -b` then fails on it. Clear that leftover only when it is provably
@@ -62,7 +68,7 @@ fi
 WT="$(mktemp -d)/rel"; git worktree add -q -b "$B" "$WT" origin/main || die "worktree failed"
 cd "$WT" || die "cd failed"
 bash "$WT/scripts/changelog-assemble.sh" || die "changelog assemble failed"
-python3 "$ROOT/scripts/release-prep-changelog.py" "$VERSION" || die "changelog prep failed (no new entries?)"
+python3 "$WT/scripts/release-prep-changelog.py" "$VERSION" --refresh-unpublished || die "changelog prep failed (no new entries?)"
 git add -u -- changelog.d && git add VERSION CHANGELOG.md docs/stacklab/pantheon-pt/canon/CHANGELOG.md && git commit -qm "release: prepare Pantheon v$VERSION" || die "commit failed"
 git push -q -u origin "$B" || die "push failed"
 [ "$(git ls-remote --heads origin "$B" | cut -c1-40)" = "$(git rev-parse HEAD)" ] || die "remote head differs"
