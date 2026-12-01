@@ -27,7 +27,7 @@ enum ApolloOrigin {
 
 extension ApolloOrigin {
     // Own origin loads; anything else is cancelled and goes to the browser only when a person clicked an http(s) link.
-    static func decide(_ url: URL?, clicked: Bool) -> (allow: Bool, external: URL?) {
+    static func decide(_ url: URL?, clicked: Bool, allows: (URL?) -> Bool = ApolloOrigin.allows) -> (allow: Bool, external: URL?) {
         if allows(url) { return (true, nil) }
         guard clicked, let u = url, ["http", "https"].contains(u.scheme?.lowercased() ?? "") else { return (false, nil) }
         return (false, u)
@@ -73,6 +73,8 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     private let makeDataStore: @MainActor () -> WKWebsiteDataStore
     private let openExternal: (URL) -> Void
     private let readOverview: () async -> String?
+    private let pageURL: URL
+    private let allowsURL: (URL?) -> Bool
 
     // Its own persistent store so chats survive restarts (macOS 14+; 13 shares WebKit's default store).
     static func persistentStore() -> WKWebsiteDataStore {
@@ -92,10 +94,14 @@ enum ApolloPage: String, CaseIterable, Identifiable {
 
     init(makeDataStore: @escaping @MainActor () -> WKWebsiteDataStore = ApolloWebController.persistentStore,
          openExternal: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-         readOverview: @escaping () async -> String? = ApolloWebController.readOverviewState) {
+         readOverview: @escaping () async -> String? = ApolloWebController.readOverviewState,
+         pageURL: URL = ApolloOrigin.pageURL,
+         allowsURL: @escaping (URL?) -> Bool = ApolloOrigin.allows) {
         self.makeDataStore = makeDataStore
         self.openExternal = openExternal
         self.readOverview = readOverview
+        self.pageURL = pageURL
+        self.allowsURL = allowsURL
     }
 
     nonisolated static func readOverviewState() async -> String? {
@@ -132,21 +138,21 @@ enum ApolloPage: String, CaseIterable, Identifiable {
 
     func loadPage() {
         load = .loading
-        webView.load(URLRequest(url: ApolloOrigin.pageURL))
+        webView.load(URLRequest(url: pageURL))
     }
 
     // MARK: navigation (only the exact loopback origin)
 
     func webView(_ w: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let d = ApolloOrigin.decide(action.request.url, clicked: action.navigationType == .linkActivated)
+        let d = ApolloOrigin.decide(action.request.url, clicked: action.navigationType == .linkActivated, allows: allowsURL)
         decisionHandler(d.allow ? (action.shouldPerformDownload ? .download : .allow) : .cancel)
         if let u = d.external { openExternal(u) }
     }
 
     func webView(_ w: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        guard ApolloOrigin.allows(response.response.url) else { return decisionHandler(.cancel) }
+        guard allowsURL(response.response.url) else { return decisionHandler(.cancel) }
         if let http = response.response as? HTTPURLResponse,
            ApolloHTTPResponse.failed(status: http.statusCode, isMainFrame: response.isForMainFrame) {
             rejectedMainResponse = true
@@ -191,7 +197,7 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     // No popups: a new-window request is refused, and opens in the browser only if it was a click on an outside link.
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let u = ApolloOrigin.decide(action.request.url, clicked: action.navigationType == .linkActivated).external { openExternal(u) }
+        if let u = ApolloOrigin.decide(action.request.url, clicked: action.navigationType == .linkActivated, allows: allowsURL).external { openExternal(u) }
         return nil
     }
 
@@ -228,7 +234,7 @@ enum ApolloPage: String, CaseIterable, Identifiable {
 
     func download(_ d: WKDownload, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
                   decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
-        decisionHandler(ApolloOrigin.allows(newRequest.url) ? .allow : .cancel)
+        decisionHandler(allowsURL(newRequest.url) ? .allow : .cancel)
     }
 }
 

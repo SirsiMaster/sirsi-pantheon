@@ -1,5 +1,7 @@
 import XCTest
 import WebKit
+import Network
+import Combine
 @testable import SirsiMenubar
 
 final class ApolloModuleTests: XCTestCase {
@@ -59,6 +61,54 @@ final class ApolloModuleTests: XCTestCase {
             XCTAssertTrue(ApolloHTTPResponse.failed(status: status, isMainFrame: true))
             XCTAssertFalse(ApolloHTTPResponse.failed(status: status, isMainFrame: false))
         }
+    }
+
+    @MainActor func testWebKitRejectsHTTPErrorAndRecovers() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "apollo-webkit-http-fixture")
+        let listening = expectation(description: "local fixture listening")
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { listening.fulfill() }
+        }
+        var requests = 0 // Accessed only on the listener's serial queue.
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                requests += 1
+                let status = requests == 1 ? "500 Internal Server Error" : "200 OK"
+                let body = "<html><body>Apollo fixture</body></html>"
+                let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [listening], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() }, readOverview: { nil },
+                                              pageURL: url, allowsURL: { candidate in
+            guard let candidate else { return false }
+            return candidate.scheme == "http" && candidate.host == "127.0.0.1" && candidate.port == Int(port)
+        })
+        let failed = expectation(description: "HTTP 500 is not ready")
+        var observation = controller.$load.dropFirst().sink { state in
+            if state == .failed { failed.fulfill() }
+        }
+        controller.loadPage()
+        await fulfillment(of: [failed], timeout: 10)
+        XCTAssertEqual(controller.state, .unreachable)
+        observation.cancel()
+        let recovered = expectation(description: "HTTP 200 becomes ready")
+        observation = controller.$load.dropFirst().sink { state in
+            if state == .loaded { recovered.fulfill() }
+        }
+        controller.loadPage()
+        await fulfillment(of: [recovered], timeout: 10)
+        XCTAssertEqual(controller.state, .ready)
+        observation.cancel()
     }
 
     @MainActor func testPageSurvivesModuleSwitchesBecauseTheSessionOwnsIt() {
