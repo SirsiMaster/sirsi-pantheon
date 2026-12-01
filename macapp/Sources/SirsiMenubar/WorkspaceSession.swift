@@ -13,6 +13,9 @@ import Combine
     private var maatPrimaryScrollOwnerID = UUID()
     private var observations: [AnyCancellable] = []
     private let apolloRootDraft = ApolloPlannerDraft()
+    // Owned here, not by the view, so the Apollo page (and an answer being written) outlives a module switch.
+    let apolloWeb = ApolloWebController()
+    @Published var apolloPage: ApolloPage = .apollo
     @Published private(set) var section: PantheonWorkspace
 
     init(defaults: UserDefaults = .standard) {
