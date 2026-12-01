@@ -74,6 +74,8 @@ func diagnosticResolutionRoute(
     hasFix: Bool,
     hasRecommendedCommand: Bool
 ) -> DiagnosticResolutionRoute {
+    // A typed review disposition is authoritative over legacy inferred actions.
+    if resolution == "maat_review" { return .maatReview }
     if hasFix { return .repair }
     if hasRecommendedCommand { return .command }
     if resolution == "information" || (resolution == nil && severity <= 1) {

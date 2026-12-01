@@ -1217,7 +1217,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		if f.Severity < guard.SeverityWarn {
 			continue
 		}
-		cmd, desc := remediationFor(f.Check)
+		cmd, desc := remediationForFinding(f)
 		if cmd == "" || seen[cmd] {
 			continue
 		}
@@ -1270,9 +1270,8 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 	// deploy-drift class — a stale sibling binary (e.g. sirsi-menubar) running
 	// old internal/router code while source is fixed. Flows into the
 	// SessionStart health line via the standard findings surface.
-	if drift, derr := selfupdate.ScanHost(); derr == nil {
-		report.Findings = append(report.Findings, pantheonBinaryDriftFinding(drift))
-	}
+	drift, derr := selfupdate.ScanHost()
+	report.Findings = append(report.Findings, pantheonBinaryDriftFindingResult(drift, derr))
 
 	// Liveness-watch lever (A32 durability): the launchd safety net must be
 	// installed so the gemma/menubar/memory-death watch survives a reboot with no
@@ -1326,9 +1325,25 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 // Doctor output and the bounded Ma'at binary-drift pre/postcheck. Keeping the
 // builder pure prevents the repair path from invoking unrelated platform
 // probes in guard.Doctor.
+func pantheonBinaryDriftFindingResult(drift *selfupdate.DriftReport, err error) guard.DiagnosticFinding {
+	if err != nil {
+		return pantheonBinaryDriftFinding(nil)
+	}
+	return pantheonBinaryDriftFinding(drift)
+}
+
 func pantheonBinaryDriftFinding(drift *selfupdate.DriftReport) guard.DiagnosticFinding {
 	f := guard.DiagnosticFinding{Check: "binary-drift", Severity: guard.SeverityWarn, Message: "Sirsi binary inventory unavailable"}
 	if drift == nil {
+		f.Unverified = true
+		f.Detail = "The local binary inventory could not be read; retry before deciding whether a repair is needed"
+		f.Resolution = guard.ResolutionFor(f)
+		return f
+	}
+	if drift.Incomplete {
+		f.Message = "Sirsi binary inventory could not be verified"
+		f.Detail = drift.Summary() + "; retry the inventory before deciding whether a repair is needed"
+		f.Unverified = true
 		f.Resolution = guard.ResolutionFor(f)
 		return f
 	}
@@ -1348,6 +1363,13 @@ func pantheonBinaryDriftFinding(drift *selfupdate.DriftReport) guard.DiagnosticF
 // remediationFor maps a diagnostic check to a concrete, runnable remediation
 // command + description. Empty command = no automatic remediation (skipped).
 // Commands MUST exist (verified: clean, monitor, diagnose, scan, brew upgrade).
+func remediationForFinding(f guard.DiagnosticFinding) (string, string) {
+	if f.Unverified {
+		return "", ""
+	}
+	return remediationFor(f.Check)
+}
+
 func remediationFor(check string) (string, string) {
 	switch {
 	case strings.Contains(check, "App Crash"), strings.Contains(check, "Crash Report"):
