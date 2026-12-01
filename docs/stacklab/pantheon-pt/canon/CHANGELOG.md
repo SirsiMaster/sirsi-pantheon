@@ -4,6 +4,27 @@
 
 - Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
 - Add optional fleet GitHub App token and sign-in helpers, including a Git credential helper and an alert-only sign-in check. The helpers require separately configured App credentials; fleet installation and sign-in behavior have not been verified by this release preparation.
+- Prevent Stack Lab model-hub redirects from forwarding the machine account token or accepting a listing from a different endpoint.
+- Preserve an existing unpublished release's notes when adding later changes, and stop the release train if the remote tag's existence cannot be verified.
+- Report unavailable or unstamped binary-version inventories as unverified instead of in sync, and avoid offering an automatic update until the inventory is complete.
+- Verify that the signed Pantheon app carries its own notarization ticket before packaging and publication, and check that the ticket survives both release containers.
+- Open Apollo's local interface directly in the Pantheon workspace, while keeping the existing details and run planner available from the Apollo view menu.
+- Fix Apollo's embedded screen reporting an HTTP error page as ready, and ignore completion or failure callbacks from superseded navigations.
+- Use the async WebKit download delegate required by newer macOS SDKs.
+- Harden signer-daemon and signing-transport test fixtures so setup errors, unexpected source changes, or unavailable fake tools fail before execution. These changes affect tests only and do not change signing or publication.
+- The router-service traffic preflight honors Cloud Run's documented zero default
+  for omitted or null traffic percentages while requiring valid revision
+  identities and exactly one explicit 100% serving target. It permits safe staging
+  with a retained untagged zero-allocation revision; it does not change traffic or
+  claim a deployment.
+- Cloud Run traffic cleanup and rollback accept omitted/null percentages as zero
+  for entries with valid revision identities, while still requiring a single
+  explicit 100% serving target and preserving version-bound compare-and-set
+  updates. This repairs post-promotion tag cleanup when Cloud Run omits a zero
+  allocation; synthetic controls cover stage, tag removal, and rollback.
+- Fix the fleet GitHub login helper found during the three-Mac hand install: the `gh` wrapper now falls back to `/opt/homebrew/bin/gh` and `/usr/local/bin/gh` in non-login shells, resolves symlinks so it never selects itself, and finds `sirsi-gh-token` beside itself or in `~/.sirsi/bin`; `install.sh` creates `~/.sirsi/fleet-bin` symlinks, appends the PATH line last in `.zshenv`/`.zprofile`/`.zshrc` once, verifies a login shell resolves fleet `gh`, and refuses to reset the git credential helper when `~/.sirsi/fleet-app.pem` is missing; `signin-check.sh` probes a repo instead of `gh api user`, which App installation tokens cannot call.
+- Retire two remaining FinalWishes Codex sub-lane names to `claude-finalwishes-m5` in the shared router registry. Moving existing ledger rows is a separate operation; the task-transfer safety correction remains under review. A transfer does not mark work complete.
+- CI: the required `Build (self-hosted, macOS, ARM64, 1.25)` check is now a single non-matrix job that runs on the self-hosted `pantheon-ci` runners instead of queueing on hosted macOS. The duplicate hosted `branch-protection-build` compatibility job is removed.
 
 ## 2026-11-29 — v0.24.182 release candidate
 
