@@ -1,10 +1,13 @@
 package router
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // A bare binary name is unspawnable under launchd (its PATH has no
@@ -90,6 +93,47 @@ func TestWakePlistCarriesRouterServiceEnv(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_TOKEN", "")
 	if strings.Contains(wakeLaunchAgentPlist("l", AgentConfig{ID: "x"}, "/usr/local/bin/sirsi"), "SIRSI_ROUTER") {
 		t.Fatal("no service env → no service keys")
+	}
+}
+
+// The wake plist carries the host token with SIRSI_ROUTER_URL: a non-loopback URL needs a valid
+// pin; spool:// and loopback are exempt.
+func TestInstallWakeLaunchAgentPinGuard(t *testing.T) {
+	cases := []struct {
+		name, url, pin string
+		wantErr        bool
+	}{
+		{"https no pin", "https://router.example.test", "", true},
+		{"https malformed pin", "https://router.example.test", "bogus", true},
+		{"https valid pin", "https://router.example.test", testPin, false},
+		{"spool no pin", "spool:///tmp/relay", "", false},
+		{"loopback no pin", "https://127.0.0.1:8443", "", false},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			launchAgentsDirOverride = t.TempDir()
+			t.Cleanup(func() { launchAgentsDirOverride = "" })
+			t.Setenv("SIRSI_ROUTER_URL", c.url)
+			t.Setenv("SIRSI_ROUTER_TOKEN", "t")
+			t.Setenv(routerstore.EnvSPKIPin, c.pin)
+			_, path, err := InstallWakeLaunchAgent(AgentConfig{ID: fmt.Sprintf("pin-test-%d", i)}, "/usr/local/bin/sirsi")
+			if c.wantErr {
+				if err == nil || !strings.Contains(err.Error(), routerstore.EnvSPKIPin) {
+					t.Fatalf("want refusal naming %s, got %v", routerstore.EnvSPKIPin, err)
+				}
+				if _, serr := os.Stat(path); serr == nil {
+					t.Fatal("no plist may be written on refusal")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(path)
+			if c.pin != "" && !strings.Contains(string(b), testPin) {
+				t.Fatalf("plist must carry the pin:\n%s", b)
+			}
+		})
 	}
 }
 

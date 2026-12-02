@@ -23,7 +23,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 )
 
@@ -107,6 +110,42 @@ func pinConfig(envValue, base string, baseTLS *tls.Config) (*tls.Config, error) 
 		return nil, fmt.Errorf("routerstore: %s is set but the router URL is not https: refusing to talk to it unpinned", EnvSPKIPin)
 	}
 	return pinnedTLSConfig(baseTLS, pins), nil
+}
+
+// CheckPinRequired refuses a plist render that would carry the host token to rawURL unless
+// EnvSPKIPin holds at least one valid pin: launchd runs no shell, so a pin set only in
+// ~/.zshenv never reaches the job, and an installer that wrote the token anyway would ship an
+// unpinned bearer credential to a real network host. Exempt: spool:// (lanes talk to the local
+// relay), an empty URL, and loopback hosts (127.0.0.0/8, ::1, localhost) where nothing leaves
+// the machine. An unparseable URL fails closed.
+func CheckPinRequired(rawURL string) error {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("router URL %q is not parseable; refusing to write the host token: %w", rawURL, err)
+	}
+	if strings.EqualFold(u.Scheme, "spool") || isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	pins, perr := parseSPKIPins(os.Getenv(EnvSPKIPin))
+	if perr != nil {
+		return fmt.Errorf("router URL %q is not loopback and %s is invalid: refusing to write the host token without a TLS pin: %w", rawURL, EnvSPKIPin, perr)
+	}
+	if len(pins) == 0 {
+		return fmt.Errorf("router URL %q is not loopback and %s is unset: refusing to write the host token without a TLS pin", rawURL, EnvSPKIPin)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // pinTransport returns the transport that enforces the pins from the environment value, nil
