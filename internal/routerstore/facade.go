@@ -164,6 +164,8 @@ func (s *SQLiteStore) SendGuarded(r SendReq) (string, bool, error) {
 	}
 	if !deduped && id != "" {
 		s.notifyWaiters(r.To)
+		// Best-effort and after the commit: never fails or rolls back the send.
+		s.autoCloseCited(r, id)
 	}
 	return id, deduped, nil
 }
