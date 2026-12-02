@@ -41,6 +41,7 @@ import (
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/knownfail"
@@ -1945,6 +1946,13 @@ func InstallWakeLaunchAgent(cfg AgentConfig, sirsiBin string) (changed bool, pat
 	// Persist the actual installed file, not a Homebrew/~/.local alias. The
 	// no-follow runtime watcher deliberately refuses a symlink replacement;
 	// retaining an alias here would therefore disable future upgrade adoption.
+	// The plist would carry the host token with this URL (routerServiceEnvXML): refuse an
+	// unpinned non-loopback endpoint. spool:// lanes are exempt.
+	if strings.TrimSpace(os.Getenv("SIRSI_ROUTER_TOKEN")) != "" {
+		if err = routerstore.CheckPinRequired(os.Getenv("SIRSI_ROUTER_URL")); err != nil {
+			return false, "", fmt.Errorf("wake LaunchAgent install: %w", err)
+		}
+	}
 	if _, serr := os.Lstat(sirsiBin); serr == nil {
 		canonical, cerr := filepath.EvalSymlinks(sirsiBin)
 		if cerr != nil {

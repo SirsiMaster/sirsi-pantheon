@@ -29,6 +29,7 @@ func TestRelayControlPlaneUsesStandardProcessPolicy(t *testing.T) {
 func TestInstallRelayLaunchAgentIsPrivateAndCarriesTheToken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv(routerstore.EnvSPKIPin, testPin)
 	loaded := stubRelayLoad(t)
 	if err := os.MkdirAll(filepath.Join(home, ".sirsi"), 0o700); err != nil {
 		t.Fatal(err)
@@ -81,6 +82,50 @@ func TestInstallRelayLaunchAgentIsPrivateAndCarriesTheToken(t *testing.T) {
 		if _, _, rerr := InstallRelayLaunchAgent(c[0], c[1], c[2]); rerr == nil {
 			t.Fatalf("%s must be refused", name)
 		}
+	}
+}
+
+// testPin is a syntactically valid SPKI pin (base64 of 32 bytes).
+const testPin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+// The relay plist carries the host token: a non-loopback URL needs a valid pin.
+func TestInstallRelayLaunchAgentPinGuard(t *testing.T) {
+	cases := []struct {
+		name, url, pin string
+		wantErr        bool
+	}{
+		{"https no pin", "https://router.example.test", "", true},
+		{"https malformed pin", "https://router.example.test", "not-a-pin", true},
+		{"https valid pin", "https://router.example.test", testPin, false},
+		{"loopback no pin", "https://127.0.0.1:8443", "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv(routerstore.EnvSPKIPin, c.pin)
+			stubRelayLoad(t)
+			if err := os.MkdirAll(filepath.Join(home, ".sirsi"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, path, err := InstallRelayLaunchAgent(filepath.Join(home, ".sirsi", "relay"), c.url, "t")
+			if c.wantErr {
+				if err == nil || !strings.Contains(err.Error(), routerstore.EnvSPKIPin) {
+					t.Fatalf("want refusal naming %s, got %v", routerstore.EnvSPKIPin, err)
+				}
+				if _, serr := os.Stat(path); serr == nil {
+					t.Fatal("no plist may be written on refusal")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(path)
+			if c.pin != "" && !strings.Contains(string(b), testPin) {
+				t.Fatalf("plist must carry the pin:\n%s", b)
+			}
+		})
 	}
 }
 
