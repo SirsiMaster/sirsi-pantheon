@@ -49,7 +49,7 @@ func TestAutoCloseCitedItems(t *testing.T) {
 		from, to  string
 		title     string
 		body      string
-		openedA   string
+		idA       string // overrides the id of item A (its stamp drives weak citation)
 		want      []string
 		sender    string // overrides from for owner case
 		extraSeed func(*testing.T, *SQLiteStore)
@@ -61,7 +61,7 @@ func TestAutoCloseCitedItems(t *testing.T) {
 		{name: "weak stamp closes when replying to the item's sender", to: "peer", body: "Read 195505, 202808: ok", want: []string{acB, acA}},
 		{name: "weak stamp to a different recipient does NOT close", to: "elsewhere", body: "Read 195505, 202808: ok", want: nil},
 		{name: "stamp inside a longer digit run does not match", to: "peer", body: "ids 1955051 and 2195505 and 12345678", want: nil},
-		{name: "weak stamp does not close an item opened after the message", to: "peer", body: "Read 195505", openedA: "2026-07-02T16:00:00Z", want: []string{acB}},
+		{name: "weak stamp does not close an item stamped later than the message", to: "peer", body: "Read 195505", idA: "20260702-195505-peer-x-topic", want: []string{acB}},
 		{name: "untyped work request is not closed", to: "peer", body: "done 20260701-120000 and 120000", want: nil},
 		{name: "item addressed to someone else is not closed", to: "peer", body: "done " + acY + " 130000", want: nil},
 		{name: "owner-addressed item is not closed even when sender is owner", sender: "owner", to: "peer", body: "re " + acO + " 140000", want: nil},
@@ -69,7 +69,11 @@ func TestAutoCloseCitedItems(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
-			acSeed(t, s, acA, "peer", "x", "decision", "open", tc.openedA)
+			ida := acA
+			if tc.idA != "" {
+				ida = tc.idA
+			}
+			acSeed(t, s, ida, "peer", "x", "decision", "open", "")
 			acSeed(t, s, acB, "peer", "x", "review", "open", "")
 			acSeed(t, s, acU, "peer", "x", "", "open", "")
 			acSeed(t, s, acY, "peer", "y", "decision", "open", "")
@@ -86,7 +90,7 @@ func TestAutoCloseCitedItems(t *testing.T) {
 			if err != nil || deduped || id == "" {
 				t.Fatalf("send = %q %v %v", id, deduped, err)
 			}
-			got := acStatuses(t, s, acA, acB, acU, acY, acO)
+			got := acStatuses(t, s, ida, acB, acU, acY, acO)
 			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
 				t.Fatalf("closed = %v, want %v", got, tc.want)
 			}
@@ -98,6 +102,59 @@ func TestAutoCloseCitedItems(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The reply's own id stamp is 20260702-150405 (fixed clock); an item stamped in
+// the same second must not be weak-closed (not strictly earlier).
+func TestAutoCloseWeakSameSecondDoesNotClose(t *testing.T) {
+	const same = "20260702-150405-peer-x-samesecond"
+	s := newTestStore(t)
+	acSeed(t, s, same, "peer", "x", "decision", "open", "")
+	if _, _, err := s.SendGuarded(SendReq{From: "x", To: "peer", Title: "reply", Instructions: "Read 150405"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := acStatuses(t, s, same); len(got) != 0 {
+		t.Fatalf("same-second item closed: %v", got)
+	}
+}
+
+func TestAutoCloseWeakWindow72h(t *testing.T) {
+	const (
+		d1 = "20260701-195505-peer-x-oneday"
+		d4 = "20260628-195505-peer-x-fourdays"
+		d5 = "20260627-195505-peer-x-fivedays"
+	)
+	send := func(t *testing.T, s *SQLiteStore, body string) {
+		t.Helper()
+		if _, _, err := s.SendGuarded(SendReq{From: "x", To: "peer", Title: "reply", Instructions: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("4-day-old item is NOT closed by a weak stamp", func(t *testing.T) {
+		s := newTestStore(t)
+		acSeed(t, s, d4, "peer", "x", "decision", "open", "2026-06-28T15:00:00Z")
+		send(t, s, "Read 195505")
+		if got := acStatuses(t, s, d4); len(got) != 0 {
+			t.Fatalf("closed %v", got)
+		}
+	})
+	t.Run("only the 1-day item closes when a 5-day item shares the stamp", func(t *testing.T) {
+		s := newTestStore(t)
+		acSeed(t, s, d1, "peer", "x", "decision", "open", "2026-07-01T15:00:00Z")
+		acSeed(t, s, d5, "peer", "x", "decision", "open", "2026-06-27T15:00:00Z")
+		send(t, s, "Read 195505")
+		if got := acStatuses(t, s, d1, d5); len(got) != 1 || got[0] != d1 {
+			t.Fatalf("closed %v, want only %s", got, d1)
+		}
+	})
+	t.Run("strong citation of a 5-day item stays unbounded", func(t *testing.T) {
+		s := newTestStore(t)
+		acSeed(t, s, d5, "peer", "x", "decision", "open", "2026-06-27T15:00:00Z")
+		send(t, s, "re "+d5)
+		if got := acStatuses(t, s, d5); len(got) != 1 {
+			t.Fatalf("strong citation did not close: %v", got)
+		}
+	})
 }
 
 func TestAutoCloseDedupedSendClosesNothing(t *testing.T) {

@@ -25,12 +25,21 @@ import (
 // MaxAutoClosesPerSend bounds one send's closes.
 const MaxAutoClosesPerSend = 50
 
+// WeakCitationWindow bounds a bare-HHMMSS citation: only items opened within
+// this long before the citing message match (HHMMSS repeats daily). Strong
+// citations are unbounded.
+const WeakCitationWindow = 72 * time.Hour
+
+const idStampLayout = "20060102-150405"
+
 // AutoCloseTypes are the item types an ack close is legitimate for. `router
 // close --ack` skips the ADR-037 proof gate for ANY item (that gate is a
 // per-repo contract, not a per-type rule), so the type list is our own line:
 // conversational types only. An untyped item ("") is a plain work request that
-// needs a completion record, so it is never auto-closed. A var so Ra can widen
-// it in one line.
+// needs a completion record, so it is never auto-closed. Typed-only is also
+// cheap: Ra measured only ~4% of items since 11-15 untyped (decision 4395,
+// review 2993, proposal 475, untyped 325), so excluding them gives up little
+// and is the safer default. A var so Ra can widen it in one line.
 var AutoCloseTypes = map[string]bool{"proposal": true, "review": true, "decision": true}
 
 var autoCloseLog = log.Printf
@@ -73,7 +82,10 @@ func (s *SQLiteStore) autoCloseCited(r SendReq, newID string) {
 	if !reStrong.MatchString(text) && !reWeak.MatchString(text) {
 		return // nothing that could cite an item; skip the query on the hot path
 	}
-	newOpened := s.clock().Format(time.RFC3339)
+	if !reStamp.MatchString(newID) {
+		return
+	}
+	newStamp := newID[:15]
 	items, err := s.Inbox(r.From)
 	if err != nil {
 		autoCloseLog("routerstore: auto-close after %s: inbox %s: %v", newID, r.From, err)
@@ -96,8 +108,12 @@ func (s *SQLiteStore) autoCloseCited(r SendReq, newID string) {
 		}
 		stamp := it.ID[:15] // YYYYMMDD-HHMMSS
 		cited := strings.Contains(text, it.ID) || citeToken(text, stamp)
-		if !cited && r.To == it.From && it.Opened < newOpened {
-			cited = weak[stamp[9:]]
+		if !cited && r.To == it.From && weak[stamp[9:]] && stamp < newStamp {
+			// Id stamps come from the one store clock and sort lexically: strictly
+			// earlier than the reply, and within the weak window.
+			o, e1 := time.Parse(idStampLayout, stamp)
+			n, e2 := time.Parse(idStampLayout, newStamp)
+			cited = e1 == nil && e2 == nil && n.Sub(o) <= WeakCitationWindow
 		}
 		if !cited {
 			continue
