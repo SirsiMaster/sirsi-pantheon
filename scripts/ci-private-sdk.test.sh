@@ -14,6 +14,14 @@ export RUNNER_TEMP="$root" APOLLO_CI_INFERENCE_READ_KEY=fixture-not-a-key APOLLO
 expect_status 0 env PANTHEON_CI_PRIVATE_CACHE_ONLY=1 GITHUB_ACTIONS=false bash "$wrapper" bash -c 'test "$GOPROXY" = https://proxy.golang.org && test "$GIT_ALLOW_PROTOCOL" = file && test "$GONOPROXY" = "$GOPRIVATE" && test -z "${APOLLO_CI_INFERENCE_READ_KEY:-}${APOLLO_CI_MERCURY_READ_KEY:-}"'
 expect_status 77 env GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=SirsiMaster/sirsi-pantheon CI_HEAD_REPO=stranger/fork CI_AUTHOR_ASSOCIATION=OWNER bash "$wrapper" true
 expect_status 77 env GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=SirsiMaster/sirsi-pantheon CI_HEAD_REPO=SirsiMaster/sirsi-pantheon CI_AUTHOR_ASSOCIATION=NONE bash "$wrapper" true
+pr_env=(GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=SirsiMaster/sirsi-pantheon)
+same=CI_HEAD_REPO=SirsiMaster/sirsi-pantheon
+# fleet bot (App-authored PRs have association NONE): admitted only for the exact login from the same repo
+expect_status 0 env "${pr_env[@]}" "$same" CI_AUTHOR_ASSOCIATION=NONE 'CI_AUTHOR_LOGIN=sirsi-fleet[bot]' bash "$wrapper" true
+expect_status 77 env "${pr_env[@]}" CI_HEAD_REPO=stranger/fork CI_AUTHOR_ASSOCIATION=NONE 'CI_AUTHOR_LOGIN=sirsi-fleet[bot]' bash "$wrapper" true
+for login in 'sirsi-fleet' 'sirsi-fleet[bot]x' 'evil-sirsi-fleet[bot]'; do
+  expect_status 77 env "${pr_env[@]}" "$same" CI_AUTHOR_ASSOCIATION=NONE "CI_AUTHOR_LOGIN=$login" bash "$wrapper" true
+done
 expect_status 77 env GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request_target bash "$wrapper" true
 expect_status 78 env -u APOLLO_CI_INFERENCE_READ_KEY GITHUB_ACTIONS=false bash "$wrapper" true
 expect_status 23 env GITHUB_ACTIONS=false bash "$wrapper" bash -c 'exit 23'

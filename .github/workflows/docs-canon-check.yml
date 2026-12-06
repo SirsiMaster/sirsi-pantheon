@@ -71,6 +71,7 @@ jobs:
           APOLLO_CI_MERCURY_READ_KEY: ${{ secrets.APOLLO_CI_MERCURY_READ_KEY }}
           CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CI_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          CI_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
 
       - name: ADR number uniqueness + index high-water mark
         run: bash scripts/check-adr-numbers.sh
