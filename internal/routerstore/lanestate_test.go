@@ -7,7 +7,11 @@ import (
 
 func TestClassifyLaneHonestStates(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	if s.dialect().name == "postgres" {
+		now = s.clock()
+	}
 	s.now = func() time.Time { return now }
 	agent := "codex-home"
 	if ifErr1 := s.MarkRequirementAudit(agent, "audit://complete"); ifErr1 != nil {
@@ -96,7 +100,8 @@ func TestClassifyLaneNeverReportsCompleteWithTerminalWakeFailure(t *testing.T) {
 
 func TestOldWorkingItemLeaseIsAssignedNotWorking(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	// Item mutations enforce the database clock as well as the test clock.
+	now := time.Now().UTC().Truncate(time.Second)
 	s.now = func() time.Time { return now }
 	if ifErr9 := s.MarkRequirementAudit("codex-home", "audit://complete"); ifErr9 != nil {
 		t.Fatal(ifErr9)

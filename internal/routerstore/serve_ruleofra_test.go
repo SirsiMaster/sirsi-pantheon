@@ -125,8 +125,8 @@ func TestSessionCarriesThreadAcrossTheWireAndSurvivesMigration(t *testing.T) {
 			_ = v.Scan(&ver)
 		}
 		_ = v.Close()
-		if ver != 30 {
-			t.Fatalf("schema version %d, want 30", ver)
+		if ver != 32 {
+			t.Fatalf("schema version %d, want 32", ver)
 		}
 	}
 }

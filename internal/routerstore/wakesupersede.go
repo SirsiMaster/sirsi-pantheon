@@ -62,11 +62,24 @@ func supersedeStaleWakesTx(tx *txHandle, now time.Time, agent string) (int, erro
 
 // SupersedeStaleWakes is the standalone form of the reconcile step.
 func (s *SQLiteStore) SupersedeStaleWakes(agent string) (int, error) {
+	var count int
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		count, attemptErr = s.supersedeStaleWakesOnce(agent)
+		return attemptErr
+	})
+	return count, err
+}
+
+func (s *SQLiteStore) supersedeStaleWakesOnce(agent string) (int, error) {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := supportedSchemaVersionTx(tx); err != nil {
+		return 0, err
+	}
 	n, err := supersedeStaleWakesTx(tx, s.clock().UTC(), agent)
 	if err != nil {
 		return 0, err

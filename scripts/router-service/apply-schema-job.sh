@@ -6,8 +6,7 @@
 # schema.sql is re-runnable and applied in ONE transaction with the version row last, so an
 # existing v18 ledger upgrades in place or stays exactly v18). DRY_RUN=1 prints only.
 #
-# Asserts the same four facts as scripts/check-pg-schema.sh (20 tables, 12 triggers, >=5 partial
-# indexes, version 30) and then a CLOSED privilege audit of router_service (SSA finding 3, 2026-09-08):
+# Asserts the same v32 object and role state as scripts/check-pg-schema.sh and then a CLOSED privilege audit of router_service (SSA finding 3, 2026-09-08):
 # no role memberships (Cloud SQL makes every gcloud-created user a cloudsqlsuperuser member — the
 # bundle revokes it, and the audit proves the revoke landed), no SUPERUSER/CREATEROLE/CREATEDB, no
 # CREATE on schema router or on the database, no default-ACL grants beyond DML, and the executing
@@ -32,8 +31,9 @@ run $G projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$JOB_
 echo "== 1. SQL bundle -> Secret Manager (sirsi-router-schema-sql)"
 bundle=$(mktemp); trap 'rm -f "$bundle"' EXIT
 {
-  cat "$ROOT/internal/routerstore/pg/roles.sql" "$ROOT/internal/routerstore/pg/schema.sql"
+  cat "$ROOT/scripts/router-service/schema-v32-preflight.sql" "$ROOT/internal/routerstore/pg/roles.sql" "$ROOT/internal/routerstore/pg/schema.sql"
   echo "REVOKE cloudsqlsuperuser FROM router_service;"
+  cat "$ROOT/scripts/router-service/schema-v32-privilege-repair.sql" "$ROOT/scripts/router-service/schema-v32-invariants.sql"
 } >"$bundle"
 if exists $G secrets describe sirsi-router-schema-sql; then
   run $G secrets versions add sirsi-router-schema-sql --data-file="$bundle"
@@ -62,15 +62,8 @@ alter_auth=$(q "SELECT (rolcreaterole AND rolcreatedb) FROM pg_roles WHERE rolna
 admin_opt=$(q "SELECT coalesce(bool_or(admin_option),false) FROM pg_auth_members WHERE roleid='router_service'::regrole AND member=current_user::regrole")
 [ "$alter_auth" = t ] && [ "$admin_opt" = t ] || { echo "FAIL router_migrator cannot ALTER ROLE router_service (createrole+createdb=$alter_auth admin_option=$admin_opt). Owner, once, as the Cloud SQL postgres user: GRANT router_service TO router_migrator WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;"; exit 1; }
 psql -1 -v ON_ERROR_STOP=1 -q -h "$H" -U router_migrator -d router -f /sql/apply.sql  # -1: one transaction, all or nothing
-tables=$(q "SELECT count(*) FROM information_schema.tables WHERE table_schema='router' AND table_type='BASE TABLE'")
-triggers=$(q "SELECT count(DISTINCT trigger_name) FROM information_schema.triggers WHERE trigger_schema='router'")
-partial=$(q "SELECT count(*) FROM pg_indexes WHERE schemaname='router' AND indexdef LIKE '%WHERE%'")
-version=$(q "SELECT version FROM router.schema_version")
-echo "tables=$tables triggers=$triggers partial=$partial version=$version"
-# The version pin MUST track internal/routerstore/open_postgres.go postgresSchemaVersion (and
-# scripts/check-pg-schema.sh). It previously lagged the source through v21/v22/v23, allowing a
-# deploy to build successfully and then fail its Cloud Run startup probe against the live ledger.
-[ "$tables" = 20 ] && [ "$triggers" = 12 ] && [ "$partial" -ge 5 ] && [ "$version" = 30 ] || { echo FAIL-shape; exit 1; }
+__SCHEMA_V32_ASSERT__
+verify_schema_v32
 # Closed privilege audit of router_service: every DDL path, not one probe.
 members=$(q "SELECT coalesce(string_agg(b.rolname, ','), '') FROM pg_auth_members m JOIN pg_roles b ON b.oid=m.roleid JOIN pg_roles r ON r.oid=m.member WHERE r.rolname='router_service'")
 attrs=$(q "SELECT rolsuper||' '||rolcreaterole||' '||rolcreatedb||' '||rolbypassrls FROM pg_roles WHERE rolname='router_service'")  # booleans render as true/false
@@ -85,6 +78,8 @@ if PGPASSWORD="$SVCPW" psql -qtA -h "$H" -U router_service -d router -c 'CREATE 
 fi
 echo "OK router_service is DML-only (audit closed)"
 SH
+SCHEMA_V32_ASSERT=$(cat "$ROOT/scripts/router-service/schema-v32-assert.sh")
+SCRIPT=${SCRIPT//__SCHEMA_V32_ASSERT__/$SCHEMA_V32_ASSERT}
 SCRIPT=${SCRIPT//CONN/$CONN}
 run $G run jobs deploy "$JOB" --region="$REGION" --image=docker.io/library/postgres:16-alpine \
   --service-account="$JOB_SA" --set-cloudsql-instances="$CONN" \

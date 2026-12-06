@@ -106,11 +106,12 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-// isPostgresRetryable: 40001 serialization_failure, 40P01 deadlock_detected.
+// isPostgresRetryable includes the store's dedicated lane-transfer contention
+// code; other lock-not-available errors retain their caller-specific meaning.
 func isPostgresRetryable(err error) bool {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return pgErr.Code == "40001" || pgErr.Code == "40P01"
+		return pgErr.Code == "40001" || pgErr.Code == "40P01" || pgErr.Code == "SR001"
 	}
 	return false
 }
