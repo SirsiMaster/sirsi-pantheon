@@ -48,6 +48,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
 
+- **router: refuse to write the host token to a non-loopback plist without a valid TLS pin.** `InstallRelayLaunchAgent` and `InstallWakeLaunchAgent` now call `routerstore.CheckPinRequired`: a non-loopback router URL with `SIRSI_ROUTER_SPKI_PIN` unset or malformed is refused with an error naming the variable. `spool://`, empty and loopback URLs are unaffected; a valid pin is written as before. Only gates writing new or updated plists; running processes are untouched. Refs: security-review 2026-10-12, ADR-066 (pin), A35.
+
+- Lanes answer messages but never close them, so inboxes saturate at `RecipientHaltAt`. `SendGuarded` now closes, after a fresh (not deduped, not refused) send from X, the open `proposal`/`review`/`decision` items addressed to X that the new title or body cites: by full item id or `YYYYMMDD-HHMMSS` prefix (any recipient), or by the bare `HHMMSS` stamp (only when the message is addressed to the item's sender and the item is older). Result: `auto-closed: answered by <new id>`. Never closes owner-addressed items, untyped work requests, items not addressed to the sender, or more than 50 per send; a failed close is logged and never fails the send. Lives in the shared store, so a router service deploy activates it with no Mac client release. Refs: `internal/routerstore/autoclose.go`, `internal/routerstore/facade.go`, ADR-037 (`--ack` semantics), Rule A35.
+
 ## [0.24.182] — 2026-11-29
 
 - Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.
