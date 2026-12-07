@@ -8,7 +8,7 @@ the clock of the process that prints it; nothing compares clocks across hosts.
 | :--- | :--- | :--- |
 | `probe floor --count 50` | T1 | Times N sequential authenticated `LedgerSchemaVersion` reads in-process (one untimed warm-up first). Reports carrier, n, errors, p50, p95, max. Exits non-zero on any error. |
 | `probe echo --agent ra-probe` | T2/T3 far side | Loops on the lane's inbox. For each open item titled `probe:<run>:<seq>` it sends the body back to the sender (title `probe-reply:<run>:<seq>`) and closes the request, like `router respond`. Touches nothing else. Exits after `--max` items or `--idle-timeout` (default 1m). |
-| `probe run --from ra --to ra-probe --count 50` | T2/T3 near side | Sends probe items, matches replies, closes them. Reports n, loss, duplicates, p50/p95/max and leftover open items. Exits non-zero on loss, duplicates, send errors or leftovers. |
+| `probe run --from ra-probe-src --to ra-probe --count 50` | T2/T3 near side | Sends probe items, matches replies, closes them. Reports n, loss, duplicates, p50/p95/max and leftover open items. Exits non-zero on loss, duplicates, send errors or leftovers. |
 
 `run --burst` sends all items back to back (count capped at 40, refused above)
 and then collects; it adds the send rate and the time until the last reply.
@@ -34,7 +34,9 @@ must fail. For T2/T3: run `probe run` with no echo; every item must be lost.
 
 ## Limits
 
-The router caps new items at 30 per sender-recipient pair per hour, so a
-50-item run is refused at item 31 (reported as `send_errors`). Probes use the
+`probe run` sends from `ra-probe-src`, a second non-model lane that exists only
+to receive replies, so probe traffic never wakes a live lane. The router caps
+new items at 30 per sender-recipient pair per hour, so a run above 30 is refused
+at item 31 (reported as `send_errors`); the M0 plan uses 25. Probes use the
 real send path, so they count against that quota and against the recipient's
 unacked count.

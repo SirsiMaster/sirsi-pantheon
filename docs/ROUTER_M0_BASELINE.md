@@ -2,6 +2,8 @@
 
 Owner: Ra. Registered 2026-12-06, before any T1-T3 run. Results are appended below the line; the tests above it do not change after a run.
 
+**Amendment 2026-12-06, before any run:** the router caps new items at 30 per sender→recipient pair per hour (`MaxSendsPerPairPerWindow`). T2 is therefore n=25 and T3 a burst of 25, run in separate clock hours; the pass lines are unchanged.
+
 The ADR-063 charter wants M0 to measure each carrier before any tuning. T4 (task created to first claim) and T5 (tokens per task) are already measured or decided (see task `ra-m0-fabric-baseline`). This file covers T1-T3, the two-host measurements.
 
 ## Method rules
@@ -27,7 +29,7 @@ The ADR-063 charter wants M0 to measure each carrier before any tuning. T4 (task
 ## T2: cross-host delivery round trip
 
 - **Hypothesis:** M1 send → M5 `wait` wakes (under 250 ms per the wait contract) → M5 responds → M1 sees the reply. The round trip has a p50 of at most 1.5 s.
-- **Metric:** 50 sequential ping-pongs, `probe run` on the M1 and `probe echo` on the M5. Round trip on the M1 clock.
+- **Metric:** 25 sequential ping-pongs, `probe run` on the M1 and `probe echo` on the M5. Round trip on the M1 clock.
 - **Pass line:**
   - loss = 0 and duplicate replies = 0;
   - 0 probe items left open afterwards;
@@ -36,8 +38,8 @@ The ADR-063 charter wants M0 to measure each carrier before any tuning. T4 (task
 
 ## T3: burst throughput
 
-- **Hypothesis:** the store absorbs a 40-item burst without loss or duplicates. The drain is bounded by the echo's serial respond loop, not by the store.
-- **Metric:** 40 sends issued back to back from the M1 to the M5 echo. Record:
+- **Hypothesis:** the store absorbs a 25-item burst without loss or duplicates. The drain is bounded by the echo's serial respond loop, not by the store.
+- **Metric:** 25 sends issued back to back from the M1 to the M5 echo. Record:
   - send rate (items/s);
   - time until the last reply arrives;
   - loss and duplicates.
@@ -55,14 +57,12 @@ SIRSI_ROUTER_TOKEN=invalid sirsi router probe floor --count 5   # negative contr
 
 # T2: far host (M5) first, then near host (M1)
 sirsi router probe echo --agent ra-probe --idle-timeout 120s
-sirsi router probe run --from ra --to ra-probe --count 50 --json
+sirsi router probe run --from ra-probe-src --to ra-probe --count 25 --json
 # T2 negative control: same `run` with no echo running; must exit non-zero
 
 # T3
-sirsi router probe run --from ra --to ra-probe --count 40 --burst --json
+sirsi router probe run --from ra-probe-src --to ra-probe --count 25 --burst --json
 ```
-
-Known limit: the router allows 30 new items per sender-recipient pair per hour (`MaxSendsPerPairPerWindow`). A 50-item T2 run is refused at item 31 unless the quota is raised for the run or the run is split across two hours; the probe reports that as `send_errors`, not as loss.
 
 ---
 

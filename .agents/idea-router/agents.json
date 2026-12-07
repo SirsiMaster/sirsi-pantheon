@@ -714,6 +714,18 @@
       "consumer": {},
       "description": "Measurement probe lane for the M0 baseline (docs/ROUTER_M0_BASELINE.md, T2/T3). Non-model: no consumer, never spawned. Served only by `sirsi router probe echo --agent ra-probe`, which answers items titled `probe:<run>:<seq>` and closes them. Send nothing here except `sirsi router probe run`."
     },
+    "ra-probe-src": {
+      "id": "ra-probe-src",
+      "type": "service",
+      "repo": "SirsiMaster/sirsi-pantheon",
+      "workstream": "router",
+      "wake": {
+        "mechanism": "none"
+      },
+      "command": null,
+      "consumer": {},
+      "description": "Sender side of `sirsi router probe run` (M0 baseline, docs/ROUTER_M0_BASELINE.md). Non-model: no consumer, never spawned. Probe replies land here and the probe closes them. Never route other work here."
+    },
     "sirsi-hardware-admin": {
       "attended": true,
       "lifecycle_services": ["ai.sirsi.router.relay", "ai.sirsi.horus.agent-router", "ai.sirsi.router.surface"],

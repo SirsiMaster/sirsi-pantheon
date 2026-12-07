@@ -213,6 +213,9 @@ func runEcho(ctx context.Context, bus probeBus, o echoOpts) (handled int, err er
 			return handled, werr
 		}
 		// A level-triggered wait returns at once while unrelated items sit open; don't spin.
+		// ponytail: ceiling = Wait is level-triggered, so it returns at once while any
+		// non-probe item sits open in the lane; this sleep caps the spin at ~20 polls/s.
+		// Upgrade path: an edge-triggered wait (new-item only) and drop the sleep.
 		if time.Since(t0) < 10*time.Millisecond {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -558,7 +561,7 @@ router you are not allowed to write test items to.`,
 			return nil
 		},
 	}
-	run.Flags().StringVar(&from, "from", "ra", "sender (and reply recipient) agent id")
+	run.Flags().StringVar(&from, "from", "ra-probe-src", "sender (and reply recipient) agent id")
 	run.Flags().StringVar(&to, "to", "ra-probe", "probe lane running echo")
 	run.Flags().IntVar(&count, "count", 50, "probe items (burst: max 40)")
 	run.Flags().BoolVar(&burst, "burst", false, "send all items back to back, then collect replies")
