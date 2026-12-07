@@ -3,8 +3,11 @@
 package router
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -293,4 +296,88 @@ func TestInformerQuarantineClearRetriesAfterWriteFailure(t *testing.T) {
 	if readInformerStatus(dir)["lane-a"].Quarantined {
 		t.Fatal("stale quarantine was not cleared")
 	}
+}
+
+func TestInformerLeaseExcludesSecondOwnerAndRecovers(t *testing.T) {
+	scratchHome(t)
+	release, err := acquireInformerLease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := acquireInformerLease(); err == nil {
+		other()
+		release()
+		t.Fatal("second informer acquired active lease")
+	}
+	release()
+	next, err := acquireInformerLease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next()
+}
+
+func TestInformerQuarantineIsHistoricalWhenInformerStopped(t *testing.T) {
+	scratchHome(t)
+	fakeProcs(t)
+	if err := recordInformerQuarantine("lane-a", true); err != nil {
+		t.Fatal(err)
+	}
+	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	found := strings.Join(InformerFindings(reg), "\n")
+	if !strings.Contains(found, "last recorded QUARANTINED") || !strings.Contains(found, "current state unknown") {
+		t.Fatalf("misleading finding: %s", found)
+	}
+}
+
+// The child is an isolated test process; killing it proves the kernel releases its lock.
+func TestInformerLeaseCrossProcessCrashRecovery(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_INFORMER_LEASE_CHILD") == "1" {
+		release, err := acquireInformerLease()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		fmt.Println("lease-ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return
+	}
+	scratchHome(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerLeaseCrossProcessCrashRecovery$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_INFORMER_LEASE_CHILD=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "lease-ready" {
+		t.Fatalf("child readiness %q: %v", line, err)
+	}
+	if other, err := acquireInformerLease(); err == nil {
+		other()
+		t.Fatal("second process acquired active lease")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	next, err := acquireInformerLease()
+	if err != nil {
+		t.Fatalf("lease unavailable after owner death: %v", err)
+	}
+	next()
 }

@@ -118,6 +118,13 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return nil
 	}
 
+	// One process owns this user's status file and pidfile at a time.
+	releaseLease, err := acquireInformerLease()
+	if err != nil {
+		return fmt.Errorf("informer: %w", err)
+	}
+	defer releaseLease()
+
 	// Serving at least one lane: publish the pidfile (A32 load-bearing
 	// recognition). The no-lane path above returned without writing anything.
 	if cleanup, perr := writeInformerPidFile(); perr != nil {

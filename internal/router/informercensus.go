@@ -187,13 +187,18 @@ func InformerFindings(reg *Registry) []string {
 		return []string{fmt.Sprintf("informer state UNKNOWN for opted-in lane(s) %s: cannot resolve home: %v", strings.Join(lanes, ", "), derr)}
 	}
 
-	if alive, why := informerAlive(dir); !alive {
+	alive, why := informerAlive(dir)
+	if !alive {
 		out = append(out, fmt.Sprintf("lane(s) %s set delivery.informer=true but no live informer process exists (%s) — nothing is delivering to them", strings.Join(lanes, ", "), why))
 	}
 	st := readInformerStatus(dir)
 	for _, id := range lanes {
 		if s, ok := st[id]; ok && s.Quarantined {
-			out = append(out, fmt.Sprintf("lane %s QUARANTINED via informer: repeated consumers made no progress", id))
+			if alive {
+				out = append(out, fmt.Sprintf("lane %s QUARANTINED via informer: repeated consumers made no progress", id))
+			} else {
+				out = append(out, fmt.Sprintf("lane %s last recorded QUARANTINED via informer; current state unknown", id))
+			}
 		} else if ok && !s.OK && s.At != "" {
 			out = append(out, fmt.Sprintf("lane %s UNREACHABLE via informer: last push at %s failed (%d failure(s) total): %s", id, s.At, s.Failures, s.LastErr))
 		}
