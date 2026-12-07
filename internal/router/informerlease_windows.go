@@ -9,6 +9,12 @@ import (
 
 func openInformerStatus(path string) (*os.File, error) { return os.Open(path) }
 
+func acquireInformerStatusLock(string) (func(), error) {
+	return nil, errors.New("informer status lock is not supported on windows")
+}
+
+func isInformerStatusLockContended(error) bool { return false }
+
 func acquireInformerLease() (func(), error) {
 	return nil, errors.New("informer lease is not supported on windows")
 }

@@ -12,11 +12,62 @@ import (
 )
 
 func openInformerStatus(path string) (*os.File, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+var errInformerStatusLockBusy = errors.New("informer status lock is held")
+
+func isInformerStatusLockContended(err error) bool { return errors.Is(err, errInformerStatusLockBusy) }
+
+// Status mutations from cooperating processes share one retained inode.
+// Contention is reported promptly so callers can retry without blocking work.
+func acquireInformerStatusLock(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "router-informer-status.lock")
+	fd, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("informer status lock is not a regular file")
+	}
+	if err == nil {
+		var current os.FileInfo
+		current, err = os.Lstat(path)
+		if err == nil && !os.SameFile(info, current) {
+			err = fmt.Errorf("informer status lock changed during acquisition")
+		}
+	}
+	if err == nil {
+		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			err = fmt.Errorf("%w: %v", errInformerStatusLockBusy, err)
+		}
+		if err == nil {
+			current, statErr := os.Lstat(path)
+			if statErr != nil || !os.SameFile(info, current) {
+				_ = syscall.Flock(fd, syscall.LOCK_UN)
+				if statErr != nil {
+					err = statErr
+				} else {
+					err = fmt.Errorf("informer status lock changed while locking")
+				}
+			}
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("informer status lock unavailable: %w", err)
+	}
+	return func() { _ = syscall.Flock(fd, syscall.LOCK_UN); _ = f.Close() }, nil
 }
 
 // acquireInformerLease serializes all informer processes using this user's status file.

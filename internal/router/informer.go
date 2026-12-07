@@ -124,8 +124,22 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return fmt.Errorf("informer: %w", err)
 	}
 	defer releaseLease()
-	if err := ensureInformerStatusStore(); err != nil {
-		return fmt.Errorf("informer: initialize status store: %w", err)
+	for {
+		err := ensureInformerStatusStore()
+		if err == nil {
+			break
+		}
+		if !isInformerStatusLockContended(err) {
+			return fmt.Errorf("informer: initialize status store: %w", err)
+		}
+		log.Printf("informer: status store busy; retrying initialization")
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 	runID, err := beginInformerRun()
 	if err != nil {

@@ -70,6 +70,11 @@ func ensureInformerStatusStore() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	unlock, err := acquireInformerStatusLock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	marker := filepath.Join(dir, informerStatusInitFile)
 	status := filepath.Join(dir, informerStatusFile)
 	_, err = os.Lstat(marker)
@@ -420,6 +425,11 @@ func updateInformerLaneStatusChecked(agentID string, durable bool, update func(*
 	}
 	informerStatusMu.Lock()
 	defer informerStatusMu.Unlock()
+	unlock, err := acquireInformerStatusLock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st := map[string]LanePushStatus{}
 	b, err := readInformerStatusFile(filepath.Join(dir, informerStatusFile))
 	if os.IsNotExist(err) {

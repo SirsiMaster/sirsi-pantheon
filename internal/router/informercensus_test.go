@@ -757,6 +757,310 @@ func TestInformerLeaseCrossProcessCrashRecovery(t *testing.T) {
 	next()
 }
 
+func TestInformerStatusWriterLockAcrossProcesses(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_STATUS_LOCK_CHILD") == "1" {
+		dir, err := informerSirsiDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := acquireInformerStatusLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		fmt.Println("status-lock-ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return
+	}
+	dir := scratchHome(t)
+	if err := ensureInformerStatusStore(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerStatusWriterLockAcrossProcesses$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_STATUS_LOCK_CHILD=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "status-lock-ready" {
+		t.Fatalf("child readiness %q: %v", line, err)
+	}
+	if err := beginInformerDelivery("lane-a", "operation"); err == nil {
+		t.Fatal("second writer changed status while lock was held")
+	}
+	if got := readInformerStatus(dir)["lane-a"].PendingDelivery; got != "" {
+		t.Fatalf("contending writer changed status: %q", got)
+	}
+	if _, err := stdin.Write([]byte("release\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginInformerDelivery("lane-a", "operation"); err != nil {
+		t.Fatalf("writer could not retry after lock release: %v", err)
+	}
+}
+
+func TestInformerStatusLockReleasedOnOwnerCrashWithChildAlive(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_STATUS_OWNER_CHILD") == "1" {
+		dir, err := informerSirsiDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := acquireInformerStatusLock(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		child := exec.Command("/bin/sleep", "5")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("status-owner-ready %d\n", child.Process.Pid)
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		_ = child.Wait()
+		return
+	}
+	dir := scratchHome(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	owner := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInformerStatusLockReleasedOnOwnerCrashWithChildAlive$")
+	owner.Env = append(os.Environ(), "SIRSI_TEST_STATUS_OWNER_CHILD=1")
+	stdout, err := owner.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := owner.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if owner.ProcessState == nil {
+			_ = owner.Process.Kill()
+			_ = owner.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	var childPID int
+	if err != nil {
+		t.Fatalf("owner readiness %q: %v", line, err)
+	}
+	if n, scanErr := fmt.Sscanf(line, "status-owner-ready %d", &childPID); scanErr != nil || n != 1 {
+		t.Fatalf("invalid owner readiness %q: %v", line, scanErr)
+	}
+	if err := owner.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = owner.Wait()
+	unlock, err := acquireInformerStatusLock(dir)
+	if err != nil {
+		t.Fatalf("owner crash left status lock held by child: %v", err)
+	}
+	unlock()
+	if err := syscall.Kill(childPID, 0); err != nil {
+		t.Fatalf("fixture child did not remain alive across lock reacquisition: %v", err)
+	}
+}
+
+func TestInformerStatusLockCrashFixtureDetectsInheritedDescriptor(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_INHERITABLE_STATUS_LOCK_CHILD") == "1" {
+		dir, err := informerSirsiDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Open(filepath.Join(dir, "router-informer-status.lock"), syscall.O_CREAT|syscall.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Close(fd)
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command("/bin/sleep", "3")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("inheritable-owner-ready %d\n", child.Process.Pid)
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		_ = child.Wait()
+		return
+	}
+	dir := scratchHome(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	owner := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInformerStatusLockCrashFixtureDetectsInheritedDescriptor$")
+	owner.Env = append(os.Environ(), "SIRSI_TEST_INHERITABLE_STATUS_LOCK_CHILD=1")
+	stdout, err := owner.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := owner.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if owner.ProcessState == nil {
+			_ = owner.Process.Kill()
+			_ = owner.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	var childPID int
+	if err != nil {
+		t.Fatalf("owner readiness %q: %v", line, err)
+	}
+	if n, scanErr := fmt.Sscanf(line, "inheritable-owner-ready %d", &childPID); scanErr != nil || n != 1 {
+		t.Fatalf("invalid readiness %q: %v", line, scanErr)
+	}
+	if err := owner.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = owner.Wait()
+	if err := syscall.Kill(childPID, 0); err != nil {
+		t.Fatalf("fixture child already exited: %v", err)
+	}
+	unlock, err := acquireInformerStatusLock(dir)
+	if err == nil {
+		unlock()
+		t.Fatal("negative control failed to retain inherited lock")
+	}
+	if !isInformerStatusLockContended(err) {
+		t.Fatalf("unexpected lock error: %v", err)
+	}
+}
+
+func TestInformerStartupRetriesContendedStatusLock(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	unlock, err := acquireInformerStatusLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			started <- struct{}{}
+			return testInformerEvents(ctx), nil
+		})
+	}()
+	select {
+	case <-started:
+		unlock()
+		t.Fatal("informer started while status lock was held")
+	case err := <-done:
+		unlock()
+		t.Fatalf("informer stopped instead of retrying contention: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("informer stopped before lock retry succeeded: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("informer did not retry the status lock")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInformerStartupCancellationWhileStatusLockContended(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	unlock, err := acquireInformerStatusLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(context.Context, string) (<-chan struct{}, error) {
+			return nil, errors.New("subscription must not start while status lock is held")
+		})
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		release, err := acquireInformerLease()
+		if err != nil {
+			break
+		}
+		release()
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("informer did not enter startup")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("startup cancellation error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("informer did not cancel while status lock was held")
+	}
+}
+
+func TestInformerStartupRejectsInvalidStatusMarker(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerStatusInitFile), []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := serveInformer(context.Background(), root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(context.Context, string) (<-chan struct{}, error) {
+		return nil, errors.New("subscription must not start for invalid status")
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid informer status initialization marker") {
+		t.Fatalf("invalid marker did not fail startup: %v", err)
+	}
+}
+
+func TestInformerOnlyRetriesActualStatusLockContention(t *testing.T) {
+	if isInformerStatusLockContended(syscall.EAGAIN) {
+		t.Fatal("unrelated EAGAIN was treated as status lock contention")
+	}
+	if !isInformerStatusLockContended(fmt.Errorf("wrapped: %w", errInformerStatusLockBusy)) {
+		t.Fatal("wrapped status lock contention was not recognized")
+	}
+}
+
 func TestInformerDoesNotSubscribeWithoutLease(t *testing.T) {
 	root := informerEnv(t)
 	scratchHome(t)
