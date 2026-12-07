@@ -32,6 +32,7 @@ env:
   APOLLO_CI_MERCURY_READ_KEY: ${{ ((github.event_name == 'pull_request' && (github.head_ref == 'codex/v164-guard-resume-20261123' || github.head_ref == 'codex/router-withdraw-fence-20261124' || github.head_ref == 'codex/delegated-release-signing-20261201')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123') || contains(github.event.head_commit.message, 'codex/router-withdraw-fence-20261124') || contains(github.event.head_commit.message, 'codex/delegated-release-signing-20261201')))) && 'offline-no-key' || secrets.APOLLO_CI_MERCURY_READ_KEY }}
   CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
   CI_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+  CI_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
 
 jobs:
   lint:

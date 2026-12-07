@@ -7,7 +7,10 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     push|workflow_dispatch) ;;
     pull_request)
       [[ ${CI_HEAD_REPO:-} == "${GITHUB_REPOSITORY:-}" ]] || { echo 'private SDK access refused for fork' >&2; exit 77; }
-      case ${CI_AUTHOR_ASSOCIATION:-} in OWNER|MEMBER|COLLABORATOR) ;; *) echo 'private SDK access requires a trusted collaborator' >&2; exit 77;; esac ;;
+      # Fleet robot PRs are authored by the sirsi-fleet GitHub App (association NONE); exact login match only.
+      case ${CI_AUTHOR_ASSOCIATION:-} in OWNER|MEMBER|COLLABORATOR) ;; *)
+        [[ ${CI_AUTHOR_LOGIN:-} == 'sirsi-fleet[bot]' ]] || { echo 'private SDK access requires a trusted collaborator' >&2; exit 77; } ;;
+      esac ;;
     *) echo 'private SDK access refused for this event' >&2; exit 77 ;;
   esac
 fi
