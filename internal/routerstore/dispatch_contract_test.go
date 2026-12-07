@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -527,13 +528,50 @@ func TestCrossProcessFIFONotify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond) // listener opens the FIFO
 	s.NotifyAgent("worker")
 	select {
 	case <-events:
 		// delivered
 	case <-time.After(2 * time.Second):
 		t.Fatal("FIFO poke never reached the listener")
+	}
+}
+
+func TestListenNotifyReportsFIFOOpenFailure(t *testing.T) {
+	s := openTestStore(t)
+	if err := os.Mkdir(s.NotifyPath("worker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.ListenNotify(context.Background(), "worker")
+	if err == nil || ch != nil {
+		t.Fatalf("expected synchronous open failure, got channel=%v err=%v", ch, err)
+	}
+}
+
+func TestListenNotifyRejectsRegularFile(t *testing.T) {
+	s := openTestStore(t)
+	if err := os.WriteFile(s.NotifyPath("worker"), []byte("not a FIFO"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := s.ListenNotify(context.Background(), "worker")
+	if err == nil || ch != nil {
+		t.Fatalf("expected non-FIFO rejection, got channel=%v err=%v", ch, err)
+	}
+}
+
+type failedNotifyReader struct{ reads int }
+
+func (*failedNotifyReader) SetReadDeadline(time.Time) error { return nil }
+func (f *failedNotifyReader) Read([]byte) (int, error) {
+	f.reads++
+	return 0, os.ErrPermission
+}
+
+func TestNotifyReaderStopsOnPersistentReadFailure(t *testing.T) {
+	f := &failedNotifyReader{}
+	readNotifyEvents(context.Background(), f, make(chan struct{}, 1))
+	if f.reads != 1 {
+		t.Fatalf("read calls=%d, want one before terminating", f.reads)
 	}
 }
 

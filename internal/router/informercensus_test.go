@@ -5,12 +5,15 @@ package router
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -53,8 +56,8 @@ func TestInformerPidFile_OnlyWhileServing(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				done <- serveInformer(ctx, root, registryOf(tc.cfgs...), func(context.Context, string) (<-chan struct{}, error) {
-					return make(chan struct{}), nil
+				done <- serveInformer(ctx, root, registryOf(tc.cfgs...), func(ctx context.Context, _ string) (<-chan struct{}, error) {
+					return testInformerEvents(ctx), nil
 				})
 			}()
 			if !tc.wantServe {
@@ -191,7 +194,7 @@ func TestInformerFindings_FailedPushIsUnreachable(t *testing.T) {
 	if err := markInformerServing("lane-a", runID); err != nil {
 		t.Fatal(err)
 	}
-	releaseSub, err := acquireInformerSubscription("lane-a")
+	releaseSub, err := acquireInformerSubscription("lane-a", runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +254,7 @@ func TestInformerQuarantineReportingAndCorruptState(t *testing.T) {
 	if err := markInformerServing("lane-a", runID); err != nil {
 		t.Fatal(err)
 	}
-	releaseSub, err := acquireInformerSubscription("lane-a")
+	releaseSub, err := acquireInformerSubscription("lane-a", runID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,12 +471,16 @@ func TestInformerRestartFailedSubscriptionDoesNotReviveOldHold(t *testing.T) {
 	seen := make(chan string, 2)
 	done := make(chan error, 1)
 	go func() {
-		done <- serveInformer(ctx, root, reg, func(_ context.Context, id string) (<-chan struct{}, error) {
-			seen <- id
+		done <- serveInformer(ctx, root, reg, func(ctx context.Context, id string) (<-chan struct{}, error) {
+			select {
+			case seen <- id:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			if id == "lane-a" {
 				return nil, fmt.Errorf("synthetic subscription failure")
 			}
-			return make(chan struct{}), nil
+			return testInformerEvents(ctx), nil
 		})
 	}()
 	for i := 0; i < 2; i++ {
@@ -539,11 +546,11 @@ func TestInformerClosedSubscriptionWriteFailureIsUnknown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releaseA, err := acquireInformerSubscription("lane-a")
+	releaseA, err := acquireInformerSubscription("lane-a", runID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseB, err := acquireInformerSubscription("lane-b")
+	releaseB, err := acquireInformerSubscription("lane-b", runID)
 	if err != nil {
 		releaseA()
 		t.Fatal(err)
@@ -556,6 +563,12 @@ func TestInformerClosedSubscriptionWriteFailureIsUnknown(t *testing.T) {
 	if err := markInformerStopped("lane-a", runID); err == nil {
 		t.Fatal("fixture did not force status write failure")
 	}
+	// A new attempt must not revive a stale status whose clearing failed.
+	releaseNext, err := acquireInformerSubscription("lane-a", "next-attempt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseNext()
 	got := strings.Join(InformerFindings(registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}), informerCfg("lane-b", &DeliveryConfig{Informer: true}))), "\n")
 	if !strings.Contains(got, "lane lane-a informer state UNKNOWN") {
 		t.Fatalf("closed lane appears current: %s", got)
@@ -567,7 +580,7 @@ func TestInformerClosedSubscriptionWriteFailureIsUnknown(t *testing.T) {
 
 func TestInformerSubscriptionCrossProcessCrashRecovery(t *testing.T) {
 	if os.Getenv("SIRSI_TEST_SUBSCRIPTION_CHILD") == "1" {
-		release, err := acquireInformerSubscription("lane-a")
+		release, err := acquireInformerSubscription("lane-a", "test-run")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -601,7 +614,7 @@ func TestInformerSubscriptionCrossProcessCrashRecovery(t *testing.T) {
 	if err != nil || strings.TrimSpace(line) != "subscription-ready" {
 		t.Fatalf("child readiness %q: %v", line, err)
 	}
-	active, err := informerSubscriptionActive(dir, "lane-a")
+	active, err := informerSubscriptionActive(dir, "lane-a", "test-run")
 	if err != nil || !active {
 		t.Fatalf("live subscription active=%v err=%v", active, err)
 	}
@@ -609,8 +622,260 @@ func TestInformerSubscriptionCrossProcessCrashRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	active, err = informerSubscriptionActive(dir, "lane-a")
+	active, err = informerSubscriptionActive(dir, "lane-a", "test-run")
 	if err != nil || active {
 		t.Fatalf("dead subscription active=%v err=%v", active, err)
+	}
+}
+
+func TestInformerSubscriptionDiagnosticReadersDoNotAppearActive(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(informerSubscriptionPath(dir, "lane-a", "test-run"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	active, err := informerSubscriptionActive(dir, "lane-a", "test-run")
+	if err != nil || active {
+		t.Fatalf("another diagnostic reader reported as active: active=%v err=%v", active, err)
+	}
+}
+
+func TestInformerSubscriptionWitnessIsScopedToRun(t *testing.T) {
+	dir := scratchHome(t)
+	release, err := acquireInformerSubscription("lane-a", "old-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	active, err := informerSubscriptionActive(dir, "lane-a", "new-run")
+	if err != nil || active {
+		t.Fatalf("old run attributed to new run: active=%v err=%v", active, err)
+	}
+	active, err = informerSubscriptionActive(dir, "lane-a", "old-run")
+	if err != nil || !active {
+		t.Fatalf("old run witness missing: active=%v err=%v", active, err)
+	}
+}
+
+func TestInformerDiagnosticReaderDoesNotBlockLaneOwner(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(informerSubscriptionPath(dir, "lane-a", "old-run"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	releaseLane, err := acquireInformerLane("lane-a")
+	if err != nil {
+		t.Fatalf("diagnostic reader blocked lane ownership: %v", err)
+	}
+	defer releaseLane()
+	releaseSub, err := acquireInformerSubscription("lane-a", "new-run")
+	if err != nil {
+		t.Fatalf("old diagnostic reader blocked new run witness: %v", err)
+	}
+	releaseSub()
+}
+
+func TestInformerDoesNotSubscribeWhenLaneLeaseUnavailable(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	release, err := acquireInformerLane("lane-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	called := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			called <- struct{}{}
+			return testInformerEvents(ctx), nil
+		})
+	}()
+	select {
+	case <-called:
+		release()
+		t.Fatal("subscription started without lane lease")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-called:
+	case <-time.After(3 * time.Second):
+		t.Fatal("lane did not retry after ownership became available")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInformerHandoffWaitsForSubscriptionReaderExit(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	readerStopping := make(chan struct{})
+	allowExit := make(chan struct{}, 1)
+	defer func() {
+		select {
+		case allowExit <- struct{}{}:
+		default:
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			events := make(chan struct{})
+			go func() {
+				close(ready)
+				<-ctx.Done()
+				close(readerStopping)
+				<-allowExit
+				close(events)
+			}()
+			return events, nil
+		})
+	}()
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader did not start")
+	}
+	cancel()
+	select {
+	case <-readerStopping:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader did not receive cancellation")
+	}
+	if release, err := acquireInformerLane("lane-a"); err == nil {
+		release()
+		t.Fatal("lane released before reader exited")
+	}
+	allowExit <- struct{}{}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("informer did not exit after reader stopped")
+	}
+	release, err := acquireInformerLane("lane-a")
+	if err != nil {
+		t.Fatalf("lane not released after reader exit: %v", err)
+	}
+	release()
+}
+
+func TestInformerRetriesSubscriptionClosedAtStartup(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	attempts := make(chan int, 2)
+	done := make(chan error, 1)
+	go func() {
+		count := 0
+		done <- serveInformer(ctx, root, registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true})), func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			count++
+			attempts <- count
+			if count == 1 {
+				ch := make(chan struct{})
+				close(ch)
+				return ch, nil
+			}
+			return testInformerEvents(ctx), nil
+		})
+	}()
+	for want := 1; want <= 2; want++ {
+		select {
+		case got := <-attempts:
+			if got != want {
+				t.Fatalf("attempt=%d, want %d", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("subscription attempt %d did not happen", want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInformerServingRetryPreservesQuarantine(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	oldStart := getPIDStartFn()
+	defer setPIDStartFn(oldStart)
+	var startAvailable atomic.Bool
+	setPIDStartFn(func(int) string {
+		if startAvailable.Load() {
+			return "fixture-start"
+		}
+		return ""
+	})
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldBackstop := informerBackstop
+	informerBackstop = 20 * time.Millisecond
+	defer func() { informerBackstop = oldBackstop }()
+	lane := newInformerLane(root, "lane-a", nil)
+	lane.fruitless = wakeLoopFruitlessQuarantine
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan bool, 1)
+	go func() {
+		done <- lane.serveOnce(ctx, runID, func(ctx context.Context, _ string) (<-chan struct{}, error) {
+			return testInformerEvents(ctx), nil
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, informerStatusFile))
+		var status map[string]LanePushStatus
+		if err == nil && json.Unmarshal(data, &status) == nil && status["lane-a"].Quarantined {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("lane did not record quarantine while identity publication failed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	startAvailable.Store(true)
+	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	for {
+		got := strings.Join(InformerFindings(reg), "\n")
+		if strings.Contains(got, "lane lane-a QUARANTINED via informer") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serving retry did not preserve quarantine: %s", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

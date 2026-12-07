@@ -33,12 +33,9 @@ func acquireInformerLease() (func(), error) {
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
 
-// A held per-lane lock proves this process still owns a live subscription.
-func informerSubscriptionPath(dir, agentID string) string {
-	sum := sha256.Sum256([]byte(agentID))
-	return filepath.Join(dir, fmt.Sprintf("router-informer-sub-%x.lock", sum))
-}
-func acquireInformerSubscription(agentID string) (func(), error) {
+// Lane ownership is separate from the subscription witness: a lane keeps
+// dispatching on its periodic backstop after a subscription closes.
+func acquireInformerLane(agentID string) (func(), error) {
 	dir, err := informerSirsiDir()
 	if err != nil {
 		return nil, err
@@ -46,7 +43,9 @@ func acquireInformerSubscription(agentID string) (func(), error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(informerSubscriptionPath(dir, agentID), os.O_CREATE|os.O_RDWR, 0o600)
+	sum := sha256.Sum256([]byte(agentID))
+	path := filepath.Join(dir, fmt.Sprintf("router-informer-lane-%x.lock", sum))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +55,38 @@ func acquireInformerSubscription(agentID string) (func(), error) {
 	}
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
-func informerSubscriptionActive(dir, agentID string) (bool, error) {
-	f, err := os.Open(informerSubscriptionPath(dir, agentID))
+
+// A held per-lane lock is a cooperative subscription witness.
+func informerSubscriptionPath(dir, agentID, runID string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(agentID), agentID, runID)))
+	return filepath.Join(dir, fmt.Sprintf("router-informer-sub-%x.lock", sum))
+}
+func acquireInformerSubscription(agentID, runID string) (func(), error) {
+	if runID == "" {
+		return nil, errors.New("empty informer subscription run identity")
+	}
+	dir, err := informerSirsiDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(informerSubscriptionPath(dir, agentID, runID), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+}
+func informerSubscriptionActive(dir, agentID, runID string) (bool, error) {
+	if runID == "" {
+		return false, errors.New("empty informer subscription run identity")
+	}
+	f, err := os.Open(informerSubscriptionPath(dir, agentID, runID))
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -65,7 +94,9 @@ func informerSubscriptionActive(dir, agentID string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	// Readers must not exclude one another: their own contention would look
+	// indistinguishable from a subscription holding the exclusive lock.
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 		return true, nil
 	}

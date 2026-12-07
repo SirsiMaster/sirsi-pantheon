@@ -4,6 +4,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"os"
@@ -75,6 +76,12 @@ func informerCfg(id string, d *DeliveryConfig) AgentConfig {
 	}
 }
 
+func testInformerEvents(ctx context.Context) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch
+}
+
 func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -100,7 +107,7 @@ func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 				mu.Lock()
 				subbed = append(subbed, agent)
 				mu.Unlock()
-				return make(chan struct{}), nil
+				return testInformerEvents(ctx), nil
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -411,7 +418,10 @@ func TestInformerDoesNotDispatchOnAlreadyClosedSubscription(t *testing.T) {
 
 func TestInformerKeepsLaneAfterSubscriptionClosesDuringDispatch(t *testing.T) {
 	root := informerEnv(t)
-	scratchHome(t)
+	dir := scratchHome(t)
+	oldBackstop := informerBackstop
+	informerBackstop = 20 * time.Millisecond
+	defer func() { informerBackstop = oldBackstop }()
 	rc, logPath := loggingConsumer(t)
 	cfg := informerCfg("racing-lane", &DeliveryConfig{Informer: true})
 	cfg.Consumer.Command = []string{"/bin/sh", "-c", rc.Argv[0] + " # {{agent}}"}
@@ -435,6 +445,42 @@ func TestInformerKeepsLaneAfterSubscriptionClosesDuringDispatch(t *testing.T) {
 		<-done
 		t.Fatalf("want one fixture consumer; got %d", n)
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		statusBytes, err := os.ReadFile(filepath.Join(dir, informerStatusFile))
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		var statuses map[string]LanePushStatus
+		if err := json.Unmarshal(statusBytes, &statuses); err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		active, err := informerSubscriptionActive(dir, "racing-lane", statuses["racing-lane"].OwnerAttempt)
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("subscription witness remained active after closure")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if release, err := acquireInformerLane("racing-lane"); err == nil {
+		release()
+		cancel()
+		<-done
+		t.Fatal("second owner acquired lane while fallback was active")
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("lane exited while its consumer was running: %v", err)
@@ -444,4 +490,9 @@ func TestInformerKeepsLaneAfterSubscriptionClosesDuringDispatch(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	release, err := acquireInformerLane("racing-lane")
+	if err != nil {
+		t.Fatalf("lane ownership not released on exit: %v", err)
+	}
+	release()
 }

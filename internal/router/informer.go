@@ -138,36 +138,87 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 	}
 
 	var wg sync.WaitGroup
-	for _, l := range lanes {
-		events, err := subscribe(ctx, l.agentID)
-		if err != nil {
-			log.Printf("informer %s: subscribe: %v", l.agentID, err)
-			continue
-		}
-		releaseSub, err := acquireInformerSubscription(l.agentID)
-		if err != nil {
-			log.Printf("informer %s: cannot acquire subscription lease: %v", l.agentID, err)
-			continue
-		}
-		if err := markInformerServing(l.agentID, runID); err != nil {
-			log.Printf("informer %s: cannot publish serving identity: %v", l.agentID, err)
-		}
+	for _, lane := range lanes {
 		wg.Add(1)
 		go func(l *informerLane) {
 			defer wg.Done()
-			var closeSub sync.Once
-			releaseOnce := func() { closeSub.Do(releaseSub) }
-			defer releaseOnce()
-			defer func() {
-				if err := markInformerStopped(l.agentID, runID); err != nil {
-					log.Printf("informer %s: cannot clear serving identity: %v", l.agentID, err)
+			for ctx.Err() == nil {
+				if l.serveOnce(ctx, runID, subscribe) {
+					return
 				}
-			}()
-			l.serve(ctx, events, releaseOnce)
-		}(l)
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+		}(lane)
 	}
 	wg.Wait()
 	return nil
+}
+
+// serveOnce returns false only when setup failed and should be retried.
+func (l *informerLane) serveOnce(ctx context.Context, runID string,
+	subscribe func(context.Context, string) (<-chan struct{}, error)) bool {
+	releaseLane, err := acquireInformerLane(l.agentID)
+	if err != nil {
+		log.Printf("informer %s: cannot acquire lane ownership: %v", l.agentID, err)
+		return false
+	}
+	defer releaseLane()
+	attemptID, err := newInformerIdentity()
+	if err != nil {
+		log.Printf("informer %s: cannot create subscription identity: %v", l.agentID, err)
+		return false
+	}
+	laneCtx, cancelLane := context.WithCancel(ctx)
+	events, err := subscribe(laneCtx, l.agentID)
+	if err != nil {
+		cancelLane()
+		log.Printf("informer %s: subscribe: %v", l.agentID, err)
+		return false
+	}
+	if events == nil {
+		cancelLane()
+		log.Printf("informer %s: subscription returned no events channel", l.agentID)
+		return false
+	}
+	releaseSub, err := acquireInformerSubscription(l.agentID, attemptID)
+	if err != nil {
+		cancelLane()
+		for range events {
+		}
+		log.Printf("informer %s: cannot acquire subscription lease: %v", l.agentID, err)
+		return false
+	}
+	var closeSub sync.Once
+	releaseOnce := func() { closeSub.Do(releaseSub) }
+	defer releaseOnce()
+	published := false
+	publishServing := func() {
+		if published {
+			return
+		}
+		if err := markInformerServingAttempt(l.agentID, runID, attemptID, l.fruitless >= wakeLoopFruitlessQuarantine); err != nil {
+			log.Printf("informer %s: cannot publish serving identity: %v", l.agentID, err)
+			return
+		}
+		published = true
+	}
+	defer func() {
+		if err := markInformerStopped(l.agentID, runID); err != nil {
+			log.Printf("informer %s: cannot clear serving identity: %v", l.agentID, err)
+		}
+	}()
+	served := l.serve(laneCtx, events, releaseOnce, publishServing)
+	// Retain ownership until ListenNotify's FIFO reader has exited.
+	cancelLane()
+	for range events {
+	}
+	return served
 }
 
 // informerLane is one lane's private dispatch state: the in-flight consumer,
@@ -189,18 +240,19 @@ func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informer
 	return &informerLane{routerRoot: routerRoot, agentID: agentID, consumer: rc, scored: true}
 }
 
-func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releaseSubscription func()) {
+func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releaseSubscription, publishServing func()) bool {
 	// Do not dispatch when the subscription was already closed at startup.
 	select {
 	case <-ctx.Done():
-		return
+		return true
 	case _, ok := <-events:
 		if !ok {
 			releaseSubscription()
-			return
+			return false
 		}
 	default:
 	}
+	publishServing()
 	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
@@ -211,17 +263,21 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releas
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case _, ok := <-events:
 			if !ok {
 				// A dispatch may have raced with subscription closure. Keep the
 				// lane and its consumer under the existing periodic backstop.
 				log.Printf("informer %s: subscription closed; continuing on periodic backstop", l.agentID)
 				releaseSubscription()
+				publishServing = nil
 				events = nil
 				continue
 			}
 		case <-time.After(informerBackstop):
+		}
+		if publishServing != nil {
+			publishServing()
 		}
 		l.pass(time.Now())
 	}

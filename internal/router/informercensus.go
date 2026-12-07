@@ -80,6 +80,14 @@ func writeInformerPidFile() (func(), error) {
 }
 
 // beginInformerRun publishes a fresh run identifier while the caller owns the lease.
+func newInformerIdentity() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
 func beginInformerRun() (string, error) {
 	dir, err := informerSirsiDir()
 	if err != nil {
@@ -88,11 +96,10 @@ func beginInformerRun() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
+	token, err := newInformerIdentity()
+	if err != nil {
 		return "", err
 	}
-	token := hex.EncodeToString(raw[:])
 	tmp := filepath.Join(dir, informerRunFile+".tmp")
 	if err := os.WriteFile(tmp, []byte(token), 0o600); err != nil {
 		return "", err
@@ -105,14 +112,15 @@ func beginInformerRun() (string, error) {
 
 // LanePushStatus is the informer's last delivery outcome for one lane.
 type LanePushStatus struct {
-	OwnerRun    string `json:"owner_run,omitempty"`
-	OwnerPID    int    `json:"owner_pid,omitempty"`
-	OwnerStart  string `json:"owner_start,omitempty"`
-	Quarantined bool   `json:"quarantined,omitempty"`
-	OK          bool   `json:"ok"`
-	Failures    int    `json:"failures"` // cumulative since the status file was created
-	LastErr     string `json:"last_error,omitempty"`
-	At          string `json:"at"`
+	OwnerRun     string `json:"owner_run,omitempty"`
+	OwnerAttempt string `json:"owner_attempt,omitempty"`
+	OwnerPID     int    `json:"owner_pid,omitempty"`
+	OwnerStart   string `json:"owner_start,omitempty"`
+	Quarantined  bool   `json:"quarantined,omitempty"`
+	OK           bool   `json:"ok"`
+	Failures     int    `json:"failures"` // cumulative since the status file was created
+	LastErr      string `json:"last_error,omitempty"`
+	At           string `json:"at"`
 }
 
 var informerStatusMu sync.Mutex
@@ -139,15 +147,19 @@ func recordInformerQuarantine(agentID string, quarantined bool) error {
 }
 
 func markInformerServing(agentID, runID string) error {
-	if runID == "" {
-		return fmt.Errorf("empty informer run identity")
+	return markInformerServingAttempt(agentID, runID, runID, false)
+}
+
+func markInformerServingAttempt(agentID, runID, attemptID string, quarantined bool) error {
+	if runID == "" || attemptID == "" {
+		return fmt.Errorf("empty informer run or subscription identity")
 	}
 	start := getPIDStartFn()(os.Getpid())
 	if start == "" {
 		return fmt.Errorf("cannot verify informer process start")
 	}
 	return updateInformerLaneStatus(agentID, func(lane *LanePushStatus) {
-		lane.OwnerPID, lane.OwnerStart, lane.OwnerRun, lane.Quarantined = os.Getpid(), start, runID, false
+		lane.OwnerPID, lane.OwnerStart, lane.OwnerRun, lane.OwnerAttempt, lane.Quarantined = os.Getpid(), start, runID, attemptID, quarantined
 	})
 }
 
@@ -256,9 +268,9 @@ func InformerFindings(reg *Registry) []string {
 	runID := strings.TrimSpace(string(runBytes))
 	for _, id := range lanes {
 		s, ok := st[id]
-		current := alive && ok && pid > 0 && s.OwnerPID == pid && s.OwnerStart != "" && getPIDStartFn()(pid) == s.OwnerStart && runID != "" && s.OwnerRun == runID
+		current := alive && ok && pid > 0 && s.OwnerPID == pid && s.OwnerStart != "" && getPIDStartFn()(pid) == s.OwnerStart && runID != "" && s.OwnerRun == runID && s.OwnerAttempt != ""
 		if current {
-			active, err := informerSubscriptionActive(dir, id)
+			active, err := informerSubscriptionActive(dir, id, s.OwnerAttempt)
 			current = err == nil && active
 		}
 		if alive && !current {
