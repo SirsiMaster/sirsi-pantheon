@@ -147,21 +147,67 @@ func TestWakeLoopDispatchGateChecksProgressAndCeiling(t *testing.T) {
 	if start < 0 {
 		t.Fatal("RunWakeLoop not found")
 	}
-	fn := body[start:]
+	// A function's text: from its signature to the first closing brace in column 0.
+	funcText := func(sig string) string {
+		i := strings.Index(body, sig)
+		if i < 0 {
+			t.Fatalf("%s not found", sig)
+		}
+		rest := body[i:]
+		if j := strings.Index(rest, "\n}\n"); j >= 0 {
+			rest = rest[:j]
+		}
+		return rest
+	}
+	fn := funcText("func RunWakeLoop(")
+
+	// rs-37 PR 1 moved the dispatch gates out of RunWakeLoop into
+	// dispatchGatesOpen (admission.go), so the gate clauses are scanned in both.
+	adm, err := os.ReadFile("admission.go")
+	if err != nil {
+		t.Fatalf("read admission.go: %v", err)
+	}
+	i := strings.Index(string(adm), "func dispatchGatesOpen(")
+	if i < 0 {
+		t.Fatal("dispatchGatesOpen not found")
+	}
+	gates := string(adm)[i:]
+	if j := strings.Index(gates, "\n}\n"); j >= 0 {
+		gates = gates[:j]
+	}
+	note := string(adm)
+	k := strings.Index(note, "func noteConsumerDispatched(")
+	if k < 0 {
+		t.Fatal("noteConsumerDispatched not found")
+	}
+	note = note[k:]
+	if j := strings.Index(note, "\n}\n"); j >= 0 {
+		note = note[:j]
+	}
 
 	for _, want := range []struct{ frag, why string }{
 		{"madeProgress(", "the gate no longer scores consumers for PROGRESS — a consumer that exits " +
 			"instantly having drained nothing is again indistinguishable from one that worked (#636)"},
-		{"spawnCeilingReached(", "the hard hourly spawn ceiling is gone — the backstop that bounds a " +
-			"runaway even when the progress gate is wrong"},
 		{"nextDispatchAllowed", "the backoff is not consulted before dispatching"},
-		{"wakeLoopFruitlessQuarantine", "a lane that never makes progress is no longer quarantined"},
-		{"recordDispatch(", "dispatches are not recorded, so the rate ceiling can never trip"},
 		{"wakeLoopConsumerStall", "a RUNNING consumer with no durable router action is never terminated — " +
 			"a blocked `claude --print` holds the slot and its queue forever (SHA 2026-09-14)"},
+		{"dispatchGatesOpen(", "the dispatch site no longer goes through the shared gate sequence"},
+		{"noteConsumerDispatched(", "dispatches are not recorded, so the rate ceiling can never trip"},
 	} {
 		if !strings.Contains(fn, want.frag) {
 			t.Errorf("RunWakeLoop is missing %q: %s", want.frag, want.why)
 		}
+	}
+	for _, want := range []struct{ frag, why string }{
+		{"spawnCeilingReached(", "the hard hourly spawn ceiling is gone — the backstop that bounds a " +
+			"runaway even when the progress gate is wrong"},
+		{"wakeLoopFruitlessQuarantine", "a lane that never makes progress is no longer quarantined"},
+	} {
+		if !strings.Contains(fn+gates, want.frag) {
+			t.Errorf("neither RunWakeLoop nor dispatchGatesOpen contains %q: %s", want.frag, want.why)
+		}
+	}
+	if !strings.Contains(note, "recordDispatch(") {
+		t.Error("noteConsumerDispatched no longer calls recordDispatch: dispatches are not recorded, so the rate ceiling can never trip")
 	}
 }

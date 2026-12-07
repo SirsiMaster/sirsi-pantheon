@@ -1123,43 +1123,19 @@ func consumerPIDFilePath(routerRoot, agentID string) string {
 }
 
 // writeConsumerPIDFile records the just-dispatched consumer's (pid, startedAt)
-// so a restarted loop can find it. Best-effort: a write failure only costs the
-// restart-survives-dispatch guarantee, never the dispatch itself.
-func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) {
+// so a restarted loop can find it. It returns the write error: RunWakeLoop's
+// dispatch site deliberately ignores it (a failure only costs the
+// restart-survives-dispatch guarantee, never the dispatch itself), while
+// admitConsumer treats it as fatal and rolls the spawn back.
+func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) error {
 	path := consumerPIDFilePath(routerRoot, agentID)
-	_ = os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"+startedAt+"\n"), 0o644)
+	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"+startedAt+"\n"), 0o644)
 }
 
 // clearConsumerPIDFile removes the marker once the dispatching process has
 // confirmed (via Wait) that the consumer exited.
 func clearConsumerPIDFile(routerRoot, agentID string) {
 	_ = os.Remove(consumerPIDFilePath(routerRoot, agentID))
-}
-
-// adoptRunningConsumer reads the durable marker and, if the recorded PID is
-// still OS-truth alive (recycle-guarded by its start signature), returns a
-// consumerRun this loop can poll instead of blind-dispatching a duplicate. A
-// stale marker (process gone) is cleaned up so it never misreports again.
-func adoptRunningConsumer(routerRoot, agentID string) *consumerRun {
-	data, err := os.ReadFile(consumerPIDFilePath(routerRoot, agentID))
-	if err != nil {
-		return nil
-	}
-	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
-	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
-	if perr != nil || pid < minAgentPID {
-		clearConsumerPIDFile(routerRoot, agentID)
-		return nil
-	}
-	startedAt := ""
-	if len(lines) > 1 {
-		startedAt = strings.TrimSpace(lines[1])
-	}
-	if DeadByOSTruth(PIDStateOf(pid, startedAt)) {
-		clearConsumerPIDFile(routerRoot, agentID)
-		return nil
-	}
-	return &consumerRun{pid: pid, startedAt: startedAt}
 }
 
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
@@ -1301,8 +1277,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	fruitless := 0
 	scored := true
 	var nextDispatchAllowed time.Time
-	quarantineLogged := false
-	ceilingLogged := false
+	var gateLatch dispatchGateLatch
 	{
 		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
 			run = adopted
@@ -1556,81 +1531,52 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		}
 
 		// A lane that cannot make progress is a bug to REPORT, not a spawn to retry.
-		if fruitless >= wakeLoopFruitlessQuarantine {
-			if !quarantineLogged {
-				quarantineLogged = true
-				log.Printf("wake-loop %s: QUARANTINED after %d consecutive no-progress dispatches "+
-					"(depth %d) — dispatching stopped; this lane needs a human, not another spawn",
-					agentID, fruitless, depth)
-				msg := fmt.Sprintf("dispatch quarantined: %d consecutive consumers made no progress at depth %d",
-					fruitless, depth)
-				_, _ = Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
-					Status: ThreadStatusBlocked, LastError: &msg,
-				})
+		//
+		// Every gate lives in dispatchGatesOpen (admission.go) — add new gates
+		// THERE, never inline here, so the informer shares them.
+		if gate := dispatchGatesOpen(dispatchGateInput{
+			RouterRoot: routerRoot, AgentID: agentID, ThreadID: thr.ThreadID,
+			Depth: depth, InboxErr: lerr, QuotaBlocked: quotaBlocked,
+			Consumer: consumer, Run: run, Scored: scored,
+			Fruitless: fruitless, NextDispatchAllowed: nextDispatchAllowed,
+		}, &gateLatch); gate.Open {
+			// Report the previous run's exit before starting another, so a consumer
+			// that is failing fast leaves a trail rather than looking like progress.
+			if run != nil && run.err != nil {
+				log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
+					agentID, run.pid, run.err, run.tail)
 			}
-		} else if !quotaBlocked && consumer != nil && !consumer.Resident && lerr == nil && depth > 0 && !run.running() &&
-			// An exit seen only here (after the scoring check above) is next
-			// tick's to score and refresh; replacing it now would skip the
-			// #636 progress backoff and dispatch under a stale configuration.
-			(run == nil || scored) &&
-			time.Now().After(nextDispatchAllowed) &&
-			!fabricDispatchQuarantined(agentID, depth) && !fabricDispatchOverloaded(agentID, depth) &&
-			!measurementWindowOpen(agentID, depth) && !attendedSessionOwnsInbox(routerRoot, agentID, depth) &&
-			!workerLacksAnswerGrant(routerRoot, agentID, depth) &&
-			!hostConsumerSlotsFull(routerRoot, agentID, depth) {
-
-			// #636 C3 — hard hourly ceiling, enforced independently of everything
-			// above. This is what bounds a future variant whose gate logic is wrong.
-			over, n := spawnCeilingReached(agentID, time.Now())
-			if over && !ceilingLogged {
-				ceilingLogged = true
-				log.Printf("wake-loop %s: SPAWN CEILING reached (%d dispatches in the last hour, max %d) "+
-					"— refusing to dispatch", agentID, n, wakeLoopMaxSpawnsPerHour)
-			}
-			if !over {
-				ceilingLogged = false
-				// Report the previous run's exit before starting another, so a consumer
-				// that is failing fast leaves a trail rather than looking like progress.
-				if run != nil && run.err != nil {
-					log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
-						agentID, run.pid, run.err, run.tail)
+			next, derr := dispatchConsumer(consumer)
+			if derr != nil {
+				// A command that fails to START will fail identically next tick, so
+				// hold the slot for one retry window rather than tight-looping. This
+				// is the only place a timer is still the right instrument: there is no
+				// process to observe.
+				run = &consumerRun{done: closedChan(), err: derr, depthAtDispatch: -1}
+				scored = true // a failed START is not a fruitless RUN; do not score it
+				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeStartFailed, time.Now().UTC(), derr.Error()
+				log.Printf("wake-loop %s: dispatch FAILED (depth %d): %v", agentID, depth, derr)
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(dispatchFailureBackoff):
 				}
-				next, derr := dispatchConsumer(consumer)
-				if derr != nil {
-					// A command that fails to START will fail identically next tick, so
-					// hold the slot for one retry window rather than tight-looping. This
-					// is the only place a timer is still the right instrument: there is no
-					// process to observe.
-					run = &consumerRun{done: closedChan(), err: derr, depthAtDispatch: -1}
-					scored = true // a failed START is not a fruitless RUN; do not score it
-					lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeStartFailed, time.Now().UTC(), derr.Error()
-					log.Printf("wake-loop %s: dispatch FAILED (depth %d): %v", agentID, depth, derr)
-					select {
-					case <-ctx.Done():
-						return nil
-					case <-time.After(dispatchFailureBackoff):
-					}
-				} else {
-					run = next
-					run.depthAtDispatch = depth
-					run.observe(items, tload)
-					scored = false
-					// #642: durable marker so a restarted loop adopts this child
-					// instead of duplicating it.
-					writeConsumerPIDFile(routerRoot, agentID, run.pid, getPIDStartFn()(run.pid))
-					go func(r *consumerRun) {
-						<-r.done
-						clearConsumerPIDFile(routerRoot, agentID)
-					}(run)
-					if err := recordDispatch(agentID, time.Now()); err != nil {
-						// Forfeiting rate protection silently is how a ceiling becomes
-						// decorative — say so.
-						log.Printf("wake-loop %s: WARNING could not record dispatch in the rate ledger: %v",
-							agentID, err)
-					}
-					log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
-						agentID, run.pid, consumer.Argv, depth)
-				}
+			} else {
+				run = next
+				run.depthAtDispatch = depth
+				run.observe(items, tload)
+				scored = false
+				// #642: durable marker so a restarted loop adopts this child
+				// instead of duplicating it. Best-effort here (see
+				// writeConsumerPIDFile); admitConsumer is the fail-closed variant.
+				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, getPIDStartFn()(run.pid))
+				go func(r *consumerRun) {
+					<-r.done
+					clearConsumerPIDFile(routerRoot, agentID)
+				}(run)
+				noteConsumerDispatched(agentID, time.Now())
+				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
+					agentID, run.pid, consumer.Argv, depth)
 			}
 		}
 
