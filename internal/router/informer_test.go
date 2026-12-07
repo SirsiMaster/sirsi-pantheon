@@ -1,0 +1,383 @@
+//go:build unix
+
+package router
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// informerEnv is an all-gates-open scratch host with the legacy file store, so
+// items written with writeItem are what OpenItems reads.
+func informerEnv(t *testing.T) string {
+	t.Helper()
+	root := openGateEnv(t)
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(root, "unused-store.db"))
+	return root
+}
+
+// loggingConsumer appends its pid to a log then sleeps, so a spawn is countable.
+func loggingConsumer(t *testing.T) (*ResolvedConsumer, string) {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "spawns.log")
+	rc := admissionConsumer(t, "echo $$ >> "+logPath+"\nexec sleep 30")
+	t.Cleanup(func() {
+		for _, pid := range spawnPIDs(logPath) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return rc, logPath
+}
+
+func spawnPIDs(logPath string) (pids []int) {
+	b, _ := os.ReadFile(logPath)
+	for _, l := range strings.Fields(string(b)) {
+		if p, err := strconv.Atoi(l); err == nil {
+			pids = append(pids, p)
+		}
+	}
+	return pids
+}
+
+// spawnCount waits for at least `min` spawns (up to 3s), then settles so a
+// slower extra spawn is still counted, and returns the final count.
+func spawnCount(logPath string, min int) int {
+	deadline := time.Now().Add(3 * time.Second)
+	for len(spawnPIDs(logPath)) < min && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(600 * time.Millisecond)
+	return len(spawnPIDs(logPath))
+}
+
+func registryOf(agents ...AgentConfig) *Registry {
+	r := &Registry{Agents: map[string]AgentConfig{}}
+	for _, a := range agents {
+		r.Agents[a.ID] = a
+	}
+	return r
+}
+
+func informerCfg(id string, d *DeliveryConfig) AgentConfig {
+	return AgentConfig{
+		ID: id, Type: "codex", Delivery: d,
+		Consumer: ConsumerConfig{Command: []string{"/bin/sh", "-c", "exit 0 # {{agent}}"}},
+	}
+}
+
+func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
+	tests := []struct {
+		name     string
+		cfgs     []AgentConfig
+		wantSubs int
+	}{
+		{"empty registry", nil, 0},
+		{"no delivery block", []AgentConfig{informerCfg("a", nil)}, 0},
+		{"delivery without informer", []AgentConfig{informerCfg("a", &DeliveryConfig{})}, 0},
+		{"informer explicitly false", []AgentConfig{informerCfg("a", &DeliveryConfig{Informer: false})}, 0},
+		{"one opted in of two", []AgentConfig{informerCfg("a", nil), informerCfg("b", &DeliveryConfig{Informer: true})}, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := informerEnv(t)
+			// Open items on every lane: opt-in, not work, decides who is served.
+			for _, c := range tc.cfgs {
+				writeItem(t, root, "20261207-000001-"+c.ID, "owner", c.ID, "open", "open", time.Now().UTC(), time.Time{})
+			}
+			var mu sync.Mutex
+			var subbed []string
+			subscribe := func(ctx context.Context, agent string) (<-chan struct{}, error) {
+				mu.Lock()
+				subbed = append(subbed, agent)
+				mu.Unlock()
+				return make(chan struct{}), nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- serveInformer(ctx, root, registryOf(tc.cfgs...), subscribe) }()
+			if tc.wantSubs == 0 {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatalf("serveInformer: %v", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("serveInformer with no opted-in lane must return immediately")
+				}
+			} else {
+				time.Sleep(200 * time.Millisecond)
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatalf("serveInformer: %v", err)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(subbed) != tc.wantSubs {
+				t.Fatalf("subscriptions = %v, want %d", subbed, tc.wantSubs)
+			}
+			if tc.wantSubs == 1 && subbed[0] != "b" {
+				t.Fatalf("served %v, want only the opted-in lane b", subbed)
+			}
+		})
+	}
+}
+
+// A lane that is not opted in is never spawned for, whatever its inbox holds:
+// drive the real RunInformer-side selection with a consumer that logs spawns.
+func TestServeInformer_NotOptedInLaneNeverSpawns(t *testing.T) {
+	root := informerEnv(t)
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000002-x", "owner", "idle-lane", "open", "open", time.Now().UTC(), time.Time{})
+	cfg := AgentConfig{ID: "idle-lane", Type: "codex", Consumer: ConsumerConfig{Command: []string{rc.Argv[0], "idle-lane"}}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) {
+		t.Error("subscribed for a lane that is not opted in")
+		return make(chan struct{}), nil
+	})
+	if n := spawnCount(logPath, 1); n != 0 {
+		t.Fatalf("%d spawns for a lane that is not opted in", n)
+	}
+}
+
+// NC6: the wake loop's admission and the informer racing on one lane yield
+// exactly ONE spawn; with the flock disabled through PR 1's seam, TWO.
+func TestInformer_NC6_RacingWakeAdmissionSpawnsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lockDisabled bool
+		want         int
+	}{
+		{"flock held", false, 1},
+		{"negative control: flock disabled", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := informerEnv(t)
+			rc, logPath := loggingConsumer(t)
+			writeItem(t, root, "20261207-000003-r", "owner", "race-agent", "open", "open", time.Now().UTC(), time.Time{})
+
+			oldGrace, oldHook, oldLock := consumerKillGrace, admitAfterAdoptMiss, consumerAdmissionLock
+			consumerKillGrace = 200 * time.Millisecond
+			admitAfterAdoptMiss = func() { time.Sleep(150 * time.Millisecond) }
+			if tc.lockDisabled {
+				consumerAdmissionLock = func(string) (func(), error) { return func() {}, nil }
+			}
+			defer func() { consumerAdmissionLock, admitAfterAdoptMiss, consumerKillGrace = oldLock, oldHook, oldGrace }()
+
+			lane := newInformerLane(root, "race-agent", rc)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() { defer wg.Done(); <-start; lane.pass(time.Now()) }()
+			go func() { // RunWakeLoop's own admission call
+				defer wg.Done()
+				<-start
+				if _, _, err := admitConsumer(root, "race-agent", rc); err != nil {
+					t.Errorf("wake admitConsumer: %v", err)
+				}
+			}()
+			close(start)
+			wg.Wait()
+			if got := spawnCount(logPath, tc.want); got != tc.want {
+				t.Fatalf("informer + wake admission racing spawned %d consumers, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// The persistent hourly ceiling is shared with the wake loop: once reached the
+// informer does not spawn. Negative control: bypassing dispatchGatesOpen through
+// the seam makes the very same state spawn, proving the test sees the gate.
+func TestInformer_SpawnCeilingHonoured(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bypass bool
+		want   int
+	}{
+		{"gate in place", false, 0},
+		{"negative control: gate bypassed", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := informerEnv(t)
+			rc, logPath := loggingConsumer(t)
+			writeItem(t, root, "20261207-000004-c", "owner", "cap-agent", "open", "open", time.Now().UTC(), time.Time{})
+			for i := 0; i < wakeLoopMaxSpawnsPerHour; i++ {
+				if err := recordDispatch("cap-agent", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.bypass {
+				old := informerGateFn
+				informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+				defer func() { informerGateFn = old }()
+			}
+			lane := newInformerLane(root, "cap-agent", rc)
+			lane.pass(time.Now())
+			if got := spawnCount(logPath, tc.want); got != tc.want {
+				t.Fatalf("spawns at the ceiling = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A real pass with open gates records the dispatch in the shared ledger, so the
+// wake loop sees the informer's spawns against the same ceiling.
+func TestInformer_SpawnIsRecordedInSharedCeilingLedger(t *testing.T) {
+	root := informerEnv(t)
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000005-l", "owner", "ledger-agent", "open", "open", time.Now().UTC(), time.Time{})
+	newInformerLane(root, "ledger-agent", rc).pass(time.Now())
+	if got := spawnCount(logPath, 1); got != 1 {
+		t.Fatalf("spawns = %d, want 1", got)
+	}
+	if n := recentDispatchCount("ledger-agent", time.Now(), time.Hour); n != 1 {
+		t.Fatalf("shared dispatch ledger holds %d, want 1", n)
+	}
+}
+
+// NC5: the marker is written only for items with no wake status, and nothing
+// the informer writes ever carries acked_at or read_at.
+func TestMarkDeliveryAttempted_NC5(t *testing.T) {
+	root := informerEnv(t)
+	now := time.Now().UTC()
+	writeItem(t, root, "20261207-000006-a", "owner", "nc5-agent", "fresh a", "open", now, time.Time{})
+	writeItem(t, root, "20261207-000006-b", "owner", "nc5-agent", "fresh b", "open", now, time.Time{})
+	prior := "---\nfrom: \"owner\"\nto: \"nc5-agent\"\ntitle: \"already attempted\"\nstatus: open\nopened: " + now.Format(time.RFC3339) +
+		"\nwake_status: \"wake-attempted\"\nwake_attempted_at: \"2026-01-01T00:00:00Z\"\nwake_adapter: \"cli-spawn\"\n---\n\n## Instructions\n\nx\n"
+	if err := os.WriteFile(filepath.Join(root, "items", "20261207-000006-c.md"), []byte(prior), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	markDeliveryAttempted(root, "nc5-agent")
+
+	items, err := OpenItems(root, "nc5-agent")
+	if err != nil || len(items) != 3 {
+		t.Fatalf("OpenItems: %d items, err=%v", len(items), err)
+	}
+	for _, it := range items {
+		if it.AckedAt != "" {
+			t.Errorf("%s: acked_at=%q written by the informer", it.ID, it.AckedAt)
+		}
+		switch {
+		case strings.HasSuffix(it.ID, "-c"):
+			if it.WakeAdapter != "cli-spawn" || it.WakeAttemptedAt != "2026-01-01T00:00:00Z" {
+				t.Errorf("%s: existing wake status overwritten: adapter=%q at=%q", it.ID, it.WakeAdapter, it.WakeAttemptedAt)
+			}
+		default:
+			if it.WakeStatus != WakeStatusAttempted || it.WakeAdapter != "informer" || it.WakeAttemptedAt == "" {
+				t.Errorf("%s: marker missing: status=%q adapter=%q at=%q", it.ID, it.WakeStatus, it.WakeAdapter, it.WakeAttemptedAt)
+			}
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(root, "items", "*.md"))
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		if s := string(b); strings.Contains(s, "acked_at") || strings.Contains(s, "read_at") {
+			t.Errorf("%s carries acked_at/read_at after the informer marked it", filepath.Base(f))
+		}
+	}
+}
+
+func TestRunInformer_RemoteStoreBackendRefused(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SIRSI_ROUTER_URL", "http://127.0.0.1:0") // never dialed
+	t.Setenv("SIRSI_ROUTER_TOKEN", "test-token")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := RunInformer(ctx, root); !errors.Is(err, ErrInformerRemoteBackendUnsupported) {
+		t.Fatalf("RunInformer on a RemoteStore: err=%v, want ErrInformerRemoteBackendUnsupported", err)
+	}
+}
+
+// Positive control for the refusal: a local backend with no opted-in lane
+// returns nil at once.
+func TestRunInformer_LocalBackendNoLanesReturnsNil(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(root, "local.db"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := RunInformer(ctx, root); err != nil {
+		t.Fatalf("RunInformer, local backend, empty registry: %v", err)
+	}
+}
+
+// Gate coverage: the informer reaches a spawn only via dispatchGatesOpen (through
+// the pinned seam) + admitConsumer, and contains no gate or spawn primitive of
+// its own.
+func TestInformerReachesSpawnsOnlyThroughSharedAdmission(t *testing.T) {
+	f := parseRouterFile(t, "informer.go")
+
+	// The seam must be initialized to the real gate function.
+	pinned := false
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, s := range gd.Specs {
+			if vs, ok := s.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "informerGateFn" &&
+				len(vs.Values) == 1 {
+				if id, ok := vs.Values[0].(*ast.Ident); ok && id.Name == "dispatchGatesOpen" {
+					pinned = true
+				}
+			}
+		}
+	}
+	if !pinned {
+		t.Error("informerGateFn is not initialized to dispatchGatesOpen")
+	}
+
+	forbidden := append([]string{"dispatchConsumer", "recordDispatch", "writeConsumerPIDFile", "dispatchGatesOpen"}, expectedGateCalls...)
+	calls := callNames(f)
+	for _, c := range calls {
+		for _, bad := range forbidden {
+			if c == bad {
+				t.Errorf("informer.go calls %s directly; spawns and gates belong to admission.go", c)
+			}
+		}
+	}
+	var pass *ast.FuncDecl
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv != nil && fd.Name.Name == "pass" {
+			pass = fd
+		}
+	}
+	if pass == nil {
+		t.Fatal("informerLane.pass not found")
+	}
+	got := map[string]bool{}
+	var order []string
+	for _, c := range callNames(pass) {
+		got[c] = true
+		order = append(order, c)
+	}
+	for _, need := range []string{"informerGateFn", "admitConsumer", "noteConsumerDispatched"} {
+		if !got[need] {
+			t.Errorf("informerLane.pass does not call %s", need)
+		}
+	}
+	idx := func(n string) int {
+		for i, c := range order {
+			if c == n {
+				return i
+			}
+		}
+		return -1
+	}
+	if idx("informerGateFn") < 0 || idx("informerGateFn") > idx("admitConsumer") {
+		t.Errorf("gate must be evaluated before admission; call order %v", order)
+	}
+}

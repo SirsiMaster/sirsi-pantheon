@@ -61,3 +61,16 @@ does not restore it. No new command or permission is required.
 The correction must first reach the canonical router store owner with its
 compatible-writer checks. Installing a newer desktop client alone does not
 upgrade that service or prove the fix is active across the fabric.
+
+## Experimental: node-side informer (default off)
+
+`sirsi router informer` (hidden) runs the ADR-065 informer in the foreground. It is
+experimental and **off by default**: nothing installs, boots or schedules it, and it
+serves only lanes whose registry row sets `"delivery": {"informer": true}`. With no
+opted-in lane it logs that and exits.
+
+It wakes on the existing store subscription, passes every spawn through the same
+dispatch gates and per-agent admission lock as the wake loop (including the shared
+hourly spawn ceiling), and marks delivered items `wake-attempted` with adapter
+`informer`. It never writes `acked_at`. On a RemoteStore (service client) backend it
+refuses to run.
