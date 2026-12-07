@@ -11,6 +11,14 @@ import (
 	"syscall"
 )
 
+func openInformerStatus(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 // acquireInformerLease serializes all informer processes using this user's status file.
 // The file is retained so contenders always lock the same inode.
 func acquireInformerLease() (func(), error) {

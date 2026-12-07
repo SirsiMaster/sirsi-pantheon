@@ -2,7 +2,12 @@
 
 package router
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
+
+func openInformerStatus(path string) (*os.File, error) { return os.Open(path) }
 
 func acquireInformerLease() (func(), error) {
 	return nil, errors.New("informer lease is not supported on windows")

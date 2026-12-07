@@ -8,6 +8,7 @@ import (
 	"errors"
 	"go/ast"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -251,6 +252,110 @@ func TestInformer_SpawnIsRecordedInSharedCeilingLedger(t *testing.T) {
 	}
 	if n := recentDispatchCount("ledger-agent", time.Now(), time.Hour); n != 1 {
 		t.Fatalf("shared dispatch ledger holds %d, want 1", n)
+	}
+}
+
+func TestInformerDoesNotDispatchWithoutPendingOutcomeFence(t *testing.T) {
+	root := informerEnv(t)
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldWriteHook := getInformerBeforeWriteFn()
+	defer setInformerBeforeWriteFn(oldWriteHook)
+	setInformerBeforeWriteFn(func() error { return errors.New("synthetic status write failure") })
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000116-fence", "owner", "fenced-agent", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "fenced-agent", rc)
+	lane.pass(time.Now())
+	if got := spawnCount(logPath, 0); got != 0 {
+		t.Fatalf("started %d consumers without a durable pending record", got)
+	}
+	if lane.pendingDelivery == nil || lane.pendingDelivery.decided {
+		t.Fatal("failed preflight did not retain its operation identity")
+	}
+}
+
+func TestInformerReconcilesStagedOutcomeWhenNoDispatchIsEligible(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "staged"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageInformerDelivery("lane-a", "staged", time.Now(), os.ErrPermission, true); err != nil {
+		t.Fatal(err)
+	}
+	// No inbox item or consumer exists: recovery must not require a new dispatch.
+	lane := newInformerLane(root, "lane-a", nil)
+	lane.pass(time.Now())
+	status := readInformerStatus(dir)["lane-a"]
+	if status.PendingDelivery != "" || status.Failures != 1 || status.LastDeliveryID != "staged" {
+		t.Fatalf("staged outcome not recovered: %+v", status)
+	}
+}
+
+func TestInformerRetriesAmbiguousFenceBeforeDispatch(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	oldHook := getInformerAfterRenameFn()
+	defer setInformerAfterRenameFn(oldHook)
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000117-ambiguous", "owner", "lane-a", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "lane-a", rc)
+	setInformerAfterRenameFn(func() error { return errors.New("synthetic directory sync failure") })
+	lane.pass(time.Now())
+	if lane.pendingDelivery == nil || lane.pendingDelivery.decided || spawnCount(logPath, 0) != 0 {
+		t.Fatal("ambiguous fence allowed admission or lost its operation")
+	}
+	id := lane.pendingDelivery.id
+	if got := readInformerStatus(dir)["lane-a"].PendingDelivery; got != id {
+		t.Fatalf("visible fence=%q, want %q", got, id)
+	}
+	setInformerAfterRenameFn(nil)
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: false} }
+	lane.pass(time.Now())
+	if lane.pendingDelivery != nil || readInformerStatus(dir)["lane-a"].PendingDelivery != "" || spawnCount(logPath, 0) != 0 {
+		t.Fatal("known-unstarted fence was not retired while the gate was closed")
+	}
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	lane.pass(time.Now())
+	if n := spawnCount(logPath, 1); n != 1 {
+		t.Fatalf("same-process fence retry started %d consumers, want one", n)
+	}
+	if got := readInformerStatus(dir)["lane-a"]; got.PendingDelivery != "" || got.LastDeliveryID == "" || got.LastDeliveryID == id {
+		t.Fatalf("unstarted operation was not retired before the new delivery: %+v", got)
+	}
+}
+
+func TestInformerDoesNotReplayUnstagedOperationAfterWriterExit(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_UNSTAGED_DELIVERY_CHILD") == "1" {
+		if err := beginInformerDelivery("lane-a", "prior-op"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerDoesNotReplayUnstagedOperationAfterWriterExit$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_UNSTAGED_DELIVERY_CHILD=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture writer: %v: %s", err, output)
+	}
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000118-prior", "owner", "lane-a", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "lane-a", rc)
+	lane.pass(time.Now())
+	if got := readInformerStatus(dir)["lane-a"].PendingDelivery; got != "prior-op" || spawnCount(logPath, 0) != 0 {
+		t.Fatalf("prior unknown operation was cleared or replayed: pending=%q", got)
 	}
 }
 

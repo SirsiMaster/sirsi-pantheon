@@ -8,10 +8,11 @@ package router
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,8 +27,9 @@ const (
 	// a bare decimal pid. internal/guard.loadBearingPidFiles lists it (A32).
 	informerPidFile = "router-informer.pid"
 	// informerStatusFile carries the per-lane last-push outcome (NC4).
-	informerStatusFile = "router-informer-status.json"
-	informerRunFile    = "router-informer-run"
+	informerStatusFile     = "router-informer-status.json"
+	informerRunFile        = "router-informer-run"
+	informerStatusInitFile = "router-informer-status.initialized"
 	// informerCmdSubstr is the argv the census row and the doctor's OS-truth
 	// probe both recognize.
 	informerCmdSubstr = "sirsi router informer"
@@ -56,6 +58,211 @@ func informerSirsiDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".sirsi"), nil
+}
+
+// ensureInformerStatusStore distinguishes first use from loss of an already
+// initialized status file. The global informer lease must be held by caller.
+func ensureInformerStatusStore() error {
+	dir, err := informerSirsiDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	marker := filepath.Join(dir, informerStatusInitFile)
+	status := filepath.Join(dir, informerStatusFile)
+	_, err = os.Lstat(marker)
+	if err == nil {
+		if err := validateAndSyncInformerMarker(marker); err != nil {
+			return err
+		}
+		if err := validateAndSyncInformerStatus(status); err != nil {
+			return fmt.Errorf("initialized informer status unavailable: %w", err)
+		}
+		return syncInformerDirectory(dir)
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := os.Lstat(status); os.IsNotExist(err) {
+		// The final pathname is created only after the full initial document
+		// is written and synced; Link refuses to overwrite another writer.
+		f, err := os.CreateTemp(dir, ".informer-status-init-*")
+		if err != nil {
+			return err
+		}
+		tmpStatus := f.Name()
+		defer func() { _ = os.Remove(tmpStatus) }()
+		_, writeErr := f.Write([]byte("{}"))
+		if writeErr == nil {
+			writeErr = f.Sync()
+		}
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if err := os.Link(tmpStatus, status); err != nil && !os.IsExist(err) {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := validateAndSyncInformerStatus(status); err != nil {
+		return err
+	}
+	if err := syncInformerDirectory(dir); err != nil {
+		return err
+	}
+	tmp, err := writeInformerTemp(dir, ".informer-init-marker-*", []byte("v1\n"), true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if err := os.Link(tmp, marker); err != nil {
+		if !os.IsExist(err) {
+			return err
+		}
+		if err := validateAndSyncInformerMarker(marker); err != nil {
+			return err
+		}
+	}
+	return syncInformerDirectory(dir)
+}
+
+func validateAndSyncInformerMarker(path string) error {
+	f, err := openInformerStatus(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("informer status marker is not a regular file")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	if string(data) != "v1\n" {
+		return fmt.Errorf("invalid informer status initialization marker")
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) {
+		return fmt.Errorf("informer status marker changed during validation")
+	}
+	return nil
+}
+
+func validateAndSyncInformerStatus(path string) error {
+	f, err := openInformerStatus(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("informer status is not a regular file")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	var status map[string]LanePushStatus
+	if err := json.Unmarshal(data, &status); err != nil || status == nil {
+		return fmt.Errorf("informer status is malformed")
+	}
+	err = f.Sync()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) {
+		return fmt.Errorf("informer status changed during validation")
+	}
+	return nil
+}
+
+func readInformerStatusFile(path string) ([]byte, error) {
+	f, err := openInformerStatus(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("informer status is not a regular file")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, current) {
+		return nil, fmt.Errorf("informer status changed during read")
+	}
+	return data, nil
+}
+
+func writeInformerTemp(dir, pattern string, data []byte, durable bool) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	n, err := f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err == nil && durable {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func syncInformerDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	closeErr := d.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
 // writeInformerPidFile publishes this process as the live informer and returns
@@ -112,33 +319,61 @@ func beginInformerRun() (string, error) {
 
 // LanePushStatus is the informer's last delivery outcome for one lane.
 type LanePushStatus struct {
-	OwnerRun     string `json:"owner_run,omitempty"`
-	OwnerAttempt string `json:"owner_attempt,omitempty"`
-	OwnerPID     int    `json:"owner_pid,omitempty"`
-	OwnerStart   string `json:"owner_start,omitempty"`
-	Quarantined  bool   `json:"quarantined,omitempty"`
-	OK           bool   `json:"ok"`
-	Failures     int    `json:"failures"` // cumulative since the status file was created
-	LastErr      string `json:"last_error,omitempty"`
-	At           string `json:"at"`
+	OwnerRun                          string `json:"owner_run,omitempty"`
+	OwnerAttempt                      string `json:"owner_attempt,omitempty"`
+	OwnerPID                          int    `json:"owner_pid,omitempty"`
+	OwnerStart                        string `json:"owner_start,omitempty"`
+	Quarantined                       bool   `json:"quarantined,omitempty"`
+	OK                                bool   `json:"ok"`
+	Failures                          int    `json:"failures"` // cumulative since the status file was created
+	LastErr                           string `json:"last_error,omitempty"`
+	At                                string `json:"at"`
+	PendingDelivery                   string `json:"pending_delivery,omitempty"`
+	LastDeliveryID                    string `json:"last_delivery_id,omitempty"`
+	LastDeliveryFingerprint           string `json:"last_delivery_fingerprint,omitempty"`
+	LastDeliveryProjectionFingerprint string `json:"last_delivery_projection_fingerprint,omitempty"`
+	LastDeliveryAt                    string `json:"last_delivery_at,omitempty"`
+	LastDeliveryAttempted             bool   `json:"last_delivery_attempted,omitempty"`
+	LastDeliveryOK                    bool   `json:"last_delivery_ok,omitempty"`
+	LastDeliveryError                 string `json:"last_delivery_error,omitempty"`
+	LastDeliveryFailureCount          int    `json:"last_delivery_failure_count,omitempty"`
 }
 
 var informerStatusMu sync.Mutex
 
-// recordInformerPush stores the lane's latest push outcome. err == nil means the
-// push (spawn + delivery marker) succeeded and clears the unreachable state. A
-// publish failure is swallowed: status is observability, never a dispatch gate.
-func recordInformerPush(agentID string, pushErr error) {
-	err := updateInformerLaneStatus(agentID, func(s *LanePushStatus) {
-		s.OK, s.At = pushErr == nil, time.Now().UTC().Format(time.RFC3339)
-		if pushErr != nil {
-			s.Failures++
-			s.LastErr = pushErr.Error()
-		}
-	})
-	if err != nil {
-		log.Printf("informer %s: unable to publish delivery status: %v", agentID, err)
+// Test seam for an error after rename but before directory sync.
+var informerAfterRenameMu sync.RWMutex
+var informerAfterRenameFn = func() error { return nil }
+var informerBeforeWriteFn = func() error { return nil }
+
+func getInformerBeforeWriteFn() func() error {
+	informerAfterRenameMu.RLock()
+	defer informerAfterRenameMu.RUnlock()
+	return informerBeforeWriteFn
+}
+
+func setInformerBeforeWriteFn(fn func() error) {
+	informerAfterRenameMu.Lock()
+	defer informerAfterRenameMu.Unlock()
+	if fn == nil {
+		fn = func() error { return nil }
 	}
+	informerBeforeWriteFn = fn
+}
+
+func getInformerAfterRenameFn() func() error {
+	informerAfterRenameMu.RLock()
+	defer informerAfterRenameMu.RUnlock()
+	return informerAfterRenameFn
+}
+
+func setInformerAfterRenameFn(fn func() error) {
+	informerAfterRenameMu.Lock()
+	defer informerAfterRenameMu.Unlock()
+	if fn == nil {
+		fn = func() error { return nil }
+	}
+	informerAfterRenameFn = fn
 }
 
 // recordInformerQuarantine updates lane state without touching session liveness.
@@ -172,6 +407,13 @@ func markInformerStopped(agentID, runID string) error {
 }
 
 func updateInformerLaneStatus(agentID string, update func(*LanePushStatus)) error {
+	return updateInformerLaneStatusChecked(agentID, false, func(s *LanePushStatus) error {
+		update(s)
+		return nil
+	})
+}
+
+func updateInformerLaneStatusChecked(agentID string, durable bool, update func(*LanePushStatus) error) error {
 	dir, err := informerSirsiDir()
 	if err != nil {
 		return err
@@ -179,7 +421,14 @@ func updateInformerLaneStatus(agentID string, update func(*LanePushStatus)) erro
 	informerStatusMu.Lock()
 	defer informerStatusMu.Unlock()
 	st := map[string]LanePushStatus{}
-	b, err := os.ReadFile(filepath.Join(dir, informerStatusFile))
+	b, err := readInformerStatusFile(filepath.Join(dir, informerStatusFile))
+	if os.IsNotExist(err) {
+		if _, markerErr := os.Lstat(filepath.Join(dir, informerStatusInitFile)); markerErr == nil {
+			return fmt.Errorf("initialized informer status is missing")
+		} else if !os.IsNotExist(markerErr) {
+			return markerErr
+		}
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -193,8 +442,20 @@ func updateInformerLaneStatus(agentID string, update func(*LanePushStatus)) erro
 	}
 	lane := st[agentID]
 	old := lane
-	update(&lane)
-	if lane == old {
+	if err := update(&lane); err != nil {
+		return err
+	}
+	// Every replacement of the shared file must preserve recorded delivery
+	// fences and outcomes durably, including updates for a different lane.
+	if !durable {
+		for _, existing := range st {
+			if existing.PendingDelivery != "" || existing.LastDeliveryID != "" {
+				durable = true
+				break
+			}
+		}
+	}
+	if lane == old && !durable {
 		return nil
 	}
 	st[agentID] = lane
@@ -205,11 +466,210 @@ func updateInformerLaneStatus(agentID string, update func(*LanePushStatus)) erro
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, informerStatusFile+".tmp")
-	if err = os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := getInformerBeforeWriteFn()(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, informerStatusFile))
+	tmp, err := writeInformerTemp(dir, ".informer-status-update-*", b, durable)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if err = os.Rename(tmp, filepath.Join(dir, informerStatusFile)); err != nil {
+		return err
+	}
+	if durable {
+		if err := getInformerAfterRenameFn()(); err != nil {
+			return err
+		}
+		return syncInformerDirectory(dir)
+	}
+	return nil
+}
+
+// beginInformerDelivery is a write-ahead fence: a different or previously
+// unresolved operation must be reconciled before another can be attempted.
+func beginInformerDelivery(agentID, opID string) error {
+	if opID == "" {
+		return fmt.Errorf("empty delivery operation identity")
+	}
+	return updateInformerLaneStatusChecked(agentID, true, func(s *LanePushStatus) error {
+		if s.PendingDelivery != "" && s.PendingDelivery != opID {
+			return fmt.Errorf("unresolved delivery operation %s", s.PendingDelivery)
+		}
+		if s.LastDeliveryID == opID {
+			return fmt.Errorf("delivery operation already completed")
+		}
+		s.PendingDelivery = opID
+		return nil
+	})
+}
+
+// abandonUnstartedInformerDelivery is only for the same live control flow
+// that received a fence-write error before invoking admission.
+func abandonUnstartedInformerDelivery(agentID, opID string) error {
+	return updateInformerLaneStatusChecked(agentID, true, func(s *LanePushStatus) error {
+		if opID == "" || s.LastDeliveryID == opID {
+			return fmt.Errorf("cannot abandon completed or unnamed operation")
+		}
+		if s.PendingDelivery != "" && s.PendingDelivery != opID {
+			return fmt.Errorf("another delivery operation remains unresolved")
+		}
+		s.PendingDelivery = ""
+		return nil
+	})
+}
+
+// completeInformerDelivery first durably records the exact result while the
+// pending fence remains, then clears it in a second durable replacement.
+func completeInformerDelivery(agentID, opID string, at time.Time, outcome error, attempted bool) error {
+	fingerprint, err := stageInformerDelivery(agentID, opID, at, outcome, attempted)
+	if err != nil {
+		return err
+	}
+	return clearStagedInformerDelivery(agentID, opID, fingerprint)
+}
+
+func informerDeliveryFingerprint(at string, attempted, ok bool, message string) (string, error) {
+	encoded, err := json.Marshal([]any{attempted, at, !ok, message})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func informerDeliveryProjectionFingerprint(s *LanePushStatus) (string, error) {
+	encoded, err := json.Marshal([]any{s.OK, s.At, s.LastErr, s.Failures})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func verifyStagedInformerDelivery(s *LanePushStatus, opID, fingerprint string) error {
+	if opID == "" || fingerprint == "" || s.LastDeliveryID != opID || s.LastDeliveryFingerprint != fingerprint {
+		return fmt.Errorf("staged delivery result identity mismatch")
+	}
+	calculated, err := informerDeliveryFingerprint(s.LastDeliveryAt, s.LastDeliveryAttempted, s.LastDeliveryOK, s.LastDeliveryError)
+	if err != nil || calculated != fingerprint {
+		return fmt.Errorf("staged delivery outcome failed validation")
+	}
+	if s.Failures != s.LastDeliveryFailureCount {
+		return fmt.Errorf("staged delivery failure count is inconsistent")
+	}
+	projection, err := informerDeliveryProjectionFingerprint(s)
+	if err != nil || projection != s.LastDeliveryProjectionFingerprint {
+		return fmt.Errorf("staged delivery projection failed validation")
+	}
+	if s.LastDeliveryAttempted && (s.OK != s.LastDeliveryOK || s.At != s.LastDeliveryAt || (!s.LastDeliveryOK && s.LastErr != s.LastDeliveryError)) {
+		return fmt.Errorf("staged delivery projection is inconsistent")
+	}
+	return nil
+}
+
+func stageInformerDelivery(agentID, opID string, at time.Time, outcome error, attempted bool) (string, error) {
+	message := ""
+	if outcome != nil {
+		message = outcome.Error()
+		if len(message) > 4096 {
+			message = message[:4096]
+		}
+	}
+	fingerprint, err := informerDeliveryFingerprint(at.UTC().Format(time.RFC3339Nano), attempted, outcome == nil, message)
+	if err != nil {
+		return "", err
+	}
+	if err := updateInformerLaneStatusChecked(agentID, true, func(s *LanePushStatus) error {
+		if s.LastDeliveryID == opID {
+			return verifyStagedInformerDelivery(s, opID, fingerprint)
+		}
+		if opID == "" || s.PendingDelivery != opID {
+			return fmt.Errorf("delivery operation identity mismatch")
+		}
+		if attempted {
+			s.OK, s.At = outcome == nil, at.UTC().Format(time.RFC3339Nano)
+			if outcome != nil {
+				s.Failures++
+				s.LastErr = message
+			}
+		}
+		s.LastDeliveryID, s.LastDeliveryFingerprint = opID, fingerprint
+		s.LastDeliveryAt, s.LastDeliveryAttempted, s.LastDeliveryOK, s.LastDeliveryError = at.UTC().Format(time.RFC3339Nano), attempted, outcome == nil, message
+		s.LastDeliveryFailureCount = s.Failures
+		projection, err := informerDeliveryProjectionFingerprint(s)
+		if err != nil {
+			return err
+		}
+		s.LastDeliveryProjectionFingerprint = projection
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	return fingerprint, nil
+}
+
+func clearStagedInformerDelivery(agentID, opID, fingerprint string) error {
+	return updateInformerLaneStatusChecked(agentID, true, func(s *LanePushStatus) error {
+		if err := verifyStagedInformerDelivery(s, opID, fingerprint); err != nil {
+			return err
+		}
+		if s.PendingDelivery != "" && s.PendingDelivery != opID {
+			return fmt.Errorf("another delivery operation is pending")
+		}
+		s.PendingDelivery = ""
+		return nil
+	})
+}
+
+// A staged result contains the exact recorded outcome. Re-sync it before
+// clearing an interrupted finalization; an unstaged operation stays unknown.
+func reconcileStagedInformerDelivery(agentID string) error {
+	dir, err := informerSirsiDir()
+	if err != nil {
+		return err
+	}
+	informerStatusMu.Lock()
+	data, err := readInformerStatusFile(filepath.Join(dir, informerStatusFile))
+	informerStatusMu.Unlock()
+	if os.IsNotExist(err) {
+		if _, markerErr := os.Lstat(filepath.Join(dir, informerStatusInitFile)); markerErr == nil {
+			return fmt.Errorf("initialized informer status is missing")
+		} else if !os.IsNotExist(markerErr) {
+			return markerErr
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var snapshot map[string]LanePushStatus
+	if err := json.Unmarshal(data, &snapshot); err != nil || snapshot == nil {
+		return fmt.Errorf("cannot inspect informer status for reconciliation")
+	}
+	if snapshot[agentID].PendingDelivery == "" {
+		return nil
+	}
+	var opID, fingerprint string
+	if err := updateInformerLaneStatusChecked(agentID, true, func(s *LanePushStatus) error {
+		if s.PendingDelivery == "" {
+			return nil
+		}
+		if s.PendingDelivery != s.LastDeliveryID || s.LastDeliveryFingerprint == "" {
+			return fmt.Errorf("unresolved delivery operation %s", s.PendingDelivery)
+		}
+		if err := verifyStagedInformerDelivery(s, s.PendingDelivery, s.LastDeliveryFingerprint); err != nil {
+			return err
+		}
+		opID, fingerprint = s.PendingDelivery, s.LastDeliveryFingerprint
+		return nil
+	}); err != nil {
+		return err
+	}
+	if opID == "" {
+		return nil
+	}
+	return clearStagedInformerDelivery(agentID, opID, fingerprint)
 }
 
 func readInformerStatus(dir string) map[string]LanePushStatus {
@@ -249,7 +709,7 @@ func InformerFindings(reg *Registry) []string {
 		out = append(out, fmt.Sprintf("lane(s) %s set delivery.informer=true but no live informer process exists (%s) — nothing is delivering to them", strings.Join(lanes, ", "), why))
 	}
 	st := map[string]LanePushStatus{}
-	data, readErr := os.ReadFile(filepath.Join(dir, informerStatusFile))
+	data, readErr := readInformerStatusFile(filepath.Join(dir, informerStatusFile))
 	if readErr == nil {
 		readErr = json.Unmarshal(data, &st)
 		if readErr == nil && st == nil {
@@ -268,6 +728,9 @@ func InformerFindings(reg *Registry) []string {
 	runID := strings.TrimSpace(string(runBytes))
 	for _, id := range lanes {
 		s, ok := st[id]
+		if ok && s.PendingDelivery != "" {
+			out = append(out, fmt.Sprintf("lane %s delivery outcome UNKNOWN: operation %s is unresolved", id, s.PendingDelivery))
+		}
 		current := alive && ok && pid > 0 && s.OwnerPID == pid && s.OwnerStart != "" && getPIDStartFn()(pid) == s.OwnerStart && runID != "" && s.OwnerRun == runID && s.OwnerAttempt != ""
 		if current {
 			active, err := informerSubscriptionActive(dir, id, s.OwnerAttempt)
@@ -283,7 +746,7 @@ func InformerFindings(reg *Registry) []string {
 			} else {
 				out = append(out, fmt.Sprintf("lane %s last recorded QUARANTINED via informer; current state unknown", id))
 			}
-		} else if ok && !s.OK && s.At != "" {
+		} else if ok && s.PendingDelivery == "" && !s.OK && s.At != "" {
 			out = append(out, fmt.Sprintf("lane %s UNREACHABLE via informer: last push at %s failed (%d failure(s) total): %s", id, s.At, s.Failures, s.LastErr))
 		}
 	}

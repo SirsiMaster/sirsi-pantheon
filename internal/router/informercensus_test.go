@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -200,8 +201,14 @@ func TestInformerFindings_FailedPushIsUnreachable(t *testing.T) {
 	}
 	defer releaseSub()
 
-	recordInformerPush("lane-a", os.ErrPermission)
-	recordInformerPush("lane-a", os.ErrPermission)
+	for _, id := range []string{"failed-1", "failed-2"} {
+		if err := beginInformerDelivery("lane-a", id); err != nil {
+			t.Fatal(err)
+		}
+		if err := completeInformerDelivery("lane-a", id, time.Now(), os.ErrPermission, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got := InformerFindings(optedIn)
 	if len(got) != 1 || !strings.Contains(got[0], "UNREACHABLE") || !strings.Contains(got[0], "2 failure(s)") {
 		t.Fatalf("findings after failed push = %v", got)
@@ -209,9 +216,342 @@ func TestInformerFindings_FailedPushIsUnreachable(t *testing.T) {
 	if g := InformerFindings(registryOf(informerCfg("lane-a", nil))); len(g) != 0 {
 		t.Fatalf("lane not opted in must stay silent, got %v", g)
 	}
-	recordInformerPush("lane-a", nil)
+	if err := beginInformerDelivery("lane-a", "success"); err != nil {
+		t.Fatal(err)
+	}
+	if err := completeInformerDelivery("lane-a", "success", time.Now(), nil, true); err != nil {
+		t.Fatal(err)
+	}
 	if g := InformerFindings(optedIn); len(g) != 0 {
 		t.Fatalf("a successful push must clear the unreachable state, got %v", g)
+	}
+}
+
+func TestInformerPendingOutcomeSurvivesFailedPublication(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("lane-a", runID); err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireInformerSubscription("lane-a", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	if err := beginInformerDelivery("lane-a", "old-success"); err != nil {
+		t.Fatal(err)
+	}
+	if err := completeInformerDelivery("lane-a", "old-success", time.Now(), nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginInformerDelivery("lane-a", "failed-op"); err != nil {
+		t.Fatal(err)
+	}
+	oldWriteHook := getInformerBeforeWriteFn()
+	defer setInformerBeforeWriteFn(oldWriteHook)
+	setInformerBeforeWriteFn(func() error { return errors.New("synthetic status write failure") })
+	at := time.Now()
+	if err := completeInformerDelivery("lane-a", "failed-op", at, os.ErrPermission, true); err == nil {
+		t.Fatal("outcome publication unexpectedly succeeded")
+	}
+	got := strings.Join(InformerFindings(reg), "\n")
+	if !strings.Contains(got, "delivery outcome UNKNOWN") || strings.Contains(got, "UNREACHABLE") {
+		t.Fatalf("pending operation was presented as final: %s", got)
+	}
+	setInformerBeforeWriteFn(nil)
+	if err := beginInformerDelivery("lane-a", "later-op"); err == nil {
+		t.Fatal("later delivery overtook unresolved operation")
+	}
+	if err := completeInformerDelivery("lane-a", "failed-op", at, os.ErrPermission, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := completeInformerDelivery("lane-a", "failed-op", at, nil, true); err == nil {
+		t.Fatal("conflicting retry overwrote the recorded outcome")
+	}
+	if err := completeInformerDelivery("lane-a", "failed-op", at, os.ErrPermission, true); err != nil {
+		t.Fatal(err)
+	}
+	status := readInformerStatus(dir)["lane-a"]
+	if status.Failures != 1 || status.PendingDelivery != "" || status.LastDeliveryID != "failed-op" {
+		t.Fatalf("result was lost or counted twice: %+v", status)
+	}
+	got = strings.Join(InformerFindings(reg), "\n")
+	if !strings.Contains(got, "UNREACHABLE") || strings.Contains(got, "delivery outcome UNKNOWN") {
+		t.Fatalf("recovered result not reported: %s", got)
+	}
+}
+
+func TestInformerInitializedStatusLossDoesNotPermitNewDelivery(t *testing.T) {
+	dir := scratchHome(t)
+	if err := ensureInformerStatusStore(); err != nil {
+		t.Fatalf("first-use initialization: %v", err)
+	}
+	if err := beginInformerDelivery("lane-a", "unresolved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, informerStatusFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInformerStatusStore(); err == nil {
+		t.Fatal("missing initialized status was treated as first use")
+	}
+	if err := reconcileStagedInformerDelivery("lane-a"); err == nil {
+		t.Fatal("missing initialized status was treated as reconciled")
+	}
+	if err := beginInformerDelivery("lane-a", "new"); err == nil {
+		t.Fatal("new operation began after initialized status was lost")
+	}
+}
+
+func TestInformerInitializationPreservesMalformedExistingStatus(t *testing.T) {
+	for _, contents := range []string{"", "{"} {
+		t.Run(fmt.Sprintf("bytes-%d", len(contents)), func(t *testing.T) {
+			dir := scratchHome(t)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, informerStatusFile)
+			if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureInformerStatusStore(); err == nil {
+				t.Fatal("malformed existing file accepted")
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != contents {
+				t.Fatalf("existing status changed: %q, %v", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, informerStatusInitFile)); !os.IsNotExist(err) {
+				t.Fatalf("initialization marker published for malformed file: %v", err)
+			}
+		})
+	}
+}
+
+func TestInformerInitializationIgnoresInterruptedTemporaryFile(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(dir, ".informer-status-init-interrupted")
+	if err := os.WriteFile(orphan, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInformerStatusStore(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, informerStatusFile)); err != nil || string(got) != "{}" {
+		t.Fatalf("initialized status=%q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(orphan); err != nil || string(got) != "{" {
+		t.Fatalf("unowned temporary file changed: %q err=%v", got, err)
+	}
+}
+
+func TestInformerTemporaryPathSymlinksDoNotTruncateTarget(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "preserve")
+	if err := os.WriteFile(victim, []byte("preserve"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{informerStatusInitFile + ".tmp", informerStatusFile + ".tmp"} {
+		if err := os.Symlink(victim, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ensureInformerStatusStore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginInformerDelivery("lane-a", "operation"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "preserve" {
+		t.Fatalf("symlink target changed: %q, %v", got, err)
+	}
+}
+
+func TestInformerRejectsStatusFileSymlink(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "preserve")
+	if err := os.WriteFile(victim, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, informerStatusFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInformerStatusStore(); err == nil {
+		t.Fatal("status symlink accepted")
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "{}" {
+		t.Fatalf("target changed: %q, %v", got, err)
+	}
+}
+
+func TestInformerRejectsStatusFIFOWithoutBlocking(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_STATUS_FIFO_CHILD") == "1" {
+		if err := ensureInformerStatusStore(); err == nil {
+			t.Fatal("FIFO accepted as status file")
+		}
+		return
+	}
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, informerStatusFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInformerRejectsStatusFIFOWithoutBlocking$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_STATUS_FIFO_CHILD=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("FIFO check: %v, %s", err, output)
+	}
+}
+
+func TestInformerReadsReadOnlyLegacyStatusAndKeepsUpdatesPrivate(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, informerStatusFile)
+	if err := os.WriteFile(path, []byte("{}"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureInformerStatusStore(); err != nil {
+		t.Fatalf("legacy status migration: %v", err)
+	}
+	if _, err := readInformerStatusFile(path); err != nil {
+		t.Fatalf("read-only status: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	got := strings.Join(InformerFindings(registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))), "\n")
+	if strings.Contains(got, "cannot read status") {
+		t.Fatalf("doctor could not inspect read-only status: %s", got)
+	}
+	if err := beginInformerDelivery("lane-a", "operation"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("status exposed to other users: %o", info.Mode().Perm())
+	}
+}
+
+func TestInformerStagedOutcomeRecoveredAfterWriterExit(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_STAGED_DELIVERY_CHILD") == "1" {
+		at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+		if _, err := stageInformerDelivery("lane-a", "interrupted", at, os.ErrPermission, true); err != nil {
+			t.Fatal(err)
+		}
+		return // exit without clearing the pending record
+	}
+	dir := scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerStagedOutcomeRecoveredAfterWriterExit$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_STAGED_DELIVERY_CHILD=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture writer: %v: %s", err, output)
+	}
+	before := readInformerStatus(dir)["lane-a"]
+	if before.PendingDelivery != "interrupted" || before.LastDeliveryID != "interrupted" || before.Failures != 1 {
+		t.Fatalf("staged result not preserved: %+v", before)
+	}
+	if err := beginInformerDelivery("lane-a", "next"); err == nil {
+		t.Fatal("new operation overtook staged outcome")
+	}
+	if err := reconcileStagedInformerDelivery("lane-a"); err != nil {
+		t.Fatal(err)
+	}
+	after := readInformerStatus(dir)["lane-a"]
+	if after.PendingDelivery != "" || after.Failures != 1 || after.LastErr != os.ErrPermission.Error() {
+		t.Fatalf("staged result not recovered exactly once: %+v", after)
+	}
+	if err := beginInformerDelivery("lane-a", "next"); err != nil {
+		t.Fatalf("new operation did not proceed after reconciliation: %v", err)
+	}
+}
+
+func TestInformerRecoversOutcomeAfterAmbiguousStageSync(t *testing.T) {
+	dir := scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "ambiguous"); err != nil {
+		t.Fatal(err)
+	}
+	oldHook := getInformerAfterRenameFn()
+	defer setInformerAfterRenameFn(oldHook)
+	setInformerAfterRenameFn(func() error { return errors.New("synthetic directory sync failure") })
+	at := time.Now()
+	if err := completeInformerDelivery("lane-a", "ambiguous", at, os.ErrPermission, true); err == nil {
+		t.Fatal("fixture did not fail after the staged rename")
+	}
+	staged := readInformerStatus(dir)["lane-a"]
+	if staged.PendingDelivery != "ambiguous" || staged.LastDeliveryID != "ambiguous" || staged.Failures != 1 {
+		t.Fatalf("ambiguous stage did not retain its fence and result: %+v", staged)
+	}
+	setInformerAfterRenameFn(nil)
+	if err := reconcileStagedInformerDelivery("lane-a"); err != nil {
+		t.Fatal(err)
+	}
+	result := readInformerStatus(dir)["lane-a"]
+	if result.PendingDelivery != "" || result.Failures != 1 || result.LastDeliveryError != os.ErrPermission.Error() {
+		t.Fatalf("ambiguous result was not recovered exactly once: %+v", result)
+	}
+}
+
+func TestInformerDoesNotClearCorruptedStagedOutcome(t *testing.T) {
+	scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "operation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageInformerDelivery("lane-a", "operation", time.Now(), os.ErrPermission, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateInformerLaneStatus("lane-a", func(s *LanePushStatus) { s.LastDeliveryError = "corrupted" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileStagedInformerDelivery("lane-a"); err == nil {
+		t.Fatal("corrupted staged outcome was cleared")
+	}
+}
+
+func TestInformerDoesNotClearAlteredAdoptionProjection(t *testing.T) {
+	scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "adopted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageInformerDelivery("lane-a", "adopted", time.Now(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateInformerLaneStatus("lane-a", func(s *LanePushStatus) { s.At = "unexpected" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileStagedInformerDelivery("lane-a"); err == nil {
+		t.Fatal("altered adoption projection was cleared")
 	}
 }
 
@@ -287,7 +627,7 @@ func TestInformerQuarantineReportingAndCorruptState(t *testing.T) {
 	if string(after) != string(bad) {
 		t.Fatalf("corrupt status overwritten: %s", after)
 	}
-	recordInformerPush("lane-a", nil)
+	_ = beginInformerDelivery("lane-a", "test-delivery")
 	afterPush, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -557,9 +897,9 @@ func TestInformerClosedSubscriptionWriteFailureIsUnknown(t *testing.T) {
 	}
 	defer releaseB()
 	releaseA()
-	if err := os.Mkdir(filepath.Join(dir, informerStatusFile+".tmp"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	oldWriteHook := getInformerBeforeWriteFn()
+	defer setInformerBeforeWriteFn(oldWriteHook)
+	setInformerBeforeWriteFn(func() error { return errors.New("synthetic status write failure") })
 	if err := markInformerStopped("lane-a", runID); err == nil {
 		t.Fatal("fixture did not force status write failure")
 	}
