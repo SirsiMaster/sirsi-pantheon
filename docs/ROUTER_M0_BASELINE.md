@@ -68,4 +68,50 @@ sirsi router probe run --from ra-probe-src --to ra-probe --count 25 --burst --js
 
 ## Results
 
-(none yet)
+All runs used router revision `sirsi-router-s-3963444d`, deployed from `0bbc6ad8`. The probe binary was built from `0bbc6ad8` and the Macs' registry snapshots were synced to `0bbc6ad8`. The hosts are M1 (`M1.local`), M5 (`Mac`) and Studio (`M5-Studio`). Ra ran everything on 2026-12-07.
+
+### T1: carrier floor (02:24Z): FAIL on M1 and Studio, mixed on M5
+
+The relay carrier was measured with `sirsi router probe floor --count 50`, which times authenticated `LedgerSchemaVersion` reads in-process:
+
+| host | carrier | n | errors | p50 | p95 | max |
+|---|---|---|---|---|---|---|
+| M1 | `spool:///var/sirsipantheon/relay` | 50 | 0 | 306.1 ms | 309.2 ms | 456.3 ms |
+| M5 | `spool:///Users/thekryptodragon/.sirsi/relay` | 50 | 0 | 153.5 ms | 305.7 ms | 305.8 ms |
+| Studio | `spool:///private/var/sirsipantheon/relay` | 50 | 0 | 305.8 ms | 306.6 ms | 306.7 ms |
+
+**Direct carrier, deviation from the plan.** The plan called for the same authenticated read over direct HTTPS. Ra does not handle bearer tokens, so that run was replaced by 20 unauthenticated `curl` round trips per host to the same Cloud Run service (`/healthz`, HTTP 404). Each round trip opened a fresh TLS connection, so the figures are an upper bound on the network floor, but they are **not** the planned metric:
+
+| host | n | p50 | p95 | max |
+|---|---|---|---|---|
+| M1 | 20 | 43.3 ms | 50.9 ms | 51.3 ms |
+| M5 | 20 | 45.5 ms | 52.9 ms | 58.7 ms |
+| Studio | 20 | 42.5 ms | 47.3 ms | 49.1 ms |
+
+**Against the pass line.** The line is "relay p50 minus direct p50 is at most 200 ms":
+
+| host | relay p50 − direct p50 | verdict |
+|---|---|---|
+| M1 | 263 ms | **FAIL** |
+| Studio | 263 ms | **FAIL** |
+| M5 | 108 ms | pass at p50, but its p95 is 306 ms |
+
+**Reading.** Relay latencies sit on multiples of the spool relay's 150 ms poll interval: 153, 306 and 456 ms. The carrier floor is the poll, not the network. A relay hop costs one or two poll periods on top of a roughly 45 ms HTTPS round trip. That makes the spool poll the measured wall for M1. The earlier decision to keep the 150 ms poll ("unless a baseline shows hop latency matters") is now reopened.
+
+**Negative control.** It was not run in its planned form: an invalid token on the direct carrier needs a token-bearing direct run. It remains open.
+
+### T2: cross-host round trip (02:27Z): PASS
+
+The M5 ran `probe echo --agent ra-probe`. The M1 ran `probe run --from ra-probe-src --to ra-probe --count 25` (run `mxcngosf`). Every round trip was timed on the M1 clock.
+
+| sent | received | loss | dup | left open | p50 | p95 | max |
+|---|---|---|---|---|---|---|---|
+| 25 | 25 | 0 | 0 | 0 | **1301.9 ms** | 3103.0 ms | 3532.1 ms |
+
+- **Pass lines.** Loss 0, duplicates 0 and 0 left open all hold. p50 1.30 s is at most 1.5 s. **PASS.**
+- **Negative control (02:26Z, run `mxcnfagi`).** It ran with no echo, `--count 2`: loss 2, non-zero exit. **PASS.** It left its 2 requests open (`leftover_open=2`): the sender may not close an item addressed to the probe lane. Ra closed both as the recipient. The probe's cleanup is fixed in this same change.
+- **Reading.** The round trip crosses four relay hops (M1 send, M5 wait, M5 respond, M1 poll). Its p50 is about 4.3 × the T1 relay p50, which fits the spool poll dominating here too.
+
+### T3: burst
+
+Pending. It runs in a separate hour because of the per-pair send cap.
