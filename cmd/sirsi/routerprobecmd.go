@@ -354,7 +354,9 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 }
 
 // probeCleanup closes every probe item this run created and every reply still
-// addressed to the sender, then returns how many are still open.
+// addressed to the sender, then returns how many are still open. Requests are
+// closed as their recipient (o.To): the router lets only the recipient close an
+// item (Facade.CloseItem), and `router close --ack` goes through the same call.
 func probeCleanup(bus probeBus, o runOpts, runID string, created []string) int {
 	left := 0
 	for _, id := range created {
@@ -362,7 +364,7 @@ func probeCleanup(bus probeBus, o runOpts, runID string, created []string) int {
 		if err != nil || it.Status != "open" {
 			continue
 		}
-		if err := bus.Close(o.From, id, "probe cleanup"); err != nil {
+		if err := bus.Close(o.To, id, "probe cleanup"); err != nil {
 			left++
 		}
 	}
