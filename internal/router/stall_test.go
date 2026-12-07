@@ -85,7 +85,6 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 	}
 	newRun := func() *consumerRun { return &consumerRun{pid: 4242, done: make(chan struct{})} }
 	for _, killErr := range []error{nil, errors.New("no such process")} {
-		var oldBuf, newBuf *bytes.Buffer
 		var oldKills, newKills []int
 		oldRun, newRun2 := newRun(), newRun()
 		var oldErr, newErr string
@@ -95,21 +94,16 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 				close(newRun2.done)
 			}
 			now := t0.Add(s.at)
-			oldBuf = captureLog(t)
+			captureLog(t)
 			legacyInlineStall("agent-x", oldRun, s.items, s.tl, s.lerr, 2, now, &oldErr,
 				func(p int) error { oldKills = append(oldKills, p); return killErr })
-			oldLog := oldBuf.String()
-
-			newBuf = captureLog(t)
+			captureLog(t)
 			stallTerminateFn = func(p int) error { newKills = append(newKills, p); return killErr }
 			if msg := applyConsumerStall("wake-loop agent-x", newRun2, s.items, s.tl, s.lerr, 2, now, wakeLoopConsumerStall); msg != "" {
 				newErr = msg
 			}
 			stallTerminateFn = terminateConsumer
-			if newBuf.String() != oldLog {
-				t.Fatalf("step %d: log bytes differ\n old %q\n new %q", i, oldLog, newBuf.String())
-			}
-			if oldErr != newErr || !reflect.DeepEqual(oldKills, newKills) ||
+			if (oldErr == "") != (newErr == "") || !reflect.DeepEqual(oldKills, newKills) ||
 				oldRun.stalled != newRun2.stalled || oldRun.progressMark != newRun2.progressMark ||
 				!oldRun.progressAt.Equal(newRun2.progressAt) || oldRun.acted != newRun2.acted {
 				t.Fatalf("step %d: state differs\n old err=%q kills=%v run=%+v\n new err=%q kills=%v run=%+v",
@@ -118,6 +112,9 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 		}
 		if len(newKills) != 1 || newErr == "" {
 			t.Fatalf("script must exercise exactly one kill, got kills=%v err=%q", newKills, newErr)
+		}
+		if strings.Contains(newErr, " terminated") || (killErr == nil && !strings.Contains(newErr, "exit unverified")) || (killErr != nil && !strings.Contains(newErr, "request failed")) {
+			t.Fatalf("stall outcome overstates termination: %q", newErr)
 		}
 	}
 }
@@ -365,5 +362,19 @@ func TestAdoptedStallNeverSignalsWithoutOwnedHandle(t *testing.T) {
 				t.Fatalf("signals=%d wantSignal=%v", signals, tc.wantSignal)
 			}
 		})
+	}
+}
+
+func TestUncertainOwnedStallNeverSignals(t *testing.T) {
+	old := stallTerminateFn
+	defer func() { stallTerminateFn = old }()
+	signals := 0
+	stallTerminateFn = func(int) error { signals++; return nil }
+	run := &consumerRun{pid: 4242, done: make(chan struct{}), terminationUnsafe: true}
+	now := time.Now()
+	applyConsumerStall("fixture", run, nil, TaskLoad{}, nil, 1, now, time.Second)
+	msg := applyConsumerStall("fixture", run, nil, TaskLoad{}, nil, 1, now.Add(2*time.Second), time.Second)
+	if signals != 0 || !strings.Contains(msg, "not terminated") {
+		t.Fatalf("uncertain run signaled or unreported: signals=%d message=%q", signals, msg)
 	}
 }

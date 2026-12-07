@@ -292,7 +292,7 @@ func writeInformerPidFile() (func(), error) {
 }
 
 // beginInformerRun publishes a fresh run identifier while the caller owns the lease.
-func newInformerIdentity() (string, error) {
+func newRouterOperationID() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -308,7 +308,7 @@ func beginInformerRun() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	token, err := newInformerIdentity()
+	token, err := newRouterOperationID()
 	if err != nil {
 		return "", err
 	}
@@ -758,6 +758,9 @@ func InformerFindings(reg *Registry) []string {
 			}
 		} else if ok && s.PendingDelivery == "" && !s.OK && s.At != "" {
 			out = append(out, fmt.Sprintf("lane %s UNREACHABLE via informer: last push at %s failed (%d failure(s) total): %s", id, s.At, s.Failures, s.LastErr))
+		}
+		if ok && s.PendingDelivery == "" && s.LastDeliveryID != "" && !s.LastDeliveryAttempted && s.LastDeliveryError != "" {
+			out = append(out, fmt.Sprintf("lane %s informer admission failed before delivery: %s", id, s.LastDeliveryError))
 		}
 	}
 	return out

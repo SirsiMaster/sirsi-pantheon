@@ -186,7 +186,7 @@ func (l *informerLane) serveOnce(ctx context.Context, runID string,
 		return false
 	}
 	defer releaseLane()
-	attemptID, err := newInformerIdentity()
+	attemptID, err := newRouterOperationID()
 	if err != nil {
 		log.Printf("informer %s: cannot create subscription identity: %v", l.agentID, err)
 		return false
@@ -311,7 +311,12 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releas
 	default:
 	}
 	publishServing()
-	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
+	run, err := adoptRunningConsumer(l.routerRoot, l.agentID)
+	if err != nil {
+		log.Printf("informer %s: startup adoption unavailable: %v", l.agentID, err)
+		return false
+	}
+	if run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
 		log.Printf("informer %s: adopted already-running consumer pid %d from durable marker", l.agentID, run.pid)
@@ -434,7 +439,7 @@ func (l *informerLane) pass(now time.Time) {
 	}
 
 	if l.pendingDelivery == nil {
-		id, err := newInformerIdentity()
+		id, err := newRouterOperationID()
 		if err != nil {
 			log.Printf("informer %s: cannot identify delivery operation: %v", l.agentID, err)
 			return
@@ -450,27 +455,37 @@ func (l *informerLane) pass(now time.Time) {
 	}
 	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, l.consumer)
 	if err != nil {
+		if run != nil {
+			l.trackOwnedConsumer(run, items, tload, depth)
+			noteConsumerDispatched(l.agentID, now)
+			markErr := markDeliveryAttempted(l.routerRoot, l.agentID)
+			l.decideDeliveryOutcome(errors.Join(fmt.Errorf("admission: %w", err), markErr), true)
+			log.Printf("informer %s: consumer started with uncertain admission: %v", l.agentID, err)
+			return
+		}
 		l.next = now.Add(dispatchFailureBackoff)
 		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
-		l.decideDeliveryOutcome(fmt.Errorf("admission: %w", err), true)
+		l.decideDeliveryOutcome(fmt.Errorf("admission: %w", err), false)
 		return
 	}
-	l.run, l.scored = run, false
 	if adopted {
+		l.run, l.scored = run, false
 		l.decideDeliveryOutcome(nil, false)
 		run.depthAtDispatch = -1
 		log.Printf("informer %s: adopted live consumer pid %d (depth %d)", l.agentID, run.pid, depth)
 		return
 	}
-	run.depthAtDispatch = depth
-	run.observe(items, tload)
-	go func(r *consumerRun) {
-		<-r.done
-		clearConsumerPIDFile(l.routerRoot, l.agentID)
-	}(run)
+	l.trackOwnedConsumer(run, items, tload, depth)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
 	l.decideDeliveryOutcome(markDeliveryAttempted(l.routerRoot, l.agentID), true)
+}
+
+func (l *informerLane) trackOwnedConsumer(run *consumerRun, items []work.Item, tload TaskLoad, depth int) {
+	l.run, l.scored = run, false
+	run.depthAtDispatch = depth
+	run.observe(items, tload)
+	watchOwnedConsumerMarker(l.routerRoot, l.agentID, run, "informer")
 }
 
 // markDeliveryAttempted records the informer's push as a DELIVERY-ATTEMPT only

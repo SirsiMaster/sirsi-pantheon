@@ -8,21 +8,23 @@ import (
 
 // Last-consumer outcomes a wake loop publishes (LaneState.LastOutcome).
 const (
-	OutcomeProviderQuota = "provider_quota" // provider explicitly refused more paid work
-	OutcomeOK            = "ok"             // the last consumer drained or reduced the inbox
-	OutcomeNoProgress    = "no_progress"    // it ran and changed nothing
-	OutcomeAuthRequired  = "auth_required"  // the consumer cannot log in
-	OutcomeRelay         = "relay_unreach"  // the consumer cannot reach the router relay
-	OutcomeStartFailed   = "start_failed"   // the consumer command would not start
-	OutcomeExitedError   = "exited_error"   // it started and exited with an error
-	OutcomeNoneYet       = ""               // no consumer has run since this loop started
-	HoldWindow           = "window"         // a Ma'at measurement window is open
-	HoldLoad             = "load"           // host load is at or above the core count
-	HoldAttended         = "attended"       // an attended session is live on this lane and owns its inbox
-	HoldNoGrant          = "no_grant"       // the lead lane has not granted its worker the answering role; the lead answers
-	HoldBackoff          = "backoff"        // waiting out a no-progress back-off
-	HoldQuarantine       = "quarantine"     // fabric or lane quarantined: needs a human
-	HoldCeiling          = "ceiling"        // hourly spawn ceiling reached
+	OutcomeProviderQuota        = "provider_quota"        // provider explicitly refused more paid work
+	OutcomeOK                   = "ok"                    // the last consumer drained or reduced the inbox
+	OutcomeNoProgress           = "no_progress"           // it ran and changed nothing
+	OutcomeAuthRequired         = "auth_required"         // the consumer cannot log in
+	OutcomeRelay                = "relay_unreach"         // the consumer cannot reach the router relay
+	OutcomeStartFailed          = "start_failed"          // the consumer command would not start
+	OutcomeAdmissionUnavailable = "admission_unavailable" // ownership or marker state prevented admission
+	OutcomeExitedError          = "exited_error"          // it started and exited with an error
+	OutcomeNoneYet              = ""                      // no consumer has run since this loop started
+	HoldWindow                  = "window"                // a Ma'at measurement window is open
+	HoldLoad                    = "load"                  // host load is at or above the core count
+	HoldAttended                = "attended"              // an attended session is live on this lane and owns its inbox
+	HoldNoGrant                 = "no_grant"              // the lead lane has not granted its worker the answering role; the lead answers
+	HoldBackoff                 = "backoff"               // waiting out a no-progress back-off
+	HoldQuarantine              = "quarantine"            // fabric or lane quarantined: needs a human
+	HoldCeiling                 = "ceiling"               // hourly spawn ceiling reached
+	HoldLedgerUnavailable       = "ledger_unavailable"    // spawn history cannot be read
 )
 
 // LaneState is a worker's self-reported readiness, published on every heartbeat.
@@ -294,7 +296,11 @@ func currentHold(routerRoot, agentID string, fruitless int, nextDispatchAllowed 
 	if time.Now().Before(nextDispatchAllowed) {
 		return HoldBackoff, nextDispatchAllowed
 	}
-	if over, _ := spawnCeilingReached(agentID, time.Now()); over {
+	count, err := recentDispatchCountChecked(agentID, time.Now(), time.Hour)
+	if err != nil {
+		return HoldLedgerUnavailable, time.Time{}
+	}
+	if count >= wakeLoopMaxSpawnsPerHour {
 		return HoldCeiling, time.Time{}
 	}
 	return "", time.Time{}
