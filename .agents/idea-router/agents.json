@@ -702,6 +702,18 @@
       "consumer": {},
       "description": "Hosted read-only router board (Cloud Run service sirsi-router-board, `sirsi router board-serve`). Holds an @observer-scoped token: reads the whole ledger, registers and heartbeats only its own thread, never sends, closes or claims. Not a lane: never route inbox work here and do not add a wake mechanism."
     },
+    "ra-probe": {
+      "id": "ra-probe",
+      "type": "service",
+      "repo": "SirsiMaster/sirsi-pantheon",
+      "workstream": "router",
+      "wake": {
+        "mechanism": "none"
+      },
+      "command": null,
+      "consumer": {},
+      "description": "Measurement probe lane for the M0 baseline (docs/ROUTER_M0_BASELINE.md, T2/T3). Non-model: no consumer, never spawned. Served only by `sirsi router probe echo --agent ra-probe`, which answers items titled `probe:<run>:<seq>` and closes them. Send nothing here except `sirsi router probe run`."
+    },
     "sirsi-hardware-admin": {
       "attended": true,
       "lifecycle_services": ["ai.sirsi.router.relay", "ai.sirsi.horus.agent-router", "ai.sirsi.router.surface"],

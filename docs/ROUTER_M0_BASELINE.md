@@ -44,6 +44,26 @@ The ADR-063 charter wants M0 to measure each carrier before any tuning. T4 (task
 - **Pass line:** loss = 0, duplicates = 0, 0 probe items left open.
 - **Negative control:** the same as T2.
 
+## How to run
+
+The instrument is `sirsi router probe` (guide: `docs/user-guides/router-probe.md`). Each result line below the `---` records the router revision and host names.
+
+```sh
+# T1, once per host and carrier (the carrier follows SIRSI_ROUTER_URL)
+sirsi router probe floor --count 50 --json
+SIRSI_ROUTER_TOKEN=invalid sirsi router probe floor --count 5   # negative control: must fail
+
+# T2: far host (M5) first, then near host (M1)
+sirsi router probe echo --agent ra-probe --idle-timeout 120s
+sirsi router probe run --from ra --to ra-probe --count 50 --json
+# T2 negative control: same `run` with no echo running; must exit non-zero
+
+# T3
+sirsi router probe run --from ra --to ra-probe --count 40 --burst --json
+```
+
+Known limit: the router allows 30 new items per sender-recipient pair per hour (`MaxSendsPerPairPerWindow`). A 50-item T2 run is refused at item 31 unless the quota is raised for the run or the run is split across two hours; the probe reports that as `send_errors`, not as loss.
+
 ---
 
 ## Results
