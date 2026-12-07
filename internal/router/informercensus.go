@@ -7,8 +7,11 @@
 package router
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +27,7 @@ const (
 	informerPidFile = "router-informer.pid"
 	// informerStatusFile carries the per-lane last-push outcome (NC4).
 	informerStatusFile = "router-informer-status.json"
+	informerRunFile    = "router-informer-run"
 	// informerCmdSubstr is the argv the census row and the doctor's OS-truth
 	// probe both recognize.
 	informerCmdSubstr = "sirsi router informer"
@@ -75,8 +79,35 @@ func writeInformerPidFile() (func(), error) {
 	}, nil
 }
 
+// beginInformerRun publishes a fresh run identifier while the caller owns the lease.
+func beginInformerRun() (string, error) {
+	dir, err := informerSirsiDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(raw[:])
+	tmp := filepath.Join(dir, informerRunFile+".tmp")
+	if err := os.WriteFile(tmp, []byte(token), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, informerRunFile)); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 // LanePushStatus is the informer's last delivery outcome for one lane.
 type LanePushStatus struct {
+	OwnerRun    string `json:"owner_run,omitempty"`
+	OwnerPID    int    `json:"owner_pid,omitempty"`
+	OwnerStart  string `json:"owner_start,omitempty"`
 	Quarantined bool   `json:"quarantined,omitempty"`
 	OK          bool   `json:"ok"`
 	Failures    int    `json:"failures"` // cumulative since the status file was created
@@ -90,32 +121,45 @@ var informerStatusMu sync.Mutex
 // push (spawn + delivery marker) succeeded and clears the unreachable state. A
 // publish failure is swallowed: status is observability, never a dispatch gate.
 func recordInformerPush(agentID string, pushErr error) {
-	dir, err := informerSirsiDir()
+	err := updateInformerLaneStatus(agentID, func(s *LanePushStatus) {
+		s.OK, s.At = pushErr == nil, time.Now().UTC().Format(time.RFC3339)
+		if pushErr != nil {
+			s.Failures++
+			s.LastErr = pushErr.Error()
+		}
+	})
 	if err != nil {
-		return
-	}
-	informerStatusMu.Lock()
-	defer informerStatusMu.Unlock()
-	st := readInformerStatus(dir)
-	s := st[agentID]
-	s.OK, s.At = pushErr == nil, time.Now().UTC().Format(time.RFC3339)
-	if pushErr != nil {
-		s.Failures++
-		s.LastErr = pushErr.Error()
-	}
-	st[agentID] = s
-	b, merr := json.Marshal(st)
-	if merr != nil || os.MkdirAll(dir, 0o755) != nil {
-		return
-	}
-	tmp := filepath.Join(dir, informerStatusFile+".tmp")
-	if os.WriteFile(tmp, b, 0o644) == nil { //nolint:gosec // observability file
-		_ = os.Rename(tmp, filepath.Join(dir, informerStatusFile))
+		log.Printf("informer %s: unable to publish delivery status: %v", agentID, err)
 	}
 }
 
 // recordInformerQuarantine updates lane state without touching session liveness.
 func recordInformerQuarantine(agentID string, quarantined bool) error {
+	return updateInformerLaneStatus(agentID, func(lane *LanePushStatus) { lane.Quarantined = quarantined })
+}
+
+func markInformerServing(agentID, runID string) error {
+	if runID == "" {
+		return fmt.Errorf("empty informer run identity")
+	}
+	start := getPIDStartFn()(os.Getpid())
+	if start == "" {
+		return fmt.Errorf("cannot verify informer process start")
+	}
+	return updateInformerLaneStatus(agentID, func(lane *LanePushStatus) {
+		lane.OwnerPID, lane.OwnerStart, lane.OwnerRun, lane.Quarantined = os.Getpid(), start, runID, false
+	})
+}
+
+func markInformerStopped(agentID, runID string) error {
+	return updateInformerLaneStatus(agentID, func(lane *LanePushStatus) {
+		if runID != "" && lane.OwnerRun == runID {
+			lane.OwnerRun = ""
+		}
+	})
+}
+
+func updateInformerLaneStatus(agentID string, update func(*LanePushStatus)) error {
 	dir, err := informerSirsiDir()
 	if err != nil {
 		return err
@@ -136,10 +180,11 @@ func recordInformerQuarantine(agentID string, quarantined bool) error {
 		}
 	}
 	lane := st[agentID]
-	if lane.Quarantined == quarantined {
+	old := lane
+	update(&lane)
+	if lane == old {
 		return nil
 	}
-	lane.Quarantined = quarantined
 	st[agentID] = lane
 	b, err = json.Marshal(st)
 	if err != nil {
@@ -191,10 +236,33 @@ func InformerFindings(reg *Registry) []string {
 	if !alive {
 		out = append(out, fmt.Sprintf("lane(s) %s set delivery.informer=true but no live informer process exists (%s) — nothing is delivering to them", strings.Join(lanes, ", "), why))
 	}
-	st := readInformerStatus(dir)
+	st := map[string]LanePushStatus{}
+	data, readErr := os.ReadFile(filepath.Join(dir, informerStatusFile))
+	if readErr == nil {
+		readErr = json.Unmarshal(data, &st)
+		if readErr == nil && st == nil {
+			readErr = fmt.Errorf("expected status object")
+		}
+	}
+	if readErr != nil {
+		if alive || !os.IsNotExist(readErr) {
+			out = append(out, fmt.Sprintf("informer lane status UNKNOWN: cannot read status: %v", readErr))
+		}
+		return out
+	}
+	pidBytes, _ := os.ReadFile(filepath.Join(dir, informerPidFile))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	runBytes, _ := os.ReadFile(filepath.Join(dir, informerRunFile))
+	runID := strings.TrimSpace(string(runBytes))
 	for _, id := range lanes {
-		if s, ok := st[id]; ok && s.Quarantined {
-			if alive {
+		s, ok := st[id]
+		current := alive && ok && pid > 0 && s.OwnerPID == pid && s.OwnerStart != "" && getPIDStartFn()(pid) == s.OwnerStart && runID != "" && s.OwnerRun == runID
+		if alive && !current {
+			out = append(out, fmt.Sprintf("lane %s informer state UNKNOWN: no current subscription evidence", id))
+			continue
+		}
+		if ok && s.Quarantined {
+			if current {
 				out = append(out, fmt.Sprintf("lane %s QUARANTINED via informer: repeated consumers made no progress", id))
 			} else {
 				out = append(out, fmt.Sprintf("lane %s last recorded QUARANTINED via informer; current state unknown", id))

@@ -124,6 +124,10 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return fmt.Errorf("informer: %w", err)
 	}
 	defer releaseLease()
+	runID, err := beginInformerRun()
+	if err != nil {
+		return fmt.Errorf("informer: publish run identity: %w", err)
+	}
 
 	// Serving at least one lane: publish the pidfile (A32 load-bearing
 	// recognition). The no-lane path above returned without writing anything.
@@ -140,9 +144,17 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 			log.Printf("informer %s: subscribe: %v", l.agentID, err)
 			continue
 		}
+		if err := markInformerServing(l.agentID, runID); err != nil {
+			log.Printf("informer %s: cannot publish serving identity: %v", l.agentID, err)
+		}
 		wg.Add(1)
 		go func(l *informerLane) {
 			defer wg.Done()
+			defer func() {
+				if err := markInformerStopped(l.agentID, runID); err != nil {
+					log.Printf("informer %s: cannot clear serving identity: %v", l.agentID, err)
+				}
+			}()
 			l.serve(ctx, events)
 		}(l)
 	}

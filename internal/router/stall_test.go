@@ -337,3 +337,33 @@ func TestStallPolicyIsShared(t *testing.T) {
 		})
 	}
 }
+
+func TestAdoptedStallNeverSignalsWithoutOwnedHandle(t *testing.T) {
+	oldState, oldStart, oldTerminate := getPIDStateFn(), getPIDStartFn(), stallTerminateFn
+	defer func() { setPIDStateFn(oldState); setPIDStartFn(oldStart); stallTerminateFn = oldTerminate }()
+	for _, tc := range []struct {
+		name, recorded, live string
+		state                PIDState
+		wantSignal           bool
+	}{
+		{"missing marker signature", "", "live", PIDAlive, false},
+		{"unreadable live signature", "known", "", PIDAlive, false},
+		{"ambiguous time offset", "Mon Jan  2 15:04:05 2006", "Mon Jan  2 16:04:05 2006", PIDAlive, false},
+		{"unknown process state", "known", "known", PIDUnknown, false},
+		{"matching signature", "known", "known", PIDAlive, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setPIDStateFn(func(int) PIDState { return tc.state })
+			setPIDStartFn(func(int) string { return tc.live })
+			signals := 0
+			stallTerminateFn = func(int) error { signals++; return nil }
+			run := &consumerRun{pid: 4242, startedAt: tc.recorded}
+			now := time.Now()
+			applyConsumerStall("fixture", run, nil, TaskLoad{}, nil, 1, now, time.Second)
+			applyConsumerStall("fixture", run, nil, TaskLoad{}, nil, 1, now.Add(2*time.Second), time.Second)
+			if (signals != 0) != tc.wantSignal {
+				t.Fatalf("signals=%d wantSignal=%v", signals, tc.wantSignal)
+			}
+		})
+	}
+}

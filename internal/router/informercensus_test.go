@@ -147,7 +147,7 @@ func TestInformerFindings(t *testing.T) {
 		{"opted in, pidfile but pid not running", optedIn, "2147480000", []CensusProc{informerProc}, "not a running informer"},
 		{"opted in, pid reused by another program", optedIn, strconv.Itoa(me), []CensusProc{{PID: me, Command: "/bin/vim"}}, "not a running informer"},
 		{"opted in, garbage pidfile", optedIn, "abc", nil, "unreadable"},
-		{"opted in, informer alive", optedIn, strconv.Itoa(me), []CensusProc{informerProc}, ""},
+		{"opted in, informer alive without status", optedIn, strconv.Itoa(me), []CensusProc{informerProc}, "lane status UNKNOWN"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,6 +184,13 @@ func TestInformerFindings_FailedPushIsUnreachable(t *testing.T) {
 	}
 	fakeProcs(t, CensusProc{PID: me, Command: "sirsi router informer"})
 	optedIn := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("lane-a", runID); err != nil {
+		t.Fatal(err)
+	}
 
 	recordInformerPush("lane-a", os.ErrPermission)
 	recordInformerPush("lane-a", os.ErrPermission)
@@ -232,6 +239,13 @@ func TestInformerQuarantineReportingAndCorruptState(t *testing.T) {
 	}
 	fakeProcs(t, CensusProc{PID: me, Command: "/bin/sirsi router informer"})
 	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("lane-a", runID); err != nil {
+		t.Fatal(err)
+	}
 	if err := recordInformerQuarantine("lane-a", true); err != nil {
 		t.Fatal(err)
 	}
@@ -259,6 +273,14 @@ func TestInformerQuarantineReportingAndCorruptState(t *testing.T) {
 	}
 	if string(after) != string(bad) {
 		t.Fatalf("corrupt status overwritten: %s", after)
+	}
+	recordInformerPush("lane-a", nil)
+	afterPush, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterPush) != string(bad) {
+		t.Fatalf("delivery update overwrote corrupt status: %s", afterPush)
 	}
 	// Once an operator restores a valid file, the next attempt records the hold.
 	if err := os.WriteFile(path, []byte(`{}`), 0o644); err != nil {
@@ -395,5 +417,96 @@ func TestInformerDoesNotSubscribeWithoutLease(t *testing.T) {
 	err = serveInformer(context.Background(), root, reg, func(context.Context, string) (<-chan struct{}, error) { called = true; return make(chan struct{}), nil })
 	if err == nil || !strings.Contains(err.Error(), "informer lease unavailable") || called {
 		t.Fatalf("lease failure must stop before subscribing: err=%v subscribed=%v", err, called)
+	}
+}
+
+func TestInformerFindingsMalformedStatusIsUnknown(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerStatusFile), []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	got := strings.Join(InformerFindings(registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))), "\n")
+	if !strings.Contains(got, "lane status UNKNOWN") {
+		t.Fatalf("malformed status appears healthy: %s", got)
+	}
+}
+
+func TestInformerRestartFailedSubscriptionDoesNotReviveOldHold(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	oldRun, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("lane-a", oldRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordInformerQuarantine("lane-a", true); err != nil {
+		t.Fatal(err)
+	}
+	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}), informerCfg("lane-b", &DeliveryConfig{Informer: true}))
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, reg, func(_ context.Context, id string) (<-chan struct{}, error) {
+			seen <- id
+			if id == "lane-a" {
+				return nil, fmt.Errorf("synthetic subscription failure")
+			}
+			return make(chan struct{}), nil
+		})
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-seen:
+		case <-time.After(3 * time.Second):
+			t.Fatal("subscription not attempted")
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		findings := strings.Join(InformerFindings(reg), "\n")
+		if strings.Contains(findings, "lane lane-a informer state UNKNOWN") && !strings.Contains(findings, "lane lane-a QUARANTINED via informer") {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("failed subscription showed old quarantine as current")
+}
+
+func TestInformerStoppedClearsOnlyMatchingRun(t *testing.T) {
+	dir := scratchHome(t)
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("lane-a", runID); err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerStopped("lane-a", "older-run"); err != nil {
+		t.Fatal(err)
+	}
+	if readInformerStatus(dir)["lane-a"].OwnerRun != runID {
+		t.Fatal("old run cleared current serving identity")
+	}
+	if err := markInformerStopped("lane-a", runID); err != nil {
+		t.Fatal(err)
+	}
+	if readInformerStatus(dir)["lane-a"].OwnerRun != "" {
+		t.Fatal("stopped lane still appears served")
 	}
 }

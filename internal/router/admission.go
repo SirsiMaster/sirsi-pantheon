@@ -232,6 +232,14 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 	case run.progressAt.IsZero() || mark != run.progressMark:
 		run.progressMark, run.progressAt = mark, now
 	case !run.stalled && now.Sub(run.progressAt) >= threshold:
+		// A durable marker does not give us a kernel-owned process handle. A
+		// PID may be recycled after any identity check and before group signal.
+		if run.done == nil {
+			run.stalled = true
+			msg := fmt.Sprintf("stalled adopted consumer pid %d not terminated: process ownership cannot be fenced; reconciliation required", run.pid)
+			log.Printf("%s: %s", prefix, msg)
+			return msg
+		}
 		run.stalled = true
 		lastError := fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
 			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
