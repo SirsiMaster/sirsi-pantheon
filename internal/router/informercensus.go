@@ -257,6 +257,10 @@ func InformerFindings(reg *Registry) []string {
 	for _, id := range lanes {
 		s, ok := st[id]
 		current := alive && ok && pid > 0 && s.OwnerPID == pid && s.OwnerStart != "" && getPIDStartFn()(pid) == s.OwnerStart && runID != "" && s.OwnerRun == runID
+		if current {
+			active, err := informerSubscriptionActive(dir, id)
+			current = err == nil && active
+		}
 		if alive && !current {
 			out = append(out, fmt.Sprintf("lane %s informer state UNKNOWN: no current subscription evidence", id))
 			continue

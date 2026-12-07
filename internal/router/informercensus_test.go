@@ -191,6 +191,11 @@ func TestInformerFindings_FailedPushIsUnreachable(t *testing.T) {
 	if err := markInformerServing("lane-a", runID); err != nil {
 		t.Fatal(err)
 	}
+	releaseSub, err := acquireInformerSubscription("lane-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSub()
 
 	recordInformerPush("lane-a", os.ErrPermission)
 	recordInformerPush("lane-a", os.ErrPermission)
@@ -246,6 +251,11 @@ func TestInformerQuarantineReportingAndCorruptState(t *testing.T) {
 	if err := markInformerServing("lane-a", runID); err != nil {
 		t.Fatal(err)
 	}
+	releaseSub, err := acquireInformerSubscription("lane-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSub()
 	if err := recordInformerQuarantine("lane-a", true); err != nil {
 		t.Fatal(err)
 	}
@@ -508,5 +518,99 @@ func TestInformerStoppedClearsOnlyMatchingRun(t *testing.T) {
 	}
 	if readInformerStatus(dir)["lane-a"].OwnerRun != "" {
 		t.Fatal("stopped lane still appears served")
+	}
+}
+
+func TestInformerClosedSubscriptionWriteFailureIsUnknown(t *testing.T) {
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"lane-a", "lane-b"} {
+		if err := markInformerServing(id, runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	releaseA, err := acquireInformerSubscription("lane-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseB, err := acquireInformerSubscription("lane-b")
+	if err != nil {
+		releaseA()
+		t.Fatal(err)
+	}
+	defer releaseB()
+	releaseA()
+	if err := os.Mkdir(filepath.Join(dir, informerStatusFile+".tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerStopped("lane-a", runID); err == nil {
+		t.Fatal("fixture did not force status write failure")
+	}
+	got := strings.Join(InformerFindings(registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}), informerCfg("lane-b", &DeliveryConfig{Informer: true}))), "\n")
+	if !strings.Contains(got, "lane lane-a informer state UNKNOWN") {
+		t.Fatalf("closed lane appears current: %s", got)
+	}
+	if strings.Contains(got, "lane lane-b informer state UNKNOWN") {
+		t.Fatalf("live lane incorrectly unknown: %s", got)
+	}
+}
+
+func TestInformerSubscriptionCrossProcessCrashRecovery(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_SUBSCRIPTION_CHILD") == "1" {
+		release, err := acquireInformerSubscription("lane-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		fmt.Println("subscription-ready")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return
+	}
+	dir := scratchHome(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerSubscriptionCrossProcessCrashRecovery$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_SUBSCRIPTION_CHILD=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "subscription-ready" {
+		t.Fatalf("child readiness %q: %v", line, err)
+	}
+	active, err := informerSubscriptionActive(dir, "lane-a")
+	if err != nil || !active {
+		t.Fatalf("live subscription active=%v err=%v", active, err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	active, err = informerSubscriptionActive(dir, "lane-a")
+	if err != nil || active {
+		t.Fatalf("dead subscription active=%v err=%v", active, err)
 	}
 }

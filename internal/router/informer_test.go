@@ -381,3 +381,67 @@ func TestInformerReachesSpawnsOnlyThroughSharedAdmission(t *testing.T) {
 		t.Errorf("gate must be evaluated before admission; call order %v", order)
 	}
 }
+
+func TestInformerDoesNotDispatchOnAlreadyClosedSubscription(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	rc, logPath := loggingConsumer(t)
+	cfg := informerCfg("closed-lane", &DeliveryConfig{Informer: true})
+	cfg.Consumer.Command = []string{"/bin/sh", "-c", rc.Argv[0] + " # {{agent}}"}
+	writeItem(t, root, "20261207-000100-closed", "owner", "closed-lane", "open", "open", time.Now().UTC(), time.Time{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	called := false
+	err := serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) {
+		called = true
+		ch := make(chan struct{})
+		close(ch)
+		return ch, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("fixture never subscribed")
+	}
+	if n := spawnCount(logPath, 0); n != 0 {
+		t.Fatalf("dispatched %d consumer(s) after subscription closed", n)
+	}
+}
+
+func TestInformerKeepsLaneAfterSubscriptionClosesDuringDispatch(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	rc, logPath := loggingConsumer(t)
+	cfg := informerCfg("racing-lane", &DeliveryConfig{Informer: true})
+	cfg.Consumer.Command = []string{"/bin/sh", "-c", rc.Argv[0] + " # {{agent}}"}
+	writeItem(t, root, "20261207-000101-race", "owner", "racing-lane", "open", "open", time.Now().UTC(), time.Time{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan struct{})
+	oldGate := informerGateFn
+	var once sync.Once
+	informerGateFn = func(in dispatchGateInput, latch *dispatchGateLatch) dispatchDecision {
+		once.Do(func() { close(events) })
+		return oldGate(in, latch)
+	}
+	defer func() { informerGateFn = oldGate }()
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) { return events, nil })
+	}()
+	if n := spawnCount(logPath, 1); n != 1 {
+		cancel()
+		<-done
+		t.Fatalf("want one fixture consumer; got %d", n)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("lane exited while its consumer was running: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

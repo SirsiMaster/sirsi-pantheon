@@ -144,18 +144,26 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 			log.Printf("informer %s: subscribe: %v", l.agentID, err)
 			continue
 		}
+		releaseSub, err := acquireInformerSubscription(l.agentID)
+		if err != nil {
+			log.Printf("informer %s: cannot acquire subscription lease: %v", l.agentID, err)
+			continue
+		}
 		if err := markInformerServing(l.agentID, runID); err != nil {
 			log.Printf("informer %s: cannot publish serving identity: %v", l.agentID, err)
 		}
 		wg.Add(1)
 		go func(l *informerLane) {
 			defer wg.Done()
+			var closeSub sync.Once
+			releaseOnce := func() { closeSub.Do(releaseSub) }
+			defer releaseOnce()
 			defer func() {
 				if err := markInformerStopped(l.agentID, runID); err != nil {
 					log.Printf("informer %s: cannot clear serving identity: %v", l.agentID, err)
 				}
 			}()
-			l.serve(ctx, events)
+			l.serve(ctx, events, releaseOnce)
 		}(l)
 	}
 	wg.Wait()
@@ -181,7 +189,18 @@ func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informer
 	return &informerLane{routerRoot: routerRoot, agentID: agentID, consumer: rc, scored: true}
 }
 
-func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
+func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releaseSubscription func()) {
+	// Do not dispatch when the subscription was already closed at startup.
+	select {
+	case <-ctx.Done():
+		return
+	case _, ok := <-events:
+		if !ok {
+			releaseSubscription()
+			return
+		}
+	default:
+	}
 	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
@@ -195,7 +214,12 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 			return
 		case _, ok := <-events:
 			if !ok {
-				return
+				// A dispatch may have raced with subscription closure. Keep the
+				// lane and its consumer under the existing periodic backstop.
+				log.Printf("informer %s: subscription closed; continuing on periodic backstop", l.agentID)
+				releaseSubscription()
+				events = nil
+				continue
 			}
 		case <-time.After(informerBackstop):
 		}
