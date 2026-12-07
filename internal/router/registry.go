@@ -176,6 +176,11 @@ type DeliveryConfig struct {
 	Target   string `json:"target,omitempty"`
 	SpoolDir string `json:"spool_dir,omitempty"`
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// Informer opts this lane into the experimental node-side informer
+	// (`sirsi router informer`, ADR-065, rs-37 part B). Default false: a lane
+	// that omits it is never served by the informer.
+	Informer bool `json:"informer,omitempty"`
 }
 
 // Registry holds all registered agent configurations.
