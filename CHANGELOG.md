@@ -52,6 +52,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Lanes answer messages but never close them, so inboxes saturate at `RecipientHaltAt`. `SendGuarded` now closes, after a fresh (not deduped, not refused) send from X, the open `proposal`/`review`/`decision` items addressed to X that the new title or body cites: by full item id or `YYYYMMDD-HHMMSS` prefix (any recipient), or by the bare `HHMMSS` stamp (only when the message is addressed to the item's sender and the item is older). Result: `auto-closed: answered by <new id>`. Never closes owner-addressed items, untyped work requests, items not addressed to the sender, or more than 50 per send; a failed close is logged and never fails the send. Lives in the shared store, so a router service deploy activates it with no Mac client release. Refs: `internal/routerstore/autoclose.go`, `internal/routerstore/facade.go`, ADR-037 (`--ack` semantics), Rule A35.
 
+- **router: experimental node-side informer loop and delivery marker, default off (rs-37 part B, PR 2 of 6).** `sirsi router informer` (hidden, foreground-only) serves only lanes whose registry row sets `delivery.informer: true`; with none it exits immediately. It subscribes through the existing store `ListenNotify`, dispatches only via the shared `dispatchGatesOpen` + `admitConsumer` (so the hourly spawn ceiling is shared with the wake loop), and marks items without a wake status `wake-attempted` (adapter `informer`) without ever writing `acked_at`/`read_at`. A RemoteStore backend is refused (`ErrInformerRemoteBackendUnsupported`). Nothing installs or schedules it.
+
+  Refs: ADR-065, A32, A35
+
+- **router: informer census row, load-bearing pidfile and doctor check (rs-37 part B, PR 5 of 6).** While serving at least one opted-in lane, `sirsi router informer` writes `~/.sirsi/router-informer.pid` (removed on exit; never written with zero lanes), which `internal/guard` now treats as load-bearing (A32). A `censusMatchers` row (`sirsi router informer` -> `router-informer`/`worker`, A33) registers the process; the matcher is a plain substring, so a non-serving `sirsi router informer --help` also matches. `sirsi router doctor` gains a read-only check, silent unless a lane sets `delivery.informer: true`, that reports (NC3) opted-in lanes with no live informer (pidfile AND process table must agree) and (NC4) lanes whose last push failed as UNREACHABLE, from a per-lane status file (`~/.sirsi/router-informer-status.json`) the informer now publishes after each admission and delivery-marker attempt. The check never starts, fixes or kills anything. `markDeliveryAttempted` now returns its error.
+
+  Refs: ADR-065, A32, A33, A35
+
+- Keep changelog reference lines attached to the changes they document during release preparation, rather than counting them as separate release notes.
+
+- `sirsi router probe` cleanup now closes its leftover probe requests as their recipient. It closed them as the sender, which the router refuses, so on the live service the requests stayed open (`leftover_open=2`). The test fake now enforces the recipient-only close rule, so this class cannot hide behind a permissive double.
+
+- **router: token mint no longer revokes a good token when Secret Manager answers with the project number.** `publishScopedRouterSecretWithClient` confirmed the `:addVersion` reply against the exact request resource, so a request using the project ID (`projects/sirsi-nexus-live/secrets/X`) failed against the reply `projects/210890802638/secrets/X/versions/N`; the caller then revoked the fresh token and left a written-but-dead secret version. The reply is now accepted when its project segment is the requested one or an all-digit project number, the secret name matches exactly, and the version is `[1-9][0-9]*`.
+
+  Refs: A35
+
+- **router: consumer admission and dispatch gates extracted into a shared layer (rs-37 part B, PR 1 of 6; internal refactor, no behaviour change).** `RunWakeLoop`'s inline dispatch-gate chain is now `dispatchGatesOpen` (same gates, same order, same logs and side effects), startup adoption goes through a per-agent flock (`adoptRunningConsumerLocked`), `admitConsumer` provides fail-closed adopt-or-spawn for a future informer, `writeConsumerPIDFile` returns its error (the wake loop still ignores it), and the ADR-065 delivery-strategy table (`DeliveryStrategyFor`) is added as a pure function. Nothing starts a second dispatcher yet.
+
+  Refs: ADR-065, A32, A35
+
+- **router: `sirsi router probe floor|echo|run`, the measurement probe for M0 tests T1-T3.** `floor` times N sequential authenticated reads in-process and reports the carrier; `echo` serves the new non-model lane `ra-probe` (answers and closes `probe:<run>:<seq>` items only); `run` sends sequential or burst probes (burst capped at 40), reports p50/p95/max, loss, duplicates and send rate on the sender's own clock, closes everything it created, and exits non-zero on loss or duplicates. Pre-registered plan: `docs/ROUTER_M0_BASELINE.md`.
+
+  Refs: ADR-063, A35
+
+- Admit pull requests authored by the `sirsi-fleet[bot]` GitHub App to the CI private-SDK gate. Fleet lanes open PRs through that App, whose author association is NONE, so every CI job on those PRs was refused with exit 77. The gate still refuses forks first and matches the bot login exactly; look-alike logins and other non-collaborators stay refused. Owner-approved 2026-12-06.
+
+- The CI private-SDK fixture script no longer inherits the real pull request's `CI_AUTHOR_LOGIN`, `CI_AUTHOR_ASSOCIATION`, `CI_HEAD_REPO`, `GITHUB_EVENT_NAME` or `GITHUB_REPOSITORY`. On App-authored PRs the job env leaked `sirsi-fleet[bot]` into cases that expect refusal (exit 77), so they were admitted and Lint failed on every such PR. Each fixture now sets what it relies on explicitly.
+
 ## [0.24.182] — 2026-11-29
 
 - Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.

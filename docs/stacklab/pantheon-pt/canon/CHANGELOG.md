@@ -28,6 +28,15 @@
 - Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
 - router: refuse to write the host token to a non-loopback plist without a valid TLS pin.
 - Lanes answer messages but never close them, so inboxes saturate at `RecipientHaltAt`. `SendGuarded` now closes, after a fresh (not deduped, not refused) send from X, the open `proposal`/`review`/`decision` items addressed to X that the new title or body cites: by full item id or `YYYYMMDD-HHMMSS` prefix (any recipient), or by the bare `HHMMSS` stamp (only when the message is addressed to the item's sender and the item is older). Result: `auto-closed: answered by <new id>`. Never closes owner-addressed items, untyped work requests, items not addressed to the sender, or more than 50 per send; a failed close is logged and never fails the send. Lives in the shared store, so a router service deploy activates it with no Mac client release.
+- router: experimental node-side informer loop and delivery marker, default off (rs-37 part B, PR 2 of 6).
+- router: informer census row, load-bearing pidfile and doctor check (rs-37 part B, PR 5 of 6).
+- Keep changelog reference lines attached to the changes they document during release preparation, rather than counting them as separate release notes.
+- `sirsi router probe` cleanup now closes its leftover probe requests as their recipient. It closed them as the sender, which the router refuses, so on the live service the requests stayed open (`leftover_open=2`). The test fake now enforces the recipient-only close rule, so this class cannot hide behind a permissive double.
+- router: token mint no longer revokes a good token when Secret Manager answers with the project number.
+- router: consumer admission and dispatch gates extracted into a shared layer (rs-37 part B, PR 1 of 6; internal refactor, no behaviour change).
+- router: `sirsi router probe floor|echo|run`, the measurement probe for M0 tests T1-T3.
+- Admit pull requests authored by the `sirsi-fleet[bot]` GitHub App to the CI private-SDK gate. Fleet lanes open PRs through that App, whose author association is NONE, so every CI job on those PRs was refused with exit 77. The gate still refuses forks first and matches the bot login exactly; look-alike logins and other non-collaborators stay refused. Owner-approved 2026-12-06.
+- The CI private-SDK fixture script no longer inherits the real pull request's `CI_AUTHOR_LOGIN`, `CI_AUTHOR_ASSOCIATION`, `CI_HEAD_REPO`, `GITHUB_EVENT_NAME` or `GITHUB_REPOSITORY`. On App-authored PRs the job env leaked `sirsi-fleet[bot]` into cases that expect refusal (exit 77), so they were admitted and Lint failed on every such PR. Each fixture now sets what it relies on explicitly.
 
 ## 2026-11-29 — v0.24.182 release candidate
 
