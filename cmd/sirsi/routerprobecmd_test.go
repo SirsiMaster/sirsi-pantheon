@@ -69,11 +69,18 @@ func (b *fakeBus) Wait(context.Context, string, time.Duration) ([]work.Item, err
 	time.Sleep(5 * time.Millisecond)
 	return nil, nil
 }
-func (b *fakeBus) Close(_, id, _ string) error {
+
+// Close mirrors the real rule: only the item's recipient may close it
+// (dispatch.Facade.CloseItem: item.To != actor needs capability close:any, which
+// probe actors do not hold).
+func (b *fakeBus) Close(actor, id, _ string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.failClose {
 		return errors.New("close refused")
+	}
+	if it, ok := b.items[id]; !ok || it.To != actor {
+		return fmt.Errorf("actor %q is not the recipient of %s", actor, id)
 	}
 	b.items[id].Status = "closed"
 	return nil
