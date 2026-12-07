@@ -38,6 +38,21 @@ class ExistingVersionTest(unittest.TestCase):
             self.assertIn("Existing release note", text)
             self.assertIn("Historical note", text)
 
+    def test_reference_paragraph_stays_with_its_change(self):
+        root = self.fixture(changelog=("# Changelog\n\n## [Unreleased]\n\n"
+                                       "- **First change** Details.\n\nRefs: ADR-065, A35\n\n"
+                                       "- Second change\n\n"
+                                       "## [0.24.183] — 2026-11-29\n\n- Existing release note\n"))
+        result = self.run_prep(root, "--refresh-unpublished")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "2 bullets")
+        changelog = (root / "CHANGELOG.md").read_text()
+        canon = (root / "docs/stacklab/pantheon-pt/canon/CHANGELOG.md").read_text()
+        self.assertIn("  Refs: ADR-065, A35", changelog)
+        self.assertNotIn("- Refs:", changelog)
+        self.assertNotIn("- Refs:", canon)
+        self.assertIn("- First change", canon)
+
     def test_existing_version_without_explicit_refresh_is_refused_without_writes(self):
         root = self.fixture()
         before = (root / "CHANGELOG.md").read_bytes()

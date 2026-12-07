@@ -217,81 +217,54 @@ func TestInformer_NeverKillsAPidItDidNotStart(t *testing.T) {
 	}
 }
 
-// Quarantine is published to the lane's EXISTING registered thread. Negative
-// control: with an empty ThreadID (the old behavior) nothing is published.
-func TestInformer_QuarantinePublishesToRegisteredLaneThread(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		emptyID   bool
-		wantState ThreadStatus
-	}{
-		{"registered thread receives blocked", false, ThreadStatusBlocked},
-		{"negative control: empty ThreadID publishes nowhere", true, ThreadStatusActive},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := informerEnv(t)
-			rc, _ := loggingConsumer(t)
-			writeItem(t, root, "20261207-000011-q", "owner", "quar-agent", "open", "open", time.Now().UTC(), time.Time{})
-			thr, err := RegisterThread(root, &Thread{
-				ThreadID: NewThreadID(), AgentID: "quar-agent", Surface: surfaceWorker,
-				WakeMechanism: WakeLaunchAgent, PID: 1, Status: ThreadStatusActive,
-			})
-			if err != nil {
-				t.Fatalf("register lane thread: %v", err)
-			}
-			if tc.emptyID {
-				old := informerLaneThreadFn
-				informerLaneThreadFn = func(string, string) string { return "" }
-				defer func() { informerLaneThreadFn = old }()
-			}
-			buf := captureLog(t)
-			lane := newInformerLane(root, "quar-agent", rc)
-			lane.fruitless = wakeLoopFruitlessQuarantine
-			lane.pass(time.Now())
-
-			reg, err := LoadThreadRegistry(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := reg.Threads[thr.ThreadID].Status; got != tc.wantState {
-				t.Fatalf("lane thread status = %q, want %q", got, tc.wantState)
-			}
-			if tc.wantState == ThreadStatusBlocked && reg.Threads[thr.ThreadID].LastError == "" {
-				t.Fatal("blocked status carries no reason")
-			}
-			if len(reg.Threads) != 1 {
-				t.Fatalf("informer registered a thread: %d threads", len(reg.Threads))
-			}
-			if got := strings.Contains(buf.String(), "no registered thread to publish to"); got != tc.emptyID {
-				t.Fatalf("explicit no-thread log present=%v, want %v", got, tc.emptyID)
-			}
-		})
-	}
-}
-
-// No registered thread: explicit log line, nothing else happens (no thread is
-// created, no spawn).
-func TestInformer_QuarantineWithNoThreadLogsAndDoesNothingElse(t *testing.T) {
+// Quarantine belongs to the lane and must not refresh or alter a session.
+func TestInformerQuarantineLeavesSessionUntouched(t *testing.T) {
 	root := informerEnv(t)
+	dir := scratchHome(t)
 	rc, logPath := loggingConsumer(t)
-	writeItem(t, root, "20261207-000012-n", "owner", "lone-agent", "open", "open", time.Now().UTC(), time.Time{})
-	buf := captureLog(t)
-	lane := newInformerLane(root, "lone-agent", rc)
-	lane.fruitless = wakeLoopFruitlessQuarantine
-	lane.pass(time.Now())
-	lane.pass(time.Now())
-	if n := strings.Count(buf.String(), "informer lone-agent: quarantined; no registered thread to publish to"); n != 1 {
-		t.Fatalf("explicit line logged %d times, want once per episode\n%s", n, buf.String())
-	}
-	reg, err := LoadThreadRegistry(root)
+	writeItem(t, root, "20261207-000011-q", "owner", "quar-agent", "open", "open", time.Now().UTC(), time.Time{})
+	thr, err := RegisterThread(root, &Thread{ThreadID: NewThreadID(), AgentID: "quar-agent", Surface: "codex", PID: 1, Status: ThreadStatusActive})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reg.Threads) != 0 {
-		t.Fatalf("threads were created: %d", len(reg.Threads))
+	before, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := *before.Threads[thr.ThreadID]
+	parkedID := NewThreadID()
+	parked := &Thread{ThreadID: parkedID, AgentID: "quar-agent", Surface: "codex", Status: ThreadStatusQuarantined, LastSeenAt: time.Now().UTC().Add(-time.Hour)}
+	before.Threads[parkedID] = parked
+	if err := SaveThreadRegistry(root, before); err != nil {
+		t.Fatal(err)
+	}
+	before, err = LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parkedSnapshot := *before.Threads[parkedID]
+	lane := newInformerLane(root, "quar-agent", rc)
+	lane.fruitless = wakeLoopFruitlessQuarantine
+	lane.pass(time.Now())
+	after, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(snapshot, *after.Threads[thr.ThreadID]) {
+		t.Fatalf("session changed: before=%+v after=%+v", snapshot, *after.Threads[thr.ThreadID])
+	}
+	if !reflect.DeepEqual(parkedSnapshot, *after.Threads[parkedID]) {
+		t.Fatalf("parked session changed: before=%+v after=%+v", parkedSnapshot, *after.Threads[parkedID])
+	}
+	if !readInformerStatus(dir)["quar-agent"].Quarantined {
+		t.Fatal("lane quarantine not recorded")
 	}
 	if n := spawnCount(logPath, 0); n != 0 {
-		t.Fatalf("a quarantined lane spawned %d consumers", n)
+		t.Fatalf("quarantined lane spawned %d consumers", n)
+	}
+	recordInformerQuarantine("quar-agent", false)
+	if readInformerStatus(dir)["quar-agent"].Quarantined {
+		t.Fatal("lane quarantine not cleared")
 	}
 }
 
