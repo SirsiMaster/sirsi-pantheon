@@ -83,6 +83,7 @@ var censusMatchers = []censusMatcher{
 	{"sirsi-gemma-worker.sh", "gemma-pantheon", "worker"},
 	{"sirsi-gemma-triage.sh", "gemma", "worker"},
 	{"sirsi horus supervise", "horus-supervisor", "worker"},
+	{informerCmdSubstr, "router-informer", "worker"}, // ADR-065 node-side informer (rs-37 B PR 5)
 }
 
 // CensusOutcome classifies the census decision for one process.

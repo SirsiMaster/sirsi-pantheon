@@ -292,6 +292,17 @@ var routerDoctorCmd = &cobra.Command{
 		// because a body that says DONE is a signal, not a verdict.
 		issues += checkLedgerRot()
 
+		// Read-only (ADR-065 NC3/NC4): silent unless a lane opted into the informer.
+		if fs := router.InformerFindings(reg); len(fs) > 0 {
+			issues++
+			fmt.Printf("⚠ %d informer finding(s):\n", len(fs))
+			for _, f := range fs {
+				fmt.Printf("    %s\n", f)
+			}
+			fmt.Println("    → report-only: start `sirsi router informer` deliberately, or clear delivery.informer on the lane; the doctor never starts or kills it.")
+			fmt.Println()
+		}
+
 		if w := fleetCheckWarning(repoRoot); w != "" {
 			issues++
 			fmt.Printf("warning: this host's fleet-check:\n%s\n\n", w)

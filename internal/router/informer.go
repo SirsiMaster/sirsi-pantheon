@@ -114,6 +114,14 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return nil
 	}
 
+	// Serving at least one lane: publish the pidfile (A32 load-bearing
+	// recognition). The no-lane path above returned without writing anything.
+	if cleanup, perr := writeInformerPidFile(); perr != nil {
+		log.Printf("informer: pidfile not written (not load-bearing-protected): %v", perr)
+	} else {
+		defer cleanup()
+	}
+
 	var wg sync.WaitGroup
 	for _, l := range lanes {
 		events, err := subscribe(ctx, l.agentID)
@@ -231,6 +239,7 @@ func (l *informerLane) pass(now time.Time) {
 	if err != nil {
 		l.next = now.Add(dispatchFailureBackoff)
 		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
+		recordInformerPush(l.agentID, fmt.Errorf("admission: %w", err))
 		return
 	}
 	l.run, l.scored = run, false
@@ -247,7 +256,7 @@ func (l *informerLane) pass(now time.Time) {
 	}(run)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
-	markDeliveryAttempted(l.routerRoot, l.agentID)
+	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
 }
 
 // markDeliveryAttempted records the informer's push as a DELIVERY-ATTEMPT only
@@ -255,12 +264,14 @@ func (l *informerLane) pass(now time.Time) {
 // "informer", via the same SetWake WakePass uses. It marks only items that have
 // no wake status yet, so it never overwrites another adapter's record, and it
 // never writes acked_at or read_at — `router acknowledge` is their only writer.
-// A marking failure is logged and swallowed: the dispatch already happened.
-func markDeliveryAttempted(routerRoot, agentID string) {
+// A marking failure is logged and returned (never retried or fatal: the dispatch
+// already happened); the caller publishes it so the doctor shows the lane as
+// unreachable rather than delivered.
+func markDeliveryAttempted(routerRoot, agentID string) error {
 	items, err := OpenItems(routerRoot, agentID)
 	if err != nil {
 		log.Printf("informer %s: delivery-attempt mark: inbox read failed: %v", agentID, err)
-		return
+		return fmt.Errorf("mark: inbox read: %w", err)
 	}
 	var todo []work.Item
 	for _, it := range items {
@@ -269,18 +280,21 @@ func markDeliveryAttempted(routerRoot, agentID string) {
 		}
 	}
 	if len(todo) == 0 {
-		return
+		return nil
 	}
 	f, ferr := dispatch.OpenRoot(routerRoot)
 	if ferr != nil {
 		log.Printf("informer %s: delivery-attempt mark: open store: %v", agentID, ferr)
-		return
+		return fmt.Errorf("mark: open store: %w", ferr)
 	}
 	defer func() { _ = f.Close() }()
 	ann := work.WakeAnnotation{Status: WakeStatusAttempted, AttemptedAt: time.Now().UTC().Format(time.RFC3339), Adapter: "informer"}
+	var errs []error
 	for _, it := range todo {
 		if werr := f.SetWake(it.ID, ann); werr != nil {
 			log.Printf("informer %s: delivery-attempt mark failed for %s: %v", agentID, it.ID, werr)
+			errs = append(errs, fmt.Errorf("mark %s: %w", it.ID, werr))
 		}
 	}
+	return errors.Join(errs...)
 }
