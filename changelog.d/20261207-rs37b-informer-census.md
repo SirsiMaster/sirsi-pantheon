@@ -1,0 +1,5 @@
+### Added
+
+- **router: informer census row, load-bearing pidfile and doctor check (rs-37 part B, PR 5 of 6).** While serving at least one opted-in lane, `sirsi router informer` writes `~/.sirsi/router-informer.pid` (removed on exit; never written with zero lanes), which `internal/guard` now treats as load-bearing (A32). A `censusMatchers` row (`sirsi router informer` -> `router-informer`/`worker`, A33) registers the process; the matcher is a plain substring, so a non-serving `sirsi router informer --help` also matches. `sirsi router doctor` gains a read-only check, silent unless a lane sets `delivery.informer: true`, that reports (NC3) opted-in lanes with no live informer (pidfile AND process table must agree) and (NC4) lanes whose last push failed as UNREACHABLE, from a per-lane status file (`~/.sirsi/router-informer-status.json`) the informer now publishes after each admission and delivery-marker attempt. The check never starts, fixes or kills anything. `markDeliveryAttempted` now returns its error.
+
+Refs: ADR-065, A32, A33, A35

@@ -32,6 +32,32 @@ func TestLoadBearingRecognizesLiveBroker(t *testing.T) {
 	}
 }
 
+// The informer pidfile is on the load-bearing list: a live pid is protected, a
+// dead one is not.
+func TestLoadBearingIncludesInformerPidfile(t *testing.T) {
+	tests := []struct {
+		name string
+		pid  int
+		want bool
+	}{
+		{"live informer", os.Getpid(), true},
+		{"dead pid in stale pidfile", 2147480000, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			_ = os.MkdirAll(filepath.Join(home, ".sirsi"), 0o755)
+			if err := os.WriteFile(filepath.Join(home, ".sirsi", "router-informer.pid"), []byte(strconv.Itoa(tc.pid)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := LoadBearingPIDs()[tc.pid]; got != tc.want {
+				t.Fatalf("LoadBearingPIDs()[%d] = %v, want %v", tc.pid, got, tc.want)
+			}
+		})
+	}
+}
+
 // FindRunaway must NEVER select the load-bearing broker, even when it is the
 // single largest memory user (it runs as "Python", so name-based protection
 // misses it). It returns the next non-protected process instead.
