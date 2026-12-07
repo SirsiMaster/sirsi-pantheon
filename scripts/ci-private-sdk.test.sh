@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CI_AUTHOR_LOGIN CI_AUTHOR_ASSOCIATION CI_HEAD_REPO GITHUB_EVENT_NAME GITHUB_REPOSITORY  # fixtures set these per case; never inherit the real PR's
 root=$(mktemp -d "${TMPDIR:-/tmp}/private-sdk-test.XXXXXXXX")
 trap 'rmdir "$root"' EXIT
 wrapper="$(cd "$(dirname "$0")" && pwd)/ci-private-sdk.sh"
