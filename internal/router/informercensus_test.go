@@ -381,3 +381,19 @@ func TestInformerLeaseCrossProcessCrashRecovery(t *testing.T) {
 	}
 	next()
 }
+
+func TestInformerDoesNotSubscribeWithoutLease(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	release, err := acquireInformerLease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	reg := registryOf(informerCfg("lane-a", &DeliveryConfig{Informer: true}))
+	called := false
+	err = serveInformer(context.Background(), root, reg, func(context.Context, string) (<-chan struct{}, error) { called = true; return make(chan struct{}), nil })
+	if err == nil || !strings.Contains(err.Error(), "informer lease unavailable") || called {
+		t.Fatalf("lease failure must stop before subscribing: err=%v subscribed=%v", err, called)
+	}
+}
