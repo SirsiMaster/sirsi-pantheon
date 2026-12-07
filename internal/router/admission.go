@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
 // ── dispatch gates ──────────────────────────────────────────────────────────
@@ -200,6 +202,46 @@ func noteConsumerDispatched(agentID string, now time.Time) {
 		log.Printf("wake-loop %s: WARNING could not record dispatch in the rate ledger: %v",
 			agentID, err)
 	}
+}
+
+// ── consumer stall policy ───────────────────────────────────────────────────
+
+// stallTerminateFn is the kill the stall policy uses; a var ONLY as a test seam
+// so the equivalence test can observe the call without signaling a process.
+var stallTerminateFn = terminateConsumer
+
+// applyConsumerStall is the ONE stall policy for a RUNNING consumer (SHA
+// 2026-09-14), shared by RunWakeLoop and the informer: a live process that
+// produces no durable router action within threshold is terminated ONCE (its
+// whole Setsid group) and the exact reason is returned for the thread record;
+// the caller's normal exit path then scores it as no-progress. prefix is the
+// log prefix ("wake-loop <agent>" / "informer <agent>"). threshold is passed in
+// (callers pass wakeLoopConsumerStall) so it stays the single tunable.
+//
+// It observes the run, so callers must not observe it again on the same pass.
+// Returns "" unless THIS call stalled the consumer. Never add a copy of this
+// logic to a caller — TestStallPolicyIsShared fails if one appears.
+func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tload TaskLoad,
+	lerr error, depth int, now time.Time, threshold time.Duration) string {
+	if run == nil || lerr != nil || !run.running() {
+		return ""
+	}
+	run.observe(items, tload)
+	mark := inboxMark(items) + taskMark(tload)
+	switch {
+	case run.progressAt.IsZero() || mark != run.progressMark:
+		run.progressMark, run.progressAt = mark, now
+	case !run.stalled && now.Sub(run.progressAt) >= threshold:
+		run.stalled = true
+		lastError := fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
+			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
+		log.Printf("%s: %s — last output: %s", prefix, lastError, run.tail)
+		if err := stallTerminateFn(run.pid); err != nil {
+			log.Printf("%s: terminate stale consumer pid %d: %v", prefix, run.pid, err)
+		}
+		return lastError
+	}
+	return ""
 }
 
 // ── consumer admission ──────────────────────────────────────────────────────

@@ -1421,21 +1421,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// exactly one replacement is dispatched after the backoff, against the
 		// same durable queue. The queue is the truth; the replacement re-pulls it
 		// and assumes nothing about what the stale consumer did.
-		if run != nil && lerr == nil && run.running() {
-			run.observe(items, tload)
-			mark := inboxMark(items) + taskMark(tload)
-			switch {
-			case run.progressAt.IsZero() || mark != run.progressMark:
-				run.progressMark, run.progressAt = mark, now
-			case !run.stalled && now.Sub(run.progressAt) >= wakeLoopConsumerStall:
-				run.stalled = true
-				lastError = fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
-					"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
-				log.Printf("wake-loop %s: %s — last output: %s", agentID, lastError, run.tail)
-				if err := terminateConsumer(run.pid); err != nil {
-					log.Printf("wake-loop %s: terminate stale consumer pid %d: %v", agentID, run.pid, err)
-				}
-			}
+		// The policy itself lives in applyConsumerStall (admission.go), shared with
+		// the informer.
+		if msg := applyConsumerStall("wake-loop "+agentID, run, items, tload, lerr, depth, now, wakeLoopConsumerStall); msg != "" {
+			lastError = msg
 		}
 
 		// #636 C1 — score the FINISHED consumer for progress before considering
