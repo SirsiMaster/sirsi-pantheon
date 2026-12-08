@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.184] — 2026-12-07
+
+- Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.
+
 ## [0.24.183] — 2026-11-29
 
 - Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.

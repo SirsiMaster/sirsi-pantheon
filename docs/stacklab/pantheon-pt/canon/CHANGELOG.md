@@ -1,5 +1,9 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-07 — v0.24.184 release candidate
+
+- Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.
+
 ## 2026-11-29 — v0.24.183 release candidate
 
 - Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
