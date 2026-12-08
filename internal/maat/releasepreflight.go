@@ -129,6 +129,43 @@ var releaseContractRequirements = []releaseContractRequirement{
 		Hint: "Publish the cask through the one canonical render, readback, and verify route; remove every mutable duplicate publisher.",
 	},
 	{
+		// Presence checks only: they do not prove workflow ordering or that
+		// the helper was executed. Artifact and fixture evidence is separate.
+		ID: "cask-custody-workflow", Path: ".github/workflows/release.yml",
+		Needles: []string{
+			`name: pantheon-release-custody-${{ github.run_id }}`,
+			`[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] ||`,
+			`CLI="$(python3 -B scripts/prepare-cask-cli.py`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release render`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release verify`,
+		},
+		Hint: "Restore same-run custody and the verified bundled CLI for Cask render and readback, then re-run this source preflight.",
+	},
+	{
+		ID: "cask-custody-verification", Path: "scripts/prepare-cask-cli.py",
+		Needles: []string{
+			`record.get('commit') != commit or record.get('version') != version`,
+			`custody.sha(regular(source / name)) != expected`,
+			`custody.sha(regular(public_dmg)) != record['sha256'][names[0]]`,
+			`custody.inspect_app_archive(archive)`,
+			`info.get('CFBundleIdentifier') != 'ai.sirsi.pantheon'`,
+			`info.get('CFBundleShortVersionString') != version`,
+			`certificate leaf[subject.OU] = "9D382WV988"`,
+			`(app, 'ai.sirsi.pantheon'), (cli, 'sirsi')`,
+			`'/usr/bin/codesign', '--verify', '--strict', '--deep', '-R', requirement`,
+		},
+		Hint: "Restore source, public artifact, archive, bundle and signer identity checks before using the custody CLI.",
+	},
+	{
+		ID: "cask-custody-archive", Path: "scripts/release-custody.py",
+		Needles: []string{
+			`def sha(path):`, `h = hashlib.sha256()`, `def inspect_app_archive(path):`,
+			`raise RuntimeError('app archive entry traverses symlink')`,
+			`raise RuntimeError('app archive symlink escapes app')`,
+		},
+		Hint: "Restore the shared custody digest and bounded app archive inspection used by the Cask helper.",
+	},
+	{
 		ID: "make-target-separation", Path: "Makefile",
 		Needles: []string{"dmg-dev:", "pkg-dev:", "release-dmg:", "release-pkg:", "macapp/Package.swift", "StackLab"},
 		Hint:    "Keep local and commercial targets separate while composing the native menubar, CLI, and Stack Lab payload together.",
