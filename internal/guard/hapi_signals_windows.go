@@ -20,6 +20,6 @@ var errHapiSignalsUnsupported = errors.New("hapi process intervention (suspend/r
 // registry simply isn't pruned by liveness on Windows).
 func hapiProcessAlive(pid int) bool { return pid > 0 }
 
-func hapiSuspend(int, string) error { return errHapiSignalsUnsupported }
-func hapiResume(int) error          { return errHapiSignalsUnsupported }
-func hapiKill(int, string) error    { return errHapiSignalsUnsupported }
+func hapiSuspend(int, string, string) error { return errHapiSignalsUnsupported }
+func hapiResume(int, string) error          { return errHapiSignalsUnsupported }
+func hapiKill(int, string, string) error    { return errHapiSignalsUnsupported }

@@ -84,7 +84,10 @@ const (
 // (seba), free RAM + governed set (Hapi), and live agent RSS. Pressure is the
 // bootstrap snapshot until the kernel dispatch watcher is wired (ADR-031-B #4).
 func SampleNodeCapacity() NodeCapacity {
-	n := NodeCapacity{GovernedPIDs: getGovernedFn()()}
+	n := NodeCapacity{GovernedPIDs: map[int]string{}}
+	for pid, g := range getGovernedFn()() {
+		n.GovernedPIDs[pid] = g.Name
+	}
 
 	if hw, err := seba.DetectHardware(); err == nil {
 		n.TotalRAM = hw.TotalRAM

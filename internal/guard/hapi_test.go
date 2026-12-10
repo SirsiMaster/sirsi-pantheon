@@ -87,10 +87,14 @@ func withSeams(t *testing.T, governed map[int]string, fn func(c *seamCalls)) {
 		lastPressureAuth.Store(prevPressureAuth)
 	}()
 	c := &seamCalls{}
-	setGovernedFn(func() map[int]string { return governed })
-	setSuspendFn(func(pid int, name string) error { c.suspended = append(c.suspended, pid); return nil })
-	setResumeFn(func(pid int) error { c.resumed = append(c.resumed, pid); return nil })
-	setKillFn(func(pid int, name string) error { c.killed = append(c.killed, pid); return nil })
+	gm := map[int]hapiGoverned{}
+	for pid, n := range governed {
+		gm[pid] = hapiGoverned{Name: n, Start: "tok"}
+	}
+	setGovernedFn(func() map[int]hapiGoverned { return gm })
+	setSuspendFn(func(pid int, name, start string) error { c.suspended = append(c.suspended, pid); return nil })
+	setResumeFn(func(pid int, start string) error { c.resumed = append(c.resumed, pid); return nil })
+	setKillFn(func(pid int, name, start string) error { c.killed = append(c.killed, pid); return nil })
 	fn(c)
 }
 
@@ -263,7 +267,7 @@ func TestSuspendResumeRealProcess(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 
-	if err := hapiSuspend(pid, "sleep"); err != nil {
+	if err := hapiSuspend(pid, "sleep", hapiTestToken(t, pid)); err != nil {
 		t.Fatalf("hapiSuspend failed: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -271,7 +275,7 @@ func TestSuspendResumeRealProcess(t *testing.T) {
 		t.Fatalf("after SIGSTOP, want stopped state T, got %q", s)
 	}
 
-	if err := hapiResume(pid); err != nil {
+	if err := hapiResume(pid, hapiTestToken(t, pid)); err != nil {
 		t.Fatalf("hapiResume failed: %v", err)
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -290,15 +294,25 @@ func TestSuspendRefusesProtected(t *testing.T) {
 	pid := cmd.Process.Pid
 	defer func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }()
 
-	if err := hapiSuspend(pid, "WindowServer"); err == nil {
+	if err := hapiSuspend(pid, "WindowServer", hapiTestToken(t, pid)); err == nil {
 		t.Error("must refuse to suspend a process named like WindowServer (protected)")
 	}
-	if err := hapiSuspend(pid, "claude"); err == nil {
+	if err := hapiSuspend(pid, "claude", hapiTestToken(t, pid)); err == nil {
 		t.Error("must refuse to suspend a live agent (claude)")
 	}
 	// The same real pid under a non-protected name is allowed.
-	if err := hapiSuspend(pid, "sleep"); err != nil {
+	if err := hapiSuspend(pid, "sleep", hapiTestToken(t, pid)); err != nil {
 		t.Errorf("should allow suspending a non-protected process: %v", err)
 	}
-	_ = hapiResume(pid)
+	_ = hapiResume(pid, hapiTestToken(t, pid))
+}
+
+// hapiTestToken returns the live incarnation token of pid (test helper).
+func hapiTestToken(t *testing.T, pid int) string {
+	t.Helper()
+	tok, ok := getStartTokenFn()(pid)
+	if !ok {
+		t.Skipf("no process start token available for pid %d on this platform", pid)
+	}
+	return tok
 }
