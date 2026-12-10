@@ -15,8 +15,6 @@ func newDirWaker() (*dirWaker, error) { return nil, nil }
 
 func (*dirWaker) add(string, string) error { return nil }
 
-func (*dirWaker) has(string) bool { return false }
-
 func (*dirWaker) wait(ctx context.Context, max time.Duration) bool {
 	if ctx.Err() == nil {
 		sleepCtx(ctx, max)

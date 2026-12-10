@@ -77,10 +77,6 @@ import (
 // (see the comment above).
 const spoolTrustGroupEnv = "SIRSI_RELAY_TRUST_GROUP"
 
-// spoolWakeEnv set to "0" disables wake-on-arrival: both sides fall back to the
-// pure spoolPoll loop (docs/ROUTER_M1_SPOOL_WAKE.md). Read at waker creation.
-const spoolWakeEnv = "SIRSI_SPOOL_WAKE"
-
 // sleepCtx sleeps d or until ctx is done, whichever comes first.
 func sleepCtx(ctx context.Context, d time.Duration) {
 	t := time.NewTimer(d)

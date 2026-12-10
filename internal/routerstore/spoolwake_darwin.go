@@ -11,6 +11,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// spoolWakeEnv set to "0" disables wake-on-arrival: both sides fall back to the
+// pure spoolPoll loop (docs/ROUTER_M1_SPOOL_WAKE.md). Read at waker creation.
+// Non-darwin builds always poll, so the switch only exists here.
+const spoolWakeEnv = "SIRSI_SPOOL_WAKE"
+
 // dirWaker blocks until a watched directory changes, via one kqueue. It is not
 // safe for concurrent use: each owner (the relay serve loop, one client call)
 // drives it from a single goroutine. A nil *dirWaker is valid and means pure
