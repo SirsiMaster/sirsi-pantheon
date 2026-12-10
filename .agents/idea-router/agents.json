@@ -726,6 +726,19 @@
       "consumer": {},
       "description": "Sender side of `sirsi router probe run` (M0 baseline, docs/ROUTER_M0_BASELINE.md). Non-model: no consumer, never spawned. Probe replies land here and the probe closes them. Never route other work here."
     },
+    "claude-cleanup": {
+      "id": "claude-cleanup",
+      "attended": true,
+      "type": "claude",
+      "command": ["claude"],
+      "cwd": "/Users/thekryptodragon",
+      "workstream": "machine-cleanup",
+      "wake": {
+        "mechanism": "none"
+      },
+      "worker_answers": false,
+      "note": "Attended machine/disk cleanup lane (queue-only). Declared 2026-12-09 on owner instruction; merges the lane's own declaration from #1565 with attended:true so registry consumer coverage passes. wake none: never auto-spawned."
+    },
     "sirsi-hardware-admin": {
       "attended": true,
       "lifecycle_services": ["ai.sirsi.router.relay", "ai.sirsi.horus.agent-router", "ai.sirsi.router.surface"],
