@@ -605,25 +605,25 @@ func TestHapiProcessAlive(t *testing.T) {
 }
 
 func TestHapiSuspendRefusesGateAndMissingProcess(t *testing.T) {
-	if err := hapiSuspend(1, "launchd"); err == nil {
+	if err := hapiSuspend(1, "launchd", "x"); err == nil {
 		t.Fatal("suspend must refuse the A1 gate")
 	}
-	if err := hapiSuspend(bogusPID, "definitely-not-real"); err == nil {
+	if err := hapiSuspend(bogusPID, "definitely-not-real", "x"); err == nil {
 		t.Fatal("suspending a nonexistent PID must error (ESRCH)")
 	}
 }
 
 func TestHapiKillRefusesGateAndMissingProcess(t *testing.T) {
-	if err := hapiKill(os.Getpid(), "sirsi-test"); err == nil {
+	if err := hapiKill(os.Getpid(), "sirsi-test", "x"); err == nil {
 		t.Fatal("kill must refuse self")
 	}
-	if err := hapiKill(bogusPID, "definitely-not-real"); err == nil {
+	if err := hapiKill(bogusPID, "definitely-not-real", "x"); err == nil {
 		t.Fatal("killing a nonexistent PID must error (ESRCH)")
 	}
 }
 
 func TestHapiResumeMissingProcessErrors(t *testing.T) {
-	if err := hapiResume(bogusPID); err == nil {
+	if err := hapiResume(bogusPID, "x"); err == nil {
 		t.Fatal("resuming a nonexistent PID must error (ESRCH)")
 	}
 }
@@ -641,16 +641,15 @@ func TestGovernedRegistryLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := hapiGovernedPIDs()
-	if got[self] != "sirsi gemma broker" {
-		t.Fatalf("want self registered with name, got %v", got)
+	if got[self].Name != "sirsi gemma broker" || got[self].Start == "" {
+		t.Fatalf("want self registered with name + start token, got %v", got)
 	}
-	// A dead PID is pruned on read (the PID-alive lesson).
-	if err := HapiRegisterGoverned(bogusPID, "ghost"); err != nil {
-		t.Fatal(err)
+	// A dead PID has no readable identity: registration is refused.
+	if err := HapiRegisterGoverned(bogusPID, "ghost"); err == nil {
+		t.Fatal("registering a pid with no readable start token must fail")
 	}
-	got = hapiGovernedPIDs()
-	if _, ok := got[bogusPID]; ok {
-		t.Fatal("dead PID must be pruned on read")
+	if _, ok := hapiGovernedPIDs()[bogusPID]; ok {
+		t.Fatal("refused registration must record nothing")
 	}
 	if err := HapiUnregisterGoverned(self); err != nil {
 		t.Fatal(err)
@@ -666,19 +665,20 @@ func TestGovernedRegistryToleratesMalformedLines(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(hapiGovernedPath()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	raw := "\nnot-a-pid gopls\n" + // Atoi failure → skipped
+	tok := hapiTestToken(t, self)
+	raw := "\nnot-a-pid start=1 gopls\n" + // Atoi failure → skipped
 		"   \n" + // blank → skipped
-		"999999999 dead\n" + // dead → pruned
-		strconv.Itoa(self) + "\n" // pid-only line → empty name
+		"999999999 start=1 dead\n" + // dead → pruned
+		strconv.Itoa(self) + " start=" + tok + "\n" // live, no name → empty name
 	if err := os.WriteFile(hapiGovernedPath(), []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := hapiGovernedPIDs()
 	if len(got) != 1 {
-		t.Fatalf("only the live pid-only line survives, got %v", got)
+		t.Fatalf("only the live start= line survives, got %v", got)
 	}
-	if name, ok := got[self]; !ok || name != "" {
-		t.Fatalf("pid-only line must register with empty name, got %v", got)
+	if g, ok := got[self]; !ok || g.Name != "" || g.Start != tok {
+		t.Fatalf("start-only line must register with empty name, got %v", got)
 	}
 }
 
@@ -835,9 +835,9 @@ func TestMemGovernorStartDefaultsIntervalAndResumesOnShutdown(t *testing.T) {
 
 	var resumed []int
 	origResume := getResumeFn()
-	setResumeFn(func(pid int) error { resumed = append(resumed, pid); return nil })
+	setResumeFn(func(pid int, start string) error { resumed = append(resumed, pid); return nil })
 
-	g := &MemGovernor{suspended: map[int]string{bogusPID: "ghost"}} // Interval unset → default
+	g := &MemGovernor{suspended: map[int]hapiGoverned{bogusPID: {Name: "ghost", Start: "t"}}} // Interval unset → default
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { g.Start(stop, nil); close(done) }()

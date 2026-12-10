@@ -38,6 +38,7 @@ package guard
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -329,20 +330,62 @@ func FindRunaway(s MemSample) *MemProc {
 
 // ── Governed registry ──────────────────────────────────────────────────────
 // Pantheon-spawned compute registers its PID here to consent to being governed
-// with teeth. Stored as `<pid> <name>` lines in ~/.sirsi/hapi-governed. Dead PIDs
-// are pruned on read so a reused PID is never acted on (the PID-alive lesson).
+// with teeth. Stored as `<pid> start=<token> <name>` lines in ~/.sirsi/hapi-governed.
+// Consent is bound to the process INCARNATION, not the bare PID: the start token
+// (processStartToken) is captured at registration and must still match on read,
+// so a PID reused by an unrelated process never inherits consent. Dead, reused and
+// legacy (`<pid> <name>`, no start=) lines are dropped on read and pruned on the
+// next write.
 
 func hapiGovernedPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".sirsi", "hapi-governed")
 }
 
+// hapiGoverned is one consented process incarnation: its name and start token.
+type hapiGoverned struct {
+	Name  string
+	Start string
+}
+
+const hapiStartPrefix = "start="
+
+// errHapiIncarnation is returned (wrapped) when a process's current start token
+// is unknown or differs from the one consent/suspension was bound to.
+var errHapiIncarnation = errors.New("process incarnation mismatch")
+
+// hapiVerifyIncarnation re-checks, immediately before a signal, that pid is still
+// the incarnation `start` was captured from. Unknown or different → refuse.
+//
+// ponytail: residual ceiling — a microsecond window remains between this check
+// and kill(2) (TOCTOU), and macOS has no pidfd to close it. Upgrade path: on
+// Linux, open a pidfd at registration and use pidfd_send_signal.
+func hapiVerifyIncarnation(pid int, start string) error {
+	if start == "" {
+		return fmt.Errorf("%w: no recorded start token for pid %d", errHapiIncarnation, pid)
+	}
+	cur, ok := getStartTokenFn()(pid)
+	if !ok {
+		return fmt.Errorf("%w: cannot read start token for pid %d", errHapiIncarnation, pid)
+	}
+	if cur != start {
+		return fmt.Errorf("%w: pid %d was reused (start %q != recorded %q)", errHapiIncarnation, pid, cur, start)
+	}
+	return nil
+}
+
 // HapiRegisterGoverned records pid/name as Pantheon-governed compute. The gemma
-// broker calls this on launch so Hapi may suspend/kill it under pressure.
+// broker calls this on launch so Hapi may suspend/kill it under pressure. It
+// refuses (recording nothing) if the process's start token cannot be read — no
+// consent without identity.
 func HapiRegisterGoverned(pid int, name string) error {
+	start, ok := getStartTokenFn()(pid)
+	if !ok {
+		return fmt.Errorf("hapi: cannot read start time of pid %d; refusing to register without process identity", pid)
+	}
 	_ = os.MkdirAll(filepath.Dir(hapiGovernedPath()), 0o755)
 	cur := hapiGovernedPIDs()
-	cur[pid] = name
+	cur[pid] = hapiGoverned{Name: name, Start: start}
 	return hapiWriteGoverned(cur)
 }
 
@@ -353,36 +396,38 @@ func HapiUnregisterGoverned(pid int) error {
 	return hapiWriteGoverned(cur)
 }
 
-func hapiWriteGoverned(m map[int]string) error {
+func hapiWriteGoverned(m map[int]hapiGoverned) error {
 	var sb strings.Builder
-	for pid, name := range m {
-		fmt.Fprintf(&sb, "%d %s\n", pid, name)
+	for pid, g := range m {
+		fmt.Fprintf(&sb, "%d %s%s %s\n", pid, hapiStartPrefix, g.Start, g.Name)
 	}
 	return os.WriteFile(hapiGovernedPath(), []byte(sb.String()), 0o644)
 }
 
-// hapiGovernedPIDs returns the live governed processes (dead PIDs pruned).
-func hapiGovernedPIDs() map[int]string {
-	m := map[int]string{}
+// hapiGovernedPIDs returns the governed incarnations: only lines carrying a
+// start= token that still equals the pid's CURRENT start token. Dead PIDs, reused
+// PIDs and legacy lines without start= (ambiguous — they cannot prove which
+// process consented) are dropped.
+func hapiGovernedPIDs() map[int]hapiGoverned {
+	m := map[int]hapiGoverned{}
 	b, err := os.ReadFile(hapiGovernedPath())
 	if err != nil {
 		return m
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
 		f := strings.Fields(line)
+		if len(f) < 2 || !strings.HasPrefix(f[1], hapiStartPrefix) {
+			continue // blank, or legacy `<pid> <name>`: no identity → no consent
+		}
 		pid, e := strconv.Atoi(f[0])
-		if e != nil || !hapiProcessAlive(pid) {
+		start := strings.TrimPrefix(f[1], hapiStartPrefix)
+		if e != nil || start == "" || !hapiProcessAlive(pid) {
 			continue
 		}
-		name := ""
-		if len(f) > 1 {
-			name = strings.Join(f[1:], " ")
+		if cur, ok := getStartTokenFn()(pid); !ok || cur != start {
+			continue // PID reused by a different process
 		}
-		m[pid] = name
+		m[pid] = hapiGoverned{Name: strings.Join(f[2:], " "), Start: start}
 	}
 	return m
 }
@@ -405,40 +450,59 @@ var (
 	suspendFn  = hapiSuspend
 	resumeFn   = hapiResume
 	killFn     = hapiKill
+	// startTokenFn reads a pid's incarnation token (per-platform processStartToken);
+	// tests swap it to simulate PID reuse.
+	startTokenFn = processStartToken
 )
 
-func getGovernedFn() func() map[int]string {
+// Suspend/kill take (pid, name, start); resume takes (pid, start). `start` is the
+// incarnation token every signal is re-verified against right before kill(2).
+func getGovernedFn() func() map[int]hapiGoverned {
 	hapiFnMu.RLock()
 	defer hapiFnMu.RUnlock()
 	return governedFn
 }
-func getSuspendFn() func(int, string) error {
+func getSuspendFn() func(int, string, string) error {
 	hapiFnMu.RLock()
 	defer hapiFnMu.RUnlock()
 	return suspendFn
 }
-func getResumeFn() func(int) error {
+func getResumeFn() func(int, string) error {
 	hapiFnMu.RLock()
 	defer hapiFnMu.RUnlock()
 	return resumeFn
 }
-func getKillFn() func(int, string) error {
+func getKillFn() func(int, string, string) error {
 	hapiFnMu.RLock()
 	defer hapiFnMu.RUnlock()
 	return killFn
 }
-func setGovernedFn(fn func() map[int]string) {
+func getStartTokenFn() func(int) (string, bool) {
+	hapiFnMu.RLock()
+	defer hapiFnMu.RUnlock()
+	return startTokenFn
+}
+func setGovernedFn(fn func() map[int]hapiGoverned) {
 	hapiFnMu.Lock()
 	defer hapiFnMu.Unlock()
 	governedFn = fn
 }
-func setSuspendFn(fn func(int, string) error) {
+func setSuspendFn(fn func(int, string, string) error) {
 	hapiFnMu.Lock()
 	defer hapiFnMu.Unlock()
 	suspendFn = fn
 }
-func setResumeFn(fn func(int) error)       { hapiFnMu.Lock(); defer hapiFnMu.Unlock(); resumeFn = fn }
-func setKillFn(fn func(int, string) error) { hapiFnMu.Lock(); defer hapiFnMu.Unlock(); killFn = fn }
+func setResumeFn(fn func(int, string) error) { hapiFnMu.Lock(); defer hapiFnMu.Unlock(); resumeFn = fn }
+func setKillFn(fn func(int, string, string) error) {
+	hapiFnMu.Lock()
+	defer hapiFnMu.Unlock()
+	killFn = fn
+}
+func setStartTokenFn(fn func(int) (string, bool)) {
+	hapiFnMu.Lock()
+	defer hapiFnMu.Unlock()
+	startTokenFn = fn
+}
 
 // ── Intervention primitives ────────────────────────────────────────────────
 
@@ -475,7 +539,7 @@ type MemGovernor struct {
 	Govern           bool          // act with teeth on governed PIDs (false = warn-only)
 
 	mu        sync.Mutex
-	suspended map[int]string // PIDs Hapi has SIGSTOP'd, to resume on recovery
+	suspended map[int]hapiGoverned // incarnations Hapi has SIGSTOP'd (name + start token captured at suspend), to resume on recovery
 }
 
 // DefaultMemGovernor returns sane thresholds: warn at 15% free, suspend a governed
@@ -486,8 +550,20 @@ func DefaultMemGovernor() *MemGovernor {
 		CriticalPercent:  8,
 		EmergencyPercent: 4,
 		Interval:         3 * time.Second,
-		suspended:        map[int]string{},
+		suspended:        map[int]hapiGoverned{},
 	}
+}
+
+// resumeSuspended SIGCONTs one paused incarnation, bound to the token captured
+// when it was suspended. Caller holds g.mu. A refused resume (incarnation gone —
+// exited or its PID reused) is logged and dropped by the caller; the replacement
+// is never signaled.
+func (g *MemGovernor) resumeSuspended(pid int, p hapiGoverned) error {
+	err := getResumeFn()(pid, p.Start)
+	if errors.Is(err, errHapiIncarnation) {
+		stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "resume-refused", "pid": strconv.Itoa(pid), "name": p.Name, "reason": err.Error()})
+	}
+	return err
 }
 
 // GovernResult reports one governance pass — what was observed and what was done.
@@ -527,10 +603,10 @@ func (g *MemGovernor) GovernOnce() (GovernResult, error) {
 	// Recovery: pressure cleared → resume everything we paused.
 	if tier == TierOK {
 		g.mu.Lock()
-		for pid, name := range g.suspended {
-			if getResumeFn()(pid) == nil {
-				res.Actions = append(res.Actions, fmt.Sprintf("resumed governed %s (pid %d) — pressure cleared", name, pid))
-				stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "resume", "pid": strconv.Itoa(pid), "name": name})
+		for pid, p := range g.suspended {
+			if g.resumeSuspended(pid, p) == nil {
+				res.Actions = append(res.Actions, fmt.Sprintf("resumed governed %s (pid %d) — pressure cleared", p.Name, pid))
+				stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "resume", "pid": strconv.Itoa(pid), "name": p.Name})
 			}
 			delete(g.suspended, pid)
 		}
@@ -552,23 +628,23 @@ func (g *MemGovernor) GovernOnce() (GovernResult, error) {
 	// balloon before the kernel Jetsams. Reversible.
 	if tier >= TierCritical {
 		var target int
-		var tname string
+		var tname, tstart string
 		var tmax int64 = -1
-		for pid, name := range governed {
+		for pid, p := range governed {
 			g.mu.Lock()
-			paused := g.suspended[pid] != ""
+			_, paused := g.suspended[pid]
 			g.mu.Unlock()
 			if paused {
 				continue
 			}
 			if r := sizeOf[pid]; r > tmax {
-				tmax, target, tname = r, pid, name
+				tmax, target, tname, tstart = r, pid, p.Name, p.Start
 			}
 		}
 		if target != 0 {
-			if getSuspendFn()(target, tname) == nil {
+			if getSuspendFn()(target, tname, tstart) == nil {
 				g.mu.Lock()
-				g.suspended[target] = tname
+				g.suspended[target] = hapiGoverned{Name: tname, Start: tstart}
 				g.mu.Unlock()
 				res.Actions = append(res.Actions, fmt.Sprintf("SUSPENDED governed %s (pid %d, %s resident) — halted its growth before Jetsam; reversible", tname, target, seba.FormatBytes(tmax)))
 				res.Suspended = append(res.Suspended, target)
@@ -580,13 +656,13 @@ func (g *MemGovernor) GovernOnce() (GovernResult, error) {
 	// EMERGENCY: free is critically low even after suspending — terminate governed
 	// compute (it consented; the host comes first). Never a non-governed process.
 	if tier >= TierEmergency {
-		for pid, name := range governed {
-			if getKillFn()(pid, name) == nil {
+		for pid, p := range governed {
+			if getKillFn()(pid, p.Name, p.Start) == nil {
 				g.mu.Lock()
 				delete(g.suspended, pid)
 				g.mu.Unlock()
-				res.Actions = append(res.Actions, fmt.Sprintf("KILLED governed %s (pid %d) — emergency; free RAM critically low", name, pid))
-				stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "kill", "pid": strconv.Itoa(pid), "name": name, "tier": tier.String()})
+				res.Actions = append(res.Actions, fmt.Sprintf("KILLED governed %s (pid %d) — emergency; free RAM critically low", p.Name, pid))
+				stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "kill", "pid": strconv.Itoa(pid), "name": p.Name, "tier": tier.String()})
 			}
 		}
 	}
@@ -631,8 +707,8 @@ func (g *MemGovernor) Start(stop <-chan struct{}, onPass func(GovernResult)) {
 		select {
 		case <-stop:
 			g.mu.Lock()
-			for pid := range g.suspended {
-				_ = getResumeFn()(pid)
+			for pid, p := range g.suspended {
+				_ = g.resumeSuspended(pid, p)
 			}
 			g.mu.Unlock()
 			stele.Inscribe("hapi", stele.TypeGuardStop, "", nil)
