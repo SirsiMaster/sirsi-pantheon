@@ -731,14 +731,13 @@
       "attended": true,
       "type": "claude",
       "command": ["claude"],
-      "cwd": "/Users/thekryptodragon/Development",
-      "repo": "/Users/thekryptodragon/Development",
-      "workstream": "cleanup",
+      "cwd": "/Users/thekryptodragon",
+      "workstream": "machine-cleanup",
       "wake": {
         "mechanism": "none"
       },
-      "worker_answers": true,
-      "note": "Attended worktree/disk cleanup lane. Declared 2026-12-09 on owner instruction. wake none: never auto-spawned; the session registers its own runtime and thread."
+      "worker_answers": false,
+      "note": "Attended machine/disk cleanup lane (queue-only). Declared 2026-12-09 on owner instruction; merges the lane's own declaration from #1565 with attended:true so registry consumer coverage passes. wake none: never auto-spawned."
     },
     "sirsi-hardware-admin": {
       "attended": true,
