@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Host-wide consumer concurrency cap. Each wake loop is nearly free when idle (a
@@ -17,6 +18,24 @@ import (
 // nothing is lost, only paced).
 
 const HoldSlots = "slots" // the host is already running its maximum number of consumers
+
+var consumerSlotScanMu sync.RWMutex
+var consumerSlotAfterIntentScanFn = func() {}
+
+func getConsumerSlotAfterIntentScanFn() func() {
+	consumerSlotScanMu.RLock()
+	defer consumerSlotScanMu.RUnlock()
+	return consumerSlotAfterIntentScanFn
+}
+
+func setConsumerSlotAfterIntentScanFn(fn func()) {
+	consumerSlotScanMu.Lock()
+	defer consumerSlotScanMu.Unlock()
+	if fn == nil {
+		fn = func() {}
+	}
+	consumerSlotAfterIntentScanFn = fn
+}
 
 // maxConcurrentConsumers is SIRSI_MAX_CONSUMERS if set, else one per five cores
 // (at least one): 2 on a 10-core Mac, 3 on an 18-core one.
@@ -33,28 +52,41 @@ func maxConcurrentConsumers() int {
 // runningConsumersExcept counts consumers alive on this host (from the per-lane pid
 // markers in the router root), not counting agentID's own marker.
 func runningConsumersExcept(routerRoot, agentID string) int {
-	matches, _ := filepath.Glob(filepath.Join(routerRoot, "wake-consumer-*.pid"))
 	n := 0
 	own := filepath.Base(consumerPIDFilePath(routerRoot, agentID))
+	counted := make(map[string]bool)
+	// Publishers install the marker before removing the intent. Scan intents
+	// first so an intent-to-marker transition cannot fall between these scans.
+	intents, _ := filepath.Glob(filepath.Join(routerRoot, "wake-consumer-*.pid.intent"))
+	for _, intent := range intents {
+		marker := strings.TrimSuffix(intent, ".intent")
+		if filepath.Base(marker) == own || counted[marker] {
+			continue
+		}
+		counted[marker] = true
+		n++ // an unresolved admission may still have a live consumer
+	}
+	getConsumerSlotAfterIntentScanFn()()
+	matches, _ := filepath.Glob(filepath.Join(routerRoot, "wake-consumer-*.pid"))
 	for _, m := range matches {
-		if filepath.Base(m) == own {
+		if filepath.Base(m) == own || counted[m] {
 			continue
 		}
 		data, err := os.ReadFile(m)
 		if err != nil {
+			n++ // an unreadable marker is not proof that a slot is free
+			counted[m] = true
 			continue
 		}
-		lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
-		pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
-		if perr != nil || pid < minAgentPID {
+		pid, started, err := parseConsumerMarker(data)
+		if err != nil {
+			n++ // preserve capacity when marker identity is uncertain
+			counted[m] = true
 			continue
-		}
-		started := ""
-		if len(lines) > 1 {
-			started = strings.TrimSpace(lines[1])
 		}
 		if !DeadByOSTruth(PIDStateOf(pid, started)) {
 			n++
+			counted[m] = true
 		}
 	}
 	return n

@@ -31,7 +31,7 @@ var expectedGateNames = []string{
 var expectedGateCalls = []string{
 	"fabricDispatchQuarantined", "fabricDispatchOverloaded", "measurementWindowOpen",
 	"attendedSessionOwnsInbox", "workerLacksAnswerGrant", "hostConsumerSlotsFull",
-	"spawnCeilingReached",
+	"recentDispatchCountChecked",
 }
 
 // openGateEnv makes every environmental gate read "open" on a scratch host.

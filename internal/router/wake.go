@@ -696,10 +696,13 @@ func setThreadFields(routerRoot, threadID string, set func(*Thread)) error {
 // terminal/session, but we never Release, and a goroutine Waits. `done` closing
 // is real completion, not an elapsed guess.
 type consumerRun struct {
-	pid  int
-	done chan struct{}
-	err  error
-	tail *ringTail
+	pid               int
+	done              chan struct{}
+	err               error
+	tail              *ringTail
+	markerFile        *os.File
+	markerBytes       string
+	terminationUnsafe bool
 
 	// depthAtDispatch is the inbox depth when this consumer started, so its exit
 	// can be scored for PROGRESS rather than merely for liveness (#636 C1).
@@ -1122,20 +1125,143 @@ func consumerPIDFilePath(routerRoot, agentID string) string {
 	return filepath.Join(routerRoot, "wake-consumer-"+agentID+".pid")
 }
 
-// writeConsumerPIDFile records the just-dispatched consumer's (pid, startedAt)
-// so a restarted loop can find it. It returns the write error: RunWakeLoop's
-// dispatch site deliberately ignores it (a failure only costs the
-// restart-survives-dispatch guarantee, never the dispatch itself), while
-// admitConsumer treats it as fatal and rolls the spawn back.
-func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) error {
-	path := consumerPIDFilePath(routerRoot, agentID)
-	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"+startedAt+"\n"), 0o644)
+// publishConsumerPIDFile atomically publishes the existing two-line marker.
+// An error after rename returns the descriptor too: the marker is visible but
+// its directory durability is uncertain and the caller must keep tracking it.
+func publishConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) (*os.File, string, error) {
+	contents := strconv.Itoa(pid) + "\n" + startedAt + "\n"
+	id, err := newRouterOperationID()
+	if err != nil {
+		return nil, "", err
+	}
+	tmp := filepath.Join(routerRoot, ".wake-consumer-"+id)
+	// Preserve the previous 0644-subject-to-umask reader contract while
+	// creating an unpredictable, exclusive temporary file.
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	n, err := f.WriteString(contents)
+	if err == nil && n != len(contents) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err == nil {
+		err = getConsumerMarkerBeforeRenameFn()()
+	}
+	published := false
+	if err == nil {
+		err = os.Rename(tmp, consumerPIDFilePath(routerRoot, agentID))
+		published = err == nil
+	}
+	if err == nil {
+		err = getConsumerMarkerSyncFn()(routerRoot)
+	}
+	if err != nil {
+		if published {
+			return f, contents, err
+		}
+		_ = f.Close()
+		return nil, "", err
+	}
+	return f, contents, nil
 }
 
-// clearConsumerPIDFile removes the marker once the dispatching process has
-// confirmed (via Wait) that the consumer exited.
-func clearConsumerPIDFile(routerRoot, agentID string) {
-	_ = os.Remove(consumerPIDFilePath(routerRoot, agentID))
+func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) error {
+	f, _, err := publishConsumerPIDFile(routerRoot, agentID, pid, startedAt)
+	if f != nil {
+		defer func() { _ = f.Close() }()
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+var consumerMarkerSyncMu sync.RWMutex
+var consumerMarkerSyncFn = syncInformerDirectory
+var consumerMarkerBeforeRenameFn = func() error { return nil }
+
+func getConsumerMarkerBeforeRenameFn() func() error {
+	consumerMarkerSyncMu.RLock()
+	defer consumerMarkerSyncMu.RUnlock()
+	return consumerMarkerBeforeRenameFn
+}
+
+func setConsumerMarkerBeforeRenameFn(fn func() error) {
+	consumerMarkerSyncMu.Lock()
+	defer consumerMarkerSyncMu.Unlock()
+	if fn == nil {
+		fn = func() error { return nil }
+	}
+	consumerMarkerBeforeRenameFn = fn
+}
+
+func getConsumerMarkerSyncFn() func(string) error {
+	consumerMarkerSyncMu.RLock()
+	defer consumerMarkerSyncMu.RUnlock()
+	return consumerMarkerSyncFn
+}
+
+func setConsumerMarkerSyncFn(fn func(string) error) {
+	consumerMarkerSyncMu.Lock()
+	defer consumerMarkerSyncMu.Unlock()
+	if fn == nil {
+		fn = syncInformerDirectory
+	}
+	consumerMarkerSyncFn = fn
+}
+
+// clearOwnedConsumerMarker removes only the exact marker this run published.
+// The admission lock serializes this check with updated publishers.
+func clearOwnedConsumerMarker(routerRoot, agentID string, run *consumerRun) error {
+	if run == nil || run.markerFile == nil {
+		return fmt.Errorf("consumer marker ownership unavailable")
+	}
+	defer func() { _ = run.markerFile.Close() }()
+	unlock, err := lockExistingConsumerAdmission(consumerAdmissionLockPath(routerRoot, agentID))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	owned, err := run.markerFile.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Lstat(consumerPIDFilePath(routerRoot, agentID))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(owned, current) {
+		return nil
+	}
+	data := make([]byte, len(run.markerBytes)+1)
+	n, readErr := run.markerFile.ReadAt(data, 0)
+	if readErr != nil && readErr != io.EOF {
+		return readErr
+	}
+	if string(data[:n]) != run.markerBytes {
+		return fmt.Errorf("consumer marker content changed")
+	}
+	return os.Remove(consumerPIDFilePath(routerRoot, agentID))
+}
+
+func watchOwnedConsumerMarker(routerRoot, agentID string, run *consumerRun, source string) {
+	if run.markerFile == nil {
+		return
+	}
+	go func() {
+		<-run.done
+		if err := clearOwnedConsumerMarker(routerRoot, agentID, run); err != nil {
+			log.Printf("%s %s: consumer marker cleanup failed: %v", source, agentID, err)
+		}
+	}()
 }
 
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
@@ -1279,7 +1405,11 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
 	{
-		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
+		adopted, err := adoptRunningConsumer(routerRoot, agentID)
+		if err != nil {
+			return fmt.Errorf("wake-loop %s: startup adoption: %w", agentID, err)
+		}
+		if adopted != nil {
 			run = adopted
 			// #642 x #636 C1: a previous process dispatched this run, so its
 			// depth-at-dispatch is unrecoverable. -1 (unknown) is required — the
@@ -1421,21 +1551,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// exactly one replacement is dispatched after the backoff, against the
 		// same durable queue. The queue is the truth; the replacement re-pulls it
 		// and assumes nothing about what the stale consumer did.
-		if run != nil && lerr == nil && run.running() {
-			run.observe(items, tload)
-			mark := inboxMark(items) + taskMark(tload)
-			switch {
-			case run.progressAt.IsZero() || mark != run.progressMark:
-				run.progressMark, run.progressAt = mark, now
-			case !run.stalled && now.Sub(run.progressAt) >= wakeLoopConsumerStall:
-				run.stalled = true
-				lastError = fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
-					"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
-				log.Printf("wake-loop %s: %s — last output: %s", agentID, lastError, run.tail)
-				if err := terminateConsumer(run.pid); err != nil {
-					log.Printf("wake-loop %s: terminate stale consumer pid %d: %v", agentID, run.pid, err)
-				}
-			}
+		// The policy itself lives in applyConsumerStall (admission.go), shared with
+		// the informer.
+		if msg := applyConsumerStall("wake-loop "+agentID, run, items, tload, lerr, depth, now, wakeLoopConsumerStall); msg != "" {
+			lastError = msg
 		}
 
 		// #636 C1 — score the FINISHED consumer for progress before considering
@@ -1546,34 +1665,47 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
 					agentID, run.pid, run.err, run.tail)
 			}
-			next, derr := dispatchConsumer(consumer)
-			if derr != nil {
+			next, adopted, derr := admitConsumer(routerRoot, agentID, consumer)
+			if derr != nil && next != nil {
+				run = next
+				run.depthAtDispatch = depth
+				run.observe(items, tload)
+				scored = false
+				watchOwnedConsumerMarker(routerRoot, agentID, run, "wake-loop")
+				noteConsumerDispatched(agentID, time.Now())
+				lane.LastOutcome, lane.LastDetail, lane.LastOutcomeAt = OutcomeNoneYet, derr.Error(), time.Now().UTC()
+				log.Printf("wake-loop %s: consumer started with uncertain admission: %v", agentID, derr)
+			} else if derr != nil {
 				// A command that fails to START will fail identically next tick, so
 				// hold the slot for one retry window rather than tight-looping. This
 				// is the only place a timer is still the right instrument: there is no
 				// process to observe.
 				run = &consumerRun{done: closedChan(), err: derr, depthAtDispatch: -1}
 				scored = true // a failed START is not a fruitless RUN; do not score it
-				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeStartFailed, time.Now().UTC(), derr.Error()
+				var spawnErr *consumerSpawnError
+				if errors.As(derr, &spawnErr) {
+					lane.LastOutcome = OutcomeStartFailed
+				} else {
+					lane.LastOutcome = OutcomeAdmissionUnavailable
+				}
+				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), derr.Error()
 				log.Printf("wake-loop %s: dispatch FAILED (depth %d): %v", agentID, depth, derr)
 				select {
 				case <-ctx.Done():
 					return nil
 				case <-time.After(dispatchFailureBackoff):
 				}
+			} else if adopted {
+				run = next
+				run.depthAtDispatch = -1
+				scored = false
+				log.Printf("wake-loop %s: adopted live consumer pid %d (depth %d)", agentID, run.pid, depth)
 			} else {
 				run = next
 				run.depthAtDispatch = depth
 				run.observe(items, tload)
 				scored = false
-				// #642: durable marker so a restarted loop adopts this child
-				// instead of duplicating it. Best-effort here (see
-				// writeConsumerPIDFile); admitConsumer is the fail-closed variant.
-				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, getPIDStartFn()(run.pid))
-				go func(r *consumerRun) {
-					<-r.done
-					clearConsumerPIDFile(routerRoot, agentID)
-				}(run)
+				watchOwnedConsumerMarker(routerRoot, agentID, run, "wake-loop")
 				noteConsumerDispatched(agentID, time.Now())
 				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
 					agentID, run.pid, consumer.Argv, depth)
