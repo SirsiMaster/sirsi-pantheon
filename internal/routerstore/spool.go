@@ -77,6 +77,16 @@ import (
 // (see the comment above).
 const spoolTrustGroupEnv = "SIRSI_RELAY_TRUST_GROUP"
 
+// sleepCtx sleeps d or until ctx is done, whichever comes first.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
 func laneModesFromRoot(st os.FileInfo) (dirMode, fileMode os.FileMode, trustGID int) {
 	if st.Mode().Perm()&0o020 == 0 {
 		return 0o700, 0o600, -1
@@ -306,6 +316,14 @@ type spoolTransport struct {
 	now   func() time.Time
 	seqMu sync.Mutex
 	seq   uint64
+	poll  time.Duration // response poll backstop; zero means spoolPoll (tests only)
+}
+
+func (t *spoolTransport) pollInterval() time.Duration {
+	if t.poll > 0 {
+		return t.poll
+	}
+	return spoolPoll
 }
 
 type spoolResponseBody struct {
@@ -463,6 +481,12 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return fmt.Errorf("spool: %s id %s: OUTCOME UNKNOWN — a relay consumed the request but no response arrived (%s); re-query before retrying a mutation", method, id, cause)
 	}
+	// Watch res/ BEFORE the first response check: EV_CLEAR keeps an event that
+	// lands between that check and the wait queued, so no arrival is lost. A
+	// waker error or a missing directory only costs the poll backstop.
+	waker, _ := newDirWaker()
+	defer waker.close()
+	_ = waker.add("res", filepath.Join(t.root, resDir))
 	for {
 		if err := callCtx.Err(); err != nil {
 			return nil, uncertain(err.Error())
@@ -492,11 +516,9 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: sr.Status, Status: http.StatusText(sr.Status), Header: http.Header{"Content-Type": {"application/json"}},
 				Body: &spoolResponseBody{root: root, path: resPath, reader: bytes.NewReader(sr.Body)}, ContentLength: int64(len(sr.Body)), Request: r}, nil
 		}
-		select {
-		case <-callCtx.Done():
-			return nil, uncertain(callCtx.Err().Error())
-		case <-time.After(spoolPoll):
-		}
+		// Returns on a res/ change, the poll backstop, or the call deadline;
+		// the loop top re-checks the context and the response file.
+		waker.wait(callCtx, t.pollInterval())
 	}
 }
 
@@ -699,7 +721,9 @@ type Relay struct {
 	drainPaused      bool
 	unreadable       map[string]bool // lane dirs already reported as not readable by this uid
 	handled          atomic.Int32
-	scans            atomic.Int32 // discovery passes (tests assert no spin under backlog)
+	scans            atomic.Int32  // discovery passes (tests assert no spin under backlog)
+	poll             time.Duration // discovery poll backstop; zero means spoolPoll (tests only)
+	waker            *dirWaker     // owned by the serve goroutine; nil means pure polling
 	// Per-instance deterministic scheduler probe; nil uses real discovery.
 	discoverFn func(context.Context) int
 	// Per-instance directory failure fixture; nil uses the OS reader.
@@ -827,6 +851,16 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 	}()
 	nextObservation := rl.now()
 	rl.recoverInflight()
+	// Wake on directory change, with the poll as backstop. Registration happens
+	// BEFORE the first discovery pass: EV_CLEAR keeps an event raised between a
+	// scan and the wait queued, so an arrival is never lost to that gap.
+	waker, wakeErr := newDirWaker()
+	if wakeErr != nil {
+		rl.Log.Warn("relay: wake-on-arrival unavailable; polling only", "err", wakeErr)
+	}
+	defer waker.close()
+	rl.waker = waker
+	_ = waker.add("", rl.Spool)
 	discover := func(ctx context.Context) int { return rl.discoverTracked(ctx, duties) }
 	if rl.discoverFn != nil {
 		discover = rl.discoverFn
@@ -858,15 +892,17 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		// its worker can consume the wake before the forward goroutine runs.
 		// Bound EVERY discovery pass, including continuous fresh wakes, while
 		// independent lane workers keep draining without this polling delay.
-		select {
-		case <-ctx.Done():
-			if waitWorkers {
-				rl.workers.Wait()
-			}
-			return rl.settlementError()
-		case <-time.After(spoolPoll):
-		}
+		// Wakes on a spool-root or lane change, else after the poll; the loop top
+		// handles ctx.Done, so cancellation latency stays at most one poll.
+		waker.wait(ctx, rl.pollInterval())
 	}
+}
+
+func (rl *Relay) pollInterval() time.Duration {
+	if rl.poll > 0 {
+		return rl.poll
+	}
+	return spoolPoll
 }
 
 func (rl *Relay) settlementError() error {
@@ -965,6 +1001,13 @@ func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) in
 	}
 	if lanes, _ := readDir(rl.Spool); lanes != nil {
 		for _, lane := range lanes {
+			// Register BEFORE listing req/ (see serve): the lane dir catches a
+			// req/ created later, req/ catches arrivals. Both are skipped
+			// silently when absent; the poll backstop covers them.
+			if lane.IsDir() {
+				_ = rl.waker.add(lane.Name(), filepath.Join(rl.Spool, lane.Name()))
+				_ = rl.waker.add(lane.Name()+"/req", filepath.Join(rl.Spool, lane.Name(), "req"))
+			}
 			entries, err := readDir(filepath.Join(rl.Spool, lane.Name(), "req"))
 			if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
 				unreadable[lane.Name()] = err

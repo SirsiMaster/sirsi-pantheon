@@ -313,7 +313,12 @@ func TestSpoolAdmissionActualInflightSettlesBeforeExclusive(t *testing.T) {
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal(e)
 	}
-	if e := os.WriteFile(filepath.Join(dir, "own", "res", id), []byte(`{"status":200,"body":"e30="}`), 0600); e != nil {
+	// Atomic publish, as the relay does: the client wakes on the first res/ event.
+	resFile := filepath.Join(dir, "own", "res", id)
+	if e := os.WriteFile(resFile+".tmp", []byte(`{"status":200,"body":"e30="}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Rename(resFile+".tmp", resFile); e != nil {
 		t.Fatal(e)
 	}
 	if e := <-done; e != nil {
