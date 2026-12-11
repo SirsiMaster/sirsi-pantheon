@@ -432,7 +432,10 @@ def relay_reachable(via, address, proxy):
         result = subprocess.run(relay_ssh(via, proxy, address, probe=True),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        # No command ran; later candidates authenticate independently with their own strict host-key checks.
+        return False
+    except OSError as exc:
         raise PolicyError("Studio relay authentication/probe unavailable; no fallback") from exc
     if result.returncode not in (0, 1):
         raise PolicyError("Studio relay identity/authentication/probe rejected; no fallback")
