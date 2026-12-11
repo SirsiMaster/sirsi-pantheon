@@ -44,6 +44,9 @@ if [ "$SELFTEST" = 1 ]; then
   chk "dry-run prints plan" "DRY: " env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "dry-run prints rollback" "ROLLBACK" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "tar excludes .runner_migrated and config-out.txt" "--exclude ./.runner_migrated --exclude ./config-out.txt" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "chown uses own group" "chown -R sirsi-ci:sirsi-ci" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "daemon GroupName is sirsi-ci" "<key>GroupName</key><string>sirsi-ci</string>" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "verify checks admin-home isolation" "cannot enter admin home" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "apply without token aborts" "ACTIONS_RUNNER_INPUT_TOKEN" env -u ACTIONS_RUNNER_INPUT_TOKEN RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x --apply
   exit $fails
 fi
@@ -75,8 +78,21 @@ EOF
 trap '[ $? = 0 ] || { echo "FAILED; state may be partial." >&2; rollback >&2; }' EXIT
 
 ensure_user() {
+  g=$(dscl . -read /Groups/$CI PrimaryGroupID 2>/dev/null | awk '{print $2}')
+  if [ -z "$g" ]; then
+    g=601
+    used=$(dscl . -list /Groups PrimaryGroupID | awk '{print $2}')
+    while echo "$used" | grep -qx "$g"; do g=$((g + 1)); done
+    run sudo -n dscl . -create /Groups/$CI
+    run sudo -n dscl . -create /Groups/$CI PrimaryGroupID "$g"
+    run sudo -n dscl . -create /Groups/$CI RealName "Sirsi CI runner"
+  fi
   if id "$CI" >/dev/null 2>&1; then
     if dseditgroup -o checkmember -m "$CI" admin >/dev/null 2>&1; then die "$CI is in group admin"; fi
+    if [ "$(id -g "$CI")" = 20 ]; then # staff can traverse the admin home (0750 staff)
+      run sudo -n dscl . -create /Users/$CI PrimaryGroupID "$g"
+      run sudo -n chown -R "$CI:$CI" $HOMEDIR
+    fi
     echo "user $CI exists and is not admin"; return
   fi
   uid=601
@@ -87,12 +103,12 @@ ensure_user() {
   run sudo -n dscl . -create $u UserShell /bin/zsh
   run sudo -n dscl . -create $u RealName "Sirsi CI runner"
   run sudo -n dscl . -create $u UniqueID "$uid"
-  run sudo -n dscl . -create $u PrimaryGroupID 20
+  run sudo -n dscl . -create $u PrimaryGroupID "$g"
   run sudo -n dscl . -create $u NFSHomeDirectory $HOMEDIR
   run sudo -n dscl . -create $u Password '*'
   run sudo -n dscl . -create $u IsHidden 1
   run sudo -n mkdir -p $HOMEDIR
-  run sudo -n chown "$CI:staff" $HOMEDIR
+  run sudo -n chown "$CI:$CI" $HOMEDIR
   run sudo -n chmod 0700 $HOMEDIR
 }
 
@@ -102,7 +118,7 @@ plist_xml() { cat <<EOF
 <plist version="1.0"><dict>
 <key>Label</key><string>ci.actions.runner.$NAME</string>
 <key>UserName</key><string>$CI</string>
-<key>GroupName</key><string>staff</string>
+<key>GroupName</key><string>$CI</string>
 <key>ProgramArguments</key><array><string>$NEW/runsvc.sh</string></array>
 <key>WorkingDirectory</key><string>$NEW</string>
 <key>RunAtLoad</key><true/>
@@ -129,7 +145,7 @@ if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry
 run sudo -n mkdir -p "$NEW"
 run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
 run sudo -n mkdir -p "$NEW/_diag"
-run sudo -n chown -R "$CI:staff" "$NEW"
+run sudo -n chown -R "$CI:$CI" "$NEW"
 echo "== 5. register as $CI (token via env only)"
 set +x
 run sudo -n --preserve-env=ACTIONS_RUNNER_INPUT_TOKEN -H -u "$CI" sh -c 'cd "$1" && PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./config.sh --unattended --url "$2" --name "$3" --labels "$4" --replace --work _work' _ "$NEW" "$URL" "$NAME" "$LABELS"
@@ -137,11 +153,14 @@ echo "== 6. LaunchDaemon $DPLIST"
 if [ "$APPLY" = 1 ]; then
   tmp=$(mktemp); plist_xml > "$tmp"; plutil -lint "$tmp" >/dev/null
   sudo -n install -m 0644 -o root -g wheel "$tmp" "$DPLIST"; rm -f "$tmp"
-  sudo -n launchctl bootstrap system "$DPLIST"
+  sudo -n launchctl bootstrap system "$DPLIST" || { sleep 3; sudo -n launchctl bootstrap system "$DPLIST"; } # EIO 5 right after bootout
 else plist_xml; echo "DRY: sudo -n launchctl bootstrap system $DPLIST"; fi
 echo "== 7. verify"
 if [ "$APPLY" = 1 ]; then
   sleep 5; ps -o user=,pid=,command= -U "$CI" | grep Runner.Listener || echo "WARNING: no Runner.Listener yet"
   if dseditgroup -o checkmember -m "$CI" admin >/dev/null 2>&1; then echo "WARNING: $CI IS admin"; else echo "$CI is not an admin member"; fi
-else echo "DRY: ps -o user=,pid=,command= -U $CI | grep Runner.Listener; dseditgroup checkmember admin"; fi
+  if sudo -n -u "$CI" ls "$HOME" >/dev/null 2>&1; then echo "WARNING: $CI CAN enter $HOME"; else echo "ok: cannot enter admin home"; fi
+  if sudo -n -u "$CI" sudo -n true >/dev/null 2>&1; then echo "WARNING: $CI has sudo"; else echo "ok: $CI has no sudo"; fi
+else echo "DRY: ps -o user=,pid=,command= -U $CI | grep Runner.Listener; dseditgroup checkmember admin"
+  echo "DRY: sudo -n -u $CI ls $HOME must fail (ok: cannot enter admin home); sudo -n -u $CI sudo -n true must fail"; fi
 rollback
