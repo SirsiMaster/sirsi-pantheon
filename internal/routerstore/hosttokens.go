@@ -302,7 +302,9 @@ func (s *SQLiteStore) DiscardMintedToken(tokenID string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	var exists string
-	if err := tx.QueryRow(`SELECT token_id FROM host_tokens WHERE token_id=?`, tokenID).Scan(&exists); err != nil {
+	// Postgres: lock the token row first so a concurrent session mint (FOR SHARE, mintSessionForToken)
+	// either commits before this tx revokes its sessions, or waits and then sees the revoked token.
+	if err := tx.QueryRow(`SELECT token_id FROM host_tokens WHERE token_id=?`+s.dialect().forUpdate, tokenID).Scan(&exists); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrTokenUnknown
 		}
