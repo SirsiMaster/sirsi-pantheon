@@ -323,8 +323,14 @@ jobs:
       # loudly (A35) instead of a silent skip reported as green.
       - name: Provision PostgreSQL on PATH
         run: |
-          brew list postgresql@16 >/dev/null 2>&1 || brew install postgresql@16
-          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+          # Runners run as a non-admin user who cannot run brew (even `brew list`
+          # needs its lock dir), so use the preinstalled keg; brew only if absent.
+          pg=/opt/homebrew/opt/postgresql@16/bin
+          if [ ! -x "$pg/postgres" ]; then
+            brew install postgresql@16
+            pg="$(brew --prefix postgresql@16)/bin"
+          fi
+          echo "$pg" >> "$GITHUB_PATH"
 
       # ADR-062 rs-07b: the same routerstore suite on PostgreSQL (the Ra backend),
       # plus pg/schema.sql structure/behaviour/least-privilege checks with their
