@@ -43,6 +43,7 @@ if [ "$SELFTEST" = 1 ]; then
   chk "busy runner aborts" "RUNNER_BUSY" env RUNNER_BUSY=true sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "dry-run prints plan" "DRY: " env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "dry-run prints rollback" "ROLLBACK" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "tar excludes .runner_migrated and config-out.txt" "--exclude ./.runner_migrated --exclude ./config-out.txt" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "apply without token aborts" "ACTIONS_RUNNER_INPUT_TOKEN" env -u ACTIONS_RUNNER_INPUT_TOKEN RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x --apply
   exit $fails
 fi
@@ -126,7 +127,7 @@ echo "== 4. copy runner software"
 # ponytail: abort if NEW exists; Ra removes a half-copied dir by hand (no rm -rf here)
 if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi # admin can't stat inside 0700 /Users/sirsi-ci
 run sudo -n mkdir -p "$NEW"
-run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
+run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
 run sudo -n mkdir -p "$NEW/_diag"
 run sudo -n chown -R "$CI:staff" "$NEW"
 echo "== 5. register as $CI (token via env only)"
