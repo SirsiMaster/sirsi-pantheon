@@ -58,13 +58,15 @@ NEW=$HOMEDIR/actions-runner/$NAME
 OLDPLIST=$HOME/Library/LaunchAgents/actions.runner.SirsiMaster-sirsi-pantheon.$NAME.plist
 LABEL=$(basename "$OLDPLIST" .plist)
 DPLIST=/Library/LaunchDaemons/ci.actions.runner.$NAME.plist
+# gui/<uid> only exists with a logged-in session (e.g. not over bare ssh); else user/<uid>
+if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then DOM=gui/$(id -u); else DOM=user/$(id -u); fi
 
 rollback() { cat <<EOF
 === ROLLBACK (restores the old admin-account runner) ===
 sudo -n launchctl bootout system/ci.actions.runner.$NAME
 sudo -n rm $DPLIST
 mv $OLDPLIST.pre-ci-user $OLDPLIST
-launchctl bootstrap gui/$(id -u) $OLDPLIST
+launchctl bootstrap $DOM $OLDPLIST
 # Old dir was left intact, but the runner was re-registered with --replace, so
 # its old credentials are dead: run config.sh in $DIR with a NEW token and --replace.
 EOF
@@ -118,11 +120,11 @@ EOF
 echo "== 1. user"; ensure_user
 echo "== 2. runner idle: RUNNER_BUSY=false"
 echo "== 3. stop old runner"
-run launchctl bootout "gui/$(id -u)/$LABEL"
+run launchctl bootout "$DOM/$LABEL"
 run mv "$OLDPLIST" "$OLDPLIST.pre-ci-user"
 echo "== 4. copy runner software"
 # ponytail: abort if NEW exists; Ra removes a half-copied dir by hand (no rm -rf here)
-[ ! -e "$NEW" ] || die "$NEW exists; inspect, remove by hand, retry"
+if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi # admin can't stat inside 0700 /Users/sirsi-ci
 run sudo -n mkdir -p "$NEW"
 run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
 run sudo -n mkdir -p "$NEW/_diag"
