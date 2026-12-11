@@ -336,7 +336,7 @@ func printSuperviseReport(report *router.SuperviseReport, gate *superviseGate) e
 		report.LiveThreadCount,
 		report.StaleThreadCount,
 	)
-	return gate.emit(os.Stdout, renderSuperviseAgents(report), time.Now())
+	return gate.emit(os.Stdout, renderSuperviseAgents(report, false), renderSuperviseAgents(report, true), time.Now())
 }
 
 // superviseGate suppresses a per-pass block that has not changed since the last
@@ -354,8 +354,10 @@ const superviseQuietEvery = time.Hour
 
 var superviseBlockGate = &superviseGate{}
 
-func (g *superviseGate) emit(w io.Writer, block string, now time.Time) error {
-	if g != nil && g.seen && block == g.last {
+// emit compares key (the block rendered without ages, which tick every pass)
+// and writes block (rendered with ages).
+func (g *superviseGate) emit(w io.Writer, key, block string, now time.Time) error {
+	if g != nil && g.seen && key == g.last {
 		if now.Sub(g.lastNote) >= superviseQuietEvery {
 			g.lastNote = now
 			_, err := fmt.Fprintln(w, "  (lane table and inbox unchanged)")
@@ -364,14 +366,15 @@ func (g *superviseGate) emit(w io.Writer, block string, now time.Time) error {
 		return nil
 	}
 	if g != nil {
-		g.last, g.seen, g.lastNote = block, true, now
+		g.last, g.seen, g.lastNote = key, true, now
 	}
 	_, err := io.WriteString(w, block)
 	return err
 }
 
-// renderSuperviseAgents renders the per-lane table and inbox listing.
-func renderSuperviseAgents(report *router.SuperviseReport) string {
+// renderSuperviseAgents renders the per-lane table and inbox listing. Ages are
+// shown only when withAges is set; the dedupe key omits them.
+func renderSuperviseAgents(report *router.SuperviseReport, withAges bool) string {
 	var sb strings.Builder
 	for _, agent := range report.Agents {
 		if agent.PendingCount == 0 && agent.Operational.Classification == routerstore.LaneComplete {
@@ -384,7 +387,7 @@ func renderSuperviseAgents(report *router.SuperviseReport) string {
 		if agent.Detail != "" && agent.Status != router.SupervisorStatusWakeable {
 			fmt.Fprintf(&sb, " — %s", agent.Detail)
 		}
-		if agent.OldestPendingAgeSeconds > 0 {
+		if withAges && agent.OldestPendingAgeSeconds > 0 {
 			fmt.Fprintf(&sb, " oldest=%s", humanizeAge(agent.OldestPendingAgeSeconds))
 		}
 		if agent.Operational.BlockedWork > 0 {
@@ -393,7 +396,7 @@ func renderSuperviseAgents(report *router.SuperviseReport) string {
 		sb.WriteByte('\n')
 		for _, item := range agent.PendingItems {
 			fmt.Fprintf(&sb, "      inbox: %-22s %-9s %s", item.ID, "["+item.Type+"]", item.Title)
-			if item.AgeSeconds > 0 {
+			if withAges && item.AgeSeconds > 0 {
 				fmt.Fprintf(&sb, "  (%s)", humanizeAge(item.AgeSeconds))
 			}
 			sb.WriteByte('\n')
