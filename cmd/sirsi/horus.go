@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -281,7 +283,7 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 		reportLaneEscalations(repoRoot)
-		return printSuperviseReport(report)
+		return printSuperviseReport(report, nil)
 	}
 
 	fmt.Printf("𓂀 Horus supervisor running (interval=%s, repo=%s)\n", horusSuperviseInterval, repoRoot)
@@ -304,7 +306,7 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(os.Stderr, "supervise: %v\n", err)
 		} else {
 			opts.ThreadID = report.ThreadID
-			if err := printSuperviseReport(report); err != nil {
+			if err := printSuperviseReport(report, superviseBlockGate); err != nil {
 				return err
 			}
 		}
@@ -320,7 +322,7 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 	}
 }
 
-func printSuperviseReport(report *router.SuperviseReport) error {
+func printSuperviseReport(report *router.SuperviseReport, gate *superviseGate) error {
 	if JsonOutput {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -334,33 +336,73 @@ func printSuperviseReport(report *router.SuperviseReport) error {
 		report.LiveThreadCount,
 		report.StaleThreadCount,
 	)
+	return gate.emit(os.Stdout, renderSuperviseAgents(report, false), renderSuperviseAgents(report, true), time.Now())
+}
+
+// superviseGate suppresses a per-pass block that has not changed since the last
+// one printed. The resident supervisor re-listed the whole inbox and lane table
+// every interval (~570 MB/day into a log nothing rotates); now an unchanged
+// block prints one "unchanged" line at most once per superviseQuietEvery.
+// A nil gate prints every time (--once).
+type superviseGate struct {
+	last     string
+	seen     bool
+	lastNote time.Time
+}
+
+const superviseQuietEvery = time.Hour
+
+var superviseBlockGate = &superviseGate{}
+
+// emit compares key (the block rendered without ages, which tick every pass)
+// and writes block (rendered with ages).
+func (g *superviseGate) emit(w io.Writer, key, block string, now time.Time) error {
+	if g != nil && g.seen && key == g.last {
+		if now.Sub(g.lastNote) >= superviseQuietEvery {
+			g.lastNote = now
+			_, err := fmt.Fprintln(w, "  (lane table and inbox unchanged)")
+			return err
+		}
+		return nil
+	}
+	if g != nil {
+		g.last, g.seen, g.lastNote = key, true, now
+	}
+	_, err := io.WriteString(w, block)
+	return err
+}
+
+// renderSuperviseAgents renders the per-lane table and inbox listing. Ages are
+// shown only when withAges is set; the dedupe key omits them.
+func renderSuperviseAgents(report *router.SuperviseReport, withAges bool) string {
+	var sb strings.Builder
 	for _, agent := range report.Agents {
 		if agent.PendingCount == 0 && agent.Operational.Classification == routerstore.LaneComplete {
 			continue
 		}
-		fmt.Printf("  • %-24s %-14s pending=%d leases=%d", agent.AgentID, agent.Operational.Classification, agent.PendingCount, agent.Operational.LiveLeases)
+		fmt.Fprintf(&sb, "  • %-24s %-14s pending=%d leases=%d", agent.AgentID, agent.Operational.Classification, agent.PendingCount, agent.Operational.LiveLeases)
 		if len(agent.StaleThreads) > 0 {
-			fmt.Printf(" stale=%v", agent.StaleThreads)
+			fmt.Fprintf(&sb, " stale=%v", agent.StaleThreads)
 		}
 		if agent.Detail != "" && agent.Status != router.SupervisorStatusWakeable {
-			fmt.Printf(" — %s", agent.Detail)
+			fmt.Fprintf(&sb, " — %s", agent.Detail)
 		}
-		if agent.OldestPendingAgeSeconds > 0 {
-			fmt.Printf(" oldest=%s", humanizeAge(agent.OldestPendingAgeSeconds))
+		if withAges && agent.OldestPendingAgeSeconds > 0 {
+			fmt.Fprintf(&sb, " oldest=%s", humanizeAge(agent.OldestPendingAgeSeconds))
 		}
 		if agent.Operational.BlockedWork > 0 {
-			fmt.Printf(" blocked=%d", agent.Operational.BlockedWork)
+			fmt.Fprintf(&sb, " blocked=%d", agent.Operational.BlockedWork)
 		}
-		fmt.Println()
+		sb.WriteByte('\n')
 		for _, item := range agent.PendingItems {
-			fmt.Printf("      inbox: %-22s %-9s %s", item.ID, "["+item.Type+"]", item.Title)
-			if item.AgeSeconds > 0 {
-				fmt.Printf("  (%s)", humanizeAge(item.AgeSeconds))
+			fmt.Fprintf(&sb, "      inbox: %-22s %-9s %s", item.ID, "["+item.Type+"]", item.Title)
+			if withAges && item.AgeSeconds > 0 {
+				fmt.Fprintf(&sb, "  (%s)", humanizeAge(item.AgeSeconds))
 			}
-			fmt.Println()
+			sb.WriteByte('\n')
 		}
 	}
-	return nil
+	return sb.String()
 }
 
 // humanizeAge renders an age in seconds as a compact operator-friendly string
