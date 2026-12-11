@@ -740,7 +740,8 @@
       "note": "Attended machine/disk cleanup lane (queue-only). Declared 2026-12-09 on owner instruction; merges the lane's own declaration from #1565 with attended:true so registry consumer coverage passes. wake none: never auto-spawned."
     },
     "sirsi-hardware-admin": {
-      "attended": true,
+      "attended": false,
+      "worker_answers": true,
       "lifecycle_services": ["ai.sirsi.router.relay", "ai.sirsi.horus.agent-router", "ai.sirsi.router.surface"],
       "callsign": "Hardware Admin",
       "capabilities": [
@@ -809,7 +810,8 @@
     "sirsi-software-admin": {
       "id": "sirsi-software-admin",
       "lifecycle_services": ["ai.sirsi.gemma-worker.native", "ai.sirsi.apollo.observer", "ai.sirsi.apollo-chat", "ai.sirsi.gemma-broker", "ai.sirsi.mercury-monitor", "ai.sirsi.mercury-chip", "ai.sirsi.router.relay", "ai.sirsi.horus.agent-router", "ai.sirsi.router.surface"],
-      "attended": true,
+      "attended": false,
+      "worker_answers": true,
       "type": "codex",
       "command": [
         "codex"
