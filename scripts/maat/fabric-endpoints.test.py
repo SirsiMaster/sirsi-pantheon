@@ -230,6 +230,18 @@ class EndpointPolicy(unittest.TestCase):
                                        probe=lambda *_: True, relay_probe=policy.relay_reachable)
         dns.assert_called_once()
 
+    def test_relay_probe_timeout_falls_through_to_lan(self):
+        timeout = subprocess.TimeoutExpired("ssh", 12)
+        with patch.object(policy.subprocess, "run", side_effect=timeout):
+            result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["192.168.1.183"],
+                                            probe=lambda *_: True, relay_probe=policy.relay_reachable)
+        self.assertEqual(result, ("lan", "192.168.1.183", None))
+
+    def test_relay_probe_oserror_fails_closed(self):
+        with patch.object(policy.subprocess, "run", side_effect=OSError("no ssh")):
+            with self.assertRaisesRegex(policy.PolicyError, "no fallback"):
+                policy.relay_reachable("10.96.178.2", "10.96.127.1", None)
+
     def test_relay_tcp_unavailable_can_fall_through(self):
         result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["192.168.1.183"],
                                         probe=lambda *_: True, relay_probe=lambda *_: False)
