@@ -1094,6 +1094,7 @@
     },
     "claude-apollo-m5-rail": {
       "id": "claude-apollo-m5-rail",
+      "worker_answers": true,
       "lifecycle_services": ["ai.sirsi.apollo.observer", "ai.sirsi.apollo-chat", "ai.sirsi.gemma-broker"],
       "type": "claude",
       "command": [
