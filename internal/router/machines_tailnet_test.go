@@ -7,7 +7,7 @@ import (
 )
 
 // The allowlist codex lanes declared by hand before the registry rendered it.
-const legacyLaneDomains = `permissions.sirsi-router.network.domains={"100.88.242.95"="allow","100.92.193.26"="allow","100.87.95.88"="allow","192.168.1.185"="allow","10.96.127.2"="allow"}`
+const legacyLaneDomains = `permissions.sirsi-router.network.domains={"100.88.242.95"="allow","100.92.193.26"="allow","100.87.95.88"="allow","192.168.1.185"="allow","10.96.161.2"="allow","10.96.154.2"="allow","10.96.142.2"="allow"}`
 
 // The checked-in registry must render to exactly what every lane allowed before,
 // so moving to the placeholder neither widens nor narrows a live sandbox.
@@ -24,7 +24,7 @@ func TestCheckedInRegistryRendersTheLegacyLaneAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := `permissions.sirsi-router.network.domains={` + consumerTailnetPlaceholder + `,"192.168.1.185"="allow","10.96.127.2"="allow"}`
+	declared := `permissions.sirsi-router.network.domains={` + consumerTailnetPlaceholder + `,"192.168.1.185"="allow","10.96.161.2"="allow","10.96.154.2"="allow","10.96.142.2"="allow"}`
 	if r := strings.ReplaceAll(declared, consumerTailnetPlaceholder, got); r != legacyLaneDomains {
 		t.Fatalf("rendered allowlist drifted:\n got %s\nwant %s", r, legacyLaneDomains)
 	}
