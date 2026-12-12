@@ -250,7 +250,7 @@ def origin_host():
 def runtime_proxy(mode, env):
     proxy = env.get("ALL_PROXY") or env.get("all_proxy") or ""
     configured = [env.get(k) for k in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy") if env.get(k)]
-    if len(set(configured)) > 1:
+    if env.get("ALL_PROXY") and env.get("all_proxy") and env["ALL_PROXY"] != env["all_proxy"]:
         raise PolicyError("conflicting runtime proxy settings")
     any_proxy = bool(configured)
     if mode == "direct":
