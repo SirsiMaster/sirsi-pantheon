@@ -1,10 +1,48 @@
 package routerstore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 )
+
+// serviceImportWithReceipt is the receipt-backed successor. It is not yet
+// served over RPC; the caller must retain batchID before starting the request.
+func (s *SQLiteStore) serviceImportWithReceipt(ctx context.Context, batchID string, items []Item, actor AudienceEntry) (BackfillReport, error) {
+	rep := BackfillReport{BatchID: batchID, Seen: len(items)}
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
+	meta, _, err := s.reserveImportReceipt(batchID, items, actor)
+	if err != nil {
+		return rep, err
+	}
+	for index, item := range items {
+		if err := ctx.Err(); err != nil {
+			return rep, fmt.Errorf("routerstore: import batch %s incomplete: %w", batchID, err)
+		}
+		decision, err := s.applyImportReceiptItem(batchID, meta.InputSHA256, index, item)
+		if err != nil {
+			return rep, fmt.Errorf("routerstore: import batch %s incomplete: %w", batchID, err)
+		}
+		switch decision.Outcome {
+		case "inserted":
+			rep.Inserted++
+		case "unchanged":
+			rep.Unchanged++
+		case "conflict":
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: already exists; store preserved", item.ID))
+		case "invalid-id":
+			rep.Errors = append(rep.Errors, "empty item id")
+		case "invalid-status":
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: invalid status", item.ID))
+		default:
+			return rep, fmt.Errorf("routerstore: import batch %s has invalid recorded outcome", batchID)
+		}
+	}
+	return rep, nil
+}
 
 // serviceImport records each decision in the same transaction as any insert.
 // That makes the committed outcome discoverable even if the response is lost.

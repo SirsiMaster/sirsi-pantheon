@@ -6,6 +6,7 @@ import "fmt"
 // (PRD Phase 4) can compare input and output counts, including unchanged
 // items, and a caller can spot-check bodies via Get.
 type BackfillReport struct {
+	BatchID   string   // caller-retained identity for a receipt-backed remote import
 	Seen      int      // items handed to Backfill
 	Inserted  int      // ids not previously present
 	Updated   int      // ids that already existed and were refreshed

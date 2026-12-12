@@ -1,6 +1,7 @@
 package routerstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -262,5 +263,61 @@ func TestImportReceiptPageBoundedAndReadOnly(t *testing.T) {
 	}
 	if _, err := s.ImportReceiptPage("ffffffffffffffffffffffffffffffff", 0, 1); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing receipt=%v", err)
+	}
+}
+
+func TestReceiptBackedImportResumesCommittedPrefix(t *testing.T) {
+	s := newTestStore(t)
+	id := "30303030303030303030303030303030"
+	items := []Item{{ID: "prefix", From: "a", To: "b", Status: "open"}, {ID: "conflict", From: "a", To: "b", Status: "open"}, {ID: "fresh", From: "a", To: "b", Status: "open"}}
+	if err := s.Put(items[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseItem(items[1].ID, "existing result"); err != nil {
+		t.Fatal(err)
+	}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseItem(items[0].ID, "later result"); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.serviceImportWithReceipt(canceled, id, items, AudienceEntry{Agent: "operator"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel=%v", err)
+	}
+	partial, err := s.ImportReceiptPage(id, 0, 10)
+	if err != nil || partial.Receipt.Next != 1 || partial.Receipt.State != "incomplete" {
+		t.Fatalf("partial=%+v err=%v", partial, err)
+	}
+	rep, err := s.serviceImportWithReceipt(context.Background(), id, items, AudienceEntry{Agent: "operator"})
+	if err != nil || rep.BatchID != id || rep.Inserted != 2 || len(rep.Errors) != 1 {
+		t.Fatalf("report=%+v err=%v", rep, err)
+	}
+	page, err := s.ImportReceiptPage(id, 0, 10)
+	if err != nil || page.Receipt.State != "complete" || page.Receipt.Next != 3 || len(page.Items) != 3 || page.Items[0].Outcome != "inserted" || page.Items[1].Outcome != "conflict" || page.Items[2].Outcome != "inserted" {
+		t.Fatalf("receipt=%+v err=%v", page, err)
+	}
+	got, err := s.Get(items[0].ID)
+	if err != nil || got.Result != "later result" {
+		t.Fatalf("prefix overwritten: %+v err=%v", got, err)
+	}
+	got, err = s.Get(items[1].ID)
+	if err != nil || got.Result != "existing result" {
+		t.Fatalf("conflict overwritten: %+v err=%v", got, err)
+	}
+	rep2, err := s.serviceImportWithReceipt(context.Background(), id, items, AudienceEntry{Agent: "operator"})
+	if err != nil || rep2.Inserted != rep.Inserted || len(rep2.Errors) != len(rep.Errors) {
+		t.Fatalf("replay=%+v err=%v", rep2, err)
+	}
+	changed := append([]Item(nil), items...)
+	changed[2].Instructions = "different"
+	if _, err := s.serviceImportWithReceipt(context.Background(), id, changed, AudienceEntry{Agent: "operator"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("batch identity reused for changed data: %v", err)
 	}
 }
