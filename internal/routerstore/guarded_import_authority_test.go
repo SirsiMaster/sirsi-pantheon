@@ -88,3 +88,29 @@ func TestRemotePutRefusedBeforeNetwork(t *testing.T) {
 		t.Fatalf("remote Put did not refuse before network access: %v", err)
 	}
 }
+
+func TestImportReceiptReadRequiresOperator(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	id := "20202020202020202020202020202020"
+	if _, _, err := f.backend.reserveImportReceipt(id, []Item{{ID: "one", Status: "open"}}, AudienceEntry{Agent: "operator"}); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := f.backend.MintHostToken("ordinary-host", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := NewRemoteStore(f.url, tok)
+	host.sessionDir, host.host, host.agent = "", "ordinary-host", "sender"
+	if _, err := host.ImportReceiptPage(id, 0, 1); err == nil {
+		t.Fatal("ordinary host read receipt")
+	}
+	if _, _, err := host.GetState(importReceiptPrefix + id); err == nil {
+		t.Fatal("ordinary host bypassed receipt endpoint")
+	}
+	operator := NewRemoteStore(f.url, "t0k")
+	operator.sessionDir = ""
+	page, err := operator.ImportReceiptPage(id, 0, 1)
+	if err != nil || page.Receipt.BatchID != id || page.Receipt.State != "incomplete" {
+		t.Fatalf("operator page=%+v err=%v", page, err)
+	}
+}

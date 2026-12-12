@@ -555,6 +555,13 @@ func (rs *RemoteStore) call(method string, args []any, outs ...any) error {
 	return rs.callCtx(ctx, method, args, outs...)
 }
 
+// ImportReceiptPage reads one bounded import receipt page from the service.
+func (rs *RemoteStore) ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error) {
+	var page ImportReceiptPage
+	err := rs.call("ImportReceiptPage", []any{batchID, from, limit}, &page)
+	return page, err
+}
+
 func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, outs ...any) error {
 	if method == "Put" {
 		return fmt.Errorf("routerstore: remote Put is disabled; use guarded import or message lifecycle operations")

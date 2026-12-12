@@ -11,10 +11,10 @@ import (
 // Generic state writes must never manufacture or replace import evidence.
 const importReceiptPrefix = "router-import-receipt:"
 
-// importReceipt is the durable cursor for one caller-chosen batch identity.
+// ImportReceipt is the durable cursor for one caller-chosen batch identity.
 // Incomplete means either still running or interrupted; it is not a liveness
 // claim. The content digest binds the identity to the exact ordered input.
-type importReceipt struct {
+type ImportReceipt struct {
 	BatchID     string `json:"batch_id"`
 	InputSHA256 string `json:"input_sha256"`
 	Total       int    `json:"total"`
@@ -28,8 +28,8 @@ type importReceipt struct {
 
 // reserveImportReceipt is a storage primitive, not yet a served API. The
 // caller must retain batchID before invoking a future import operation.
-func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor AudienceEntry) (importReceipt, bool, error) {
-	var result importReceipt
+func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor AudienceEntry) (ImportReceipt, bool, error) {
+	var result ImportReceipt
 	if len(batchID) != 32 {
 		return result, false, fmt.Errorf("%w: import batch ID must be 32 lowercase hex characters", ErrInvalidInput)
 	}
@@ -42,7 +42,7 @@ func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor A
 		return result, false, fmt.Errorf("routerstore: encode import: %w", err)
 	}
 	sum := sha256.Sum256(payload)
-	initial := importReceipt{BatchID: batchID, InputSHA256: hex.EncodeToString(sum[:]), Total: len(items), State: "incomplete", Agent: actor.Agent, Host: actor.Host, SessionID: actor.SessionID, ThreadID: actor.ThreadID}
+	initial := ImportReceipt{BatchID: batchID, InputSHA256: hex.EncodeToString(sum[:]), Total: len(items), State: "incomplete", Agent: actor.Agent, Host: actor.Host, SessionID: actor.SessionID, ThreadID: actor.ThreadID}
 	if initial.Total == 0 {
 		initial.State = "complete"
 	}
@@ -67,7 +67,7 @@ func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor A
 		if e = tx.QueryRow(`SELECT value FROM state WHERE key = ?`, key).Scan(&raw); e != nil {
 			return e
 		}
-		var stored importReceipt
+		var stored ImportReceipt
 		if e = json.Unmarshal([]byte(raw), &stored); e != nil {
 			return fmt.Errorf("routerstore: invalid stored import receipt: %w", e)
 		}
@@ -78,13 +78,13 @@ func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor A
 		return nil
 	})
 	if err != nil {
-		return importReceipt{}, false, err
+		return ImportReceipt{}, false, err
 	}
 	return result, created, nil
 }
 
-// importReceiptItem is one durable decision. It contains no message body.
-type importReceiptItem struct {
+// ImportReceiptItem is one durable decision. It contains no message body.
+type ImportReceiptItem struct {
 	Index       int    `json:"index"`
 	ItemID      string `json:"item_id"`
 	InputSHA256 string `json:"input_sha256"`
@@ -95,8 +95,8 @@ type importReceiptItem struct {
 // first verify that digest binds the complete ordered input and pass the item
 // at index from that input. It atomically inserts, records the decision and
 // advances the cursor. A repeated index returns its original decision.
-func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, item Item) (importReceiptItem, error) {
-	var result importReceiptItem
+func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, item Item) (ImportReceiptItem, error) {
+	var result ImportReceiptItem
 	if len(batchID) != 32 {
 		return result, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
 	}
@@ -132,7 +132,7 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 		if e = tx.QueryRow(`SELECT value FROM state WHERE key=?`, metaKey).Scan(&raw); e != nil {
 			return e
 		}
-		var meta importReceipt
+		var meta ImportReceipt
 		if e = json.Unmarshal([]byte(raw), &meta); e != nil {
 			return e
 		}
@@ -160,7 +160,7 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 		if normalized.Status == "" {
 			normalized.Status = "open"
 		}
-		result = importReceiptItem{Index: index, ItemID: item.ID, InputSHA256: expectedHash}
+		result = ImportReceiptItem{Index: index, ItemID: item.ID, InputSHA256: expectedHash}
 		switch {
 		case strings.TrimSpace(normalized.ID) == "":
 			result.Outcome = "invalid-id"
@@ -209,7 +209,83 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 		return e
 	})
 	if err != nil {
-		return importReceiptItem{}, fmt.Errorf("routerstore: import item receipt: %w", err)
+		return ImportReceiptItem{}, fmt.Errorf("routerstore: import item receipt: %w", err)
 	}
 	return result, nil
+}
+
+// ImportReceiptPage is a bounded snapshot of a batch and its recorded items.
+// Incomplete means execution may be running or interrupted; it does not claim
+// the process is alive. From is the zero-based index of the first item.
+type ImportReceiptPage struct {
+	Receipt ImportReceipt       `json:"receipt"`
+	From    int                 `json:"from"`
+	Items   []ImportReceiptItem `json:"items"`
+	HasMore bool                `json:"has_more"`
+}
+
+// ImportReceiptPage reads a bounded page in one SQL statement, so its cursor
+// and items share the same database snapshot. It does not acquire a write lock.
+func (s *SQLiteStore) ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error) {
+	page := ImportReceiptPage{From: from, Items: []ImportReceiptItem{}}
+	decoded, err := hex.DecodeString(batchID)
+	if len(batchID) != 32 || err != nil || hex.EncodeToString(decoded) != batchID {
+		return page, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
+	}
+	if from < 0 || limit < 1 || limit > 100 || uint64(from)+uint64(limit) > 999999999999 {
+		return page, fmt.Errorf("%w: invalid import receipt page", ErrInvalidInput)
+	}
+	metaKey := importReceiptPrefix + batchID
+	itemPrefix := metaKey + ":item:"
+	lo := fmt.Sprintf("%s%012d", itemPrefix, from)
+	hi := fmt.Sprintf("%s%012d", itemPrefix, uint64(from)+uint64(limit))
+	rows, err := s.db.Query(`SELECT key,value FROM state WHERE key=? OR (key>=? AND key<?) ORDER BY key`, metaKey, lo, hi)
+	if err != nil {
+		return page, fmt.Errorf("routerstore: read import receipt: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	found := false
+	for rows.Next() {
+		var key, raw string
+		if err := rows.Scan(&key, &raw); err != nil {
+			return page, err
+		}
+		if key == metaKey {
+			if err := json.Unmarshal([]byte(raw), &page.Receipt); err != nil {
+				return page, fmt.Errorf("routerstore: invalid import receipt: %w", err)
+			}
+			found = true
+			continue
+		}
+		var item ImportReceiptItem
+		if err := json.Unmarshal([]byte(raw), &item); err != nil {
+			return page, fmt.Errorf("routerstore: invalid import item receipt: %w", err)
+		}
+		if key != fmt.Sprintf("%s%012d", itemPrefix, item.Index) || item.Index != from+len(page.Items) {
+			return page, fmt.Errorf("routerstore: import receipt item sequence is invalid")
+		}
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if !found {
+		return page, ErrNotFound
+	}
+	r := page.Receipt
+	if r.BatchID != batchID || r.Total < 0 || r.Next < 0 || r.Next > r.Total || (r.State != "complete" && r.State != "incomplete") || (r.State == "complete") != (r.Next == r.Total) {
+		return page, fmt.Errorf("routerstore: invalid import receipt cursor")
+	}
+	if from > r.Next {
+		return page, fmt.Errorf("%w: import receipt page starts after recorded items", ErrInvalidInput)
+	}
+	expected := r.Next - from
+	if expected > limit {
+		expected = limit
+	}
+	if len(page.Items) != expected {
+		return page, fmt.Errorf("routerstore: import receipt is missing item outcomes")
+	}
+	page.HasMore = from+len(page.Items) < r.Next
+	return page, nil
 }

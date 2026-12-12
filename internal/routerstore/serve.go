@@ -469,7 +469,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		// Import can create messages under arbitrary sender and recipient names.
 		// Only the operator-wide bootstrap credential has migration authority;
 		// ordinary host tokens must use the guarded send path.
-		if name == "Backfill" && (tokenHost != bootstrapHost || tokenID != "") {
+		if (name == "Backfill" || name == "ImportReceiptPage") && (tokenHost != bootstrapHost || tokenID != "") {
 			entry := AudienceEntry{TS: s.opts.now().UTC().Format(time.RFC3339Nano), Method: name, SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID, Verdict: "refused", Reason: "remote import requires operator authority"}
 			if aerr := s.store.RecordAudience(entry); aerr != nil {
 				writeErr(w, http.StatusServiceUnavailable, "", "audience log unavailable: "+aerr.Error())
@@ -618,6 +618,11 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		in = append(in, pv.Elem())
 		ai++
+	}
+	// Generic state access must not bypass the operator-only receipt API.
+	if name == "GetState" && len(in) == 1 && strings.HasPrefix(in[0].String(), importReceiptPrefix) && (tokenHost != bootstrapHost || tokenID != "") {
+		writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": import receipt access requires operator authority")
+		return
 	}
 	// 6a. lane scope (schema v25): a token confined to listed agents may only call the lane API, as those
 	// agents. Checked on EVERY call including mint, before any ownership or thread rule, and deny-by-default.

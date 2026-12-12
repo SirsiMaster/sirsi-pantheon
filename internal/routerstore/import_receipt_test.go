@@ -69,7 +69,7 @@ func TestReserveImportReceiptConcurrentSameIdentity(t *testing.T) {
 	id := "abcdef0123456789abcdef0123456789"
 	items := []Item{{ID: "one", From: "a", To: "b", Status: "open"}}
 	type outcome struct {
-		receipt importReceipt
+		receipt ImportReceipt
 		created bool
 		err     error
 	}
@@ -118,7 +118,7 @@ func TestImportReceiptItemResumeAndConflict(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("read receipt=%v %v", ok, err)
 	}
-	var after importReceipt
+	var after ImportReceipt
 	if err := json.Unmarshal([]byte(raw), &after); err != nil || after.Next != 1 || after.State != "incomplete" {
 		t.Fatalf("prefix=%+v err=%v", after, err)
 	}
@@ -160,7 +160,7 @@ func TestImportReceiptConcurrentSameItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	type result struct {
-		item importReceiptItem
+		item ImportReceiptItem
 		err  error
 	}
 	results := make(chan result, 8)
@@ -184,7 +184,7 @@ func TestImportReceiptConcurrentSameItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var after importReceipt
+	var after ImportReceipt
 	if err := json.Unmarshal([]byte(raw), &after); err != nil || after.Next != 1 || after.State != "complete" {
 		t.Fatalf("receipt=%+v err=%v", after, err)
 	}
@@ -214,8 +214,53 @@ func TestImportReceiptFailureRollsBackItemAndCursor(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("read meta present=%v err=%v", ok, err)
 	}
-	var got importReceipt
+	var got ImportReceipt
 	if err := json.Unmarshal([]byte(raw), &got); err != nil || got.Next != 0 || got.State != "incomplete" {
 		t.Fatalf("cursor advanced on failure: %+v err=%v", got, err)
+	}
+}
+
+func TestImportReceiptPageBoundedAndReadOnly(t *testing.T) {
+	s := newTestStore(t)
+	id := "10101010101010101010101010101010"
+	items := []Item{{ID: "one", Status: "open"}, {ID: "two", Status: "open"}, {ID: "three", Status: "open"}}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, i, items[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _, err := s.GetState(importReceiptPrefix + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ImportReceiptPage(id, 0, 1)
+	if err != nil || page.Receipt.Next != 2 || page.Receipt.State != "incomplete" || len(page.Items) != 1 || page.Items[0].ItemID != "one" || !page.HasMore {
+		t.Fatalf("first page=%+v err=%v", page, err)
+	}
+	page, err = s.ImportReceiptPage(id, 1, 100)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ItemID != "two" || page.HasMore {
+		t.Fatalf("second page=%+v err=%v", page, err)
+	}
+	after, _, err := s.GetState(importReceiptPrefix + id)
+	if err != nil || after != before {
+		t.Fatalf("read modified metadata: err=%v", err)
+	}
+	if _, err := s.ImportReceiptPage(id, 3, 1); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("future cursor accepted: %v", err)
+	}
+	for _, limit := range []int{0, 101} {
+		if _, err := s.ImportReceiptPage(id, 0, limit); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("limit %d accepted: %v", limit, err)
+		}
+	}
+	if _, err := s.ImportReceiptPage("bad", 0, 1); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad ID accepted: %v", err)
+	}
+	if _, err := s.ImportReceiptPage("ffffffffffffffffffffffffffffffff", 0, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing receipt=%v", err)
 	}
 }
