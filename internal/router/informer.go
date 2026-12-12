@@ -207,9 +207,7 @@ func (l *informerLane) pass(now time.Time) {
 		if l.run.tail != nil {
 			tail = l.run.tail.String()
 		}
-		if lerr == nil {
-			l.run.observe(items, tload)
-		}
+		l.run.observe(items, tload)
 		blocked, perr := observeProviderQuotaExit(l.agentID, tail, l.run.err)
 		if perr != nil {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)

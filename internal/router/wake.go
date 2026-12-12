@@ -1456,9 +1456,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			if run.tail != nil {
 				tailText = run.tail.String()
 			}
-			if lerr == nil {
-				run.observe(items, tload) // an action landed between the last tick and exit
-			}
+			run.observe(items, tload) // an action landed between the last tick and exit
 			providerBlocked, providerErr := observeProviderQuotaExit(agentID, tailText, run.err)
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
