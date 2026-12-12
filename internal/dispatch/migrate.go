@@ -42,6 +42,7 @@ func adaptWorkItem(w work.Item) routerstore.Item {
 		Closed:       w.Closed,
 		Instructions: w.Instructions,
 		Result:       w.Result,
+		BlockedBy:    w.BlockedBy,
 
 		WakeStatus:      w.WakeStatus,
 		WakeAttemptedAt: w.WakeAttemptedAt,
@@ -53,7 +54,7 @@ func adaptWorkItem(w work.Item) routerstore.Item {
 
 // PrepareMigration captures the ordered source rows for a remote import.
 func (f *Facade) PrepareMigration() ([]routerstore.Item, error) {
-	fileItems, err := work.ListAll(f.root)
+	fileItems, err := work.ListAllStrict(f.root)
 	if err != nil {
 		return nil, fmt.Errorf("dispatch: migrate: list items: %w", err)
 	}
@@ -112,7 +113,7 @@ func (f *Facade) migrate(batchID, authorityID string, items []routerstore.Item) 
 			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: instructions differ between snapshot and store", w.ID))
 			continue
 		}
-		if row.Title != w.Title || row.Status != w.Status || row.From != w.From || row.To != w.To {
+		if row.Title != w.Title || row.Status != w.Status || row.From != w.From || row.To != w.To || row.BlockedBy != w.BlockedBy {
 			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: fields differ between snapshot and store", w.ID))
 			continue
 		}

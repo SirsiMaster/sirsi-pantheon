@@ -236,6 +236,16 @@ func ListInbox(root, agent string) ([]Item, error) {
 
 // ListAll returns every item regardless of status.
 func ListAll(root string) ([]Item, error) {
+	return listAll(root, false)
+}
+
+// ListAllStrict fails if any item cannot be read or parsed. Migration uses it
+// so a successful snapshot cannot silently omit a source item.
+func ListAllStrict(root string) ([]Item, error) {
+	return listAll(root, true)
+}
+
+func listAll(root string, strict bool) ([]Item, error) {
 	entries, err := os.ReadDir(itemsDir(root))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -251,6 +261,9 @@ func ListAll(root string) ([]Item, error) {
 		id := strings.TrimSuffix(e.Name(), ".md")
 		it, err := Get(root, id)
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("read item %q: %w", id, err)
+			}
 			continue
 		}
 		items = append(items, it)
