@@ -53,14 +53,12 @@ if [[ "$plan" != 1 ]]; then
   fi
 fi
 proxy_url=${ALL_PROXY:-${all_proxy:-}}
-configured_proxy=
-for value in "${ALL_PROXY:-}" "${all_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}" "${HTTPS_PROXY:-}" "${https_proxy:-}"; do
-  [[ -n "$value" ]] || continue
-  if [[ -n "$configured_proxy" && "$value" != "$configured_proxy" ]]; then
-    printf 'REFUSED: conflicting runtime proxy settings\n' >&2; exit 78
-  fi
-  configured_proxy=$value
-done
+if [[ -n "${ALL_PROXY:-}" && -n "${all_proxy:-}" && "$ALL_PROXY" != "$all_proxy" ]]; then
+  printf 'REFUSED: conflicting runtime proxy settings\n' >&2; exit 78
+fi
+# The transport only uses the SOCKS proxy; HTTP(S)_PROXY (e.g. Codex sandbox) may
+# differ but still counts as "configured" so direct can never bypass it.
+configured_proxy=${ALL_PROXY:-${all_proxy:-${HTTP_PROXY:-${http_proxy:-${HTTPS_PROXY:-${https_proxy:-}}}}}}
 if [[ "$transport_mode" == auto ]]; then
   if [[ -n "$configured_proxy" ]]; then transport_mode=socks; else transport_mode=direct; fi
 fi
