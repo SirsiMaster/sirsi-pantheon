@@ -45,7 +45,7 @@ func TestLegacySendCollisionPreservesClosedItem(t *testing.T) {
 	}
 }
 
-// A lost response after Send commits must not result in a second delivery.
+// A same-ID retry after a lost Send response must not create another delivery.
 type discardFirstSendResponse struct{ done atomic.Bool }
 
 func (d *discardFirstSendResponse) RoundTrip(req *http.Request) (*http.Response, error) {

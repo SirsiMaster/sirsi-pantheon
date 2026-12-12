@@ -782,13 +782,13 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	var outs []reflect.Value
 	if name == "Backfill" {
 		backend, ok := s.store.(interface {
-			serviceImport([]Item) (BackfillReport, error)
+			serviceImport([]Item, AudienceEntry) (BackfillReport, error)
 		})
 		if !ok {
 			writeErr(w, http.StatusServiceUnavailable, "", "safe service import unavailable")
 			return
 		}
-		report, err := backend.serviceImport(in[0].Interface().([]Item))
+		report, err := backend.serviceImport(in[0].Interface().([]Item), AudienceEntry{SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID})
 		outs = []reflect.Value{reflect.ValueOf(report), reflect.ValueOf(&err).Elem()}
 	} else if isMint && tokenID != "" {
 		// Record the issuing token on the session. tokenID is the bearer this request authenticated with, never a

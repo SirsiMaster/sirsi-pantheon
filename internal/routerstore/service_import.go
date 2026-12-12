@@ -1,51 +1,85 @@
 package routerstore
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
 
-// serviceImport imports snapshots without replacing an authoritative row. The
-// service is already the authority; a remote snapshot cannot replace a row.
-func (s *SQLiteStore) serviceImport(items []Item) (BackfillReport, error) {
+// serviceImport records each decision in the same transaction as any insert.
+// That makes the committed outcome discoverable even if the response is lost.
+func (s *SQLiteStore) serviceImport(items []Item, actor AudienceEntry) (BackfillReport, error) {
 	rep := BackfillReport{Seen: len(items)}
+	batch, err := newToken()
+	if err != nil {
+		return rep, fmt.Errorf("routerstore: import batch identity: %w", err)
+	}
 	for _, it := range items {
-		if strings.TrimSpace(it.ID) == "" {
-			rep.Errors = append(rep.Errors, "empty item id")
-			continue
-		}
 		if it.Status == "" {
 			it.Status = "open"
 		}
-		if !validStatus(it.Status) {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: invalid status", it.ID))
-			continue
-		}
-		q := `INSERT INTO items (` + itemCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
-		res, err := s.exec(q, it.ID, it.From, it.To, it.Title, it.Type, it.Status, it.Opened, it.Closed, it.Instructions, it.Result, it.WakeStatus, it.WakeAttemptedAt, it.WakeAdapter, it.WakeError, it.BlockedBy, it.AckedAt)
-		if err != nil {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: %v", it.ID, err))
-			continue
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: outcome unknown: %v", it.ID, err))
-			continue
-		}
-		if n == 0 {
-			existing, err := s.Get(it.ID)
-			if err != nil {
-				rep.Errors = append(rep.Errors, fmt.Sprintf("%s: conflict read: %v", it.ID, err))
-				continue
+		var outcome string
+		err := s.withTx(func(tx *txHandle) error {
+			outcome = ""
+			switch {
+			case strings.TrimSpace(it.ID) == "":
+				outcome = "invalid-id"
+			case !validStatus(it.Status):
+				outcome = "invalid-status"
+			default:
+				q := `INSERT INTO items (` + itemCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+				res, e := tx.Exec(q, it.ID, it.From, it.To, it.Title, it.Type, it.Status, it.Opened, it.Closed, it.Instructions, it.Result, it.WakeStatus, it.WakeAttemptedAt, it.WakeAdapter, it.WakeError, it.BlockedBy, it.AckedAt)
+				if e != nil {
+					return e
+				}
+				n, e := res.RowsAffected()
+				if e != nil {
+					return e
+				}
+				if n == 1 {
+					outcome = "inserted"
+				} else {
+					existing, e := scanItem(tx.QueryRow(`SELECT `+itemCols+` FROM items WHERE id = ?`, it.ID).Scan)
+					if e != nil {
+						return e
+					}
+					if existing == it {
+						outcome = "unchanged"
+					} else {
+						outcome = "conflict"
+					}
+				}
 			}
-			if existing == it {
-				rep.Unchanged++
-				continue
+			detail, e := json.Marshal(struct {
+				Batch   string `json:"batch"`
+				Item    string `json:"item"`
+				Outcome string `json:"outcome"`
+			}{batch, it.ID, outcome})
+			if e != nil {
+				return e
 			}
+			verdict := "allowed"
+			if outcome == "conflict" || strings.HasPrefix(outcome, "invalid-") {
+				verdict = "refused"
+			}
+			_, e = tx.Exec(`INSERT INTO audience_log(ts,method,session_id,agent,host,thread_id,verdict,reason) VALUES(?,?,?,?,?,?,?,?)`, s.clock().UTC().Format(AudienceTS), "BackfillItem", actor.SessionID, actor.Agent, actor.Host, actor.ThreadID, verdict, string(detail))
+			return e
+		})
+		if err != nil {
+			return rep, fmt.Errorf("routerstore: import item and audit: %w", err)
+		}
+		switch outcome {
+		case "inserted":
+			rep.Inserted++
+		case "unchanged":
+			rep.Unchanged++
+		case "conflict":
 			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: already exists; store preserved", it.ID))
-			continue
+		case "invalid-id":
+			rep.Errors = append(rep.Errors, "empty item id")
+		case "invalid-status":
+			rep.Errors = append(rep.Errors, fmt.Sprintf("%s: invalid status", it.ID))
 		}
-		rep.Inserted++
 	}
 	return rep, nil
 }

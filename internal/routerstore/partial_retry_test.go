@@ -1,6 +1,7 @@
 package routerstore
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 )
@@ -38,5 +39,38 @@ func TestPartialImportRetryAfterLostResponse(t *testing.T) {
 	got, err := backend.Get(fresh.ID)
 	if err != nil || got != fresh {
 		t.Fatalf("fresh row=%+v err=%v", got, err)
+	}
+	store := backend.(*SQLiteStore)
+	rows, err := store.db.Query(`SELECT reason FROM audience_log WHERE method = ?`, "BackfillItem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	outcomes := map[string]int{}
+	batches := map[string]int{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var entry struct {
+			Batch   string `json:"batch"`
+			Item    string `json:"item"`
+			Outcome string `json:"outcome"`
+		}
+		if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Batch == "" {
+			t.Fatalf("missing audit batch: %s", raw)
+		}
+		batches[entry.Batch]++
+		outcomes[entry.Item+":"+entry.Outcome]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 2 || outcomes[old.ID+":conflict"] != 2 || outcomes[fresh.ID+":inserted"] != 1 || outcomes[fresh.ID+":unchanged"] != 1 {
+		t.Fatalf("retry audit batches=%v outcomes=%v", batches, outcomes)
 	}
 }
