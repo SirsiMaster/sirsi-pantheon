@@ -49,6 +49,37 @@ var informerBackstop = DefaultWakeLoopInterval
 // dispatchGatesOpen.
 var informerGateFn = dispatchGatesOpen
 
+// informerStallFn is the stall-kill entry point: a var ONLY as a test seam (the
+// negative control); TestStallPolicyIsShared pins it to applyConsumerStall.
+var informerStallFn = applyConsumerStall
+
+// informerLaneThreadFn finds the lane's registered thread; a var ONLY as a test
+// seam (negative control: an empty ThreadID publishes nowhere).
+var informerLaneThreadFn = laneThreadID
+
+// laneThreadID returns the most recently seen live thread registered for agentID
+// (its wake loop or session), or "" when there is none. It registers nothing.
+func laneThreadID(routerRoot, agentID string) string {
+	reg, err := LoadThreadRegistryReadOnly(routerRoot)
+	if err != nil {
+		log.Printf("informer %s: read thread registry: %v", agentID, err)
+		return ""
+	}
+	var best *Thread
+	for _, t := range reg.Threads {
+		if t.AgentID != agentID || t.Status.IsTerminal() || t.Status == ThreadStatusSuspended {
+			continue
+		}
+		if best == nil || t.LastSeenAt.After(best.LastSeenAt) {
+			best = t
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.ThreadID
+}
+
 // informerOptedIn reports whether cfg explicitly selects the informer.
 // DeliveryStrategyFor derives HOW from type/session-mode and has no "informer"
 // value, so selection is the explicit delivery.informer flag.
@@ -195,10 +226,10 @@ func (l *informerLane) pass(now time.Time) {
 		return
 	}
 
-	if l.run != nil && lerr == nil && l.run.running() {
-		l.run.observe(items, tload)
-	}
-	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
+	// Stall-kill: the wake loop's exact policy (shared applyConsumerStall). l.run
+	// is only ever a consumer this lane spawned or adopted from its own marker.
+	// The stall reason is not persisted: the informer owns no thread record.
+	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, lerr, depth, now, wakeLoopConsumerStall)
 	if l.run != nil && !l.run.running() && !l.scored {
 		l.scored = true
 		tail := ""
@@ -225,10 +256,17 @@ func (l *informerLane) pass(now time.Time) {
 		}
 	}
 
-	// ThreadID is empty: the informer registers no thread, so the gate's
-	// quarantine heartbeat is a logged no-op here. PR 3 revisits that.
+	// The informer registers no thread of its own. The gate's quarantine
+	// heartbeat is published to the lane's EXISTING registered thread (its wake
+	// loop or session), looked up only when a quarantine is about to be announced.
+	threadID := ""
+	if l.fruitless >= wakeLoopFruitlessQuarantine && !l.latch.quarantineLogged {
+		if threadID = informerLaneThreadFn(l.routerRoot, l.agentID); threadID == "" {
+			log.Printf("informer %s: quarantined; no registered thread to publish to", l.agentID)
+		}
+	}
 	if d := informerGateFn(dispatchGateInput{
-		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: lerr,
+		RouterRoot: l.routerRoot, AgentID: l.agentID, ThreadID: threadID, Depth: depth, InboxErr: lerr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
 		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
 	}, &l.latch); !d.Open {
