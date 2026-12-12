@@ -89,6 +89,82 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	}
 }
 
+func TestWakeLoopUpgradeScoresExitAfterTaskReadRecovers(t *testing.T) {
+	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+	defer SetLoadAvgFn(nil)
+	hermeticDispatchDir(t)
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := filepath.Join(dir, "consumer.sh")
+	contents := "#!/bin/sh\necho start >> \"" + started + "\"\nwhile [ ! -e \"" + release + "\" ]; do sleep 0.05; done\n"
+	if err := os.WriteFile(script, []byte(contents), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := wakeTestRoot(t, AgentConfig{ID: "upgrade-unknown", Type: "worker", Consumer: ConsumerConfig{
+		Command: []string{script, "--agent", consumerAgentPlaceholder}, Prompt: "work " + consumerAgentPlaceholder,
+	}})
+	sendItem(t, root, "upgrade-unknown", "work")
+	var available, replaced atomic.Bool
+	available.Store(true)
+	failedRead := make(chan struct{}, 1)
+	loader := func(string, string) (TaskLoad, error) {
+		if !available.Load() {
+			select {
+			case failedRead <- struct{}{}:
+			default:
+			}
+			return TaskLoad{}, errors.New("ledger unavailable")
+		}
+		return TaskLoad{}, nil
+	}
+	ctx := context.WithValue(context.Background(), laneTaskLoaderKey{}, loader)
+	ctx = context.WithValue(ctx, wakeImageReplacementKey{}, func() bool { return replaced.Load() })
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() { defer close(done); errCh <- RunWakeLoop(ctx, root, "upgrade-unknown", 20*time.Millisecond) }()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, _ := os.ReadFile(started); len(b) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if b, _ := os.ReadFile(started); len(b) == 0 {
+		t.Fatal("fixture consumer did not start")
+	}
+	available.Store(false)
+	replaced.Store(true)
+	select {
+	case <-failedRead:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task read did not fail")
+	}
+	if err := os.WriteFile(release, []byte("exit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("controller yielded before the exit could be scored")
+	default:
+	}
+	available.Store(true)
+	select {
+	case <-done:
+		if err := <-errCh; err != nil {
+			t.Fatalf("wake loop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("retired controller did not score and yield after recovery")
+	}
+	if got := consumerLines(t, started); len(got) != 1 {
+		t.Fatalf("retired controller dispatched %d consumers", len(got))
+	}
+}
+
 func TestWakeLoopHoldsDispatchUntilTaskReadRecovers(t *testing.T) {
 	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
 	defer SetLoadAvgFn(nil)

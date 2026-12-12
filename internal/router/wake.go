@@ -1367,18 +1367,21 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 		}
 
-		if image.replaced() {
+		retiredImage := wakeImageReplaced(ctx, image)
+		if retiredImage {
 			if wakeUpgradeReady(true, run != nil && (run.running() || !scored)) {
 				log.Printf("wake-loop %s: installed executable replaced; yielding idle controller for service restart", agentID)
 				return nil
 			}
 			// Keep heartbeating above while existing work finishes, but never
 			// dispatch another consumer from the retired image or signal this one.
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-tick.C:
-				continue
+			if run != nil && run.running() {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-tick.C:
+					continue
+				}
 			}
 		}
 
@@ -1491,6 +1494,17 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
 					"backing off %s (%d consecutive)", agentID, run.depthAtDispatch, depth, wait, fruitless)
+			}
+		}
+		if retiredImage {
+			if run == nil || (!run.running() && scored) {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+				continue
 			}
 		}
 
