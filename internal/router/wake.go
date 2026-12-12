@@ -1139,6 +1139,7 @@ func clearConsumerPIDFile(routerRoot, agentID string) {
 }
 
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
+	loadTasks := laneTaskLoader(ctx)
 	if interval <= 0 {
 		interval = DefaultWakeLoopInterval
 	}
@@ -1305,19 +1306,24 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		items, lerr := OpenItems(routerRoot, agentID)
 		// Ledger tasks count toward the dispatch trigger as well as inbox items:
 		// the router places work on the lane's queue, and a loop that counts only
-		// the inbox starts nobody for it. A failed task read is logged once and
-		// treated as no tasks (the previous behavior), never as a blocked lane.
-		tload, terr := LaneTaskLoad(routerRoot, agentID)
+		// the inbox starts nobody for it. An unreadable task ledger is unknown,
+		// not an empty queue or evidence that a consumer made progress.
+		tload, terr := loadTasks(routerRoot, agentID)
 		if terr != nil {
 			if !taskReadLogged {
 				taskReadLogged = true
-				log.Printf("wake-loop %s: ledger task read failed (counting inbox only): %v", agentID, terr)
+				log.Printf("wake-loop %s: ledger task read failed: %v", agentID, terr)
 			}
 			tload = TaskLoad{}
 		} else {
 			taskReadLogged = false
 		}
-		if tload.Dispatchable != lastTasks {
+		lerr = laneReadError(lerr, terr)
+		if lerr != nil && run != nil && run.running() {
+			// An observation gap must not count as time without progress.
+			run.progressAt = time.Now()
+		}
+		if terr == nil && tload.Dispatchable != lastTasks {
 			log.Printf("wake-loop %s: %d dispatchable ledger task(s) now count toward dispatch (was %d; %d leased, %d actionable)",
 				agentID, tload.Dispatchable, lastTasks, tload.Leased, tload.Actionable)
 			lastTasks = tload.Dispatchable
@@ -1327,7 +1333,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			// An unreadable inbox is a technical blocker, not an empty inbox. Publish
 			// that truth into the durable thread record: logs alone are not supervision
 			// evidence and depth zero would create the exact false-green ADR-061 forbids.
-			log.Printf("wake-loop %s: inbox read FAILED: %v", agentID, lerr)
+			log.Printf("wake-loop %s: queue observation FAILED: %v", agentID, lerr)
 		}
 
 		// Prove this observer still owns a live registration BEFORE dispatching.
@@ -1362,7 +1368,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		}
 
 		if image.replaced() {
-			if wakeUpgradeReady(true, run != nil && run.running()) {
+			if wakeUpgradeReady(true, run != nil && (run.running() || !scored)) {
 				log.Printf("wake-loop %s: installed executable replaced; yielding idle controller for service restart", agentID)
 				return nil
 			}
@@ -1441,7 +1447,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// #636 C1 — score the FINISHED consumer for progress before considering
 		// another. Liveness alone cannot distinguish "worked and drained" from
 		// "exited instantly having done nothing", and only the second one loops.
-		if run != nil && !run.running() && !scored {
+		if run != nil && !run.running() && !scored && lerr == nil {
 			scored = true
 			tailText := ""
 			if run.tail != nil {
@@ -1597,7 +1603,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 // empty inbox and must never be inferred from an unavailable source.
 func wakeLoopInboxState(depth int, readErr error) (ThreadStatus, int, string) {
 	if readErr != nil {
-		return ThreadStatusBlocked, -1, fmt.Sprintf("wake-loop inbox read failed: %v", readErr)
+		return ThreadStatusBlocked, -1, fmt.Sprintf("wake-loop queue read failed: %v", readErr)
 	}
 	if depth > 0 {
 		return ThreadStatusActive, depth, ""

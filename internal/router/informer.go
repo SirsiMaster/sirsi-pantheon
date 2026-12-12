@@ -145,6 +145,7 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 type informerLane struct {
 	routerRoot, agentID string
 	consumer            *ResolvedConsumer
+	loadTasks           func(string, string) (TaskLoad, error)
 
 	run       *consumerRun
 	scored    bool
@@ -154,7 +155,7 @@ type informerLane struct {
 }
 
 func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informerLane {
-	return &informerLane{routerRoot: routerRoot, agentID: agentID, consumer: rc, scored: true}
+	return &informerLane{routerRoot: routerRoot, agentID: agentID, consumer: rc, loadTasks: LaneTaskLoad, scored: true}
 }
 
 func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
@@ -183,10 +184,11 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 // — everything decisive lives in admission.go.
 func (l *informerLane) pass(now time.Time) {
 	items, lerr := OpenItems(l.routerRoot, l.agentID)
-	tload, terr := LaneTaskLoad(l.routerRoot, l.agentID)
+	tload, terr := l.loadTasks(l.routerRoot, l.agentID)
 	if terr != nil {
 		tload = TaskLoad{}
 	}
+	lerr = laneReadError(lerr, terr)
 	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), lerr)
 
 	quotaBlocked, qerr := providerQuotaBlocked(l.agentID)
@@ -199,7 +201,7 @@ func (l *informerLane) pass(now time.Time) {
 		l.run.observe(items, tload)
 	}
 	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
-	if l.run != nil && !l.run.running() && !l.scored {
+	if l.run != nil && !l.run.running() && !l.scored && lerr == nil {
 		l.scored = true
 		tail := ""
 		if l.run.tail != nil {

@@ -1,0 +1,1 @@
+- Router wake and informer loops now treat an unreadable task ledger as unknown rather than an empty queue. They defer worker exit scoring and new dispatch until reads recover, and the wake loop does not count the outage as a running worker's idle time.
