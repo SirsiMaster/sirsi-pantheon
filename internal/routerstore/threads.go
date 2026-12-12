@@ -604,7 +604,9 @@ func (s *SQLiteStore) AudienceSince(since string) (AudienceReport, error) {
 	}
 	sinceSess := sinceSec.Format(time.RFC3339)
 	rep := AudienceReport{Since: sinceLog, ByAgent: map[string]int{}, Failures: []AudienceEntry{}, Unbound: []string{}}
-	rows, err := s.db.Query(`SELECT ts,method,session_id,agent,host,thread_id,verdict,reason FROM audience_log WHERE ts >= ? ORDER BY ts`, sinceLog)
+	// Import outcome records are not registration-gate verdicts. Keep them
+	// out of this report's gated-call and unregistered-caller statistics.
+	rows, err := s.db.Query(`SELECT ts,method,session_id,agent,host,thread_id,verdict,reason FROM audience_log WHERE ts >= ? AND method <> 'BackfillItem' ORDER BY ts`, sinceLog)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: AudienceSince: %w", err)
 	}

@@ -51,6 +51,13 @@ func TestImportAuditRecordsOutcomesWhenGateOff(t *testing.T) {
 	if outcomes["inserted"] != 1 || outcomes["conflict"] != 1 {
 		t.Fatalf("outcomes=%v", outcomes)
 	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	report, err := store.AudienceSince("2000-01-01T00:00:00Z")
+	if err != nil || report.Recorded || report.Gated != 0 || len(report.Failures) != 0 {
+		t.Fatalf("import outcomes polluted gate statistics: %+v err=%v", report, err)
+	}
 }
 
 func TestImportAuditFailureRollsBackInsert(t *testing.T) {
