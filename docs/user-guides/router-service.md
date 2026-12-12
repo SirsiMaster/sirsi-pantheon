@@ -219,6 +219,10 @@ service without replacing existing items. Before sending, it retains a new
 batch ID, logical ledger identity and the ordered source snapshot in a private file under `~/.sirsi/router-import-batches/` and prints
 the ID and marker path. The service requires an operator credential for this
 administrative operation; ordinary host and lane credentials cannot import.
+The source scan refuses to start an import if an item cannot be read or parsed.
+It is not an atomic snapshot of concurrently changing files: coordinate source
+writers or perform a subsequent reconciliation for items created or changed
+during the scan.
 
 If the command loses its connection or stops, keep the marker and inspect the
 batch with `sirsi router import-receipt BATCH_ID`. The JSON includes a bounded
