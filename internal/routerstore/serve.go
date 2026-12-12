@@ -54,6 +54,7 @@ var (
 var ownerTerminals = map[string]bool{"CompleteTaskByOwner": true, "CancelTask": true}
 
 var notServed = map[string]bool{
+	"Put":        true, // remote snapshots cannot replace authoritative rows
 	"GetSession": true, "RevokeSession": true, "TouchSession": true,
 	"BindItemSession": true, "ItemSession": true, "BindTaskSession": true, "TaskSession": true,
 	"MintHostToken": true, "MintScopedHostToken": true, "LookupHostToken": true, "RevokeHostToken": true, "ListHostTokens": true,
@@ -465,6 +466,18 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// Import can create messages under arbitrary sender and recipient names.
+		// Only the operator-wide bootstrap credential has migration authority;
+		// ordinary host tokens must use the guarded send path.
+		if (name == "Backfill" || name == "ImportReceiptPage" || name == "ImportAuthorityID") && (tokenHost != bootstrapHost || tokenID != "") {
+			entry := AudienceEntry{TS: s.opts.now().UTC().Format(time.RFC3339Nano), Method: name, SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID, Verdict: "refused", Reason: "remote import requires operator authority"}
+			if aerr := s.store.RecordAudience(entry); aerr != nil {
+				writeErr(w, http.StatusServiceUnavailable, "", "audience log unavailable: "+aerr.Error())
+				return
+			}
+			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": remote import requires operator authority")
+			return
+		}
 		// 6. the Rule of Ra — every thread registers or receives no audience.
 		if mode := s.opts.RuleOfRa; mode != "off" && !ruleOfRaExempt[name] {
 			rerr := s.ruleOfRa(sess, name)
@@ -570,6 +583,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 			ThreadID: sess.ThreadID, Runtime: sess.RuntimeHash, FreshFor: s.opts.RuleOfRaStale,
 		})
 	}
+	var importBatchID, importAuthorityID string
 	for i := 0; i < mt.NumIn(); i++ {
 		pt := mt.In(i)
 		if pt == ctxType {
@@ -582,7 +596,23 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		pv := reflect.New(pt)
 		var decodeErr error
-		if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
+		if name == "Backfill" && pt == reflect.TypeOf([]Item{}) {
+			var envelope []json.RawMessage
+			var marker string
+			if json.Unmarshal(req.Args[ai], &envelope) == nil && len(envelope) == 4 && json.Unmarshal(envelope[0], &marker) == nil {
+				if marker != "guarded-import.v3" {
+					decodeErr = fmt.Errorf("unknown guarded import protocol %q", marker)
+				} else if err := json.Unmarshal(envelope[1], &importBatchID); err != nil {
+					decodeErr = fmt.Errorf("invalid import batch ID: %w", err)
+				} else if err := json.Unmarshal(envelope[2], &importAuthorityID); err != nil {
+					decodeErr = fmt.Errorf("invalid import authority: %w", err)
+				} else {
+					decodeErr = json.Unmarshal(envelope[3], pv.Interface())
+				}
+			} else {
+				decodeErr = fmt.Errorf("remote import requires guarded-import.v3 and a retained batch and authority ID")
+			}
+		} else if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
 			decodeErr = decodeThreadCASArgument(req.Args[ai], pv.Interface().(*ThreadRecord))
 		} else {
 			decodeErr = json.Unmarshal(req.Args[ai], pv.Interface())
@@ -593,6 +623,11 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		in = append(in, pv.Elem())
 		ai++
+	}
+	// Generic state access must not bypass the operator-only receipt API.
+	if name == "GetState" && len(in) == 1 && strings.HasPrefix(in[0].String(), importReceiptPrefix) && (tokenHost != bootstrapHost || tokenID != "") {
+		writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": import receipt access requires operator authority")
+		return
 	}
 	// 6a. lane scope (schema v25): a token confined to listed agents may only call the lane API, as those
 	// agents. Checked on EVERY call including mint, before any ownership or thread rule, and deny-by-default.
@@ -755,7 +790,17 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var outs []reflect.Value
-	if isMint && tokenID != "" {
+	if name == "Backfill" {
+		backend, ok := s.store.(interface {
+			serviceImportWithReceipt(context.Context, string, string, []Item, AudienceEntry) (BackfillReport, error)
+		})
+		if !ok {
+			writeErr(w, http.StatusServiceUnavailable, "", "safe service import unavailable")
+			return
+		}
+		report, err := backend.serviceImportWithReceipt(ctx, importBatchID, importAuthorityID, in[0].Interface().([]Item), AudienceEntry{SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID})
+		outs = []reflect.Value{reflect.ValueOf(report), reflect.ValueOf(&err).Elem()}
+	} else if isMint && tokenID != "" {
 		// Record the issuing token on the session. tokenID is the bearer this request authenticated with, never a
 		// wire argument, and a mint is the only way a session row is created (a session cannot mint a session), so
 		// no later path can rewrite or blank it. The bootstrap token (tokenID "") falls through to the plain mint.

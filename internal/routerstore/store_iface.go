@@ -38,6 +38,10 @@ type Store interface {
 	AddTask(t Task) error
 	AllocateIdentifier(namespace, title, owner string) (Identifier, error)
 	Backfill(items []Item) (BackfillReport, error)
+	// ImportAuthorityID identifies the logical ledger for a remote import.
+	ImportAuthorityID() (string, error)
+	// ImportReceiptPage returns a bounded page of an import's recorded decisions.
+	ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error)
 	BindItemSession(id, session string) error
 	BindTaskSession(agent, taskID, session string) error
 	Block(id, token, reason string) error

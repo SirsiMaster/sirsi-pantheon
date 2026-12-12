@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -234,8 +235,65 @@ func ListInbox(root, agent string) ([]Item, error) {
 	return items, nil
 }
 
+// getStrict validates the simple key/value frontmatter understood by parse.
+// A malformed or duplicate line must not silently remove a dependency during
+// migration. Normal listing intentionally retains its historical behavior.
+func getStrict(root, id string) (Item, error) {
+	data, err := os.ReadFile(filepath.Join(itemsDir(root), id+".md"))
+	if err != nil {
+		return Item{}, err
+	}
+	content := string(data)
+	it, err := parse(id, content)
+	if err != nil {
+		return Item{}, err
+	}
+	end := strings.Index(content[4:], "\n---\n")
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(content[4:4+end], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || seen[key] {
+			return Item{}, fmt.Errorf("invalid or duplicate frontmatter field")
+		}
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+				return Item{}, fmt.Errorf("invalid frontmatter field name")
+			}
+		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, `"`) {
+			decoded, err := strconv.Unquote(value)
+			if err != nil || decoded != unquoteYAML(value) {
+				return Item{}, fmt.Errorf("invalid or unsupported quoted frontmatter value")
+			}
+		} else if strings.HasPrefix(value, "'") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "|") || strings.HasPrefix(value, ">") || strings.Contains(value, " #") {
+			return Item{}, fmt.Errorf("unsupported frontmatter value")
+		}
+		seen[key] = true
+	}
+	if strings.TrimSpace(it.From) == "" || strings.TrimSpace(it.To) == "" || strings.TrimSpace(it.Status) == "" {
+		return Item{}, fmt.Errorf("missing required from, to or status field")
+	}
+	return it, nil
+}
+
 // ListAll returns every item regardless of status.
 func ListAll(root string) ([]Item, error) {
+	return listAll(root, false)
+}
+
+// ListAllStrict fails if any item cannot be read or parsed. Migration uses it
+// so a successful snapshot cannot silently omit a source item.
+func ListAllStrict(root string) ([]Item, error) {
+	return listAll(root, true)
+}
+
+func listAll(root string, strict bool) ([]Item, error) {
 	entries, err := os.ReadDir(itemsDir(root))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -249,8 +307,17 @@ func ListAll(root string) ([]Item, error) {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".md")
-		it, err := Get(root, id)
+		var it Item
+		var err error
+		if strict {
+			it, err = getStrict(root, id)
+		} else {
+			it, err = Get(root, id)
+		}
 		if err != nil {
+			if strict {
+				return nil, fmt.Errorf("read item %q: %w", id, err)
+			}
 			continue
 		}
 		items = append(items, it)
