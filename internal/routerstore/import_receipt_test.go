@@ -1,7 +1,9 @@
 package routerstore
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 )
@@ -94,5 +96,126 @@ func TestReserveImportReceiptConcurrentSameIdentity(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("created count=%d, want exactly one", count)
+	}
+}
+
+func TestImportReceiptItemResumeAndConflict(t *testing.T) {
+	s := newTestStore(t)
+	id := "aabbccddeeff0011aabbccddeeff0011"
+	items := []Item{{ID: "receipt-first", From: "a", To: "b", Status: "open"}, {ID: "receipt-second", From: "a", To: "b", Status: "open"}}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, 1, items[1]); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("out-of-order item accepted: %v", err)
+	}
+	first, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0])
+	if err != nil || first.Outcome != "inserted" {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	raw, ok, err := s.GetState(importReceiptPrefix + id)
+	if err != nil || !ok {
+		t.Fatalf("read receipt=%v %v", ok, err)
+	}
+	var after importReceipt
+	if err := json.Unmarshal([]byte(raw), &after); err != nil || after.Next != 1 || after.State != "incomplete" {
+		t.Fatalf("prefix=%+v err=%v", after, err)
+	}
+	if err := s.CloseItem(items[0].ID, "retained"); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0])
+	if err != nil || replay != first {
+		t.Fatalf("replay=%+v err=%v", replay, err)
+	}
+	changed := items[0]
+	changed.Instructions = "changed"
+	if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, changed); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("changed replay accepted: %v", err)
+	}
+	second, err := s.applyImportReceiptItem(id, meta.InputSHA256, 1, items[1])
+	if err != nil || second.Outcome != "inserted" {
+		t.Fatalf("second=%+v err=%v", second, err)
+	}
+	raw, _, err = s.GetState(importReceiptPrefix + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), &after); err != nil || after.Next != 2 || after.State != "complete" {
+		t.Fatalf("terminal=%+v err=%v", after, err)
+	}
+	got, err := s.Get(items[0].ID)
+	if err != nil || got.Result != "retained" || got.Status != "closed" {
+		t.Fatalf("state overwritten=%+v err=%v", got, err)
+	}
+}
+
+func TestImportReceiptConcurrentSameItem(t *testing.T) {
+	s := newTestStore(t)
+	id := "11223344556677881122334455667788"
+	items := []Item{{ID: "concurrent-receipt-item", From: "a", To: "b", Status: "open"}}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		item importReceiptItem
+		err  error
+	}
+	results := make(chan result, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, e := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0])
+			results <- result{v, e}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for r := range results {
+		if r.err != nil || r.item.Outcome != "inserted" {
+			t.Fatalf("duplicate decision=%+v", r)
+		}
+	}
+	raw, _, err := s.GetState(importReceiptPrefix + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after importReceipt
+	if err := json.Unmarshal([]byte(raw), &after); err != nil || after.Next != 1 || after.State != "complete" {
+		t.Fatalf("receipt=%+v err=%v", after, err)
+	}
+}
+
+func TestImportReceiptFailureRollsBackItemAndCursor(t *testing.T) {
+	s := newTestStore(t)
+	id := "99887766554433229988776655443322"
+	items := []Item{{ID: "receipt-rollback", From: "a", To: "b", Status: "open"}}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "operator"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Occupy the internal item slot to force its receipt insertion to fail after
+	// the item insert. This simulates a storage inconsistency inside one batch.
+	slot := fmt.Sprintf("%s%s:item:%012d", importReceiptPrefix, id, 0)
+	if _, err := s.exec(`INSERT INTO state(key,value) VALUES(?,?)`, slot, "occupied"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0]); err == nil {
+		t.Fatal("expected receipt insertion failure")
+	}
+	if _, err := s.Get(items[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("item survived rollback: %v", err)
+	}
+	raw, ok, err := s.GetState(importReceiptPrefix + id)
+	if err != nil || !ok {
+		t.Fatalf("read meta present=%v err=%v", ok, err)
+	}
+	var got importReceipt
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || got.Next != 0 || got.State != "incomplete" {
+		t.Fatalf("cursor advanced on failure: %+v err=%v", got, err)
 	}
 }
