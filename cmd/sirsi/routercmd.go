@@ -1317,7 +1317,7 @@ var routerMigrateCmd = &cobra.Command{
 			return err
 		}
 		fmt.Printf("  Files seen:   %d\n", rep.FilesSeen)
-		fmt.Printf("  Imported:     %d new, %d refreshed (count-out %d)\n", rep.Inserted, rep.Updated, rep.CountOut())
+		fmt.Printf("  Imported:     %d new, %d refreshed, %d unchanged (count-out %d)\n", rep.Inserted, rep.Updated, rep.Unchanged, rep.CountOut())
 		fmt.Printf("  Spot-checked: %d item(s) byte-compared file↔store\n", rep.SpotChecked)
 		if len(rep.Errors) > 0 {
 			for _, e := range rep.Errors {
@@ -1328,7 +1328,7 @@ var routerMigrateCmd = &cobra.Command{
 		if rep.CountOut() != rep.FilesSeen {
 			return fmt.Errorf("count-in %d != count-out %d — zero-loss NOT proven", rep.FilesSeen, rep.CountOut())
 		}
-		fmt.Println("  ✔ Zero-loss verified: count-in == count-out, spot-checks match.")
+		fmt.Println("  ✔ Counts match; sampled item fields match.")
 		return nil
 	},
 }

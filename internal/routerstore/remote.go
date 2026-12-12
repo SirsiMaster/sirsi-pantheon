@@ -556,6 +556,12 @@ func (rs *RemoteStore) call(method string, args []any, outs ...any) error {
 }
 
 func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, outs ...any) error {
+	if method == "Backfill" && len(args) == 1 {
+		if items, ok := args[0].([]Item); ok {
+			// An old server rejects the envelope before it can replay a stale snapshot.
+			args = []any{[]any{"guarded-import.v1", items}}
+		}
+	}
 	if method == "UpsertThreadCAS" && len(args) == 1 {
 		if record, ok := args[0].(ThreadRecord); ok && record.CreateOnly {
 			// An old server cannot decode this array as a ThreadRecord, so it

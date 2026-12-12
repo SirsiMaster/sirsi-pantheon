@@ -54,6 +54,7 @@ var (
 var ownerTerminals = map[string]bool{"CompleteTaskByOwner": true, "CancelTask": true}
 
 var notServed = map[string]bool{
+	"Put":        true, // remote snapshots cannot replace authoritative rows
 	"GetSession": true, "RevokeSession": true, "TouchSession": true,
 	"BindItemSession": true, "ItemSession": true, "BindTaskSession": true, "TaskSession": true,
 	"MintHostToken": true, "MintScopedHostToken": true, "LookupHostToken": true, "RevokeHostToken": true, "ListHostTokens": true,
@@ -582,7 +583,19 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		pv := reflect.New(pt)
 		var decodeErr error
-		if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
+		if name == "Backfill" && pt == reflect.TypeOf([]Item{}) {
+			var envelope []json.RawMessage
+			var marker string
+			if json.Unmarshal(req.Args[ai], &envelope) == nil && len(envelope) == 2 && json.Unmarshal(envelope[0], &marker) == nil {
+				if marker != "guarded-import.v1" {
+					decodeErr = fmt.Errorf("unknown guarded import protocol %q", marker)
+				} else {
+					decodeErr = json.Unmarshal(envelope[1], pv.Interface())
+				}
+			} else {
+				decodeErr = json.Unmarshal(req.Args[ai], pv.Interface())
+			}
+		} else if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
 			decodeErr = decodeThreadCASArgument(req.Args[ai], pv.Interface().(*ThreadRecord))
 		} else {
 			decodeErr = json.Unmarshal(req.Args[ai], pv.Interface())
@@ -755,7 +768,17 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var outs []reflect.Value
-	if isMint && tokenID != "" {
+	if name == "Backfill" {
+		backend, ok := s.store.(interface {
+			serviceImport([]Item) (BackfillReport, error)
+		})
+		if !ok {
+			writeErr(w, http.StatusServiceUnavailable, "", "safe service import unavailable")
+			return
+		}
+		report, err := backend.serviceImport(in[0].Interface().([]Item))
+		outs = []reflect.Value{reflect.ValueOf(report), reflect.ValueOf(&err).Elem()}
+	} else if isMint && tokenID != "" {
 		// Record the issuing token on the session. tokenID is the bearer this request authenticated with, never a
 		// wire argument, and a mint is the only way a session row is created (a session cannot mint a session), so
 		// no later path can rewrite or blank it. The bootstrap token (tokenID "") falls through to the plain mint.

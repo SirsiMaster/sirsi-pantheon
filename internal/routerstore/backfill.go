@@ -3,13 +3,14 @@ package routerstore
 import "fmt"
 
 // BackfillReport summarizes a Backfill run so a future `sirsi router migrate`
-// (PRD Phase 4) can prove zero data loss: count-in == Inserted+Updated, and a
-// caller can spot-check bodies via Get.
+// (PRD Phase 4) can compare input and output counts, including unchanged
+// items, and a caller can spot-check bodies via Get.
 type BackfillReport struct {
-	Seen     int      // items handed to Backfill
-	Inserted int      // ids not previously present
-	Updated  int      // ids that already existed and were refreshed
-	Errors   []string // per-item failures (id: reason); Backfill is best-effort
+	Seen      int      // items handed to Backfill
+	Inserted  int      // ids not previously present
+	Updated   int      // ids that already existed and were refreshed
+	Unchanged int      // existing identical snapshots retained without a write
+	Errors    []string // per-item failures (id: reason); Backfill is best-effort
 }
 
 // Backfill mirrors a slice of items into the store. It is the store-side spine

@@ -19,12 +19,13 @@ type MigrateReport struct {
 	FilesSeen   int
 	Inserted    int
 	Updated     int
+	Unchanged   int
 	SpotChecked int
 	Errors      []string
 }
 
 // CountOut is the number of items that verifiably landed in the store.
-func (r MigrateReport) CountOut() int { return r.Inserted + r.Updated }
+func (r MigrateReport) CountOut() int { return r.Inserted + r.Updated + r.Unchanged }
 
 // adaptWorkItem projects a canonical file item into its store row —
 // field-for-field (the pairing routerstore's reflection test enforces).
@@ -67,7 +68,7 @@ func (f *Facade) Migrate() (MigrateReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("dispatch: migrate: backfill: %w", err)
 	}
-	rep.Inserted, rep.Updated = bf.Inserted, bf.Updated
+	rep.Inserted, rep.Updated, rep.Unchanged = bf.Inserted, bf.Updated, bf.Unchanged
 	rep.Errors = append(rep.Errors, bf.Errors...)
 
 	// Spot-check first, middle, and last migrated items: the store row must
