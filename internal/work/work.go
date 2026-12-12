@@ -234,6 +234,41 @@ func ListInbox(root, agent string) ([]Item, error) {
 	return items, nil
 }
 
+// getStrict validates the simple key/value frontmatter understood by parse.
+// A malformed or duplicate line must not silently remove a dependency during
+// migration. Normal listing intentionally retains its historical behavior.
+func getStrict(root, id string) (Item, error) {
+	data, err := os.ReadFile(filepath.Join(itemsDir(root), id+".md"))
+	if err != nil {
+		return Item{}, err
+	}
+	content := string(data)
+	it, err := parse(id, content)
+	if err != nil {
+		return Item{}, err
+	}
+	end := strings.Index(content[4:], "\n---\n")
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(content[4:4+end], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, _, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" || seen[key] {
+			return Item{}, fmt.Errorf("invalid or duplicate frontmatter field")
+		}
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+				return Item{}, fmt.Errorf("invalid frontmatter field name")
+			}
+		}
+		seen[key] = true
+	}
+	return it, nil
+}
+
 // ListAll returns every item regardless of status.
 func ListAll(root string) ([]Item, error) {
 	return listAll(root, false)
@@ -259,7 +294,13 @@ func listAll(root string, strict bool) ([]Item, error) {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".md")
-		it, err := Get(root, id)
+		var it Item
+		var err error
+		if strict {
+			it, err = getStrict(root, id)
+		} else {
+			it, err = Get(root, id)
+		}
 		if err != nil {
 			if strict {
 				return nil, fmt.Errorf("read item %q: %w", id, err)
