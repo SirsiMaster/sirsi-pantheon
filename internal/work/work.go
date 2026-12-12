@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -254,7 +255,7 @@ func getStrict(root, id string) (Item, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, _, ok := strings.Cut(line, ":")
+		key, value, ok := strings.Cut(line, ":")
 		key = strings.TrimSpace(key)
 		if !ok || key == "" || seen[key] {
 			return Item{}, fmt.Errorf("invalid or duplicate frontmatter field")
@@ -264,7 +265,19 @@ func getStrict(root, id string) (Item, error) {
 				return Item{}, fmt.Errorf("invalid frontmatter field name")
 			}
 		}
+		value = strings.TrimSpace(value)
+		if strings.HasPrefix(value, `"`) {
+			decoded, err := strconv.Unquote(value)
+			if err != nil || decoded != unquoteYAML(value) {
+				return Item{}, fmt.Errorf("invalid or unsupported quoted frontmatter value")
+			}
+		} else if strings.HasPrefix(value, "'") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "|") || strings.HasPrefix(value, ">") || strings.Contains(value, " #") {
+			return Item{}, fmt.Errorf("unsupported frontmatter value")
+		}
 		seen[key] = true
+	}
+	if strings.TrimSpace(it.From) == "" || strings.TrimSpace(it.To) == "" || strings.TrimSpace(it.Status) == "" {
+		return Item{}, fmt.Errorf("missing required from, to or status field")
 	}
 	return it, nil
 }

@@ -98,7 +98,7 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 }
 
 func TestMigrationRefusesUnreadableOrMalformedSource(t *testing.T) {
-	for _, kind := range []string{"malformed", "unreadable", "malformed-dependency", "malformed-dependency-colon", "duplicate-dependency"} {
+	for _, kind := range []string{"malformed", "unreadable", "malformed-dependency", "malformed-dependency-colon", "duplicate-dependency", "unterminated-quote", "missing-routing"} {
 		t.Run(kind, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "router")
 			if err := work.EnsureRoot(root); err != nil {
@@ -115,11 +115,15 @@ func TestMigrationRefusesUnreadableOrMalformedSource(t *testing.T) {
 			case "unreadable":
 				err = os.Symlink(filepath.Join(root, "missing"), path)
 			case "malformed-dependency":
-				err = os.WriteFile(path, []byte("---\nstatus: open\nblocked_by dependency-id\n---\n"), 0600)
+				err = os.WriteFile(path, []byte("---\nfrom: a\nto: b\nstatus: open\nblocked_by dependency-id\n---\n"), 0600)
 			case "malformed-dependency-colon":
-				err = os.WriteFile(path, []byte("---\nstatus: open\nblocked_by dependency-id: x\n---\n"), 0600)
+				err = os.WriteFile(path, []byte("---\nfrom: a\nto: b\nstatus: open\nblocked_by dependency-id: x\n---\n"), 0600)
 			case "duplicate-dependency":
-				err = os.WriteFile(path, []byte("---\nblocked_by: first\nblocked_by: second\n---\n"), 0600)
+				err = os.WriteFile(path, []byte("---\nfrom: a\nto: b\nstatus: open\nblocked_by: first\nblocked_by: second\n---\n"), 0600)
+			case "unterminated-quote":
+				err = os.WriteFile(path, []byte("---\nfrom: a\nto: b\nstatus: open\nblocked_by: \"dependency-id\n---\n"), 0600)
+			case "missing-routing":
+				err = os.WriteFile(path, []byte("---\nstatus: open\n---\n"), 0600)
 			}
 			if err != nil {
 				t.Fatal(err)
