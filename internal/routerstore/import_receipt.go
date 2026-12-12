@@ -2,8 +2,10 @@ package routerstore
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -160,6 +162,10 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 }
 
 func (s *SQLiteStore) applyImportReceiptItemAs(batchID, digest string, index int, item Item, actor AudienceEntry) (ImportReceiptItem, error) {
+	return s.applyImportReceiptItemWithDependency(batchID, digest, index, item, nil, actor)
+}
+
+func (s *SQLiteStore) applyImportReceiptItemWithDependency(batchID, digest string, index int, item Item, dependency *Item, actor AudienceEntry) (ImportReceiptItem, error) {
 	var result ImportReceiptItem
 	if err := ValidateImportBatchID(batchID); err != nil {
 		return result, err
@@ -226,6 +232,24 @@ func (s *SQLiteStore) applyImportReceiptItemAs(batchID, digest string, index int
 			result.Outcome = "invalid-id"
 		case !validStatus(normalized.Status):
 			result.Outcome = "invalid-status"
+		case normalized.BlockedBy != "":
+			if dependency == nil || dependency.ID != normalized.BlockedBy {
+				result.Outcome = "conflict"
+				break
+			}
+			expected := *dependency
+			if expected.Status == "" {
+				expected.Status = "open"
+			}
+			existing, e := scanItem(tx.QueryRow(`SELECT `+itemCols+` FROM items WHERE id=?`+s.dialect().forUpdate, expected.ID).Scan)
+			if errors.Is(e, sql.ErrNoRows) || (e == nil && existing != expected) {
+				result.Outcome = "conflict"
+				break
+			}
+			if e != nil {
+				return e
+			}
+			fallthrough
 		default:
 			q := `INSERT INTO items (` + itemCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
 			r, e := tx.Exec(q, normalized.ID, normalized.From, normalized.To, normalized.Title, normalized.Type, normalized.Status, normalized.Opened, normalized.Closed, normalized.Instructions, normalized.Result, normalized.WakeStatus, normalized.WakeAttemptedAt, normalized.WakeAdapter, normalized.WakeError, normalized.BlockedBy, normalized.AckedAt)

@@ -223,6 +223,11 @@ The source scan refuses to start an import if an item cannot be read or parsed.
 It is not an atomic snapshot of concurrently changing files: coordinate source
 writers or perform a subsequent reconciliation for items created or changed
 during the scan.
+An item with a dependency is imported only if that dependency is present in
+the retained batch and already matches the destination item. Otherwise it is
+reported as a conflict, so a different completed destination item cannot
+unblock it. After reconciling the blocker, make a new batch for the remaining
+items; resuming the original batch preserves its recorded conflict.
 
 If the command loses its connection or stops, keep the marker and inspect the
 batch with `sirsi router import-receipt BATCH_ID`. The JSON includes a bounded

@@ -20,11 +20,24 @@ func (s *SQLiteStore) serviceImportWithReceipt(ctx context.Context, batchID, aut
 		return rep, fmt.Errorf("routerstore: import batch %s receipt: %w", batchID, err)
 	}
 	meta = page.Receipt
+	byID := make(map[string]Item, len(items))
+	duplicate := make(map[string]bool)
+	for _, item := range items {
+		if _, exists := byID[item.ID]; exists {
+			duplicate[item.ID] = true
+		}
+		byID[item.ID] = item
+	}
 	for meta.Next < len(items) {
 		if err := ctx.Err(); err != nil {
 			return rep, fmt.Errorf("routerstore: import batch %s incomplete: %w", batchID, err)
 		}
-		_, err := s.applyImportReceiptItemAs(batchID, meta.InputSHA256, meta.Next, items[meta.Next], actor)
+		item := items[meta.Next]
+		var dependency *Item
+		if expected, ok := byID[item.BlockedBy]; ok && item.BlockedBy != "" && !duplicate[item.BlockedBy] {
+			dependency = &expected
+		}
+		_, err := s.applyImportReceiptItemWithDependency(batchID, meta.InputSHA256, meta.Next, item, dependency, actor)
 		if err != nil {
 			return rep, fmt.Errorf("routerstore: import batch %s incomplete: %w", batchID, err)
 		}

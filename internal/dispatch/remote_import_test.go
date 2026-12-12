@@ -36,9 +36,6 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := work.SetBlockedBy(root, id, "unresolved-source-dependency"); err != nil {
-		t.Fatal(err)
-	}
 	f := New(root, client)
 	if _, err := f.Migrate(); err == nil {
 		t.Fatal("remote migration without a retained batch ID must refuse")
@@ -68,10 +65,6 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 	first, err := f.MigrateWithBatch("11111111111111111111111111111111", authority, snapshot)
 	if err != nil || first.Inserted != 1 || first.CountOut() != 1 || len(first.Errors) != 0 {
 		t.Fatalf("first migration=%+v err=%v", first, err)
-	}
-	imported, err := backend.Get(id)
-	if err != nil || imported.BlockedBy != "unresolved-source-dependency" {
-		t.Fatalf("import lost source dependency: item=%+v err=%v", imported, err)
 	}
 	page, err := client.ImportReceiptPage("11111111111111111111111111111111", 0, 10)
 	if err != nil || page.Receipt.State != "complete" || len(page.Items) != 1 || page.Items[0].ItemID != id {
