@@ -1,6 +1,14 @@
 package routerstore
 
-import "testing"
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+)
 
 // Two same-second sends with the same ID must not erase the first result.
 // The clock and database are synthetic and isolated from the real router.
@@ -28,11 +36,49 @@ func TestLegacySendCollisionPreservesClosedItem(t *testing.T) {
 	if after.Status != before.Status || after.Result != before.Result || after.AckedAt != before.AckedAt || after.Instructions != before.Instructions {
 		t.Fatalf("same-ID send erased existing recipient state: before=(%q,%q,%q,%q), after=(%q,%q,%q,%q)", before.Status, before.Result, before.AckedAt, before.Instructions, after.Status, after.Result, after.AckedAt, after.Instructions)
 	}
-	if sendErr != nil || secondID == id {
-		t.Fatalf("second send did not get its own id: id=%q err=%v", secondID, sendErr)
+	if sendErr == nil || secondID != "" {
+		t.Fatalf("ambiguous second send must refuse: id=%q err=%v", secondID, sendErr)
 	}
-	second, err := s.Get(secondID)
-	if err != nil || second.Instructions != "second" {
-		t.Fatalf("second send was not preserved: %+v err=%v", second, err)
+	items, err := s.ListAll(t.Context())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("collision created a duplicate: items=%+v err=%v", items, err)
+	}
+}
+
+// A lost response after Send commits must not result in a second delivery.
+type discardFirstSendResponse struct{ done atomic.Bool }
+
+func (d *discardFirstSendResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil && req.URL.Path == "/v1/call/Send" && d.done.CompareAndSwap(false, true) {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return nil, errors.New("synthetic lost send response")
+	}
+	return resp, err
+}
+func TestLegacySendLostResponseDoesNotDuplicate(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	s.now = func() time.Time { return now }
+	h, err := Handler(s, ServerOptions{Token: "fixture", now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	client := NewRemoteStore(srv.URL, "fixture")
+	client.sessionDir = ""
+	client.now = func() time.Time { return now }
+	client.client.Transport = &discardFirstSendResponse{}
+	if _, err := client.Send("sender", "recipient", "same title", "review", "body"); err == nil {
+		t.Fatal("expected a lost response")
+	}
+	if _, err := client.Send("sender", "recipient", "same title", "review", "body"); err == nil {
+		t.Fatal("uncertain retry must refuse")
+	}
+	items, err := s.ListAll(t.Context())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("retry duplicated a delivery: items=%+v err=%v", items, err)
 	}
 }

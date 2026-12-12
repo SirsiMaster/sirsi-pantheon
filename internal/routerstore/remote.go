@@ -556,6 +556,9 @@ func (rs *RemoteStore) call(method string, args []any, outs ...any) error {
 }
 
 func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, outs ...any) error {
+	if method == "Put" {
+		return fmt.Errorf("routerstore: remote Put is disabled; use guarded import or message lifecycle operations")
+	}
 	if method == "Backfill" && len(args) == 1 {
 		if items, ok := args[0].([]Item); ok {
 			// An old server rejects the envelope before it can replay a stale snapshot.

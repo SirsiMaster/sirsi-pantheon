@@ -50,30 +50,20 @@ func (s *SQLiteStore) serviceImport(items []Item) (BackfillReport, error) {
 	return rep, nil
 }
 
-// sendCreateOnly allocates a fresh ID on a same-second collision;
-// unlike Put it never changes an existing message or its lifecycle state.
+// sendCreateOnly refuses a collision: the existing row may be the result of a
+// previous send whose response was lost, so allocating a new ID could duplicate it.
 func (s *SQLiteStore) sendCreateOnly(it Item) (string, error) {
-	base := it.ID
-	for attempt := 0; attempt < 4; attempt++ {
-		if attempt > 0 {
-			suffix, err := newToken()
-			if err != nil {
-				return "", err
-			}
-			it.ID = base + "-" + suffix
-		}
-		q := `INSERT INTO items (` + itemCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
-		res, err := s.exec(q, it.ID, it.From, it.To, it.Title, it.Type, it.Status, it.Opened, it.Closed, it.Instructions, it.Result, it.WakeStatus, it.WakeAttemptedAt, it.WakeAdapter, it.WakeError, it.BlockedBy, it.AckedAt)
-		if err != nil {
-			return "", err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return "", fmt.Errorf("send outcome unknown: %w", err)
-		}
-		if n == 1 {
-			return it.ID, nil
-		}
+	q := `INSERT INTO items (` + itemCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+	res, err := s.exec(q, it.ID, it.From, it.To, it.Title, it.Type, it.Status, it.Opened, it.Closed, it.Instructions, it.Result, it.WakeStatus, it.WakeAttemptedAt, it.WakeAdapter, it.WakeError, it.BlockedBy, it.AckedAt)
+	if err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("send: could not allocate a unique item id")
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("send outcome unknown: %w", err)
+	}
+	if n == 1 {
+		return it.ID, nil
+	}
+	return "", fmt.Errorf("send: item %q already exists; reconcile the prior send before retrying", it.ID)
 }

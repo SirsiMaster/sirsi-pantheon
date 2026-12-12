@@ -466,6 +466,18 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// Import can create messages under arbitrary sender and recipient names.
+		// Only the operator-wide bootstrap credential has migration authority;
+		// ordinary host tokens must use the guarded send path.
+		if name == "Backfill" && (tokenHost != bootstrapHost || tokenID != "") {
+			entry := AudienceEntry{TS: s.opts.now().UTC().Format(time.RFC3339Nano), Method: name, SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID, Verdict: "refused", Reason: "remote import requires operator authority"}
+			if aerr := s.store.RecordAudience(entry); aerr != nil {
+				writeErr(w, http.StatusServiceUnavailable, "", "audience log unavailable: "+aerr.Error())
+				return
+			}
+			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": remote import requires operator authority")
+			return
+		}
 		// 6. the Rule of Ra — every thread registers or receives no audience.
 		if mode := s.opts.RuleOfRa; mode != "off" && !ruleOfRaExempt[name] {
 			rerr := s.ruleOfRa(sess, name)

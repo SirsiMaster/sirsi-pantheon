@@ -65,3 +65,26 @@ func TestGuardedImportRefusesScopedLane(t *testing.T) {
 		t.Fatal("refused scoped import wrote a row")
 	}
 }
+
+func TestGuardedImportRefusesUnscopedHost(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	token, _, err := f.backend.MintHostToken("ordinary-host", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := NewRemoteStore(f.url, token)
+	rs.sessionDir, rs.host, rs.agent = "", "ordinary-host", "sender"
+	item := Item{ID: "unscoped-import-test", From: "another-agent", To: "recipient", Status: "open"}
+	_, err = rs.Backfill([]Item{item})
+	wantLaneScope(t, "unscoped host Backfill", err)
+	if _, err := f.backend.Get(item.ID); err == nil {
+		t.Fatal("refused unscoped host import wrote a row")
+	}
+}
+
+func TestRemotePutRefusedBeforeNetwork(t *testing.T) {
+	rs := NewRemoteStore("http://127.0.0.1:1", "fixture")
+	if err := rs.Put(Item{ID: "unsafe-upsert"}); err == nil || !strings.Contains(err.Error(), "remote Put is disabled") {
+		t.Fatalf("remote Put did not refuse before network access: %v", err)
+	}
+}
