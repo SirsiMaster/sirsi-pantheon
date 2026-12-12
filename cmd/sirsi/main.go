@@ -765,6 +765,8 @@ func init() {
 		return router.ReadSessionAgentMarker(sid), router.ReadSessionThreadMarker(sid)
 	}
 
+	routerstore.SessionIDHook = router.CurrentSessionID
+
 	rootCmd.PersistentFlags().BoolVar(&JsonOutput, "json", false, "Output in JSON format")
 	rootCmd.PersistentFlags().BoolVar(&quietMode, "quiet", false, "Suppress output")
 	rootCmd.PersistentFlags().BoolVarP(&verboseMode, "verbose", "v", false, "Debug logging")

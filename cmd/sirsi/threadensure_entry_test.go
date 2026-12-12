@@ -457,12 +457,16 @@ func TestAttendedEnsureCobraHTTPMarkerAndScopeRefusals(t *testing.T) {
 				observe := func() (int, string, error) {
 					calls++
 					if calls == 1 {
-						p := filepath.Join(f.home, ".claude", "run", "thread-by-session", f.session)
-						if err := os.Remove(p); err != nil {
-							return 0, "", err
-						}
-						if err := os.Mkdir(p, 0700); err != nil {
-							return 0, "", err
+						// Block the primary marker and its ~/.sirsi/run mirror: a write
+						// that lands in either one is not a marker failure.
+						for _, root := range []string{filepath.Join(".claude", "run"), filepath.Join(".sirsi", "run")} {
+							p := filepath.Join(f.home, root, "thread-by-session", f.session)
+							if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+								return 0, "", err
+							}
+							if err := os.MkdirAll(p, 0700); err != nil {
+								return 0, "", err
+							}
 						}
 					}
 					return f.pid, f.start, nil

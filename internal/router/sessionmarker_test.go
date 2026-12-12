@@ -29,6 +29,35 @@ func TestCurrentSessionIDProviderBindings(t *testing.T) {
 	}
 }
 
+// A sandboxed worker cannot write ~/.claude/run (EPERM) but can write ~/.sirsi/run;
+// registration must still leave a readable marker.
+func TestSessionMarkersFallBackWhenPrimaryUnwritable(t *testing.T) {
+	root := t.TempDir()
+	old := sessionMarkerDirOverride
+	sessionMarkerDirOverride = root
+	t.Cleanup(func() { sessionMarkerDirOverride = old })
+	// Make both primary writes fail: a directory where the agent marker file
+	// goes, a plain file where the thread marker dir goes.
+	if err := os.Mkdir(filepath.Join(root, "sess-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "thread-by-session"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSessionThreadMarker("sess-1", "thr-child"); err != nil {
+		t.Fatalf("fallback write failed: %v", err)
+	}
+	if err := WriteSessionAgentMarker("sess-1", "lane"); err != nil {
+		t.Fatalf("fallback write failed: %v", err)
+	}
+	if got := ReadSessionThreadMarker("sess-1"); got != "thr-child" {
+		t.Fatalf("thread marker = %q", got)
+	}
+	if got := ReadSessionAgentMarker("sess-1"); got != "lane" {
+		t.Fatalf("agent marker = %q", got)
+	}
+}
+
 func TestCheckedCurrentSessionIDPrefersThreadAndFallsBackToRoot(t *testing.T) {
 	t.Setenv(SessionIDEnv, "")
 	t.Setenv("CODEX_SESSION_ID", "parent-session")

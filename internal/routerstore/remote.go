@@ -131,6 +131,8 @@ type RemoteStore struct {
 
 	host, agent, runtime string
 	threadID             string // SIRSI_THREAD_ID: the registered thread this process works for (Rule of Ra)
+	sessionHint          string // this process's provider session id; set only when an env thread is bound with no marker
+	adoptTried           bool   // the actual-thread lookup runs at most once per client
 	sessionDir           string // "" disables the on-disk cache (tests)
 
 	mu           sync.Mutex
@@ -156,6 +158,11 @@ var _ Store = (*RemoteStore)(nil)
 // identity leaks into spawned children (PR #730). Each field falls back
 // independently: the hook fills only what the environment left empty.
 var IdentityHook func() (agent, threadID string)
+
+// SessionIDHook returns this process's provider session id ("" when it has none).
+// Used only to look up, server-side, the thread this session registered when no
+// writable marker could carry it (sandboxed workers). Nil in library/test use.
+var SessionIDHook func() string
 
 // EnvUseMachineIDHost opts THIS process into claiming a stable machine id
 // (internal/machineid.MachineID — the hardware UUID) instead of os.Hostname()
@@ -207,11 +214,22 @@ func newRemoteStore(base, token string, caller *callerBinding) *RemoteStore {
 	if caller != nil {
 		agent, threadID = caller.agent, caller.thread
 	}
-	if caller == nil && (agent == "" || threadID == "") && IdentityHook != nil {
+	markerBound := false
+	if caller == nil && IdentityHook != nil {
 		hookAgent, hookThread := IdentityHook()
 		hookAgent, hookThread = strings.TrimSpace(hookAgent), strings.TrimSpace(hookThread)
 		if agent == "" {
 			agent = hookAgent
+		}
+		// A dispatched child inherits the wake controller's SIRSI_THREAD_ID (the
+		// dispatcher binding). Once the child registered its OWN session thread
+		// for the same agent, that session marker is the actual executor and
+		// beats the injected env thread. The marker is keyed on this process's
+		// own provider session id, must name the same agent, and the service
+		// still verifies the thread is registered to that agent on this host
+		// when the session is minted, so this asserts nothing the server trusts.
+		if threadID != "" && hookThread != "" && hookThread != threadID && hookAgent != "" && hookAgent == agent {
+			threadID = hookThread
 		}
 		// Adopt the marker's thread only when it belongs to the agent we are
 		// about to bind as. A thread is meaningful only paired with its own
@@ -223,6 +241,14 @@ func newRemoteStore(base, token string, caller *callerBinding) *RemoteStore {
 		if threadID == "" && hookThread != "" && hookAgent != "" && hookAgent == agent {
 			threadID = hookThread
 		}
+		markerBound = hookThread != "" && hookThread == threadID
+	}
+	// An env thread with no marker behind it may be an inherited dispatcher
+	// binding whose real session thread no writable marker could carry; remember
+	// the session id so ensureSession can look the actual thread up server-side.
+	sessionHint := ""
+	if caller == nil && SessionIDHook != nil && threadID != "" && !markerBound {
+		sessionHint = strings.TrimSpace(SessionIDHook())
 	}
 	if agent == "" {
 		// A dispatched consumer's lane is named by the wake loop's contract
@@ -257,6 +283,7 @@ func newRemoteStore(base, token string, caller *callerBinding) *RemoteStore {
 		host:        host,
 		agent:       agent,
 		threadID:    threadID,
+		sessionHint: sessionHint,
 		runtime:     RuntimeHash(),
 		sessionDir:  dir,
 		now:         func() time.Time { return time.Now().UTC() },
@@ -344,6 +371,7 @@ func (rs *RemoteStore) ensureSession(ctx context.Context) (Session, error) {
 	}
 	epoch := rs.sessionEpoch
 	rs.mu.Unlock()
+	rs.adoptActualThread(ctx)
 	if rs.sessionDir != "" {
 		for _, path := range rs.sessionPaths() {
 			if b, err := os.ReadFile(path); err == nil {
@@ -388,6 +416,52 @@ func (rs *RemoteStore) ensureSession(ctx context.Context) (Session, error) {
 		}
 	}
 	return minted, nil
+}
+
+// adoptActualThread rebinds a client whose env thread is an inherited dispatcher
+// binding to the thread THIS provider session registered, found by the registering
+// session id on the service's own record, so it needs no writable marker (a codex
+// sandbox cannot write one). Only a live thread of the same agent and host whose
+// record names this session qualifies; the service still verifies the binding at
+// mint. Any failure or no match keeps the env thread. Runs once, under mintGate.
+func (rs *RemoteStore) adoptActualThread(ctx context.Context) {
+	if rs.sessionHint == "" || rs.threadID == "" || rs.adoptTried {
+		return
+	}
+	rs.adoptTried = true
+	probe := &RemoteStore{base: rs.base, token: rs.token, client: rs.client, perCall: rs.perCall,
+		host: rs.host, agent: rs.agent, runtime: rs.runtime, threadID: rs.threadID, now: rs.now, adoptTried: true}
+	recs, err := probe.ListThreadsContext(ctx)
+	if err != nil {
+		return
+	}
+	best, bestSeen := "", time.Time{}
+	for _, r := range recs {
+		if r.Agent != rs.agent || r.Host != rs.host {
+			continue
+		}
+		switch r.Status {
+		case "active", "idle", "blocked":
+		default:
+			continue
+		}
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(r.Payload, &p) != nil || p.SessionID != rs.sessionHint {
+			continue
+		}
+		if r.ThreadID == rs.threadID {
+			return // the env thread is already this session's own
+		}
+		seen, _ := time.Parse(time.RFC3339Nano, r.LastSeenAt)
+		if best == "" || seen.After(bestSeen) {
+			best, bestSeen = r.ThreadID, seen
+		}
+	}
+	if best != "" {
+		rs.threadID = best
+	}
 }
 
 // cachedThreadFits requires exact caller binding, including the legacy empty
