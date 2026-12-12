@@ -207,11 +207,21 @@ func newRemoteStore(base, token string, caller *callerBinding) *RemoteStore {
 	if caller != nil {
 		agent, threadID = caller.agent, caller.thread
 	}
-	if caller == nil && (agent == "" || threadID == "") && IdentityHook != nil {
+	if caller == nil && IdentityHook != nil {
 		hookAgent, hookThread := IdentityHook()
 		hookAgent, hookThread = strings.TrimSpace(hookAgent), strings.TrimSpace(hookThread)
 		if agent == "" {
 			agent = hookAgent
+		}
+		// A dispatched child inherits the wake controller's SIRSI_THREAD_ID (the
+		// dispatcher binding). Once the child registered its OWN session thread
+		// for the same agent, that session marker is the actual executor and
+		// beats the injected env thread. The marker is keyed on this process's
+		// own provider session id, must name the same agent, and the service
+		// still verifies the thread is registered to that agent on this host
+		// when the session is minted, so this asserts nothing the server trusts.
+		if threadID != "" && hookThread != "" && hookThread != threadID && hookAgent != "" && hookAgent == agent {
+			threadID = hookThread
 		}
 		// Adopt the marker's thread only when it belongs to the agent we are
 		// about to bind as. A thread is meaningful only paired with its own

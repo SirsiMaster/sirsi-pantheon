@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // SessionIDEnv is the environment variable Claude Code sets to the current
@@ -46,6 +47,81 @@ func sessionThreadMarkerDir() string {
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".claude", "run", "thread-by-session")
+}
+
+// fallbackMarkerDir mirrors a marker under ~/.sirsi/run, a root every sandboxed
+// worker (codex writable_roots=[~/.sirsi]) can write, while ~/.claude/run is
+// outside it and fails EPERM. Without a mirror the dispatched child's actual
+// registration is never recorded and its claims stay bound to the injected
+// dispatcher thread. sub is "agent-by-session" or "thread-by-session".
+func fallbackMarkerDir(sub string) string {
+	if sessionMarkerDirOverride != "" {
+		// sibling, not child: existing tests count the files inside the override
+		return filepath.Join(sessionMarkerDirOverride+"-sirsi-run", sub)
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".sirsi", "run", sub)
+}
+
+// writeSessionMarkerAll writes to every marker dir (so a stale primary can never shadow a
+// newer fallback) and fails only when none could be written.
+func writeSessionMarkerAll(dirs []string, sessionID, value string) error {
+	var firstErr error
+	ok := false
+	for _, dir := range dirs {
+		err := os.MkdirAll(dir, 0o755)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, sessionID), []byte(value+"\n"), 0o644)
+		}
+		if err == nil {
+			ok = true
+		} else if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if ok {
+		return nil
+	}
+	return firstErr
+}
+
+func removeSessionMarkerAll(dirs []string, sessionID string) error {
+	var firstErr error
+	for _, dir := range dirs {
+		if err := os.Remove(filepath.Join(dir, sessionID)); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func readSessionMarkerAny(dirs []string, sessionID string) string {
+	// Newest wins: a write that failed in one dir leaves it stale, not fresher.
+	var best string
+	var bestTime time.Time
+	for _, dir := range dirs {
+		p := filepath.Join(dir, sessionID)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		v := strings.TrimSpace(string(data))
+		if v == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && (best == "" || st.ModTime().After(bestTime)) {
+			best, bestTime = v, st.ModTime()
+		}
+	}
+	return best
+}
+
+func agentMarkerDirs() []string {
+	return []string{sessionMarkerDir(), fallbackMarkerDir("agent-by-session")}
+}
+
+func threadMarkerDirs() []string {
+	return []string{sessionThreadMarkerDir(), fallbackMarkerDir("thread-by-session")}
 }
 
 // sessionIDUnsafe matches anything that is NOT a safe session-id character. A
@@ -92,11 +168,7 @@ func WriteSessionAgentMarker(sessionID, agentID string) error {
 	if sessionID == "" || agentID == "" {
 		return nil
 	}
-	dir := sessionMarkerDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, sessionID), []byte(agentID+"\n"), 0o644)
+	return writeSessionMarkerAll(agentMarkerDirs(), sessionID, agentID)
 }
 
 // RemoveSessionAgentMarker deletes the marker for sessionID. No-op when sessionID
@@ -106,10 +178,7 @@ func RemoveSessionAgentMarker(sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	if err := os.Remove(filepath.Join(sessionMarkerDir(), sessionID)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return removeSessionMarkerAll(agentMarkerDirs(), sessionID)
 }
 
 // ReadSessionAgentMarker returns the agent id recorded for sessionID, or "" if no
@@ -119,11 +188,7 @@ func ReadSessionAgentMarker(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(sessionMarkerDir(), sessionID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
+	return readSessionMarkerAny(agentMarkerDirs(), sessionID)
 }
 
 // WriteSessionThreadMarker records that sessionID works for threadID. No-op when
@@ -134,11 +199,7 @@ func WriteSessionThreadMarker(sessionID, threadID string) error {
 	if sessionID == "" || threadID == "" {
 		return nil
 	}
-	dir := sessionThreadMarkerDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, sessionID), []byte(threadID+"\n"), 0o644)
+	return writeSessionMarkerAll(threadMarkerDirs(), sessionID, threadID)
 }
 
 // RemoveSessionThreadMarker deletes the thread marker for sessionID (idempotent).
@@ -147,10 +208,7 @@ func RemoveSessionThreadMarker(sessionID string) error {
 	if sessionID == "" {
 		return nil
 	}
-	if err := os.Remove(filepath.Join(sessionThreadMarkerDir(), sessionID)); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return removeSessionMarkerAll(threadMarkerDirs(), sessionID)
 }
 
 // ReadSessionThreadMarker returns the thread id recorded for sessionID, or "".
@@ -159,9 +217,5 @@ func ReadSessionThreadMarker(sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(sessionThreadMarkerDir(), sessionID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
+	return readSessionMarkerAny(threadMarkerDirs(), sessionID)
 }

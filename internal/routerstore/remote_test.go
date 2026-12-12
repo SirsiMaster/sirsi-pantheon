@@ -338,13 +338,20 @@ func TestIdentityHookFillsAgentAndThreadWhenEnvUnset(t *testing.T) {
 	if rs.agent != "claude-io" || rs.threadID != "thr-io" {
 		t.Fatalf("matching agent must adopt the marker thread: agent=%q thread=%q", rs.agent, rs.threadID)
 	}
-	// an explicit env thread is always honored, even with the agent from the marker.
+	// the session's own registered thread (same agent) beats an inherited env
+	// thread: a dispatched child's env carries the dispatcher binding.
 	IdentityHook = func() (string, string) { return "ra", "thr-abc" }
 	t.Setenv("SIRSI_AGENT_ID", "")
-	t.Setenv("SIRSI_THREAD_ID", "thr-explicit")
+	t.Setenv("SIRSI_THREAD_ID", "thr-dispatcher")
 	rs = NewRemoteStore("https://x", "t")
-	if rs.agent != "ra" || rs.threadID != "thr-explicit" {
-		t.Fatalf("explicit env thread must win with marker agent: agent=%q thread=%q", rs.agent, rs.threadID)
+	if rs.agent != "ra" || rs.threadID != "thr-abc" {
+		t.Fatalf("own registered thread must beat the inherited env thread: agent=%q thread=%q", rs.agent, rs.threadID)
+	}
+	// a marker naming a different agent never replaces the env thread.
+	t.Setenv("SIRSI_AGENT_ID", "claude-io")
+	rs = NewRemoteStore("https://x", "t")
+	if rs.agent != "claude-io" || rs.threadID != "thr-dispatcher" {
+		t.Fatalf("foreign-agent marker must not override env thread: agent=%q thread=%q", rs.agent, rs.threadID)
 	}
 
 	// no hook installed → env-only, host fallback for agent, empty thread.
