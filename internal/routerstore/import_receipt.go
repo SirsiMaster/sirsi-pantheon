@@ -11,38 +11,87 @@ import (
 // Generic state writes must never manufacture or replace import evidence.
 const importReceiptPrefix = "router-import-receipt:"
 
+const importAuthorityKey = importReceiptPrefix + "authority"
+
+// ImportAuthorityID returns the durable logical ledger identity used to bind
+// import batches. It does not distinguish independently diverged clones.
+func (s *SQLiteStore) ImportAuthorityID() (string, error) {
+	candidate, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	var id string
+	err = s.withTx(func(tx *txHandle) error {
+		if _, err := tx.Exec(`INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, importAuthorityKey, candidate); err != nil {
+			return err
+		}
+		return tx.QueryRow(`SELECT value FROM state WHERE key=?`, importAuthorityKey).Scan(&id)
+	})
+	if err != nil {
+		return "", fmt.Errorf("routerstore: import authority identity: %w", err)
+	}
+	if err := ValidateImportBatchID(id); err != nil {
+		return "", fmt.Errorf("routerstore: corrupt import authority identity: %w", err)
+	}
+	return id, nil
+}
+
+// NewImportBatchID creates an identity that must be retained before dispatch.
+func NewImportBatchID() (string, error) { return newToken() }
+
+// ValidateImportBatchID checks the stable public batch identity format.
+func ValidateImportBatchID(batchID string) error {
+	decoded, err := hex.DecodeString(batchID)
+	if len(batchID) != 32 || err != nil || hex.EncodeToString(decoded) != batchID {
+		return fmt.Errorf("%w: import batch ID must be 32 lowercase hexadecimal characters", ErrInvalidInput)
+	}
+	return nil
+}
+
 // ImportReceipt is the durable cursor for one caller-chosen batch identity.
 // Incomplete means either still running or interrupted; it is not a liveness
 // claim. The content digest binds the identity to the exact ordered input.
 type ImportReceipt struct {
 	BatchID     string `json:"batch_id"`
+	AuthorityID string `json:"authority_id"`
 	InputSHA256 string `json:"input_sha256"`
 	Total       int    `json:"total"`
 	Next        int    `json:"next"`
 	State       string `json:"state"`
+	Inserted    int    `json:"inserted"`
+	Unchanged   int    `json:"unchanged"`
+	Conflicts   int    `json:"conflicts"`
+	Invalid     int    `json:"invalid"`
 	Agent       string `json:"agent"`
 	Host        string `json:"host"`
 	SessionID   string `json:"session_id"`
 	ThreadID    string `json:"thread_id"`
 }
 
-// reserveImportReceipt is a storage primitive, not yet a served API. The
-// caller must retain batchID before invoking a future import operation.
+// reserveImportReceipt is an internal helper that binds the batch to this
+// ledger. Remote imports supply their previously retained authority explicitly.
 func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor AudienceEntry) (ImportReceipt, bool, error) {
-	var result ImportReceipt
-	if len(batchID) != 32 {
-		return result, false, fmt.Errorf("%w: import batch ID must be 32 lowercase hex characters", ErrInvalidInput)
+	authorityID, err := s.ImportAuthorityID()
+	if err != nil {
+		return ImportReceipt{}, false, err
 	}
-	rawID, err := hex.DecodeString(batchID)
-	if err != nil || hex.EncodeToString(rawID) != batchID {
-		return result, false, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
+	return s.reserveImportReceiptForAuthority(batchID, authorityID, items, actor)
+}
+
+func (s *SQLiteStore) reserveImportReceiptForAuthority(batchID, authorityID string, items []Item, actor AudienceEntry) (ImportReceipt, bool, error) {
+	var result ImportReceipt
+	if err := ValidateImportBatchID(batchID); err != nil {
+		return result, false, err
+	}
+	if err := ValidateImportBatchID(authorityID); err != nil {
+		return result, false, fmt.Errorf("routerstore: invalid import authority: %w", err)
 	}
 	payload, err := json.Marshal(items)
 	if err != nil {
 		return result, false, fmt.Errorf("routerstore: encode import: %w", err)
 	}
 	sum := sha256.Sum256(payload)
-	initial := ImportReceipt{BatchID: batchID, InputSHA256: hex.EncodeToString(sum[:]), Total: len(items), State: "incomplete", Agent: actor.Agent, Host: actor.Host, SessionID: actor.SessionID, ThreadID: actor.ThreadID}
+	initial := ImportReceipt{BatchID: batchID, AuthorityID: authorityID, InputSHA256: hex.EncodeToString(sum[:]), Total: len(items), State: "incomplete", Agent: actor.Agent, Host: actor.Host, SessionID: actor.SessionID, ThreadID: actor.ThreadID}
 	if initial.Total == 0 {
 		initial.State = "complete"
 	}
@@ -54,6 +103,13 @@ func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor A
 	var created bool
 	err = s.withTx(func(tx *txHandle) error {
 		created = false
+		var currentAuthority string
+		if e := tx.QueryRow(`SELECT value FROM state WHERE key=?`, importAuthorityKey).Scan(&currentAuthority); e != nil {
+			return fmt.Errorf("routerstore: import authority unavailable: %w", e)
+		}
+		if currentAuthority != authorityID {
+			return fmt.Errorf("%w: import authority does not match retained batch", ErrInvalidInput)
+		}
 		res, e := tx.Exec(`INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, key, string(encoded))
 		if e != nil {
 			return e
@@ -71,7 +127,7 @@ func (s *SQLiteStore) reserveImportReceipt(batchID string, items []Item, actor A
 		if e = json.Unmarshal([]byte(raw), &stored); e != nil {
 			return fmt.Errorf("routerstore: invalid stored import receipt: %w", e)
 		}
-		if stored.BatchID != batchID || stored.InputSHA256 != initial.InputSHA256 || stored.Total != initial.Total {
+		if stored.BatchID != batchID || stored.AuthorityID != authorityID || stored.InputSHA256 != initial.InputSHA256 || stored.Total != initial.Total {
 			return fmt.Errorf("%w: import batch identity already binds different input", ErrInvalidInput)
 		}
 		result = stored
@@ -89,6 +145,10 @@ type ImportReceiptItem struct {
 	ItemID      string `json:"item_id"`
 	InputSHA256 string `json:"input_sha256"`
 	Outcome     string `json:"outcome"`
+	Agent       string `json:"agent"`
+	Host        string `json:"host"`
+	SessionID   string `json:"session_id"`
+	ThreadID    string `json:"thread_id"`
 }
 
 // applyImportReceiptItem is an internal storage primitive. Its caller must
@@ -96,13 +156,13 @@ type ImportReceiptItem struct {
 // at index from that input. It atomically inserts, records the decision and
 // advances the cursor. A repeated index returns its original decision.
 func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, item Item) (ImportReceiptItem, error) {
+	return s.applyImportReceiptItemAs(batchID, digest, index, item, AudienceEntry{})
+}
+
+func (s *SQLiteStore) applyImportReceiptItemAs(batchID, digest string, index int, item Item, actor AudienceEntry) (ImportReceiptItem, error) {
 	var result ImportReceiptItem
-	if len(batchID) != 32 {
-		return result, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
-	}
-	decoded, err := hex.DecodeString(batchID)
-	if err != nil || hex.EncodeToString(decoded) != batchID {
-		return result, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
+	if err := ValidateImportBatchID(batchID); err != nil {
+		return result, err
 	}
 	if index < 0 {
 		return result, fmt.Errorf("%w: negative import index", ErrInvalidInput)
@@ -160,7 +220,7 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 		if normalized.Status == "" {
 			normalized.Status = "open"
 		}
-		result = ImportReceiptItem{Index: index, ItemID: item.ID, InputSHA256: expectedHash}
+		result = ImportReceiptItem{Index: index, ItemID: item.ID, InputSHA256: expectedHash, Agent: actor.Agent, Host: actor.Host, SessionID: actor.SessionID, ThreadID: actor.ThreadID}
 		switch {
 		case strings.TrimSpace(normalized.ID) == "":
 			result.Outcome = "invalid-id"
@@ -197,6 +257,18 @@ func (s *SQLiteStore) applyImportReceiptItem(batchID, digest string, index int, 
 		if _, e = tx.Exec(`INSERT INTO state(key,value) VALUES(?,?)`, recordKey, string(entry)); e != nil {
 			return e
 		}
+		switch result.Outcome {
+		case "inserted":
+			meta.Inserted++
+		case "unchanged":
+			meta.Unchanged++
+		case "conflict":
+			meta.Conflicts++
+		case "invalid-id", "invalid-status":
+			meta.Invalid++
+		default:
+			return fmt.Errorf("routerstore: unknown import outcome")
+		}
 		meta.Next++
 		if meta.Next == meta.Total {
 			meta.State = "complete"
@@ -228,9 +300,8 @@ type ImportReceiptPage struct {
 // and items share the same database snapshot. It does not acquire a write lock.
 func (s *SQLiteStore) ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error) {
 	page := ImportReceiptPage{From: from, Items: []ImportReceiptItem{}}
-	decoded, err := hex.DecodeString(batchID)
-	if len(batchID) != 32 || err != nil || hex.EncodeToString(decoded) != batchID {
-		return page, fmt.Errorf("%w: invalid import batch ID", ErrInvalidInput)
+	if err := ValidateImportBatchID(batchID); err != nil {
+		return page, err
 	}
 	if from < 0 || limit < 1 || limit > 100 || uint64(from)+uint64(limit) > 999999999999 {
 		return page, fmt.Errorf("%w: invalid import receipt page", ErrInvalidInput)
@@ -273,8 +344,18 @@ func (s *SQLiteStore) ImportReceiptPage(batchID string, from, limit int) (Import
 		return page, ErrNotFound
 	}
 	r := page.Receipt
-	if r.BatchID != batchID || r.Total < 0 || r.Next < 0 || r.Next > r.Total || (r.State != "complete" && r.State != "incomplete") || (r.State == "complete") != (r.Next == r.Total) {
+	if r.BatchID != batchID || ValidateImportBatchID(r.AuthorityID) != nil || r.Total < 0 || r.Next < 0 || r.Next > r.Total || (r.State != "complete" && r.State != "incomplete") || (r.State == "complete") != (r.Next == r.Total) {
 		return page, fmt.Errorf("routerstore: invalid import receipt cursor")
+	}
+	remaining := r.Next
+	for _, count := range []int{r.Inserted, r.Unchanged, r.Conflicts, r.Invalid} {
+		if count < 0 || count > remaining {
+			return page, fmt.Errorf("routerstore: invalid import receipt counts")
+		}
+		remaining -= count
+	}
+	if remaining != 0 {
+		return page, fmt.Errorf("routerstore: invalid import receipt counts")
 	}
 	if from > r.Next {
 		return page, fmt.Errorf("%w: import receipt page starts after recorded items", ErrInvalidInput)

@@ -469,7 +469,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		// Import can create messages under arbitrary sender and recipient names.
 		// Only the operator-wide bootstrap credential has migration authority;
 		// ordinary host tokens must use the guarded send path.
-		if (name == "Backfill" || name == "ImportReceiptPage") && (tokenHost != bootstrapHost || tokenID != "") {
+		if (name == "Backfill" || name == "ImportReceiptPage" || name == "ImportAuthorityID") && (tokenHost != bootstrapHost || tokenID != "") {
 			entry := AudienceEntry{TS: s.opts.now().UTC().Format(time.RFC3339Nano), Method: name, SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID, Verdict: "refused", Reason: "remote import requires operator authority"}
 			if aerr := s.store.RecordAudience(entry); aerr != nil {
 				writeErr(w, http.StatusServiceUnavailable, "", "audience log unavailable: "+aerr.Error())
@@ -583,6 +583,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 			ThreadID: sess.ThreadID, Runtime: sess.RuntimeHash, FreshFor: s.opts.RuleOfRaStale,
 		})
 	}
+	var importBatchID, importAuthorityID string
 	for i := 0; i < mt.NumIn(); i++ {
 		pt := mt.In(i)
 		if pt == ctxType {
@@ -598,14 +599,18 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		if name == "Backfill" && pt == reflect.TypeOf([]Item{}) {
 			var envelope []json.RawMessage
 			var marker string
-			if json.Unmarshal(req.Args[ai], &envelope) == nil && len(envelope) == 2 && json.Unmarshal(envelope[0], &marker) == nil {
-				if marker != "guarded-import.v1" {
+			if json.Unmarshal(req.Args[ai], &envelope) == nil && len(envelope) == 4 && json.Unmarshal(envelope[0], &marker) == nil {
+				if marker != "guarded-import.v3" {
 					decodeErr = fmt.Errorf("unknown guarded import protocol %q", marker)
+				} else if err := json.Unmarshal(envelope[1], &importBatchID); err != nil {
+					decodeErr = fmt.Errorf("invalid import batch ID: %w", err)
+				} else if err := json.Unmarshal(envelope[2], &importAuthorityID); err != nil {
+					decodeErr = fmt.Errorf("invalid import authority: %w", err)
 				} else {
-					decodeErr = json.Unmarshal(envelope[1], pv.Interface())
+					decodeErr = json.Unmarshal(envelope[3], pv.Interface())
 				}
 			} else {
-				decodeErr = json.Unmarshal(req.Args[ai], pv.Interface())
+				decodeErr = fmt.Errorf("remote import requires guarded-import.v3 and a retained batch and authority ID")
 			}
 		} else if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
 			decodeErr = decodeThreadCASArgument(req.Args[ai], pv.Interface().(*ThreadRecord))
@@ -787,13 +792,13 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	var outs []reflect.Value
 	if name == "Backfill" {
 		backend, ok := s.store.(interface {
-			serviceImport([]Item, AudienceEntry) (BackfillReport, error)
+			serviceImportWithReceipt(context.Context, string, string, []Item, AudienceEntry) (BackfillReport, error)
 		})
 		if !ok {
 			writeErr(w, http.StatusServiceUnavailable, "", "safe service import unavailable")
 			return
 		}
-		report, err := backend.serviceImport(in[0].Interface().([]Item), AudienceEntry{SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID})
+		report, err := backend.serviceImportWithReceipt(ctx, importBatchID, importAuthorityID, in[0].Interface().([]Item), AudienceEntry{SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID})
 		outs = []reflect.Value{reflect.ValueOf(report), reflect.ValueOf(&err).Elem()}
 	} else if isMint && tokenID != "" {
 		// Record the issuing token on the session. tokenID is the bearer this request authenticated with, never a

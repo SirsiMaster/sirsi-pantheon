@@ -9,6 +9,19 @@ import (
 	"time"
 )
 
+func remoteImportNewBatch(t *testing.T, client *RemoteStore, items []Item) (BackfillReport, error) {
+	t.Helper()
+	id, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := client.ImportAuthorityID()
+	if err != nil {
+		return BackfillReport{}, err
+	}
+	return client.BackfillWithBatch(id, authority, items)
+}
+
 type discardFirstImportResponse struct {
 	next http.RoundTripper
 	done atomic.Bool
@@ -51,7 +64,7 @@ func TestRemoteImportPreservesLeasedAndClosedItems(t *testing.T) {
 		t.Fatal("direct remote Put accepted")
 	}
 	fresh := Item{ID: "synthetic-fresh", From: "a", To: "b", Status: "open", Instructions: "new"}
-	report, err := client.Backfill([]Item{closed, leased, fresh})
+	report, err := remoteImportNewBatch(t, client, []Item{closed, leased, fresh})
 	if err != nil || report.Inserted != 1 || len(report.Errors) != 2 {
 		t.Fatalf("import report=%+v err=%v", report, err)
 	}
@@ -86,7 +99,7 @@ func TestRemoteBackfillRejectsStaleClosedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := client.Backfill([]Item{old})
+	report, err := remoteImportNewBatch(t, client, []Item{old})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,18 +118,18 @@ func TestRemoteBackfillRejectsStaleClosedSnapshot(t *testing.T) {
 func TestRemoteBackfillReportsIdenticalReplay(t *testing.T) {
 	backend, client := remoteHarness(t)
 	item := Item{ID: "synthetic-identical-replay", From: "a", To: "b", Status: "open", Instructions: "same"}
-	first, err := client.Backfill([]Item{item})
+	first, err := remoteImportNewBatch(t, client, []Item{item})
 	if err != nil || first.Inserted != 1 || len(first.Errors) != 0 {
 		t.Fatalf("first import=%+v err=%v", first, err)
 	}
-	replay, err := client.Backfill([]Item{item})
+	replay, err := remoteImportNewBatch(t, client, []Item{item})
 	if err != nil || replay.Unchanged != 1 || replay.Inserted != 0 || replay.Updated != 0 || len(replay.Errors) != 0 {
 		t.Fatalf("identical replay=%+v err=%v", replay, err)
 	}
 	if err := backend.AckItem(item.ID); err != nil {
 		t.Fatal(err)
 	}
-	conflict, err := client.Backfill([]Item{item})
+	conflict, err := remoteImportNewBatch(t, client, []Item{item})
 	if err != nil || conflict.Unchanged != 0 || len(conflict.Errors) != 1 {
 		t.Fatalf("changed recipient state must be a conflict: %+v err=%v", conflict, err)
 	}
@@ -126,14 +139,19 @@ func TestRemoteBackfillRetryAfterLostResponse(t *testing.T) {
 	backend, client := remoteHarness(t)
 	client.client.Transport = &discardFirstImportResponse{next: http.DefaultTransport}
 	item := Item{ID: "synthetic-lost-response", From: "a", To: "b", Status: "open", Instructions: "body"}
-	if _, err := client.Backfill([]Item{item}); err == nil {
+	id := "50505050505050505050505050505050"
+	authority, err := client.ImportAuthorityID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.BackfillWithBatch(id, authority, []Item{item}); err == nil {
 		t.Fatal("lost response unexpectedly reported success")
 	}
 	if _, err := backend.Get(item.ID); err != nil {
 		t.Fatalf("fixture did not commit before response loss: %v", err)
 	}
-	retry, err := client.Backfill([]Item{item})
-	if err != nil || retry.Unchanged != 1 || retry.Inserted != 0 || len(retry.Errors) != 0 {
+	retry, err := client.BackfillWithBatch(id, authority, []Item{item})
+	if err != nil || retry.Unchanged != 0 || retry.Inserted != 1 || len(retry.Errors) != 0 {
 		t.Fatalf("retry report=%+v err=%v", retry, err)
 	}
 	if err := backend.AckItem(item.ID); err != nil {
@@ -142,7 +160,7 @@ func TestRemoteBackfillRetryAfterLostResponse(t *testing.T) {
 	if err := backend.CloseItem(item.ID, "retained after retry"); err != nil {
 		t.Fatal(err)
 	}
-	conflict, err := client.Backfill([]Item{item})
+	conflict, err := remoteImportNewBatch(t, client, []Item{item})
 	if err != nil || len(conflict.Errors) != 1 {
 		t.Fatalf("stale retry must conflict: %+v err=%v", conflict, err)
 	}
@@ -156,7 +174,7 @@ func TestRemoteBackfillRejectsUnknownProtocol(t *testing.T) {
 	backend, client := remoteHarness(t)
 	item := Item{ID: "synthetic-unknown-protocol", From: "a", To: "b", Status: "open"}
 	var report BackfillReport
-	err := client.call("Backfill", []any{[]any{"guarded-import.v2", []Item{item}}}, &report)
+	err := client.call("Backfill", []any{[]any{"guarded-import.v9", "40404040404040404040404040404040", []Item{item}}}, &report)
 	if err == nil {
 		t.Fatal("unknown protocol unexpectedly accepted")
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestGenericStateCannotForgeImportReceipt(t *testing.T) {
@@ -280,7 +281,7 @@ func TestReceiptBackedImportResumesCommittedPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.applyImportReceiptItem(id, meta.InputSHA256, 0, items[0]); err != nil {
+	if _, err := s.applyImportReceiptItemAs(id, meta.InputSHA256, 0, items[0], AudienceEntry{Agent: "origin", SessionID: "session-one"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CloseItem(items[0].ID, "later result"); err != nil {
@@ -288,20 +289,23 @@ func TestReceiptBackedImportResumesCommittedPrefix(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.serviceImportWithReceipt(canceled, id, items, AudienceEntry{Agent: "operator"}); !errors.Is(err, context.Canceled) {
+	if _, err := s.serviceImportWithReceipt(canceled, id, meta.AuthorityID, items, AudienceEntry{Agent: "operator"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel=%v", err)
 	}
 	partial, err := s.ImportReceiptPage(id, 0, 10)
 	if err != nil || partial.Receipt.Next != 1 || partial.Receipt.State != "incomplete" {
 		t.Fatalf("partial=%+v err=%v", partial, err)
 	}
-	rep, err := s.serviceImportWithReceipt(context.Background(), id, items, AudienceEntry{Agent: "operator"})
+	rep, err := s.serviceImportWithReceipt(context.Background(), id, meta.AuthorityID, items, AudienceEntry{Agent: "resumer", SessionID: "session-two"})
 	if err != nil || rep.BatchID != id || rep.Inserted != 2 || len(rep.Errors) != 1 {
 		t.Fatalf("report=%+v err=%v", rep, err)
 	}
 	page, err := s.ImportReceiptPage(id, 0, 10)
 	if err != nil || page.Receipt.State != "complete" || page.Receipt.Next != 3 || len(page.Items) != 3 || page.Items[0].Outcome != "inserted" || page.Items[1].Outcome != "conflict" || page.Items[2].Outcome != "inserted" {
 		t.Fatalf("receipt=%+v err=%v", page, err)
+	}
+	if page.Items[0].Agent != "origin" || page.Items[0].SessionID != "session-one" || page.Items[2].Agent != "resumer" || page.Items[2].SessionID != "session-two" {
+		t.Fatalf("receipt lost per-item executor attribution: %+v", page.Items)
 	}
 	got, err := s.Get(items[0].ID)
 	if err != nil || got.Result != "later result" {
@@ -311,13 +315,59 @@ func TestReceiptBackedImportResumesCommittedPrefix(t *testing.T) {
 	if err != nil || got.Result != "existing result" {
 		t.Fatalf("conflict overwritten: %+v err=%v", got, err)
 	}
-	rep2, err := s.serviceImportWithReceipt(context.Background(), id, items, AudienceEntry{Agent: "operator"})
+	rep2, err := s.serviceImportWithReceipt(context.Background(), id, meta.AuthorityID, items, AudienceEntry{Agent: "operator"})
 	if err != nil || rep2.Inserted != rep.Inserted || len(rep2.Errors) != len(rep.Errors) {
 		t.Fatalf("replay=%+v err=%v", rep2, err)
 	}
 	changed := append([]Item(nil), items...)
 	changed[2].Instructions = "different"
-	if _, err := s.serviceImportWithReceipt(context.Background(), id, changed, AudienceEntry{Agent: "operator"}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := s.serviceImportWithReceipt(context.Background(), id, meta.AuthorityID, changed, AudienceEntry{Agent: "operator"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("batch identity reused for changed data: %v", err)
+	}
+}
+
+func TestReceiptBackedImportResumesLongPrefix(t *testing.T) {
+	s := newTestStore(t)
+	id := "90909090909090909090909090909090"
+	items := make([]Item, 301)
+	for i := range items {
+		items[i] = Item{ID: fmt.Sprintf("long-prefix-%04d", i), Status: "open"}
+	}
+	meta, _, err := s.reserveImportReceipt(id, items, AudienceEntry{Agent: "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		if _, err := s.applyImportReceiptItemAs(id, meta.InputSHA256, i, items[i], AudienceEntry{Agent: "first"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	rep, err := s.serviceImportWithReceipt(ctx, id, meta.AuthorityID, items, AudienceEntry{Agent: "second"})
+	elapsed := time.Since(started)
+	if err != nil || rep.Inserted != len(items) {
+		t.Fatalf("resume=%+v err=%v elapsed=%s", rep, err, elapsed)
+	}
+	page, err := s.ImportReceiptPage(id, 300, 1)
+	if err != nil || page.Receipt.State != "complete" || len(page.Items) != 1 || page.Items[0].Agent != "second" {
+		t.Fatalf("final page=%+v err=%v", page, err)
+	}
+	t.Logf("resumed one item after 300 committed items in %s", elapsed)
+}
+
+func TestImportAuthorityIdentityStableAndProtected(t *testing.T) {
+	s := newTestStore(t)
+	first, err := s.ImportAuthorityID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.ImportAuthorityID()
+	if err != nil || again != first {
+		t.Fatalf("identity changed: %q %q err=%v", first, again, err)
+	}
+	if err := s.SetState(importAuthorityKey, "00000000000000000000000000000000"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("authority overwrite=%v", err)
 	}
 }

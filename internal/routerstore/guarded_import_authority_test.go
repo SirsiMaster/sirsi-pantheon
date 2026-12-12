@@ -15,7 +15,7 @@ func TestGuardedImportEnforcesRegistration(t *testing.T) {
 	backend, client := ruleHarness(t, "enforce", &logs)
 	item := Item{ID: "authority-test", From: "sender", To: "recipient", Status: "open", Instructions: "original"}
 	anon := client("test-lane", "")
-	if _, err := anon.Backfill([]Item{item}); !errors.Is(err, ErrUnregistered) {
+	if _, err := anon.BackfillWithBatch("11111111111111111111111111111111", "00000000000000000000000000000000", []Item{item}); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("unregistered import was not refused: %v", err)
 	}
 	if _, err := backend.Get(item.ID); err == nil {
@@ -28,7 +28,7 @@ func TestGuardedImportEnforcesRegistration(t *testing.T) {
 	now := time.Date(2026, 9, 10, 15, 0, 0, 0, time.UTC)
 	register(t, backend, "test-import-thread", "test-lane", host, "active", now)
 	registered := client("test-lane", "test-import-thread")
-	report, err := registered.Backfill([]Item{item})
+	report, err := remoteImportNewBatch(t, registered, []Item{item})
 	if err != nil || report.Inserted != 1 {
 		t.Fatalf("registered import: %+v %v", report, err)
 	}
@@ -42,7 +42,7 @@ func TestGuardedImportEnforcesRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err = registered.Backfill([]Item{item})
+	report, err = remoteImportNewBatch(t, registered, []Item{item})
 	if err != nil || len(report.Errors) != 1 {
 		t.Fatalf("stale replay report=%+v err=%v", report, err)
 	}
@@ -59,7 +59,7 @@ func TestGuardedImportRefusesScopedLane(t *testing.T) {
 	f := newScopedFixture(t, []string{"cloud-a"})
 	rs := f.client("cloud-a")
 	item := Item{ID: "scope-test", From: "cloud-a", To: "other", Status: "open", Instructions: "original"}
-	_, err := rs.Backfill([]Item{item})
+	_, err := rs.BackfillWithBatch("22222222222222222222222222222222", "00000000000000000000000000000000", []Item{item})
 	wantLaneScope(t, "scoped Backfill", err)
 	if _, err := f.backend.Get(item.ID); err == nil {
 		t.Fatal("refused scoped import wrote a row")
@@ -75,7 +75,7 @@ func TestGuardedImportRefusesUnscopedHost(t *testing.T) {
 	rs := NewRemoteStore(f.url, token)
 	rs.sessionDir, rs.host, rs.agent = "", "ordinary-host", "sender"
 	item := Item{ID: "unscoped-import-test", From: "another-agent", To: "recipient", Status: "open"}
-	_, err = rs.Backfill([]Item{item})
+	_, err = rs.BackfillWithBatch("22222222222222222222222222222222", "00000000000000000000000000000000", []Item{item})
 	wantLaneScope(t, "unscoped host Backfill", err)
 	if _, err := f.backend.Get(item.ID); err == nil {
 		t.Fatal("refused unscoped host import wrote a row")
@@ -112,5 +112,24 @@ func TestImportReceiptReadRequiresOperator(t *testing.T) {
 	page, err := operator.ImportReceiptPage(id, 0, 1)
 	if err != nil || page.Receipt.BatchID != id || page.Receipt.State != "incomplete" {
 		t.Fatalf("operator page=%+v err=%v", page, err)
+	}
+}
+
+func TestImportAuthorityReadRequiresOperator(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	tok, _, err := f.backend.MintHostToken("ordinary-host", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := NewRemoteStore(f.url, tok)
+	host.sessionDir, host.host, host.agent = "", "ordinary-host", "sender"
+	if _, err := host.ImportAuthorityID(); err == nil {
+		t.Fatal("ordinary host accessed import authority")
+	}
+	operator := NewRemoteStore(f.url, "t0k")
+	operator.sessionDir = ""
+	id, err := operator.ImportAuthorityID()
+	if err != nil || ValidateImportBatchID(id) != nil {
+		t.Fatalf("operator authority=%q err=%v", id, err)
 	}
 }

@@ -1294,11 +1294,9 @@ var routerUnquarantineCmd = &cobra.Command{
 }
 
 // routerMigrateCmd is the Phase-4 one-shot importer (PRD /goal #4): every
-// canonical items/*.md lands in the durable store with verification evidence
-// (count-in == count-out + spot-checked bodies). Idempotent — safe to re-run
-// any time; rows upsert by id. File writes are NOT stopped here: the cutover
-// (stop tracking runtime items in git) is a separate, owner-visible step at
-// the end of the deprecation window.
+// canonical items/*.md lands in the durable store with count and sample checks.
+// Remote imports retain a batch identity and never overwrite existing rows.
+// Local legacy migration still requires an exclusive authority boundary.
 var routerMigrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Import every items/*.md into the durable router store (idempotent, verified)",
@@ -1312,7 +1310,60 @@ var routerMigrateCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = f.Close() }()
-		rep, err := f.Migrate()
+		batchID, err := cmd.Flags().GetString("batch-id")
+		if err != nil {
+			return err
+		}
+		var rep dispatch.MigrateReport
+		if remoteStore, remote := f.Store().(*routerstore.RemoteStore); remote {
+			home, homeErr := os.UserHomeDir()
+			if homeErr != nil {
+				return fmt.Errorf("retain import batch: %w", homeErr)
+			}
+			var snapshot []routerstore.Item
+			var authorityID string
+			if batchID == "" {
+				authorityID, err = remoteStore.ImportAuthorityID()
+				if err != nil {
+					return err
+				}
+				snapshot, err = f.PrepareMigration()
+				if err != nil {
+					return err
+				}
+				batchID, err = routerstore.NewImportBatchID()
+				if err != nil {
+					return err
+				}
+				marker, retainErr := dispatch.RetainImportBatch(home, batchID, authorityID, snapshot)
+				if retainErr != nil {
+					return retainErr
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "Import batch %s retained at %s\n", batchID, marker)
+			} else {
+				if err := routerstore.ValidateImportBatchID(batchID); err != nil {
+					return err
+				}
+				authorityID, snapshot, err = dispatch.LoadImportBatch(home, batchID)
+				if err != nil {
+					return err
+				}
+				current, err := remoteStore.ImportAuthorityID()
+				if err != nil {
+					return err
+				}
+				if current != authorityID {
+					return fmt.Errorf("retained batch belongs to a different router ledger")
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "Import batch %s\n", batchID)
+			}
+			rep, err = f.MigrateWithBatch(batchID, authorityID, snapshot)
+		} else {
+			if batchID != "" {
+				return fmt.Errorf("--batch-id requires a remote receipt-backed router")
+			}
+			rep, err = f.Migrate()
+		}
 		if err != nil {
 			return err
 		}
@@ -1330,6 +1381,60 @@ var routerMigrateCmd = &cobra.Command{
 		}
 		fmt.Println("  ✔ Counts match; sampled item fields match.")
 		return nil
+	},
+}
+
+var routerImportReceiptCmd = &cobra.Command{
+	Use:   "import-receipt BATCH_ID",
+	Short: "Read a bounded page of a remote import receipt",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		repoRoot, err := router.FindRepoRoot()
+		if err != nil {
+			return fmt.Errorf("no .agents/idea-router/ found: %w", err)
+		}
+		f, err := dispatch.Open(repoRoot)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		var expectedAuthority string
+		if remoteStore, ok := f.Store().(*routerstore.RemoteStore); ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			expected, _, err := dispatch.LoadImportBatch(home, args[0])
+			if err != nil {
+				return err
+			}
+			current, err := remoteStore.ImportAuthorityID()
+			if err != nil {
+				return err
+			}
+			if current != expected {
+				return fmt.Errorf("retained batch belongs to a different router ledger")
+			}
+			expectedAuthority = expected
+		}
+		from, err := cmd.Flags().GetInt("from")
+		if err != nil {
+			return err
+		}
+		limit, err := cmd.Flags().GetInt("limit")
+		if err != nil {
+			return err
+		}
+		page, err := f.Store().ImportReceiptPage(args[0], from, limit)
+		if err != nil {
+			return err
+		}
+		if expectedAuthority != "" && page.Receipt.AuthorityID != expectedAuthority {
+			return fmt.Errorf("receipt belongs to a different router ledger")
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		return enc.Encode(page)
 	},
 }
 
@@ -1626,6 +1731,9 @@ is a fixed H4-boundary contract (JSON only, no schema exposure).`,
 }
 
 func init() {
+	routerMigrateCmd.Flags().String("batch-id", "", "resume a previously retained remote import batch")
+	routerImportReceiptCmd.Flags().Int("from", 0, "first item index")
+	routerImportReceiptCmd.Flags().Int("limit", 100, "maximum number of item decisions (1–100)")
 	routerCloseCmd.Flags().StringVar(&closeResult, "result", "", "Result body (literal text, or @file)")
 	routerCloseCmd.Flags().StringVar(&closeAgent, "agent", "", "Acting agent id (otherwise resolved from the current session)")
 	routerAcknowledgeCmd.Flags().StringVar(&acknowledgeAgent, "agent", "", "Acting agent id — must be the item's recipient (otherwise resolved from the current session)")
@@ -1649,5 +1757,5 @@ func init() {
 	routerPruneCmd.Flags().BoolVar(&pruneLogsOnly, "logs-only", false, "prune only the router logs/ directory")
 	routerPruneCmd.Flags().BoolVar(&pruneNoHome, "no-home", false, "do not sweep ~/.sirsi runtime logs")
 	routerBreakersCmd.Flags().BoolVar(&routerBreakersJSON, "json", false, "emit the breaker states as JSON")
-	routerCmd.AddCommand(routerStatusCmd, routerSendCmd, routerPullCmd, routerWaitCmd, routerShowCmd, routerCloseCmd, routerDismissCmd, routerRespondCmd, routerAckCmd, routerAcknowledgeCmd, routerDoctorCmd, routerWakeInstallCmd, routerWakeLoopCmd, routerInformerCmd, routerInstallDaemonsCmd, routerBoardCmd, routerFleetCmd, routerQuarantineWorkerCmd, routerQuarantineCmd, routerUnquarantineCmd, routerMigrateCmd, routerCutoverCmd, routerPruneCmd, routerDumpCmd, routerBreakersCmd, routerBreakerResetCmd)
+	routerCmd.AddCommand(routerStatusCmd, routerSendCmd, routerPullCmd, routerWaitCmd, routerShowCmd, routerCloseCmd, routerDismissCmd, routerRespondCmd, routerAckCmd, routerAcknowledgeCmd, routerDoctorCmd, routerWakeInstallCmd, routerWakeLoopCmd, routerInformerCmd, routerInstallDaemonsCmd, routerBoardCmd, routerFleetCmd, routerQuarantineWorkerCmd, routerQuarantineCmd, routerUnquarantineCmd, routerMigrateCmd, routerImportReceiptCmd, routerCutoverCmd, routerPruneCmd, routerDumpCmd, routerBreakersCmd, routerBreakerResetCmd)
 }

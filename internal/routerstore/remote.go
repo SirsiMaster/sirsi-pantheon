@@ -562,14 +562,24 @@ func (rs *RemoteStore) ImportReceiptPage(batchID string, from, limit int) (Impor
 	return page, err
 }
 
+// ImportAuthorityID reads or initializes the remote logical ledger identity.
+func (rs *RemoteStore) ImportAuthorityID() (string, error) {
+	var id string
+	err := rs.call("ImportAuthorityID", nil, &id)
+	return id, err
+}
+
 func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, outs ...any) error {
 	if method == "Put" {
 		return fmt.Errorf("routerstore: remote Put is disabled; use guarded import or message lifecycle operations")
 	}
-	if method == "Backfill" && len(args) == 1 {
-		if items, ok := args[0].([]Item); ok {
-			// An old server rejects the envelope before it can replay a stale snapshot.
-			args = []any{[]any{"guarded-import.v1", items}}
+	if method == "Backfill" {
+		if len(args) != 1 {
+			return fmt.Errorf("%w: remote import requires a retained batch ID", ErrInvalidInput)
+		}
+		envelope, ok := args[0].([]any)
+		if !ok || len(envelope) != 4 || envelope[0] != "guarded-import.v3" {
+			return fmt.Errorf("%w: remote import requires BackfillWithBatch and a retained batch ID", ErrInvalidInput)
 		}
 	}
 	if method == "UpsertThreadCAS" && len(args) == 1 {
@@ -592,6 +602,26 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 		}
 	}
 	return err
+}
+
+// BackfillWithBatch imports against a caller-retained batch ID. The caller must
+// preserve the ID before calling, including across a process or network failure.
+func (rs *RemoteStore) BackfillWithBatch(batchID, authorityID string, items []Item) (BackfillReport, error) {
+	var report BackfillReport
+	if err := ValidateImportBatchID(batchID); err != nil {
+		return report, err
+	}
+	if err := ValidateImportBatchID(authorityID); err != nil {
+		return report, err
+	}
+	err := rs.call("Backfill", []any{[]any{"guarded-import.v3", batchID, authorityID, items}}, &report)
+	if err != nil {
+		return report, fmt.Errorf("routerstore: import batch %s: %w", batchID, err)
+	}
+	if report.BatchID != batchID {
+		return report, fmt.Errorf("routerstore: import batch %s: response identity mismatch", batchID)
+	}
+	return report, nil
 }
 
 // callUnsigned is MintSession's path: host token only, no caller ctx (used

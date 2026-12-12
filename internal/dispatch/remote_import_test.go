@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -36,11 +37,40 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := New(root, client)
-	first, err := f.Migrate()
+	if _, err := f.Migrate(); err == nil {
+		t.Fatal("remote migration without a retained batch ID must refuse")
+	}
+	if _, err := backend.Get(id); err == nil {
+		t.Fatal("unidentified migration wrote an item")
+	}
+	snapshot, err := f.PrepareMigration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := client.ImportAuthorityID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RetainImportBatch(os.Getenv("HOME"), "11111111111111111111111111111111", authority, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := work.SendTyped(root, "a", "b", "later file", "review", "changed source"); err != nil {
+		t.Fatal(err)
+	}
+	var retainedAuthority string
+	retainedAuthority, snapshot, err = LoadImportBatch(os.Getenv("HOME"), "11111111111111111111111111111111")
+	if err != nil || retainedAuthority != authority || len(snapshot) != 1 || snapshot[0].ID != id {
+		t.Fatalf("retained source snapshot changed: %+v err=%v", snapshot, err)
+	}
+	first, err := f.MigrateWithBatch("11111111111111111111111111111111", authority, snapshot)
 	if err != nil || first.Inserted != 1 || first.CountOut() != 1 || len(first.Errors) != 0 {
 		t.Fatalf("first migration=%+v err=%v", first, err)
 	}
-	replay, err := f.Migrate()
+	page, err := client.ImportReceiptPage("11111111111111111111111111111111", 0, 10)
+	if err != nil || page.Receipt.State != "complete" || len(page.Items) != 1 || page.Items[0].ItemID != id {
+		t.Fatalf("migration receipt=%+v err=%v", page, err)
+	}
+	replay, err := f.MigrateWithBatch("22222222222222222222222222222222", authority, snapshot)
 	if err != nil || replay.Unchanged != 1 || replay.Updated != 0 || replay.CountOut() != 1 || len(replay.Errors) != 0 {
 		t.Fatalf("identical replay=%+v err=%v", replay, err)
 	}
@@ -50,7 +80,7 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 	if err := backend.CloseItem(id, "authoritative result"); err != nil {
 		t.Fatal(err)
 	}
-	conflict, err := f.Migrate()
+	conflict, err := f.MigrateWithBatch("33333333333333333333333333333333", authority, snapshot)
 	if err != nil || conflict.CountOut() != 0 || len(conflict.Errors) == 0 {
 		t.Fatalf("stale migration must report conflict: %+v err=%v", conflict, err)
 	}

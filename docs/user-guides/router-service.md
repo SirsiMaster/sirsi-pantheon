@@ -211,3 +211,28 @@ and restart the database mid-run. The 2026-09-02 run and its findings are in
 | `HTTP 401` | token differs from the service's `--token-env` value, or the nonce is outside ±60 s (check the clock), or the session was revoked |
 | `postgres ledger has no router.schema_version` | apply `internal/routerstore/pg/schema.sql` as `router_migrator` first |
 | `this host has no local ledger of record` | expected: a node on the service refuses local-file diagnostics |
+
+### Recovering a remote file import
+
+`sirsi router migrate` imports legacy router items into the configured remote
+service without replacing existing items. Before sending, it retains a new
+batch ID, logical ledger identity and the ordered source snapshot in a private file under `~/.sirsi/router-import-batches/` and prints
+the ID and marker path. The service requires an operator credential for this
+administrative operation; ordinary host and lane credentials cannot import.
+
+If the command loses its connection or stops, keep the marker and inspect the
+batch with `sirsi router import-receipt BATCH_ID`. The JSON includes a bounded
+page of item decisions and a cursor. Use `--from` and `--limit` to page through
+the recorded decisions. `incomplete` means the batch may still be running or
+may have been interrupted; it does not prove the original request stopped. An
+absent receipt also does not prove an in-flight request cannot arrive later.
+
+To resume, run `sirsi router migrate --batch-id BATCH_ID` using the retained snapshot rather than rereading changed source files. The service checks the input hash, retains prior decisions and
+continues from the recorded cursor. A different input under the same ID is
+refused. Conflicting existing items remain unchanged and are reported for
+review. A separate private checksum detects accidental snapshot changes. Keep both files until the outcome is reconciled; the snapshot contains the original message bodies. A resume is refused if the configured service has a different logical ledger identity. Independently diverged clones that retain the same ledger identity are not distinguished.
+
+Local legacy migration retains its historical update behavior and requires an
+offline or otherwise exclusive authority boundary. An old client talking to an
+old service does not have the receipt protections; upgrade both sides before
+using this recovery path.

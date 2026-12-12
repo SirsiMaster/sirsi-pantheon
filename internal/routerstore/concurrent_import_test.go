@@ -11,6 +11,10 @@ import (
 // It does not establish PostgreSQL or multi-process behavior.
 func TestConcurrentStaleImportPreservesLifecycle(t *testing.T) {
 	backend, client := remoteHarness(t)
+	authority, err := client.ImportAuthorityID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 20; i++ {
 		item := Item{ID: fmt.Sprintf("concurrent-%d", i), From: "a", To: "b", Status: "open", Instructions: "original"}
 		if err := backend.Put(item); err != nil {
@@ -24,11 +28,12 @@ func TestConcurrentStaleImportPreservesLifecycle(t *testing.T) {
 		start := make(chan struct{})
 		errs := make(chan error, 4)
 		for j := 0; j < 3; j++ {
+			batch := fmt.Sprintf("%032x", i*3+j)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				<-start
-				rep, e := client.Backfill([]Item{item})
+				rep, e := client.BackfillWithBatch(batch, authority, []Item{item})
 				if e != nil {
 					errs <- e
 					return
