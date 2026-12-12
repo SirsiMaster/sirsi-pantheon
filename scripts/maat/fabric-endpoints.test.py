@@ -273,13 +273,22 @@ class EndpointPolicy(unittest.TestCase):
                           ("socks", {}), ("auto", {"ALL_PROXY": "socks5://192.168.1.1:1"}),
                           ("auto", {"ALL_PROXY": "socks5://127.0.0.1:0"}),
                           ("auto", {"ALL_PROXY": "socks5://127.0.0.1:65536"}),
-                          ("auto", {"ALL_PROXY": "socks5://127.0.0.1:1234", "all_proxy": "socks5://127.0.0.1:1235"}),
-                          ("socks", {"ALL_PROXY": "socks5://127.0.0.1:1234", "HTTPS_PROXY": "http://example.invalid"})):
+                          ("auto", {"ALL_PROXY": "socks5://127.0.0.1:1234", "all_proxy": "socks5://127.0.0.1:1235"})):
             with self.subTest(mode=mode, env=env), self.assertRaises(policy.PolicyError):
                 policy.runtime_proxy(mode, env)
         self.assertEqual(policy.runtime_proxy("socks", {"ALL_PROXY": "socks5h://127.0.0.1:1234"}), "127.0.0.1:1234")
         self.assertEqual(policy.runtime_proxy("auto", {"ALL_PROXY": "socks5://127.0.0.1:1234", "https_proxy": "socks5://127.0.0.1:1234"}), "127.0.0.1:1234")
         self.assertIsNone(policy.runtime_proxy("auto", {}))
+
+    def test_distinct_http_proxy_does_not_conflict_with_socks(self):
+        env = {"ALL_PROXY": "socks5h://127.0.0.1:1080", "HTTP_PROXY": "http://127.0.0.1:8080", "HTTPS_PROXY": "http://127.0.0.1:8080"}
+        for mode in ("socks", "auto"):
+            with self.subTest(mode=mode):
+                self.assertEqual(policy.runtime_proxy(mode, env), "127.0.0.1:1080")
+        with self.assertRaises(policy.PolicyError):
+            policy.runtime_proxy("direct", env)
+        with self.assertRaises(policy.PolicyError):
+            policy.runtime_proxy("auto", {**env, "all_proxy": "socks5h://127.0.0.1:1081"})
 
     def test_main_never_retries_after_selected_tunnel_failure(self):
         with patch.dict(os.environ, {}, clear=True), \
