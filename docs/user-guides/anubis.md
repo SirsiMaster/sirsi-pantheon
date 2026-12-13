@@ -12,6 +12,8 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+Docker dangling-image cleanup targets images that are dangling when cleanup runs; that set can change after the scan. It does not request Docker’s broader unused-tagged-image prune.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned

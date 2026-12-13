@@ -174,6 +174,9 @@ func (r *dockerImageRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]
 
 func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, opts jackal.CleanOptions) (*jackal.CleanResult, error) {
 	result := &jackal.CleanResult{}
+	if len(findings) == 0 {
+		return result, nil
+	}
 	if opts.DryRun {
 		for _, f := range findings {
 			result.Cleaned += f.FileCount
@@ -181,8 +184,13 @@ func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, 
 		}
 		return result, nil
 	}
+	if !opts.Confirm {
+		return nil, fmt.Errorf("docker image cleanup requires confirmation")
+	}
 
-	out, err := exec.Command("docker", "image", "prune", "-a", "-f").Output()
+	// The finding describes dangling images only; -a would also remove unused
+	// tagged images that were never presented in the scan.
+	out, err := exec.CommandContext(ctx, "docker", "image", "prune", "-f").Output()
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Errorf("docker prune: %w", err))
 		return result, nil

@@ -1,0 +1,1 @@
+- **Docker cleanup scope**: Dangling-image cleanup no longer asks Docker to prune unused tagged images, and an empty, unconfirmed or dry-run selection does not invoke Docker.
