@@ -1,0 +1,1 @@
+- **fix(fabric): static M5↔Studio Thunderbolt fallback uses the live cable addresses.** The fallback table offered retired 10.96.127.x/10.96.195.x links, so sandboxed probes hit "Network access blocked". It now lists the three live cables (10.96.161.x, .154.x, .142.x). M1↔Studio unchanged. Refs: PANTHEON_RULES.md A7
