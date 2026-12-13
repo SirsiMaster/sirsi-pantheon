@@ -1,2 +1,3 @@
 - Router custody prototype: explore a durable pre-spawn intent and shared lane admission. This branch is experimental and is not a release candidate; restart outcome recovery, descendant custody, quota persistence and old-writer coexistence remain unresolved.
 - In the prototype, a worker-marker publication failure preserves the pre-spawn intent and leaves the worker running rather than signalling its process group. The outcome remains uncertain and needs a supported reconciliation path.
+- Added a failing synthetic regression control demonstrating that direct-child exit can permit a second admission while delegated work remains. This experimental branch is intentionally not merge-ready.
