@@ -146,6 +146,7 @@ type informerLane struct {
 	routerRoot, agentID string
 	consumer            *ResolvedConsumer
 	loadTasks           func(string, string) (TaskLoad, error)
+	adoptionRetry       time.Duration // zero uses production cadence
 
 	run       *consumerRun
 	scored    bool
@@ -159,7 +160,11 @@ func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informer
 }
 
 func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
-	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
+	run, adoptErr := waitConsumerAdoption(ctx, l.routerRoot, l.agentID, l.adoptionRetry, func(err error) { log.Printf("informer %s: startup consumer adoption held: %v", l.agentID, err) })
+	if adoptErr != nil {
+		return
+	}
+	if run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
 		log.Printf("informer %s: adopted already-running consumer pid %d from durable marker", l.agentID, run.pid)
@@ -202,7 +207,6 @@ func (l *informerLane) pass(now time.Time) {
 	}
 	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
 	if l.run != nil && !l.run.running() && !l.scored && lerr == nil {
-		l.scored = true
 		tail := ""
 		if l.run.tail != nil {
 			tail = l.run.tail.String()
@@ -213,6 +217,7 @@ func (l *informerLane) pass(now time.Time) {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
 			return
 		}
+		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
@@ -250,10 +255,7 @@ func (l *informerLane) pass(now time.Time) {
 	}
 	run.depthAtDispatch = depth
 	run.observe(items, tload)
-	go func(r *consumerRun) {
-		<-r.done
-		clearConsumerPIDFile(l.routerRoot, l.agentID)
-	}(run)
+	scheduleOwnedConsumerCleanup(l.routerRoot, l.agentID, run)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
 	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))

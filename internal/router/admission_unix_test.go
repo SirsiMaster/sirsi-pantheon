@@ -99,10 +99,6 @@ func pidGone(pid int) bool {
 
 func TestAdmitConsumer_MarkerWriteFailureRollsBackBeforeReleasingLock(t *testing.T) {
 	root := t.TempDir()
-	// A directory where the marker file belongs makes the pidfile write fail.
-	if err := os.Mkdir(consumerPIDFilePath(root, "rb-agent"), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	// Ignores SIGTERM (inherited by children), so only the SIGKILL after the
 	// grace period can end it: the rollback window is real.
@@ -121,6 +117,11 @@ func TestAdmitConsumer_MarkerWriteFailureRollsBackBeforeReleasingLock(t *testing
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
+		}
+		// Introduce the write failure only after the pre-spawn absence check;
+		// an already-invalid marker must now be rejected before spawning.
+		if err := os.Mkdir(consumerPIDFilePath(root, "rb-agent"), 0o755); err != nil {
+			return ""
 		}
 		return "start-sig"
 	})

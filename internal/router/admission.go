@@ -13,9 +13,12 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -208,6 +211,128 @@ func noteConsumerDispatched(agentID string, now time.Time) {
 // disable it (negative control for the exactly-one-spawn test).
 var consumerAdmissionLock = lockConsumerAdmission
 
+// wakeConsumerAdmit is the wake loop's common admission entry. Test seams allow
+// reproducing the former direct-spawn race using real processes.
+var wakeConsumerAdmit = admitConsumer
+var wakeBeforeAdmit func()
+
+// The owner retains the open file it published with a same-directory atomic
+// rename. Under the lane lock, cleanup requires both the exact file identity
+// and contents, as well as the owner's observed Wait. Old in-place writers do
+// not obey this protocol and require a coordinated cutover.
+func clearOwnedConsumerMarker(root, agent string, run *consumerRun) error {
+	if run == nil || run.pid <= 0 || run.markerFile == nil || run.done == nil {
+		return nil
+	}
+	select {
+	case <-run.done:
+	default:
+		return fmt.Errorf("owned consumer exit not observed")
+	}
+	path := consumerPIDFilePath(root, agent)
+	unlock, err := lockExistingConsumerAdmission(consumerAdmissionLockPath(root, agent))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, e := os.Lstat(path); os.IsNotExist(e) {
+				return nil
+			}
+		}
+		return err
+	}
+	defer unlock()
+	owned, err := run.markerFile.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect owned marker: %w", err)
+	}
+	current, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !current.Mode().IsRegular() {
+		return fmt.Errorf("consumer marker has unsafe type")
+	}
+	if !os.SameFile(owned, current) {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	expected := strconv.Itoa(run.pid) + "\n" + run.startedAt + "\n"
+	if string(data) != expected {
+		return nil
+	}
+	if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func retryOwnedConsumerCleanup(ctx context.Context, interval time.Duration, attempt func() error) error {
+	if interval <= 0 {
+		interval = consumerAdoptionRetryInterval
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := attempt(); err == nil {
+			return nil
+		} else {
+			log.Printf("consumer marker cleanup held: %v", err)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+func scheduleOwnedConsumerCleanup(root, agent string, run *consumerRun) {
+	go func() {
+		<-run.done
+		if run.markerFile != nil {
+			defer run.markerFile.Close()
+		}
+		_ = retryOwnedConsumerCleanup(context.Background(), consumerAdoptionRetryInterval, func() error { return clearOwnedConsumerMarker(root, agent, run) })
+	}()
+}
+
+// Retry does not reinterpret an unknown marker as absence. It only rechecks on
+// a bounded cadence and exits promptly on context cancellation. The flock itself
+// is blocking and remains a separate cancellation limitation.
+const consumerAdoptionRetryInterval = 5 * time.Second
+
+func waitConsumerAdoption(ctx context.Context, root, agent string, interval time.Duration, onHold func(error)) (*consumerRun, error) {
+	if interval <= 0 {
+		interval = consumerAdoptionRetryInterval
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		run, err := adoptRunningConsumer(root, agent)
+		if err == nil {
+			return run, nil
+		}
+		if onHold != nil {
+			onHold(err)
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 // admitAfterAdoptMiss, when non-nil, runs between the adopt check and the
 // spawn inside admitConsumer. Test seam: widens the race window deterministically.
 var admitAfterAdoptMiss func()
@@ -222,44 +347,123 @@ func consumerAdmissionLockPath(routerRoot, agentID string) string {
 	return consumerPIDFilePath(routerRoot, agentID) + ".lock"
 }
 
-// adoptRunningConsumer resolves the durable marker under the per-agent
-// admission flock, so a startup adoption cannot race a concurrent admitConsumer
-// publishing a successor. If the lock cannot be taken it proceeds unlocked —
-// exactly the pre-lock behavior — rather than refuse to adopt and risk a
-// duplicate spawn. Callers already holding the lock MUST call
-// adoptRunningConsumerLocked (flock is not reentrant across fds).
-func adoptRunningConsumer(routerRoot, agentID string) *consumerRun {
-	if unlock, err := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID)); err == nil {
-		defer unlock()
+// ErrConsumerSpawnUncertain identifies an interrupted spawn whose outcome
+// cannot be reconstructed from the existing PID marker alone.
+var ErrConsumerSpawnUncertain = errors.New("consumer spawn outcome uncertain")
+
+func consumerSpawnIntentPath(root, agent string) string {
+	return consumerPIDFilePath(root, agent) + ".spawn-intent"
+}
+
+func syncConsumerIntentDirectory(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
 	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// Caller holds the lane lock. The intent is synced before launching a child;
+// a surviving intent is ambiguity, never evidence that spawning did not occur.
+func createConsumerSpawnIntent(root, agent string) error {
+	path := consumerSpawnIntentPath(root, agent)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return ErrConsumerSpawnUncertain
+	}
+	if err != nil {
+		return fmt.Errorf("create consumer spawn intent: %w", err)
+	}
+	if _, err = f.WriteString("spawn outcome pending\n"); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = syncConsumerIntentDirectory(path)
+	}
+	if err != nil {
+		return fmt.Errorf("persist consumer spawn intent: %w", err)
+	}
+	return nil
+}
+
+func clearConsumerSpawnIntent(root, agent string) error {
+	path := consumerSpawnIntentPath(root, agent)
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return syncConsumerIntentDirectory(path)
+}
+
+// adoptRunningConsumer reads under the lane lock. A failure to lock or to
+// establish marker identity is not evidence that a consumer is absent.
+func adoptRunningConsumer(routerRoot, agentID string) (*consumerRun, error) {
+	unlock, err := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID))
+	if err != nil {
+		return nil, fmt.Errorf("admission lock: %w", err)
+	}
+	defer unlock()
 	return adoptRunningConsumerLocked(routerRoot, agentID)
 }
 
-// adoptRunningConsumerLocked reads the durable marker and, if the recorded PID
-// is still OS-truth alive (recycle-guarded by its start signature), returns a
-// consumerRun to poll instead of blind-dispatching a duplicate. A stale marker
-// (process gone) is cleaned up so it never misreports again. The caller MUST
-// hold the admission flock; this performs no locking.
-func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
-	data, err := os.ReadFile(consumerPIDFilePath(routerRoot, agentID))
+// Caller holds the lane lock. Only ENOENT means no marker. Malformed records,
+// missing identity, inaccessible state and ambiguous process inspection hold
+// the lane. Removal of a confirmed dead generation must itself succeed.
+func adoptRunningConsumerLocked(routerRoot, agentID string) (*consumerRun, error) {
+	if _, err := os.Lstat(consumerSpawnIntentPath(routerRoot, agentID)); err == nil {
+		return nil, ErrConsumerSpawnUncertain
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect consumer spawn intent: %w", err)
+	}
+	path := consumerPIDFilePath(routerRoot, agentID)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("inspect consumer marker: %w", err)
 	}
-	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
-	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
-	if perr != nil || pid < minAgentPID {
-		clearConsumerPIDFile(routerRoot, agentID)
-		return nil
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return nil, fmt.Errorf("consumer marker has unsafe type or size")
 	}
-	startedAt := ""
-	if len(lines) > 1 {
-		startedAt = strings.TrimSpace(lines[1])
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read consumer marker: %w", err)
 	}
-	if DeadByOSTruth(PIDStateOf(pid, startedAt)) {
-		clearConsumerPIDFile(routerRoot, agentID)
-		return nil
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		return nil, fmt.Errorf("consumer marker has incomplete identity")
 	}
-	return &consumerRun{pid: pid, startedAt: startedAt}
+	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	startedAt := strings.TrimSpace(lines[1])
+	if err != nil || pid < minAgentPID || startedAt == "" {
+		return nil, fmt.Errorf("consumer marker has invalid identity")
+	}
+	state := getPIDStateFn()(pid)
+	switch state {
+	case PIDAlive:
+		live := getPIDStartFn()(pid)
+		if live == "" {
+			return nil, fmt.Errorf("consumer start identity unavailable")
+		}
+		if live == startedAt {
+			return &consumerRun{pid: pid, startedAt: startedAt}, nil
+		}
+		// A mismatch may reflect PID reuse, legacy time zones, a malformed
+		// signature or a transient probe discrepancy. None proves exit here.
+		return nil, fmt.Errorf("consumer start identity mismatch or ambiguous")
+	case PIDGone, PIDDefunct:
+		// Confirmed absent or defunct. Exit scoring/custody remains separate.
+	default:
+		return nil, fmt.Errorf("consumer process state uncertain: %s", state)
+	}
+	if err = os.Remove(path); err != nil {
+		return nil, fmt.Errorf("remove stale consumer marker: %w", err)
+	}
+	return nil, nil
 }
 
 // admitConsumer is the coexistence boundary for dispatchers other than
@@ -283,24 +487,41 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	defer unlock()
 
-	if existing := adoptRunningConsumerLocked(routerRoot, agentID); existing != nil {
+	existing, aerr := adoptRunningConsumerLocked(routerRoot, agentID)
+	if aerr != nil {
+		return nil, false, aerr
+	}
+	if existing != nil {
 		return existing, true, nil
 	}
 	if admitAfterAdoptMiss != nil {
 		admitAfterAdoptMiss()
 	}
-	run, err = dispatchConsumer(rc)
-	if err != nil {
+	if err = createConsumerSpawnIntent(routerRoot, agentID); err != nil {
 		return nil, false, err
 	}
+	run, err = dispatchConsumer(rc)
+	if err != nil {
+		return nil, false, errors.Join(err, clearConsumerSpawnIntent(routerRoot, agentID))
+	}
 	startedAt := getPIDStartFn()(run.pid)
-	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
+	markerFile, werr := writeOwnedConsumerPIDFile(routerRoot, agentID, run.pid, startedAt)
+	if werr != nil {
 		if terr := terminateConsumer(run.pid); terr != nil {
 			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
 		}
 		<-run.done
-		return nil, false, fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr)
+		return nil, false, errors.Join(fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr), clearConsumerSpawnIntent(routerRoot, agentID))
 	}
 	run.startedAt = startedAt
+	run.markerFile = markerFile
+	if err = syncConsumerIntentDirectory(consumerPIDFilePath(routerRoot, agentID)); err != nil {
+		_ = markerFile.Close()
+		return nil, false, fmt.Errorf("persist consumer marker directory: %w", err)
+	}
+	if err = clearConsumerSpawnIntent(routerRoot, agentID); err != nil {
+		_ = markerFile.Close()
+		return nil, false, fmt.Errorf("clear consumer spawn intent: %w", err)
+	}
 	return run, false, nil
 }

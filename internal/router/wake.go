@@ -711,7 +711,8 @@ type consumerRun struct {
 	// (done == nil — this process never forked the child, so it cannot Wait
 	// on it). running() polls OS-truth liveness instead, recycle-guarded by
 	// this start signature.
-	startedAt string
+	startedAt  string
+	markerFile *os.File // retained published inode; held only by the spawning owner
 
 	// Stall gate for a RUNNING consumer (SHA 2026-09-14: claude-io's consumer
 	// sat in `Ss` for 40+ min on open HTTPS connections, never claimed, acked
@@ -1123,10 +1124,38 @@ func consumerPIDFilePath(routerRoot, agentID string) string {
 }
 
 // writeConsumerPIDFile records the just-dispatched consumer's (pid, startedAt)
-// so a restarted loop can find it. It returns the write error: RunWakeLoop's
-// dispatch site deliberately ignores it (a failure only costs the
-// restart-survives-dispatch guarantee, never the dispatch itself), while
-// admitConsumer treats it as fatal and rolls the spawn back.
+// so a restarted loop can find it. admitConsumer treats a write failure as
+// fatal and rolls the spawn back before releasing the lane lock.
+// Publish the old two-line shape with a fresh inode. Keeping the descriptor
+// open lets the spawning owner fence cleanup even when startedAt is unknown.
+func writeOwnedConsumerPIDFile(root, agent string, pid int, startedAt string) (*os.File, error) {
+	f, err := os.CreateTemp(root, ".wake-consumer-marker-*")
+	if err != nil {
+		return nil, err
+	}
+	name := f.Name()
+	defer func() { _ = os.Remove(name) }()
+	fail := func(err error) (*os.File, error) { _ = f.Close(); return nil, err }
+	if err = f.Chmod(0644); err != nil {
+		return fail(err)
+	}
+	payload := []byte(strconv.Itoa(pid) + "\n" + startedAt + "\n")
+	n, err := f.Write(payload)
+	if err == nil && n != len(payload) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if err = f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err = os.Rename(name, consumerPIDFilePath(root, agent)); err != nil {
+		return fail(err)
+	}
+	return f, nil
+}
+
 func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) error {
 	path := consumerPIDFilePath(routerRoot, agentID)
 	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"+startedAt+"\n"), 0o644)
@@ -1280,7 +1309,20 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
 	{
-		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
+		adopted, adoptErr := waitConsumerAdoption(ctx, routerRoot, agentID, consumerAdoptionRetryInterval, func(hold error) {
+			detail := "startup consumer adoption held: " + hold.Error()
+			log.Printf("wake-loop %s: %s", agentID, detail)
+			if _, e := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{Status: ThreadStatusBlocked, LastError: &detail, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime}); e != nil {
+				log.Printf("wake-loop %s: held heartbeat failed: %v", agentID, e)
+			}
+		})
+		if adoptErr != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("wake-loop %s: startup consumer adoption: %w", agentID, adoptErr)
+		}
+		if adopted != nil {
 			run = adopted
 			// #642 x #636 C1: a previous process dispatched this run, so its
 			// depth-at-dispatch is unrecoverable. -1 (unknown) is required — the
@@ -1564,7 +1606,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
 					agentID, run.pid, run.err, run.tail)
 			}
-			next, derr := dispatchConsumer(consumer)
+			if wakeBeforeAdmit != nil {
+				wakeBeforeAdmit()
+			}
+			next, adopted, derr := wakeConsumerAdmit(routerRoot, agentID, consumer)
 			if derr != nil {
 				// A command that fails to START will fail identically next tick, so
 				// hold the slot for one retry window rather than tight-looping. This
@@ -1581,20 +1626,19 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				}
 			} else {
 				run = next
-				run.depthAtDispatch = depth
-				run.observe(items, tload)
 				scored = false
-				// #642: durable marker so a restarted loop adopts this child
-				// instead of duplicating it. Best-effort here (see
-				// writeConsumerPIDFile); admitConsumer is the fail-closed variant.
-				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, getPIDStartFn()(run.pid))
-				go func(r *consumerRun) {
-					<-r.done
-					clearConsumerPIDFile(routerRoot, agentID)
-				}(run)
-				noteConsumerDispatched(agentID, time.Now())
-				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
-					agentID, run.pid, consumer.Argv, depth)
+				if adopted {
+					// This process cannot know the original dispatch baseline or Wait
+					// on another dispatcher's child; existing adoption semantics apply.
+					run.depthAtDispatch = -1
+					log.Printf("wake-loop %s: adopted consumer pid %d (depth %d)", agentID, run.pid, depth)
+				} else {
+					run.depthAtDispatch = depth
+					run.observe(items, tload)
+					scheduleOwnedConsumerCleanup(routerRoot, agentID, run)
+					noteConsumerDispatched(agentID, time.Now())
+					log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)", agentID, run.pid, consumer.Argv, depth)
+				}
 			}
 		}
 

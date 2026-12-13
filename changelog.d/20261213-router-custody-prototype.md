@@ -1,0 +1,1 @@
+- Router custody prototype: explore a durable pre-spawn intent and shared lane admission. This branch is experimental and is not a release candidate; restart outcome recovery, descendant custody, quota persistence and old-writer coexistence remain unresolved.

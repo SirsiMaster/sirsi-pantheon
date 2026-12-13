@@ -75,6 +75,49 @@ func informerCfg(id string, d *DeliveryConfig) AgentConfig {
 	}
 }
 
+// A transient failure recording a provider refusal must not mark the exit
+// scored: the next pass must retry the same outcome before another spawn.
+func TestInformerRetriesUnrecordedQuotaExit(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	agent := "quota-retry"
+	sendItem(t, root, agent, "work")
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte("You've hit your monthly spend limit."))
+	lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.loadTasks = func(string, string) (TaskLoad, error) { return TaskLoad{}, nil }
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, depthAtDispatch: 1}
+	lane.scored = false
+	p, err := providerQuotaPath(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(p+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	lane.pass(time.Now())
+	if lane.scored {
+		t.Fatal("quota exit marked scored before its durable record was written")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	lane.pass(time.Now())
+	if !lane.scored {
+		t.Fatal("quota exit not scored after persistence recovered")
+	}
+	if blocked, err := providerQuotaBlocked(agent); err != nil || !blocked {
+		t.Fatalf("quota refusal not durably held: blocked=%v err=%v", blocked, err)
+	}
+}
+
 func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 	tests := []struct {
 		name     string
