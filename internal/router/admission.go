@@ -473,11 +473,8 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) (*consumerRun, error
 // the same lock. adopted=true means a live consumer was found rather than
 // spawned; callers treat its depthAtDispatch as unknown (-1).
 //
-// Publishing the marker is fail-closed: a live, unrecorded consumer is
-// indistinguishable from "nothing running" to the next admission. If the write
-// fails the fresh spawn is rolled back (SIGTERM, SIGKILL after the grace) and
-// admitConsumer waits for the child to be reaped BEFORE releasing the lock, so
-// no other caller can admit a second unrecorded consumer in the meantime.
+// The pre-spawn intent preserves uncertainty if marker publication fails.
+// A publication failure does not authorize terminating a running worker.
 //
 // admitConsumer does not evaluate dispatch gates; call dispatchGatesOpen first.
 func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consumerRun, adopted bool, err error) {
@@ -507,11 +504,8 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	startedAt := getPIDStartFn()(run.pid)
 	markerFile, werr := writeOwnedConsumerPIDFile(routerRoot, agentID, run.pid, startedAt)
 	if werr != nil {
-		if terr := terminateConsumer(run.pid); terr != nil {
-			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
-		}
-		<-run.done
-		return nil, false, errors.Join(fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr), clearConsumerSpawnIntent(routerRoot, agentID))
+		return nil, false, errors.Join(ErrConsumerSpawnUncertain,
+			fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr))
 	}
 	run.startedAt = startedAt
 	run.markerFile = markerFile
