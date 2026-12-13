@@ -741,6 +741,9 @@ final class SirsiEngine: ObservableObject {
     @Published var scannedAt: String = ""
     @Published var busy = false
     @Published var lastError: String?
+    @Published var lastScanError: String?
+    @Published private(set) var scanInProgress = false
+    private var scanTask: Task<Void, Never>?
 
     // Whether the app currently holds Full Disk Access. Drives whether the
     // "Grant Full Disk Access…" row is shown — once granted, the nag disappears.
@@ -1468,15 +1471,39 @@ final class SirsiEngine: ObservableObject {
     // healthy until the first diagnose populates healthStatus.
     var titleStatus: String { healthStatus.isEmpty ? "green" : healthStatus }
 
-    // rescan runs a fresh `sirsi scan`, then reloads.
-    func rescan() async {
-        busy = true; lastError = nil
-        let receipt = await Self.runCaptured(args: ["scan"])
-        if !(receipt.complete && receipt.exitCode == 0) {
-            lastError = Self.firstMeaningful(receipt.issue ?? Self.stripANSI(receipt.stderr + receipt.stdout))
+    // The engine owns the task so navigation cannot create another scan or
+    // lose the cancellation control while the original scan is still running.
+    func startScan(operation: (@MainActor () async -> Void)? = nil) {
+        guard !scanInProgress else { return }
+        scanInProgress = true
+        scanTask = Task {
+            if let operation { await operation() } else { await rescan() }
+            scanInProgress = false
+            scanTask = nil
         }
+    }
+
+    func cancelScan() { scanTask?.cancel() }
+
+    // rescan runs a fresh `sirsi scan`, then reloads.
+    private func rescan() async {
+        busy = true; lastError = nil; lastScanError = nil
+        // A full scan can traverse large development trees. It needs a longer
+        // budget than ordinary short reads, while capture remains cancellable.
+        let receipt = await Self.runCaptured(args: ["scan"], timeout: 300)
+        applyScanReceipt(receipt)
         busy = false
         refresh()
+    }
+
+    func applyScanReceipt(_ receipt: CommandExecution) {
+        if !(receipt.complete && receipt.exitCode == 0) {
+            lastError = Self.firstMeaningful(receipt.issue ?? Self.stripANSI(receipt.stderr + receipt.stdout))
+            lastScanError = lastError
+        } else {
+            lastScanError = nil
+            lastError = nil
+        }
     }
 
     // cleanSafe applies the SAFE-only clean via the Go CLI (no --include-caution),

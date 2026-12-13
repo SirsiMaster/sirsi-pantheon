@@ -2,6 +2,33 @@ import XCTest
 @testable import SirsiMenubar
 
 final class RemediationExecutionTests: XCTestCase {
+    @MainActor func testScanReceiptKeepsIncompleteOutcomeVisibleUntilSuccess() {
+        let engine = SirsiEngine()
+        engine.applyScanReceipt(CommandExecution(timedOut: true, childState: .exitUnknown))
+        XCTAssertEqual(engine.lastScanError, "Capture deadline expired; execution outcome is not confirmed.")
+        engine.lastError = "unrelated operation"
+        XCTAssertNotNil(engine.lastScanError, "another operation must not erase the scan failure")
+        engine.applyScanReceipt(CommandExecution(exitCode: 0, childState: .exitConfirmed))
+        XCTAssertNil(engine.lastScanError)
+    }
+
+    @MainActor func testScanTaskRejectsDuplicateAndCanBeCancelled() async throws {
+        let engine = SirsiEngine()
+        var calls = 0
+        engine.startScan {
+            calls += 1
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        engine.startScan { calls += 100 }
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(engine.scanInProgress)
+        engine.cancelScan()
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(engine.scanInProgress)
+        XCTAssertEqual(calls, 1)
+    }
+
     private func finding(_ message: String = "original", fix: String = "sirsi scan") throws -> DiagFinding {
         let object: [String: Any] = ["check": "fixture", "severity": 2, "message": message,
                                      "detail": "owned evidence", "fix": fix, "fixKind": "instant"]

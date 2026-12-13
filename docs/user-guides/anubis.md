@@ -12,6 +12,8 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+In the Pantheon app, choose **Anubis → Scan & Clean → Scan now**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned
