@@ -3413,6 +3413,10 @@ struct ScanCleanView: View {
                     .sirsiFont(.caption).foregroundStyle(.red)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
+            if let warning = engine.scanCoverageWarning {
+                Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+            }
             Button {
                 startScan()
             } label: {
@@ -3440,6 +3444,11 @@ struct ScanCleanView: View {
 
     private var reviewList: some View {
         MaybeList {
+            if let warning = engine.scanCoverageWarning {
+                Section {
+                    Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                }
+            }
             if let error = engine.lastScanError {
                 Section {
                     Text("The latest scan did not complete: \(error) Previous results may be stale.")

@@ -1,0 +1,1 @@
+- **Scan completeness**: Saved findings now distinguish complete, partial, and unverified scans. The macOS review screen warns when scanner stages failed or older findings do not record coverage, while preserving available findings for review. A failure to save findings is reported as a scan failure.

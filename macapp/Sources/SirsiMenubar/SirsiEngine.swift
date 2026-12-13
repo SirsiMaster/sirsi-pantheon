@@ -30,9 +30,18 @@ struct ScanResult: Decodable {
     let totalSize: Int64
     let timestamp: String
     let findings: [Finding]
+    let coverage: String?
+
+    var coverageWarning: String? {
+        switch coverage {
+        case "complete": return nil
+        case "partial": return "Some scan stages failed. These findings are incomplete."
+        default: return "The completeness of these saved findings is unverified."
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case timestamp, findings
+        case timestamp, findings, coverage
         case totalSize = "total_size"
     }
 }
@@ -739,6 +748,7 @@ final class SirsiEngine: ObservableObject {
     @Published var findings: [Finding] = []
     @Published var totalSize: Int64 = 0
     @Published var scannedAt: String = ""
+    @Published var scanCoverageWarning: String?
     @Published var busy = false
     @Published var lastError: String?
     @Published var lastScanError: String?
@@ -1449,6 +1459,7 @@ final class SirsiEngine: ObservableObject {
         findings = res.findings
         totalSize = res.totalSize
         scannedAt = Self.prettyDate(res.timestamp)
+        scanCoverageWarning = res.coverageWarning
         onTitle?(titleLabel())
     }
 

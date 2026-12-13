@@ -2,6 +2,17 @@ import XCTest
 @testable import SirsiMenubar
 
 final class RemediationExecutionTests: XCTestCase {
+    func testSavedScanCoverageIsHonestForPartialAndLegacyResults() throws {
+        func scan(_ extra: String) throws -> ScanResult {
+            let json = "{\"timestamp\":\"now\",\"total_size\":0,\"findings\":[]" + extra + "}"
+            return try JSONDecoder().decode(ScanResult.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(try scan(",\"coverage\":\"complete\"").coverageWarning)
+        XCTAssertNotNil(try scan(",\"coverage\":\"partial\"").coverageWarning)
+        XCTAssertNotNil(try scan("").coverageWarning)
+        XCTAssertNotNil(try scan(",\"coverage\":\"future-value\"").coverageWarning)
+    }
+
     @MainActor func testScanReceiptKeepsIncompleteOutcomeVisibleUntilSuccess() {
         let engine = SirsiEngine()
         engine.applyScanReceipt(CommandExecution(timedOut: true, childState: .exitUnknown))

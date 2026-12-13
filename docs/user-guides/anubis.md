@@ -14,6 +14,8 @@ Scans for: stale caches, orphaned build artifacts, unused dependencies, crash re
 
 In the Pantheon app, choose **Anubis → Scan & Clean → Scan now**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
 
+If a scan stage fails, Pantheon keeps the findings it did collect and marks them as incomplete. Older saved scans and scans that did not run the full set of stages are marked as unverified.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned
