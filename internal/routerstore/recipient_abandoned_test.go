@@ -145,6 +145,31 @@ func TestRecipientHaltCountsAbandonedWorkOnly(t *testing.T) {
 	}
 }
 
+// A claimed task parked 'blocked' on a NAMED blocker is waiting, not abandoned;
+// the same row with no blocker reason is abandoned and counts.
+func TestRecipientStalledExcludesNamedBlocker(t *testing.T) {
+	stale := time.Now().UTC().Add(-RecipientStallAfter - time.Hour)
+	for _, tc := range []struct {
+		name, blockedBy string
+		want            int
+	}{
+		{"named blocker is not counted", "waiting on X", 0},
+		{"no blocker reason is counted", "", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			seedRecipientTasks(t, s, "lane", "b", "blocked", 3, 1, stale, "")
+			if _, err := s.exec(`UPDATE tasks SET blocked_by=? WHERE agent='lane'`, tc.blockedBy); err != nil {
+				t.Fatal(err)
+			}
+			load, err := s.RecipientLoad("lane")
+			if err != nil || load.Stalled != tc.want {
+				t.Fatalf("load=%+v err=%v, want %d stalled", load, err, tc.want)
+			}
+		})
+	}
+}
+
 // The real lifecycle, not seeded columns: claim then release (or let the lease
 // lapse) leaves a started task that counts after 24h; a never-claimed sibling
 // does not; ResetTaskAttempts erases the only evidence of the start, so the

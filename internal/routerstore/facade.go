@@ -68,9 +68,14 @@ var ErrRecipientSaturated = errors.New("routerstore: recipient saturated — not
 // first_claimed_at (schema v28) survives ResetTaskAttempts; attempts>0 stays in
 // the predicate because rows claimed before v28 have no backfilled timestamp.
 //
+// A blocked task with a named blocker (non-empty blocked_by) is waiting, not
+// abandoned, and is not counted.
+//
 // The JSON name "stalled" is kept for wire compatibility; only its meaning narrows.
 //
-// What this does not see (A35): a started task whose evidence was erased
+// What this does not see (A35): a blocker reason that has silently gone stale
+// (the named dependency resolved or the reason stopped being true, but
+// blocked_by was never cleared); a started task whose evidence was erased
 // (a task claimed and reset BEFORE v28 has attempts = 0 and no timestamp, so it
 // reads as never started; from v28 on, a reset keeps first_claimed_at); a
 // planned backlog of any size; and work started outside the ledger (no claim, no status change).
@@ -99,6 +104,7 @@ func recipientLoad(q interface {
 	    (SELECT COUNT(*) FROM items WHERE to_agent = ? AND status = 'open' AND acked_at = ''),
 	    (SELECT COUNT(*) FROM tasks WHERE agent = ? AND status NOT IN ('done','canceled','withdrawn')
 	        AND (status = 'in-progress' OR first_claimed_at <> '' OR attempts > 0) AND updated < ?
+	        AND NOT (status = 'blocked' AND COALESCE(blocked_by,'') <> '')
 	        AND (lease_expires IS NULL OR lease_expires = '' OR lease_expires < ?));`,
 		agent, agent, cutoff, nowS).Scan(&l.Unacked, &l.Stalled)
 	if err != nil {
