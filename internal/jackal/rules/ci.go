@@ -168,7 +168,7 @@ func (r *dockerImageRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]
 		Path:        "/var/run/docker.sock",
 		SizeBytes:   totalSize,
 		FileCount:   count,
-		Severity:    jackal.SeveritySafe,
+		Severity:    jackal.SeverityWarning,
 	}}, nil
 }
 
@@ -176,6 +176,9 @@ func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, 
 	result := &jackal.CleanResult{}
 	if len(findings) == 0 {
 		return result, nil
+	}
+	if opts.UseTrash {
+		return nil, fmt.Errorf("Docker images cannot be moved to Trash; use Docker's own image management to remove them")
 	}
 	if opts.DryRun {
 		for _, f := range findings {

@@ -54,7 +54,29 @@ func TestDockerCleanDoesNotSpawnForEmptyDryRunOrUnconfirmed(t *testing.T) {
 	if _, err := rule.Clean(context.Background(), finding, jackal.CleanOptions{}); err == nil {
 		t.Fatal("unconfirmed cleanup allowed")
 	}
+	if _, err := rule.Clean(context.Background(), finding, jackal.CleanOptions{Confirm: true, UseTrash: true}); err == nil {
+		t.Fatal("unsupported Trash cleanup allowed")
+	}
+	if _, err := rule.Clean(context.Background(), finding, jackal.CleanOptions{DryRun: true, UseTrash: true}); err == nil {
+		t.Fatal("dry run advertised unsupported Trash cleanup")
+	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatalf("docker was invoked: %v", err)
+	}
+}
+
+func TestDanglingDockerScanIsNotTrashSafe(t *testing.T) {
+	dir := t.TempDir()
+	fake := "#!/bin/sh\ncase \"$1\" in images) printf '10MB\\n';; system) printf 'Images\\t10MB\\t10MB\\n';; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fake), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	findings, err := NewDanglingDockerImagesRule().Scan(context.Background(), jackal.ScanOptions{})
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("scan: %v, findings: %+v", err, findings)
+	}
+	if findings[0].Severity != jackal.SeverityWarning {
+		t.Fatalf("severity = %q", findings[0].Severity)
 	}
 }
