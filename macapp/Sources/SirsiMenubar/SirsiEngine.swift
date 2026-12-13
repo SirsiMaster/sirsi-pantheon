@@ -34,7 +34,7 @@ struct ScanResult: Decodable {
 
     var coverageWarning: String? {
         switch coverage {
-        case "complete": return nil
+        case "no_reported_errors": return nil
         case "partial": return "Some scan stages failed. These findings are incomplete."
         default: return "The completeness of these saved findings is unverified."
         }

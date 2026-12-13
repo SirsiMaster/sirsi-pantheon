@@ -7,7 +7,7 @@ final class RemediationExecutionTests: XCTestCase {
             let json = "{\"timestamp\":\"now\",\"total_size\":0,\"findings\":[]" + extra + "}"
             return try JSONDecoder().decode(ScanResult.self, from: Data(json.utf8))
         }
-        XCTAssertNil(try scan(",\"coverage\":\"complete\"").coverageWarning)
+        XCTAssertNil(try scan(",\"coverage\":\"no_reported_errors\"").coverageWarning)
         XCTAssertNotNil(try scan(",\"coverage\":\"partial\"").coverageWarning)
         XCTAssertNotNil(try scan("").coverageWarning)
         XCTAssertNotNil(try scan(",\"coverage\":\"future-value\"").coverageWarning)

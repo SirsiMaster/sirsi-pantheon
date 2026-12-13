@@ -68,7 +68,7 @@ func Persist(result *ScanResult, duration time.Duration) error {
 	// Callers that do not run the full orchestration cannot attest full coverage.
 	ps.Coverage = "unverified"
 	if result.FullScan {
-		ps.Coverage = "complete"
+		ps.Coverage = "no_reported_errors"
 	}
 	if len(result.Errors) > 0 {
 		ps.Coverage = "partial"

@@ -15,7 +15,7 @@ func TestPersistScanCoverage(t *testing.T) {
 		stages   int
 	}{
 		{"other entry point", ScanResult{}, "unverified", 0},
-		{"full scan", ScanResult{FullScan: true}, "complete", 0},
+		{"full scan", ScanResult{FullScan: true}, "no_reported_errors", 0},
 		{"failed rule", ScanResult{FullScan: true, Errors: []RuleError{{RuleName: "dev", Err: errors.New("private path")}}}, "partial", 1},
 		{"partial other scan", ScanResult{Errors: []RuleError{{RuleName: "dev", Err: errors.New("failure")}}}, "partial", 1},
 	}
