@@ -200,7 +200,6 @@ func (l *informerLane) pass(now time.Time) {
 	}
 	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
 	if l.run != nil && !l.run.running() && !l.scored {
-		l.scored = true
 		tail := ""
 		if l.run.tail != nil {
 			tail = l.run.tail.String()
@@ -213,6 +212,7 @@ func (l *informerLane) pass(now time.Time) {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
 			return
 		}
+		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
