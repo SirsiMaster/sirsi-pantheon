@@ -142,30 +142,61 @@ func recordDispatch(agentID string, now time.Time) error {
 	return err
 }
 
-// recentDispatchCount counts ledger entries inside the window and rewrites the
-// file with only those, so it cannot grow without bound.
-func recentDispatchCount(agentID string, now time.Time, window time.Duration) int {
+// recentDispatchCountChecked distinguishes an empty ledger from one that could
+// not be read. An incomplete scan must never be compacted or removed.
+func recentDispatchCountChecked(agentID string, now time.Time, window time.Duration) (int, error) {
 	p := dispatchLedgerPath(agentID)
 	if p == "" {
-		return 0
+		return 0, fmt.Errorf("dispatch ledger: no home dir")
 	}
-	f, err := os.Open(p)
+	info, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("inspect dispatch ledger: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("dispatch ledger is not a regular file")
+	}
+	f, err := openDispatchLedger(p)
+	if err != nil {
+		return 0, fmt.Errorf("open dispatch ledger: %w", err)
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return 0, fmt.Errorf("stat opened dispatch ledger: %w", err)
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		_ = f.Close()
+		return 0, fmt.Errorf("dispatch ledger changed during open")
 	}
 	cutoff := now.Add(-window).Unix()
 	var kept []string
+	var parseErr error
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		ts, err := strconv.ParseInt(sc.Text(), 10, 64)
 		if err != nil {
-			continue
+			parseErr = fmt.Errorf("invalid dispatch ledger entry: %w", err)
+			break
 		}
 		if ts >= cutoff {
 			kept = append(kept, sc.Text())
 		}
 	}
-	f.Close()
+	scanErr := sc.Err()
+	closeErr := f.Close()
+	if scanErr != nil {
+		return 0, fmt.Errorf("read dispatch ledger: %w", scanErr)
+	}
+	if parseErr != nil {
+		return 0, parseErr
+	}
+	if closeErr != nil {
+		return 0, fmt.Errorf("close dispatch ledger: %w", closeErr)
+	}
 
 	// Compact only when it would actually shrink the file — avoids rewriting on
 	// every tick of a quiet lane.
@@ -181,13 +212,7 @@ func recentDispatchCount(agentID string, now time.Time, window time.Duration) in
 	} else {
 		_ = os.Remove(p)
 	}
-	return len(kept)
-}
-
-// spawnCeilingReached reports whether this agent has hit its hourly ceiling.
-func spawnCeilingReached(agentID string, now time.Time) (bool, int) {
-	n := recentDispatchCount(agentID, now, time.Hour)
-	return n >= wakeLoopMaxSpawnsPerHour, n
+	return len(kept), nil
 }
 
 // madeProgress reports whether a completed consumer reduced the inbox.

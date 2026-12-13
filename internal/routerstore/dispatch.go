@@ -93,35 +93,61 @@ func (s *SQLiteStore) ListenNotify(ctx context.Context, agent string) (<-chan st
 	if err := syscall.Mkfifo(path, 0o644); err != nil && !errors.Is(err, os.ErrExist) && !errors.Is(err, syscall.EEXIST) {
 		return nil, fmt.Errorf("routerstore: ListenNotify: mkfifo %s: %w", path, err)
 	}
+	// Explicit O_NONBLOCK (not os.OpenFile's default blocking open) is
+	// required for the runtime poller to register this FIFO, which is
+	// what makes SetReadDeadline work below. Without it, Close() from
+	// another goroutine does not reliably interrupt a blocked Read on
+	// darwin — the reader leaks past ctx cancellation, holding the fd
+	// open forever (observed: a single leaked reader starves every
+	// other *sql.DB in the process under -race).
+	fdNum, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: ListenNotify: open FIFO: %w", err)
+	}
+	fd := os.NewFile(uintptr(fdNum), path)
+	info, err := fd.Stat()
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		_ = fd.Close()
+		if err != nil {
+			return nil, fmt.Errorf("routerstore: ListenNotify: stat FIFO: %w", err)
+		}
+		return nil, fmt.Errorf("routerstore: ListenNotify: notification path is not a FIFO")
+	}
+	if err := fd.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		_ = fd.Close()
+		return nil, fmt.Errorf("routerstore: ListenNotify: FIFO read deadline: %w", err)
+	}
 	events := make(chan struct{}, 1)
 	go func() {
 		defer close(events)
-		// Explicit O_NONBLOCK (not os.OpenFile's default blocking open) is
-		// required for the runtime poller to register this FIFO, which is
-		// what makes SetReadDeadline work below. Without it, Close() from
-		// another goroutine does not reliably interrupt a blocked Read on
-		// darwin — the reader leaks past ctx cancellation, holding the fd
-		// open forever (observed: a single leaked reader starves every
-		// other *sql.DB in the process under -race).
-		fdNum, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return
-		}
-		fd := os.NewFile(uintptr(fdNum), path)
 		defer fd.Close()
-		buf := make([]byte, 16)
-		for ctx.Err() == nil {
-			_ = fd.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-			if _, err := fd.Read(buf); err != nil {
-				continue // timeout (recheck ctx) or a transient read error
-			}
-			select {
-			case events <- struct{}{}:
-			default: // a pending wake already queued — coalesce
-			}
-		}
+		readNotifyEvents(ctx, fd, events)
 	}()
 	return events, nil
+}
+
+type notifyReader interface {
+	SetReadDeadline(time.Time) error
+	Read([]byte) (int, error)
+}
+
+func readNotifyEvents(ctx context.Context, fd notifyReader, events chan<- struct{}) {
+	buf := make([]byte, 16)
+	for ctx.Err() == nil {
+		if err := fd.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+			return
+		}
+		if _, err := fd.Read(buf); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
+			}
+			return
+		}
+		select {
+		case events <- struct{}{}:
+		default: // a pending wake already queued — coalesce
+		}
+	}
 }
 
 // Wait blocks until an open item is addressed to agent or the timeout/ctx

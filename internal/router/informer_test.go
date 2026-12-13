@@ -4,9 +4,11 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -75,6 +77,12 @@ func informerCfg(id string, d *DeliveryConfig) AgentConfig {
 	}
 }
 
+func testInformerEvents(ctx context.Context) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() { <-ctx.Done(); close(ch) }()
+	return ch
+}
+
 func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -100,7 +108,7 @@ func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 				mu.Lock()
 				subbed = append(subbed, agent)
 				mu.Unlock()
-				return make(chan struct{}), nil
+				return testInformerEvents(ctx), nil
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -153,7 +161,7 @@ func TestServeInformer_NotOptedInLaneNeverSpawns(t *testing.T) {
 }
 
 // NC6: the wake loop's admission and the informer racing on one lane yield
-// exactly ONE spawn; with the flock disabled through PR 1's seam, TWO.
+// exactly ONE spawn; with both the lock and intent disabled, TWO.
 func TestInformer_NC6_RacingWakeAdmissionSpawnsOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -161,7 +169,7 @@ func TestInformer_NC6_RacingWakeAdmissionSpawnsOnce(t *testing.T) {
 		want         int
 	}{
 		{"flock held", false, 1},
-		{"negative control: flock disabled", true, 2},
+		{"negative control: both admission fences disabled", true, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := informerEnv(t)
@@ -169,12 +177,16 @@ func TestInformer_NC6_RacingWakeAdmissionSpawnsOnce(t *testing.T) {
 			writeItem(t, root, "20261207-000003-r", "owner", "race-agent", "open", "open", time.Now().UTC(), time.Time{})
 
 			oldGrace, oldHook, oldLock := consumerKillGrace, admitAfterAdoptMiss, consumerAdmissionLock
+			oldIntentBypass := consumerIntentTestBypass.Swap(tc.lockDisabled)
 			consumerKillGrace = 200 * time.Millisecond
 			admitAfterAdoptMiss = func() { time.Sleep(150 * time.Millisecond) }
 			if tc.lockDisabled {
 				consumerAdmissionLock = func(string) (func(), error) { return func() {}, nil }
 			}
-			defer func() { consumerAdmissionLock, admitAfterAdoptMiss, consumerKillGrace = oldLock, oldHook, oldGrace }()
+			defer func() {
+				consumerAdmissionLock, admitAfterAdoptMiss, consumerKillGrace = oldLock, oldHook, oldGrace
+				consumerIntentTestBypass.Store(oldIntentBypass)
+			}()
 
 			lane := newInformerLane(root, "race-agent", rc)
 			start := make(chan struct{})
@@ -244,6 +256,180 @@ func TestInformer_SpawnIsRecordedInSharedCeilingLedger(t *testing.T) {
 	}
 	if n := recentDispatchCount("ledger-agent", time.Now(), time.Hour); n != 1 {
 		t.Fatalf("shared dispatch ledger holds %d, want 1", n)
+	}
+}
+
+func TestInformerKeepsConsumerWhenMarkerDurabilityIsUncertain(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000119-uncertain", "owner", "uncertain-agent", "open", "open", time.Now().UTC(), time.Time{})
+	oldSync := getConsumerMarkerSyncFn()
+	defer setConsumerMarkerSyncFn(oldSync)
+	setConsumerMarkerSyncFn(func(string) error { return errors.New("synthetic directory sync failure") })
+	lane := newInformerLane(root, "uncertain-agent", rc)
+	lane.pass(time.Now())
+	if lane.run == nil || lane.run.done == nil || !lane.run.running() {
+		t.Fatal("started consumer was not retained")
+	}
+	if got := spawnCount(logPath, 1); got != 1 {
+		t.Fatalf("spawns=%d, want one", got)
+	}
+	status := readInformerStatus(dir)["uncertain-agent"]
+	if status.OK || !strings.Contains(status.LastErr, "durability is uncertain") {
+		t.Fatalf("uncertain result not recorded: %+v", status)
+	}
+	lane.pass(time.Now())
+	if got := spawnCount(logPath, 0); got != 1 {
+		t.Fatalf("started %d consumers after uncertain publication", got)
+	}
+}
+
+func TestInformerReportsAdmissionFailureWithoutClaimingDeliveryAttempt(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, informerPidFile), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeProcs(t, CensusProc{PID: os.Getpid(), Command: "sirsi router informer"})
+	runID, err := beginInformerRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := markInformerServing("uncertain-agent", runID); err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireInformerSubscription("uncertain-agent", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := os.WriteFile(consumerPIDFilePath(root, "uncertain-agent"), []byte("invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000120-no-admit", "owner", "uncertain-agent", "open", "open", time.Now().UTC(), time.Time{})
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	newInformerLane(root, "uncertain-agent", rc).pass(time.Now())
+	status := readInformerStatus(dir)["uncertain-agent"]
+	if status.LastDeliveryAttempted || status.LastDeliveryError == "" || status.Failures != 0 {
+		t.Fatalf("admission failure misclassified: %+v", status)
+	}
+	if n := spawnCount(logPath, 0); n != 0 {
+		t.Fatalf("started %d consumers with invalid marker", n)
+	}
+	got := strings.Join(InformerFindings(registryOf(informerCfg("uncertain-agent", &DeliveryConfig{Informer: true}))), "\n")
+	if !strings.Contains(got, "admission failed before delivery") {
+		t.Fatalf("admission failure not reported: %s", got)
+	}
+}
+
+func TestInformerDoesNotDispatchWithoutPendingOutcomeFence(t *testing.T) {
+	root := informerEnv(t)
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	dir := scratchHome(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldWriteHook := getInformerBeforeWriteFn()
+	defer setInformerBeforeWriteFn(oldWriteHook)
+	setInformerBeforeWriteFn(func() error { return errors.New("synthetic status write failure") })
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000116-fence", "owner", "fenced-agent", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "fenced-agent", rc)
+	lane.pass(time.Now())
+	if got := spawnCount(logPath, 0); got != 0 {
+		t.Fatalf("started %d consumers without a durable pending record", got)
+	}
+	if lane.pendingDelivery == nil || lane.pendingDelivery.decided {
+		t.Fatal("failed preflight did not retain its operation identity")
+	}
+}
+
+func TestInformerReconcilesStagedOutcomeWhenNoDispatchIsEligible(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	if err := beginInformerDelivery("lane-a", "staged"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageInformerDelivery("lane-a", "staged", time.Now(), os.ErrPermission, true); err != nil {
+		t.Fatal(err)
+	}
+	// No inbox item or consumer exists: recovery must not require a new dispatch.
+	lane := newInformerLane(root, "lane-a", nil)
+	lane.pass(time.Now())
+	status := readInformerStatus(dir)["lane-a"]
+	if status.PendingDelivery != "" || status.Failures != 1 || status.LastDeliveryID != "staged" {
+		t.Fatalf("staged outcome not recovered: %+v", status)
+	}
+}
+
+func TestInformerRetriesAmbiguousFenceBeforeDispatch(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	oldHook := getInformerAfterRenameFn()
+	defer setInformerAfterRenameFn(oldHook)
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000117-ambiguous", "owner", "lane-a", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "lane-a", rc)
+	setInformerAfterRenameFn(func() error { return errors.New("synthetic directory sync failure") })
+	lane.pass(time.Now())
+	if lane.pendingDelivery == nil || lane.pendingDelivery.decided || spawnCount(logPath, 0) != 0 {
+		t.Fatal("ambiguous fence allowed admission or lost its operation")
+	}
+	id := lane.pendingDelivery.id
+	if got := readInformerStatus(dir)["lane-a"].PendingDelivery; got != id {
+		t.Fatalf("visible fence=%q, want %q", got, id)
+	}
+	setInformerAfterRenameFn(nil)
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: false} }
+	lane.pass(time.Now())
+	if lane.pendingDelivery != nil || readInformerStatus(dir)["lane-a"].PendingDelivery != "" || spawnCount(logPath, 0) != 0 {
+		t.Fatal("known-unstarted fence was not retired while the gate was closed")
+	}
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	lane.pass(time.Now())
+	if n := spawnCount(logPath, 1); n != 1 {
+		t.Fatalf("same-process fence retry started %d consumers, want one", n)
+	}
+	if got := readInformerStatus(dir)["lane-a"]; got.PendingDelivery != "" || got.LastDeliveryID == "" || got.LastDeliveryID == id {
+		t.Fatalf("unstarted operation was not retired before the new delivery: %+v", got)
+	}
+}
+
+func TestInformerDoesNotReplayUnstagedOperationAfterWriterExit(t *testing.T) {
+	if os.Getenv("SIRSI_TEST_UNSTAGED_DELIVERY_CHILD") == "1" {
+		if err := beginInformerDelivery("lane-a", "prior-op"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInformerDoesNotReplayUnstagedOperationAfterWriterExit$")
+	cmd.Env = append(os.Environ(), "SIRSI_TEST_UNSTAGED_DELIVERY_CHILD=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture writer: %v: %s", err, output)
+	}
+	oldGate := informerGateFn
+	informerGateFn = func(dispatchGateInput, *dispatchGateLatch) dispatchDecision { return dispatchDecision{Open: true} }
+	defer func() { informerGateFn = oldGate }()
+	rc, logPath := loggingConsumer(t)
+	writeItem(t, root, "20261207-000118-prior", "owner", "lane-a", "open", "open", time.Now().UTC(), time.Time{})
+	lane := newInformerLane(root, "lane-a", rc)
+	lane.pass(time.Now())
+	if got := readInformerStatus(dir)["lane-a"].PendingDelivery; got != "prior-op" || spawnCount(logPath, 0) != 0 {
+		t.Fatalf("prior unknown operation was cleared or replayed: pending=%q", got)
 	}
 }
 
@@ -380,4 +566,112 @@ func TestInformerReachesSpawnsOnlyThroughSharedAdmission(t *testing.T) {
 	if idx("informerGateFn") < 0 || idx("informerGateFn") > idx("admitConsumer") {
 		t.Errorf("gate must be evaluated before admission; call order %v", order)
 	}
+}
+
+func TestInformerDoesNotDispatchOnAlreadyClosedSubscription(t *testing.T) {
+	root := informerEnv(t)
+	scratchHome(t)
+	rc, logPath := loggingConsumer(t)
+	cfg := informerCfg("closed-lane", &DeliveryConfig{Informer: true})
+	cfg.Consumer.Command = []string{"/bin/sh", "-c", rc.Argv[0] + " # {{agent}}"}
+	writeItem(t, root, "20261207-000100-closed", "owner", "closed-lane", "open", "open", time.Now().UTC(), time.Time{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	called := false
+	err := serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) {
+		called = true
+		ch := make(chan struct{})
+		close(ch)
+		return ch, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("fixture never subscribed")
+	}
+	if n := spawnCount(logPath, 0); n != 0 {
+		t.Fatalf("dispatched %d consumer(s) after subscription closed", n)
+	}
+}
+
+func TestInformerKeepsLaneAfterSubscriptionClosesDuringDispatch(t *testing.T) {
+	root := informerEnv(t)
+	dir := scratchHome(t)
+	oldBackstop := informerBackstop
+	informerBackstop = 20 * time.Millisecond
+	defer func() { informerBackstop = oldBackstop }()
+	rc, logPath := loggingConsumer(t)
+	cfg := informerCfg("racing-lane", &DeliveryConfig{Informer: true})
+	cfg.Consumer.Command = []string{"/bin/sh", "-c", rc.Argv[0] + " # {{agent}}"}
+	writeItem(t, root, "20261207-000101-race", "owner", "racing-lane", "open", "open", time.Now().UTC(), time.Time{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan struct{})
+	oldGate := informerGateFn
+	var once sync.Once
+	informerGateFn = func(in dispatchGateInput, latch *dispatchGateLatch) dispatchDecision {
+		once.Do(func() { close(events) })
+		return oldGate(in, latch)
+	}
+	defer func() { informerGateFn = oldGate }()
+	done := make(chan error, 1)
+	go func() {
+		done <- serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) { return events, nil })
+	}()
+	if n := spawnCount(logPath, 1); n != 1 {
+		cancel()
+		<-done
+		t.Fatalf("want one fixture consumer; got %d", n)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		statusBytes, err := os.ReadFile(filepath.Join(dir, informerStatusFile))
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		var statuses map[string]LanePushStatus
+		if err := json.Unmarshal(statusBytes, &statuses); err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		active, err := informerSubscriptionActive(dir, "racing-lane", statuses["racing-lane"].OwnerAttempt)
+		if err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		if !active {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("subscription witness remained active after closure")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if release, err := acquireInformerLane("racing-lane"); err == nil {
+		release()
+		cancel()
+		<-done
+		t.Fatal("second owner acquired lane while fallback was active")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("lane exited while its consumer was running: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireInformerLane("racing-lane")
+	if err != nil {
+		t.Fatalf("lane ownership not released on exit: %v", err)
+	}
+	release()
 }

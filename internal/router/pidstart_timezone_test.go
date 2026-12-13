@@ -26,7 +26,10 @@ func TestAmbiguousConsumerIsPreservedAndOccupiesSlot(t *testing.T) {
 	writeConsumerPIDFile(root, "existing", 4242, "Tue Nov 17 21:19:09 2026")
 	restore := probeStubs(t, PIDAlive, "Wed Nov 18 03:19:09 2026")
 	defer restore()
-	adopted := adoptRunningConsumer(root, "existing")
+	adopted, err := adoptRunningConsumer(root, "existing")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if adopted == nil || !adopted.running() {
 		t.Fatal("uncertain consumer must not be replaced")
 	}
@@ -42,7 +45,10 @@ func TestUncertainConsumerClearsOnceExitIsConfirmed(t *testing.T) {
 	root := t.TempDir()
 	writeConsumerPIDFile(root, "existing", 4242, "Tue Nov 17 21:19:09 2026")
 	restore := probeStubs(t, PIDAlive, "Wed Nov 18 03:19:09 2026")
-	adopted := adoptRunningConsumer(root, "existing")
+	adopted, err := adoptRunningConsumer(root, "existing")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if adopted == nil || !adopted.running() {
 		restore()
 		t.Fatal("uncertain consumer was not preserved")
@@ -53,7 +59,7 @@ func TestUncertainConsumerClearsOnceExitIsConfirmed(t *testing.T) {
 	if adopted.running() {
 		t.Fatal("confirmed exited consumer still counted as running")
 	}
-	if again := adoptRunningConsumer(root, "existing"); again != nil {
+	if again, err := adoptRunningConsumer(root, "existing"); err != nil || again != nil {
 		t.Fatal("confirmed exited consumer was adopted")
 	}
 	if _, err := os.Stat(consumerPIDFilePath(root, "existing")); !os.IsNotExist(err) {

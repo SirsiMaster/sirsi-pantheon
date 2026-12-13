@@ -49,6 +49,10 @@ var informerBackstop = DefaultWakeLoopInterval
 // dispatchGatesOpen.
 var informerGateFn = dispatchGatesOpen
 
+// informerStallFn is the stall-kill entry point: a var ONLY as a test seam (the
+// negative control); TestStallPolicyIsShared pins it to applyConsumerStall.
+var informerStallFn = applyConsumerStall
+
 // informerOptedIn reports whether cfg explicitly selects the informer.
 // DeliveryStrategyFor derives HOW from type/session-mode and has no "informer"
 // value, so selection is the explicit delivery.informer flag.
@@ -114,6 +118,34 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return nil
 	}
 
+	// One process owns this user's status file and pidfile at a time.
+	releaseLease, err := acquireInformerLease()
+	if err != nil {
+		return fmt.Errorf("informer: %w", err)
+	}
+	defer releaseLease()
+	for {
+		err := ensureInformerStatusStore()
+		if err == nil {
+			break
+		}
+		if !isInformerStatusLockContended(err) {
+			return fmt.Errorf("informer: initialize status store: %w", err)
+		}
+		log.Printf("informer: status store busy; retrying initialization")
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	runID, err := beginInformerRun()
+	if err != nil {
+		return fmt.Errorf("informer: publish run identity: %w", err)
+	}
+
 	// Serving at least one lane: publish the pidfile (A32 load-bearing
 	// recognition). The no-lane path above returned without writing anything.
 	if cleanup, perr := writeInformerPidFile(); perr != nil {
@@ -123,20 +155,90 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 	}
 
 	var wg sync.WaitGroup
-	for _, l := range lanes {
-		events, err := subscribe(ctx, l.agentID)
-		if err != nil {
-			log.Printf("informer %s: subscribe: %v", l.agentID, err)
-			continue
-		}
+	for _, lane := range lanes {
 		wg.Add(1)
 		go func(l *informerLane) {
 			defer wg.Done()
-			l.serve(ctx, events)
-		}(l)
+			for ctx.Err() == nil {
+				if l.serveOnce(ctx, runID, subscribe) {
+					return
+				}
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+		}(lane)
 	}
 	wg.Wait()
 	return nil
+}
+
+// serveOnce returns false only when setup failed and should be retried.
+func (l *informerLane) serveOnce(ctx context.Context, runID string,
+	subscribe func(context.Context, string) (<-chan struct{}, error)) bool {
+	releaseLane, err := acquireInformerLane(l.agentID)
+	if err != nil {
+		log.Printf("informer %s: cannot acquire lane ownership: %v", l.agentID, err)
+		return false
+	}
+	defer releaseLane()
+	attemptID, err := newRouterOperationID()
+	if err != nil {
+		log.Printf("informer %s: cannot create subscription identity: %v", l.agentID, err)
+		return false
+	}
+	laneCtx, cancelLane := context.WithCancel(ctx)
+	events, err := subscribe(laneCtx, l.agentID)
+	if err != nil {
+		cancelLane()
+		log.Printf("informer %s: subscribe: %v", l.agentID, err)
+		return false
+	}
+	if events == nil {
+		cancelLane()
+		log.Printf("informer %s: subscription returned no events channel", l.agentID)
+		return false
+	}
+	releaseSub, err := acquireInformerSubscription(l.agentID, attemptID)
+	if err != nil {
+		cancelLane()
+		for range events {
+		}
+		log.Printf("informer %s: cannot acquire subscription lease: %v", l.agentID, err)
+		return false
+	}
+	var closeSub sync.Once
+	releaseOnce := func() { closeSub.Do(releaseSub) }
+	defer releaseOnce()
+	published := false
+	publishServing := func() {
+		if published {
+			return
+		}
+		if err := markInformerServingAttempt(l.agentID, runID, attemptID, l.fruitless >= wakeLoopFruitlessQuarantine); err != nil {
+			log.Printf("informer %s: cannot publish serving identity: %v", l.agentID, err)
+			return
+		}
+		published = true
+	}
+	defer func() {
+		if err := markInformerStopped(l.agentID, runID); err != nil {
+			log.Printf("informer %s: cannot clear serving identity: %v", l.agentID, err)
+		}
+	}()
+	served := l.serve(laneCtx, events, releaseOnce, publishServing)
+	// Retain ownership until ListenNotify's FIFO reader has exited.
+	cancelLane()
+	for range events {
+	}
+	if l.pendingDelivery != nil && l.pendingDelivery.decided {
+		l.flushDeliveryOutcome()
+	}
+	return served
 }
 
 // informerLane is one lane's private dispatch state: the in-flight consumer,
@@ -146,42 +248,137 @@ type informerLane struct {
 	routerRoot, agentID string
 	consumer            *ResolvedConsumer
 
-	run       *consumerRun
-	scored    bool
-	fruitless int
-	next      time.Time
-	latch     dispatchGateLatch
+	run                 *consumerRun
+	scored              bool
+	fruitless           int
+	next                time.Time
+	latch               dispatchGateLatch
+	quarantinePublished *bool
+	pendingDelivery     *informerPendingDelivery
+}
+
+type informerPendingDelivery struct {
+	id        string
+	at        time.Time
+	outcome   error
+	attempted bool
+	decided   bool
+}
+
+func (l *informerLane) flushDeliveryOutcome() bool {
+	p := l.pendingDelivery
+	if p == nil {
+		return true
+	}
+	if !p.decided {
+		return false
+	}
+	if err := completeInformerDelivery(l.agentID, p.id, p.at, p.outcome, p.attempted); err != nil {
+		log.Printf("informer %s: delivery outcome remains unresolved: %v", l.agentID, err)
+		return false
+	}
+	l.pendingDelivery = nil
+	return true
+}
+
+func (l *informerLane) decideDeliveryOutcome(outcome error, attempted bool) {
+	p := l.pendingDelivery
+	p.at, p.attempted, p.decided = time.Now(), attempted, true
+	if outcome != nil {
+		message := outcome.Error()
+		if len(message) > 4096 {
+			message = message[:4096]
+		}
+		p.outcome = errors.New(message)
+	}
+	l.flushDeliveryOutcome()
 }
 
 func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informerLane {
 	return &informerLane{routerRoot: routerRoot, agentID: agentID, consumer: rc, scored: true}
 }
 
-func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
-	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
+func (l *informerLane) serve(ctx context.Context, events <-chan struct{}, releaseSubscription, publishServing func()) bool {
+	// Do not dispatch when the subscription was already closed at startup.
+	select {
+	case <-ctx.Done():
+		return true
+	case _, ok := <-events:
+		if !ok {
+			releaseSubscription()
+			return false
+		}
+	default:
+	}
+	publishServing()
+	run, err := adoptRunningConsumer(l.routerRoot, l.agentID)
+	if err != nil {
+		log.Printf("informer %s: startup adoption unavailable: %v", l.agentID, err)
+		return false
+	}
+	if run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
 		log.Printf("informer %s: adopted already-running consumer pid %d from durable marker", l.agentID, run.pid)
 	}
+	l.publishQuarantine(false)
 	l.pass(time.Now())
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case _, ok := <-events:
 			if !ok {
-				return
+				// A dispatch may have raced with subscription closure. Keep the
+				// lane and its consumer under the existing periodic backstop.
+				log.Printf("informer %s: subscription closed; continuing on periodic backstop", l.agentID)
+				releaseSubscription()
+				publishServing = nil
+				events = nil
+				continue
 			}
 		case <-time.After(informerBackstop):
 		}
+		if publishServing != nil {
+			publishServing()
+		}
 		l.pass(time.Now())
 	}
+}
+
+func (l *informerLane) publishQuarantine(held bool) {
+	if l.quarantinePublished != nil && *l.quarantinePublished == held {
+		return
+	}
+	if err := recordInformerQuarantine(l.agentID, held); err != nil {
+		log.Printf("informer %s: unable to publish quarantine state: %v", l.agentID, err)
+		return
+	}
+	l.quarantinePublished = &held
 }
 
 // pass is one evaluation: observe the inbox, score a finished consumer, ask the
 // shared gates, and only then admit. It is the informer's whole dispatch policy
 // — everything decisive lives in admission.go.
 func (l *informerLane) pass(now time.Time) {
+	l.publishQuarantine(l.fruitless >= wakeLoopFruitlessQuarantine)
+	deliveryResolved := true
+	if l.pendingDelivery != nil && l.pendingDelivery.decided {
+		deliveryResolved = l.flushDeliveryOutcome()
+	} else if l.pendingDelivery != nil {
+		if err := abandonUnstartedInformerDelivery(l.agentID, l.pendingDelivery.id); err != nil {
+			log.Printf("informer %s: unstarted delivery reconciliation: %v", l.agentID, err)
+			_ = reconcileStagedInformerDelivery(l.agentID)
+			deliveryResolved = false
+		} else {
+			l.pendingDelivery = nil
+		}
+	} else if l.pendingDelivery == nil {
+		if err := reconcileStagedInformerDelivery(l.agentID); err != nil {
+			log.Printf("informer %s: delivery reconciliation: %v", l.agentID, err)
+			deliveryResolved = false
+		}
+	}
 	items, lerr := OpenItems(l.routerRoot, l.agentID)
 	tload, terr := LaneTaskLoad(l.routerRoot, l.agentID)
 	if terr != nil {
@@ -195,10 +392,10 @@ func (l *informerLane) pass(now time.Time) {
 		return
 	}
 
-	if l.run != nil && lerr == nil && l.run.running() {
-		l.run.observe(items, tload)
-	}
-	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
+	// Stall-kill: the wake loop's exact policy (shared applyConsumerStall). l.run
+	// is only ever a consumer this lane spawned or adopted from its own marker.
+	// The stall reason is not persisted: the informer owns no thread record.
+	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, lerr, depth, now, wakeLoopConsumerStall)
 	if l.run != nil && !l.run.running() && !l.scored {
 		l.scored = true
 		tail := ""
@@ -216,6 +413,7 @@ func (l *informerLane) pass(now time.Time) {
 		quotaBlocked = quotaBlocked || blocked
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
+			l.publishQuarantine(false)
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
@@ -225,8 +423,13 @@ func (l *informerLane) pass(now time.Time) {
 		}
 	}
 
-	// ThreadID is empty: the informer registers no thread, so the gate's
-	// quarantine heartbeat is a logged no-op here. PR 3 revisits that.
+	// Publish lane quarantine without impersonating a registered session.
+	if l.fruitless >= wakeLoopFruitlessQuarantine {
+		l.publishQuarantine(true)
+	}
+	if !deliveryResolved {
+		return
+	}
 	if d := informerGateFn(dispatchGateInput{
 		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: lerr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
@@ -235,28 +438,54 @@ func (l *informerLane) pass(now time.Time) {
 		return
 	}
 
-	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, l.consumer)
-	if err != nil {
-		l.next = now.Add(dispatchFailureBackoff)
-		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
-		recordInformerPush(l.agentID, fmt.Errorf("admission: %w", err))
+	if l.pendingDelivery == nil {
+		id, err := newRouterOperationID()
+		if err != nil {
+			log.Printf("informer %s: cannot identify delivery operation: %v", l.agentID, err)
+			return
+		}
+		l.pendingDelivery = &informerPendingDelivery{id: id}
+	}
+	if err := beginInformerDelivery(l.agentID, l.pendingDelivery.id); err != nil {
+		log.Printf("informer %s: cannot record pending delivery: %v", l.agentID, err)
+		if rerr := reconcileStagedInformerDelivery(l.agentID); rerr != nil {
+			log.Printf("informer %s: delivery reconciliation: %v", l.agentID, rerr)
+		}
 		return
 	}
-	l.run, l.scored = run, false
+	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, l.consumer)
+	if err != nil {
+		if run != nil {
+			l.trackOwnedConsumer(run, items, tload, depth)
+			noteConsumerDispatched(l.agentID, now)
+			markErr := markDeliveryAttempted(l.routerRoot, l.agentID)
+			l.decideDeliveryOutcome(errors.Join(fmt.Errorf("admission: %w", err), markErr), true)
+			log.Printf("informer %s: consumer started with uncertain admission: %v", l.agentID, err)
+			return
+		}
+		l.next = now.Add(dispatchFailureBackoff)
+		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
+		l.decideDeliveryOutcome(fmt.Errorf("admission: %w", err), false)
+		return
+	}
 	if adopted {
+		l.run, l.scored = run, false
+		l.decideDeliveryOutcome(nil, false)
 		run.depthAtDispatch = -1
 		log.Printf("informer %s: adopted live consumer pid %d (depth %d)", l.agentID, run.pid, depth)
 		return
 	}
-	run.depthAtDispatch = depth
-	run.observe(items, tload)
-	go func(r *consumerRun) {
-		<-r.done
-		clearConsumerPIDFile(l.routerRoot, l.agentID)
-	}(run)
+	l.trackOwnedConsumer(run, items, tload, depth)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
-	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
+	l.decideDeliveryOutcome(markDeliveryAttempted(l.routerRoot, l.agentID), true)
+}
+
+func (l *informerLane) trackOwnedConsumer(run *consumerRun, items []work.Item, tload TaskLoad, depth int) {
+	l.run, l.scored = run, false
+	run.depthAtDispatch = depth
+	run.observe(items, tload)
+	watchOwnedConsumerMarker(l.routerRoot, l.agentID, run, "informer")
 }
 
 // markDeliveryAttempted records the informer's push as a DELIVERY-ATTEMPT only

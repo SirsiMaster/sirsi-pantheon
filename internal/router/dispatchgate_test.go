@@ -1,12 +1,26 @@
 package router
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Legacy test oracle for normal readable histories. Production callers must
+// handle read errors through recentDispatchCountChecked.
+func recentDispatchCount(agentID string, now time.Time, window time.Duration) int {
+	n, _ := recentDispatchCountChecked(agentID, now, window)
+	return n
+}
+
+func spawnCeilingReached(agentID string, now time.Time) (bool, int) {
+	n := recentDispatchCount(agentID, now, time.Hour)
+	return n >= wakeLoopMaxSpawnsPerHour, n
+}
 
 // NEGATIVE CONTROL for the whole fix: make madeProgress always report true (i.e.
 // remove the progress requirement) and TestFruitlessRunsAccumulate MUST fail.
@@ -199,7 +213,7 @@ func TestWakeLoopDispatchGateChecksProgressAndCeiling(t *testing.T) {
 		}
 	}
 	for _, want := range []struct{ frag, why string }{
-		{"spawnCeilingReached(", "the hard hourly spawn ceiling is gone — the backstop that bounds a " +
+		{"recentDispatchCountChecked(", "the hourly spawn ceiling is gone — the backstop that bounds a " +
 			"runaway even when the progress gate is wrong"},
 		{"wakeLoopFruitlessQuarantine", "a lane that never makes progress is no longer quarantined"},
 	} {
@@ -209,5 +223,73 @@ func TestWakeLoopDispatchGateChecksProgressAndCeiling(t *testing.T) {
 	}
 	if !strings.Contains(note, "recordDispatch(") {
 		t.Error("noteConsumerDispatched no longer calls recordDispatch: dispatches are not recorded, so the rate ceiling can never trip")
+	}
+}
+
+func TestUnreadableDispatchLedgerDoesNotLoseHistoryOrPermitDispatch(t *testing.T) {
+	root := openGateEnv(t)
+	dir := t.TempDir()
+	old := getDispatchDir()
+	SetDispatchDir(dir)
+	t.Cleanup(func() { SetDispatchDir(old) })
+	path := filepath.Join(dir, "gate-agent.log")
+	// Scanner rejects an oversized record after reading a valid, recent entry.
+	// The incomplete read must not compact the ledger or permit dispatch.
+	contents := []byte(fmt.Sprintf("%d\n%s\n", time.Now().Unix(), strings.Repeat("9", 70*1024)))
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decision := dispatchGatesOpen(baseGateInput(root), &dispatchGateLatch{})
+	if decision.Open || decision.Gate != gateSpawnCeiling || !strings.Contains(decision.Reason, "ledger unavailable") {
+		t.Fatalf("unexpected decision: %+v", decision)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("unreadable ledger changed: err=%v", err)
+	}
+	if hold, _ := currentHold(root, "gate-agent", 0, time.Time{}); hold != HoldLedgerUnavailable {
+		t.Fatalf("hold=%q, want %q", hold, HoldLedgerUnavailable)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if decision := dispatchGatesOpen(baseGateInput(root), &dispatchGateLatch{}); !decision.Open {
+		t.Fatalf("missing ledger should allow normal admission: %+v", decision)
+	}
+}
+
+func TestMalformedDispatchLedgerPreservesEvidence(t *testing.T) {
+	dir := t.TempDir()
+	old := getDispatchDir()
+	SetDispatchDir(dir)
+	t.Cleanup(func() { SetDispatchDir(old) })
+	path := filepath.Join(dir, "malformed.log")
+	contents := []byte("not-a-timestamp\n")
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recentDispatchCountChecked("malformed", time.Now(), time.Hour); err == nil {
+		t.Fatal("malformed ledger was treated as an empty history")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, contents) {
+		t.Fatalf("malformed ledger changed: err=%v", err)
+	}
+}
+
+func TestDanglingDispatchLedgerIsNotEmptyHistory(t *testing.T) {
+	dir := t.TempDir()
+	old := getDispatchDir()
+	SetDispatchDir(dir)
+	t.Cleanup(func() { SetDispatchDir(old) })
+	path := filepath.Join(dir, "dangling.log")
+	if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := recentDispatchCountChecked("dangling", time.Now(), time.Hour); err == nil {
+		t.Fatal("dangling ledger symlink was treated as an empty history")
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("ledger symlink was changed: %v", err)
 	}
 }

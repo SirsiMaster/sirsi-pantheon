@@ -43,6 +43,54 @@ func TestConsumerSlotsCapHostConcurrency(t *testing.T) {
 	_ = filepath.Join
 }
 
+func TestUncertainMarkerReservesConsumerSlot(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SIRSI_MAX_CONSUMERS", "1")
+	if err := os.WriteFile(consumerPIDFilePath(root, "unknown"), []byte(fmt.Sprintf("%d\ngarbage\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !consumerSlotsFull(root, "other") {
+		t.Fatal("uncertain marker was treated as a free slot")
+	}
+}
+
+func TestUnresolvedAdmissionIntentReservesOneConsumerSlot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(consumerIntentPath(root, "unknown"), []byte("pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := runningConsumersExcept(root, "other"); got != 1 {
+		t.Fatalf("intent-only count=%d, want 1", got)
+	}
+	writeMarker(t, root, "unknown", 2147480000)
+	if got := runningConsumersExcept(root, "other"); got != 1 {
+		t.Fatalf("intent + exited marker count=%d, want 1", got)
+	}
+	writeMarker(t, root, "unknown", os.Getpid())
+	if got := runningConsumersExcept(root, "other"); got != 1 {
+		t.Fatalf("intent + live marker count=%d, want 1", got)
+	}
+}
+
+func TestConsumerSlotScanPreservesIntentToMarkerTransition(t *testing.T) {
+	root := t.TempDir()
+	intent := consumerIntentPath(root, "transition")
+	if err := os.WriteFile(intent, []byte("pending\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := getConsumerSlotAfterIntentScanFn()
+	defer setConsumerSlotAfterIntentScanFn(old)
+	setConsumerSlotAfterIntentScanFn(func() {
+		writeMarker(t, root, "transition", os.Getpid())
+		if err := os.Remove(intent); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := runningConsumersExcept(root, "other"); got != 1 {
+		t.Fatalf("intent-to-marker transition counted %d slots, want one", got)
+	}
+}
+
 func TestMaxConcurrentConsumersDefaultsFromCores(t *testing.T) {
 	t.Setenv("SIRSI_MAX_CONSUMERS", "")
 	if maxConcurrentConsumers() < 1 {
