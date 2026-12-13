@@ -156,7 +156,9 @@ func installAppRelease(rel *updater.Release) error {
 	// Check this final fetched record, not only the earlier availability read:
 	// the release list can change between requests. Both --app and --cli use
 	// this route, so neither can reopen a known-broken or older installer.
-	if err := updater.ValidateUpdateVersion(version, rel.TagName); err != nil {
+	// A signed updater can run from the candidate image while an older app is
+	// installed. The Ma'at adapter checks direction against the observed app.
+	if err := updater.ValidateUpdateCandidate(rel.TagName); err != nil {
 		return err
 	}
 	return installAppReleaseWithMaat(rel)
