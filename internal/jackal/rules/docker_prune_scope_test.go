@@ -79,4 +79,7 @@ func TestDanglingDockerScanIsNotTrashSafe(t *testing.T) {
 	if findings[0].Severity != jackal.SeverityWarning {
 		t.Fatalf("severity = %q", findings[0].Severity)
 	}
+	if findings[0].SizeBytes != 0 || !strings.Contains(findings[0].Description, "size unknown") {
+		t.Fatalf("unverified size reported: %+v", findings[0])
+	}
 }

@@ -12,7 +12,7 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
-Docker cannot move images to Trash, so Pantheon’s Trash-based clean refuses to remove them. When using Docker’s own image management, review its current dangling images first; that set can change after a scan.
+Docker cannot move images to Trash, so Pantheon’s Trash-based clean refuses to remove them. When using Docker’s own image management, review its current dangling images first; that set can change after a scan. Pantheon reports their reclaimable size as unknown because Docker’s overall image total also includes other images.
 
 ### Reclaim storage
 ```bash
