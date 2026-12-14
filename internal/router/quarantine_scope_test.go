@@ -69,3 +69,27 @@ func TestAttendedSessionDoesNotHideWorkerQuarantine(t *testing.T) {
 		t.Fatalf("attended inbox and worker quarantine must both be visible: %+v", got)
 	}
 }
+
+func TestOtherWorkerStatesDoNotHideQuarantine(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		capable        bool
+		lane           LaneState
+		verdict, scope string
+	}{
+		{"quota and fabric", true, LaneState{ConsumerDeclared: true, LastOutcome: OutcomeProviderQuota, Hold: HoldQuarantine, QuarantineScope: "fabric"}, "PROVIDER_QUOTA", "fabric"},
+		{"auth and lane", true, LaneState{ConsumerDeclared: true, LastOutcome: OutcomeAuthRequired, Hold: HoldQuarantine, QuarantineScope: "lane"}, VerdictAuthRequired, "lane"},
+		{"watch and legacy", false, LaneState{Hold: HoldQuarantine}, VerdictWatchOnly, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := PingLane(regWith(worker("a", tc.capable, &tc.lane, time.Minute)), AgentConfig{}, "a", pingNow)
+			b, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Verdict != tc.verdict || got.Workable || got.WorkerQuarantineScope != tc.scope || !strings.Contains(got.Detail, "reports quarantine scope: "+tc.scope) || !strings.Contains(string(b), `"worker_quarantine_scope":"`+tc.scope+`"`) {
+				t.Fatalf("quarantine hidden or verdict changed: %+v JSON %s", got, b)
+			}
+		})
+	}
+}

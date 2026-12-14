@@ -159,9 +159,6 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 	case attended != nil:
 		res.Verdict, res.Workable, res.Thread = VerdictLive, true, attended.ThreadID
 		res.Detail = "an attended " + attended.Surface + " session is consuming this inbox"
-		if res.WorkerQuarantineScope != "" {
-			res.Detail += "; selected worker on " + hostOrUnknown(worker.Host) + " reports quarantine scope: " + res.WorkerQuarantineScope
-		}
 	case worker != nil:
 		res.Thread = worker.ThreadID
 		l := worker.Lane
@@ -206,16 +203,7 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 					res.Detail += " (no registered session visible in this view for the worker to defer to — needs-owner until a session `sirsi thread register`s and is seen)"
 				}
 			case HoldQuarantine:
-				switch l.QuarantineScope {
-				case "lane":
-					res.Detail += " (this background loop is quarantined; no fresh attended session visible in this view)"
-				case "fabric":
-					res.Detail += " (fabric dispatch is quarantined; no fresh attended session visible in this view)"
-				case "both":
-					res.Detail += " (both fabric dispatch and this background loop are quarantined; no fresh attended session visible in this view)"
-				default:
-					res.Detail += " (quarantine scope unknown; no fresh attended session visible in this view)"
-				}
+				res.Detail += " (no fresh attended session visible in this view)"
 			}
 		case l != nil && l.LastOutcome == OutcomeRelay:
 			res.Verdict = VerdictHeld
@@ -247,6 +235,13 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 		default:
 			res.Detail = "wake mechanism " + mech + " is declared but no worker is reporting"
 		}
+	}
+	if res.WorkerQuarantineScope != "" {
+		description := map[string]string{
+			"lane": "background loop", "fabric": "fabric dispatch",
+			"both": "fabric dispatch and background loop", "unknown": "scope unknown",
+		}[res.WorkerQuarantineScope]
+		res.Detail += "; selected worker on " + hostOrUnknown(worker.Host) + " reports quarantine scope: " + res.WorkerQuarantineScope + " (" + description + ")"
 	}
 	return res
 }
