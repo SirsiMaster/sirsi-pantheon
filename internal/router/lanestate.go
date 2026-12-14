@@ -93,6 +93,8 @@ type PingResult struct {
 	// not healthy.
 	ReportedAt    string `json:"reported_at,omitempty"`
 	ReportSummary string `json:"report_summary,omitempty"`
+	// WorkerQuarantineScope describes the selected worker's own report, not job admission.
+	WorkerQuarantineScope string `json:"worker_quarantine_scope,omitempty"`
 }
 
 // idleSession describes a registered interactive session whose heartbeat is stale. Say only what
@@ -147,10 +149,19 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 			worker = t
 		}
 	}
+	if worker != nil && worker.Lane != nil && worker.Lane.Hold == HoldQuarantine {
+		res.WorkerQuarantineScope = worker.Lane.QuarantineScope
+		if res.WorkerQuarantineScope != "lane" && res.WorkerQuarantineScope != "fabric" && res.WorkerQuarantineScope != "both" {
+			res.WorkerQuarantineScope = "unknown"
+		}
+	}
 	switch {
 	case attended != nil:
 		res.Verdict, res.Workable, res.Thread = VerdictLive, true, attended.ThreadID
 		res.Detail = "an attended " + attended.Surface + " session is consuming this inbox"
+		if res.WorkerQuarantineScope != "" {
+			res.Detail += "; selected worker on " + hostOrUnknown(worker.Host) + " reports quarantine scope: " + res.WorkerQuarantineScope
+		}
 	case worker != nil:
 		res.Thread = worker.ThreadID
 		l := worker.Lane

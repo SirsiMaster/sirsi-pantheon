@@ -59,3 +59,13 @@ func TestLegacyQuarantineScopeIsUnknown(t *testing.T) {
 		t.Fatalf("legacy quarantine must not be attributed to a specific scope: %+v", got)
 	}
 }
+
+func TestAttendedSessionDoesNotHideWorkerQuarantine(t *testing.T) {
+	w := worker("a", true, &LaneState{ConsumerDeclared: true, Hold: HoldQuarantine, QuarantineScope: "fabric"}, time.Minute)
+	w.Host = "worker-host"
+	session := &Thread{AgentID: "a", Surface: "codex", Status: ThreadStatusActive, LastSeenAt: pingNow}
+	got := PingLane(regWith(w, session), AgentConfig{}, "a", pingNow)
+	if got.Verdict != VerdictLive || !got.Workable || got.WorkerQuarantineScope != "fabric" || !strings.Contains(got.Detail, "worker-host reports quarantine scope: fabric") {
+		t.Fatalf("attended inbox and worker quarantine must both be visible: %+v", got)
+	}
+}
