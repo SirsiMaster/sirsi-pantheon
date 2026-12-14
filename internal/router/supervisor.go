@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
@@ -221,17 +222,19 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 	}
 	opts.ThreadID = supThreadID
 
-	// One durable store for the pass. Migrate is idempotent and keeps the
-	// pre-cutover file corpus represented in the same authority the runnable
-	// predicate reads; otherwise an open legacy item could disappear from the
-	// operational classification while still appearing in the old board.
+	// One durable store for the pass. Before cutover, keep the file corpus in
+	// the authority the runnable predicate reads. After cutover the store alone
+	// is authoritative and the files are frozen; importing them on every tick
+	// can replay stale state and remote migration requires an explicit receipt.
 	durable, err := dispatch.Open(repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open operational store: %w", err)
 	}
 	defer durable.Close()
-	if _, migrateErr := durable.Migrate(); migrateErr != nil {
-		return nil, fmt.Errorf("migrate operational sources: %w", migrateErr)
+	if !routercfg.StoreWake() {
+		if _, migrateErr := durable.Migrate(); migrateErr != nil {
+			return nil, fmt.Errorf("migrate operational sources: %w", migrateErr)
+		}
 	}
 	durableAgents, err := durable.Store().OperationalAgents()
 	if err != nil {
