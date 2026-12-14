@@ -27,8 +27,14 @@ Modes are deliberately distinct:
 | Command mode | Requested/required response tier | Meaning |
 | --- | --- | --- |
 | plain | plain | No drafter; literal autoregressive Plain |
-| flash | flash-max | Apollo arithmetic; no MLX-equality claim |
+| flash-max (alias flash) | flash-max | Deterministic Apollo arithmetic when reported by the service |
 | mlx-certified | mlx-certified | Separate speculative tier; not Plain |
+
+Plain-text mode writes the answer to stdout and the served tier and reported
+guarantee to stderr. JSON includes `tier` and, when the service supplies a
+consistent guarantee, `guarantee` and `exact`. Older services can omit these
+fields. Flash-Max responses claiming MLX exactness leave the guarantee
+unavailable.
 
 There is no endpoint/profile/environment override or fallback. The signed app
 must be at `~/Applications/Apollo.app` or `/Applications/Apollo.app` (the first
