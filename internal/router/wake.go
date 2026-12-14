@@ -1344,7 +1344,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		} else if lane.LastOutcome == OutcomeProviderQuota {
 			lane.LastOutcome = OutcomeNoneYet
 		}
-		lane.Hold, lane.HoldUntil = currentHold(routerRoot, agentID, fruitless, nextDispatchAllowed)
+		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWithScope(routerRoot, agentID, fruitless, nextDispatchAllowed)
 		if _, herr := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,

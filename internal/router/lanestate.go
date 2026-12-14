@@ -21,7 +21,7 @@ const (
 	HoldAttended         = "attended"       // an attended session is live on this lane and owns its inbox
 	HoldNoGrant          = "no_grant"       // the lead lane has not granted its worker the answering role; the lead answers
 	HoldBackoff          = "backoff"        // waiting out a no-progress back-off
-	HoldQuarantine       = "quarantine"     // fabric or lane quarantined: needs a human
+	HoldQuarantine       = "quarantine"     // fabric or lane dispatch quarantined
 	HoldCeiling          = "ceiling"        // hourly spawn ceiling reached
 )
 
@@ -32,7 +32,8 @@ type LaneState struct {
 	LastOutcomeAt    time.Time `json:"last_outcome_at,omitempty"`
 	LastDetail       string    `json:"last_detail,omitempty"`
 	Hold             string    `json:"hold,omitempty"`
-	HoldUntil        time.Time `json:"hold_until,omitempty"` // zero = until the condition clears
+	QuarantineScope  string    `json:"quarantine_scope,omitempty"` // lane, fabric, or both; absent on older workers
+	HoldUntil        time.Time `json:"hold_until,omitempty"`       // zero = until the condition clears
 	LastProgressAt   time.Time `json:"last_progress_at,omitempty"`
 	PublishedAt      time.Time `json:"published_at,omitempty"`
 }
@@ -194,11 +195,16 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 					res.Detail += " (no registered session visible in this view for the worker to defer to — needs-owner until a session `sirsi thread register`s and is seen)"
 				}
 			case HoldQuarantine:
-				// This branch is reached only when no attended session is heartbeat-fresh,
-				// so the hold describes the background loop, not the lane. An attended
-				// session whose thread was reaped (e.g. a resumed session with a new PID)
-				// is invisible here until it registers again.
-				res.Detail += " (background loop quarantined; no fresh attended session visible in this view — a live session must `sirsi thread register` to be seen)"
+				switch l.QuarantineScope {
+				case "lane":
+					res.Detail += " (this background loop is quarantined; no fresh attended session visible in this view)"
+				case "fabric":
+					res.Detail += " (fabric dispatch is quarantined; no fresh attended session visible in this view)"
+				case "both":
+					res.Detail += " (both fabric dispatch and this background loop are quarantined; no fresh attended session visible in this view)"
+				default:
+					res.Detail += " (quarantine scope unknown; no fresh attended session visible in this view)"
+				}
 			}
 		case l != nil && l.LastOutcome == OutcomeRelay:
 			res.Verdict = VerdictHeld
@@ -266,38 +272,50 @@ func ago(now, t time.Time) string {
 // currentHold reports, without logging or side effects, what (if anything) is
 // holding this lane's dispatch right now. Order mirrors the dispatch gate.
 func currentHold(routerRoot, agentID string, fruitless int, nextDispatchAllowed time.Time) (string, time.Time) {
-	if fruitless >= wakeLoopFruitlessQuarantine {
-		return HoldQuarantine, time.Time{}
-	}
-	if home, err := os.UserHomeDir(); err == nil && IsFabricQuarantined(home) {
-		return HoldQuarantine, time.Time{}
+	hold, until, _ := currentHoldWithScope(routerRoot, agentID, fruitless, nextDispatchAllowed)
+	return hold, until
+}
+
+func currentHoldWithScope(routerRoot, agentID string, fruitless int, nextDispatchAllowed time.Time) (string, time.Time, string) {
+	lane := fruitless >= wakeLoopFruitlessQuarantine
+	home, err := os.UserHomeDir()
+	fabric := err == nil && IsFabricQuarantined(home)
+	if lane || fabric {
+		scope := "lane"
+		if fabric {
+			scope = "fabric"
+			if lane {
+				scope = "both"
+			}
+		}
+		return HoldQuarantine, time.Time{}, scope
 	}
 	// A declared attended lane is a standing hold, reported ahead of transient window/load holds.
 	if declaredAttendedLane(routerRoot, agentID) {
-		return HoldAttended, time.Time{}
+		return HoldAttended, time.Time{}, ""
 	}
 	if !getLaneGrantFn()(routerRoot, agentID) {
-		return HoldNoGrant, time.Time{}
+		return HoldNoGrant, time.Time{}, ""
 	}
 	if _, open := railsLockHolder(); open {
-		return HoldWindow, time.Time{}
+		return HoldWindow, time.Time{}, ""
 	}
 	if hold, _, _ := shouldDeferDispatch(); hold {
-		return HoldLoad, time.Time{}
+		return HoldLoad, time.Time{}, ""
 	}
 	if getAttendedLiveFn()(routerRoot, agentID) {
-		return HoldAttended, time.Time{}
+		return HoldAttended, time.Time{}, ""
 	}
 	if consumerSlotsFull(routerRoot, agentID) {
-		return HoldSlots, time.Time{}
+		return HoldSlots, time.Time{}, ""
 	}
 	if time.Now().Before(nextDispatchAllowed) {
-		return HoldBackoff, nextDispatchAllowed
+		return HoldBackoff, nextDispatchAllowed, ""
 	}
 	if over, _ := spawnCeilingReached(agentID, time.Now()); over {
-		return HoldCeiling, time.Time{}
+		return HoldCeiling, time.Time{}, ""
 	}
-	return "", time.Time{}
+	return "", time.Time{}, ""
 }
 
 // betterWorker orders two fresh worker threads for the same lane: one that can
