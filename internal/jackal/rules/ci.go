@@ -144,36 +144,25 @@ func (r *dockerImageRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]
 		return nil, nil
 	}
 
-	// Get total size from docker system df
-	var totalSize int64
-	dfOut, err := exec.Command("docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}").Output()
-	if err == nil {
-		for _, line := range strings.Split(string(dfOut), "\n") {
-			if strings.HasPrefix(line, "Images") {
-				parts := strings.Fields(line)
-				if len(parts) >= 3 {
-					totalSize = parseDockerSize(parts[2])
-				}
-			}
-		}
-	}
-	if totalSize == 0 {
-		totalSize = int64(count) * 100 * 1024 * 1024 // rough estimate: 100MB per image
-	}
-
 	return []jackal.Finding{{
 		RuleName:    r.name,
 		Category:    jackal.CategoryDev,
-		Description: fmt.Sprintf("Docker: %d dangling images", count),
+		Description: fmt.Sprintf("Docker: %d dangling images (reclaimable size unknown)", count),
 		Path:        "/var/run/docker.sock",
-		SizeBytes:   totalSize,
+		SizeBytes:   0,
 		FileCount:   count,
-		Severity:    jackal.SeveritySafe,
+		Severity:    jackal.SeverityWarning,
 	}}, nil
 }
 
 func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, opts jackal.CleanOptions) (*jackal.CleanResult, error) {
 	result := &jackal.CleanResult{}
+	if len(findings) == 0 {
+		return result, nil
+	}
+	if opts.UseTrash {
+		return nil, fmt.Errorf("Docker images cannot be moved to Trash; use Docker's own image management to remove them")
+	}
 	if opts.DryRun {
 		for _, f := range findings {
 			result.Cleaned += f.FileCount
@@ -181,8 +170,13 @@ func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, 
 		}
 		return result, nil
 	}
+	if !opts.Confirm {
+		return nil, fmt.Errorf("docker image cleanup requires confirmation")
+	}
 
-	out, err := exec.Command("docker", "image", "prune", "-a", "-f").Output()
+	// The finding describes dangling images only; -a would also remove unused
+	// tagged images that were never presented in the scan.
+	out, err := exec.CommandContext(ctx, "docker", "image", "prune", "-f").Output()
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Errorf("docker prune: %w", err))
 		return result, nil
@@ -196,25 +190,6 @@ func (r *dockerImageRule) Clean(ctx context.Context, findings []jackal.Finding, 
 		}
 	}
 	return result, nil
-}
-
-func parseDockerSize(s string) int64 {
-	s = strings.TrimSpace(s)
-	multiplier := int64(1)
-	if strings.HasSuffix(s, "GB") {
-		multiplier = 1024 * 1024 * 1024
-		s = strings.TrimSuffix(s, "GB")
-	} else if strings.HasSuffix(s, "MB") {
-		multiplier = 1024 * 1024
-		s = strings.TrimSuffix(s, "MB")
-	} else if strings.HasSuffix(s, "kB") {
-		multiplier = 1024
-		s = strings.TrimSuffix(s, "kB")
-	}
-	s = strings.TrimSpace(s)
-	f := 0.0
-	_, _ = fmt.Sscanf(s, "%f", &f)
-	return int64(f * float64(multiplier))
 }
 
 // NewDockerBuildCacheRule finds Docker BuildKit cache.

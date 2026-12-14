@@ -1427,8 +1427,8 @@ final class SirsiEngine: ObservableObject {
 
     // SAFE = the only set the one-click surface ever trashes (regenerable,
     // trash-first). CAUTION is shown for transparency but never one-click cleaned.
-    var safe: [Finding] { findings.filter { $0.severity == "safe" }.sorted { $0.sizeBytes > $1.sizeBytes } }
-    var caution: [Finding] { findings.filter { $0.severity == "caution" }.sorted { $0.sizeBytes > $1.sizeBytes } }
+    var safe: [Finding] { findings.filter { $0.severity == "safe" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
+    var caution: [Finding] { findings.filter { $0.severity == "caution" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
     var safeBytes: Int64 { safe.reduce(0) { $0 + $1.sizeBytes } }
     var cautionBytes: Int64 { caution.reduce(0) { $0 + $1.sizeBytes } }
 
