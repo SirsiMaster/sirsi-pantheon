@@ -150,15 +150,17 @@ func TestRecipientHaltCountsAbandonedWorkOnly(t *testing.T) {
 func TestRecipientStalledExcludesNamedBlocker(t *testing.T) {
 	stale := time.Now().UTC().Add(-RecipientStallAfter - time.Hour)
 	for _, tc := range []struct {
-		name, blockedBy string
-		want            int
+		name, status, blockedBy string
+		want                    int
 	}{
-		{"named blocker is not counted", "waiting on X", 0},
-		{"no blocker reason is counted", "", 3},
+		{"named blocker is not counted", "blocked", "waiting on X", 0},
+		{"no blocker reason is counted", "blocked", "", 3},
+		{"pending with named blocker is not counted", "pending", "waiting on X", 0},
+		{"pending with no blocker is counted", "pending", "", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openTestStore(t)
-			seedRecipientTasks(t, s, "lane", "b", "blocked", 3, 1, stale, "")
+			seedRecipientTasks(t, s, "lane", "b", tc.status, 3, 1, stale, "")
 			if _, err := s.exec(`UPDATE tasks SET blocked_by=? WHERE agent='lane'`, tc.blockedBy); err != nil {
 				t.Fatal(err)
 			}
