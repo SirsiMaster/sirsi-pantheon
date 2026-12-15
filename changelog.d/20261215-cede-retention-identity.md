@@ -1,0 +1,1 @@
+- Preserve the correct request ID and decision details when Ma’at cede retention removes an older withdrawn or declined request. Refs: `docs/ADR-120-POD-LOCAL-MAAT-BOOKING-AUTHORITY.md`.

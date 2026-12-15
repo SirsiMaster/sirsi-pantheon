@@ -213,10 +213,11 @@ func (l *Ledger) RespondCede(id, by string, status CedeStatus, reason, startAt, 
 		}
 		c.Status = status
 		c.Decision = &CedeDecision{By: by, Reason: reason, StartAt: startAt, Counter: counter, At: l.now().Format(time.RFC3339)}
+		// Retention compacts the slice in place and can overwrite this row.
+		out := *c
 		if err := l.saveCedes(cedes); err != nil {
 			return nil, err
 		}
-		out := *c
 		return &out, nil
 	}
 	return nil, fmt.Errorf("maat: cede %s not found", id)
@@ -240,10 +241,11 @@ func (l *Ledger) WithdrawCede(id, by string) (*Cede, error) {
 			return nil, fmt.Errorf("maat: cede %s is %s, not pending", id, c.Status)
 		}
 		c.Status = CedeStatusWithdrawn
+		// Retention compacts the slice in place and can overwrite this row.
+		out := *c
 		if err := l.saveCedes(cedes); err != nil {
 			return nil, err
 		}
-		out := *c
 		return &out, nil
 	}
 	return nil, fmt.Errorf("maat: cede %s not found", id)

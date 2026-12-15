@@ -115,6 +115,47 @@ func TestCede_WithdrawByRequesterOnly(t *testing.T) {
 	}
 }
 
+func TestCede_TerminalResponseSurvivesRetentionCompaction(t *testing.T) {
+	for _, action := range []string{"withdraw", "decline"} {
+		t.Run(action, func(t *testing.T) {
+			now := at("2026-09-26T10:00:00Z")
+			l := NewLedger(newFakeStore()).WithClock(func() time.Time { return now })
+			request, err := l.RequestCede(mkCede("m1", "requester", "holder", "machine", 30, "original request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(25 * time.Hour)
+			next, err := l.RequestCede(mkCede("m1", "other", "holder", "machine", 30, "unrelated request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got *Cede
+			want := CedeStatusWithdrawn
+			if action == "withdraw" {
+				got, err = l.WithdrawCede(request.ID, request.Requester)
+			} else {
+				want = CedeStatusDeclined
+				got, err = l.RespondCede(request.ID, request.Holder, want, "unavailable", "", "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != request.ID || got.Status != want {
+				t.Fatalf("want %s in status %s, got %+v", request.ID, want, got)
+			}
+
+			rows, err := l.loadCedes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].ID != next.ID || rows[0].Status != CedeStatusPending {
+				t.Fatalf("want only unrelated pending request %s, got %+v", next.ID, rows)
+			}
+		})
+	}
+}
+
 func TestCede_ValidatesMinutesAndAsk(t *testing.T) {
 	l := fixedLedger("2026-09-26T10:00:00Z")
 	if _, err := l.RequestCede(mkCede("m1", "claude-io", "sne", "machine", 0, "x")); err == nil {
