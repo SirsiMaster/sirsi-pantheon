@@ -614,12 +614,14 @@ func runAppleScript(label, script string) {
 
 // menubarState tracks the current state for the menubar title.
 type menubarState struct {
-	mu           sync.RWMutex
-	wasteBytes   int64
-	wasteLabel   string
-	ramPressure  string // "low", "medium", "high"
-	guardAlert   string // latest guard alert process name, or ""
-	guardAlertAt time.Time
+	renderMu      sync.Mutex
+	mu            sync.RWMutex
+	wasteBytes    int64
+	wasteLabel    string
+	ramPressure   string // "low", "medium", "high"
+	guardAlert    string // latest guard alert process name, or ""
+	guardAlertAt  time.Time
+	scanSaveError bool
 }
 
 var liveState = &menubarState{}
@@ -637,44 +639,43 @@ var liveState = &menubarState{}
 // some and Pantheon cleans it itself, so it must never paint the dot yellow —
 // that was the old false alarm that kept the menubar permanently yellow.
 func (s *menubarState) updateTitle() {
-	s.mu.RLock()
-	guardAlert, guardAt, ramPressure := s.guardAlert, s.guardAlertAt, s.ramPressure
-	s.mu.RUnlock()
+	s.renderTitle(func(title, tooltip string) {
+		systray.SetTitle(title)
+		systray.SetTooltip(tooltip)
+	}, func() bool {
+		level := platform.CheckDiskAccess().Level
+		return level == platform.AccessFull || level == platform.AccessSome
+	})
+}
 
-	// 🔴 RED — active + bad: something is failing right now.
+// renderTitle serializes snapshot and render so an older update cannot hide a newer warning.
+func (s *menubarState) renderTitle(render func(string, string), hasDiskAccess func() bool) {
+	s.renderMu.Lock()
+	defer s.renderMu.Unlock()
+	s.mu.RLock()
+	guardAlert, guardAt, ramPressure, scanSaveError := s.guardAlert, s.guardAlertAt, s.ramPressure, s.scanSaveError
+	s.mu.RUnlock()
 	if guardAlert != "" && time.Since(guardAt) < 5*time.Minute {
-		systray.SetTitle("☥ Alert")
-		systray.SetTooltip(fmt.Sprintf("%s is using too much — Sirsi is calming it down", guardAlert))
+		render("☥ Alert", fmt.Sprintf("%s is using too much — Sirsi is calming it down", guardAlert))
 		return
 	}
 	if ramPressure == "high" {
-		systray.SetTitle("☥ Memory")
-		systray.SetTooltip("Your Mac is running low on memory")
+		render("☥ Memory", "Your Mac is running low on memory")
 		return
 	}
-
-	// 🟡 YELLOW — needs YOU: only when Sirsi is FULLY blind (no disk access).
-	// Partial access still works, so it stays calm — the "see everything" prompt
-	// remains a quiet menu item rather than a standing alarm. Yellow must mean a
-	// real, required action, not "you could grant more."
-	switch platform.CheckDiskAccess().Level {
-	case platform.AccessFull, platform.AccessSome:
-		// healthy enough — fall through to green/white
-	default:
-		systray.SetTitle("☥ Access")
-		systray.SetTooltip("Let Sirsi see your Mac so it can keep it healthy")
+	if scanSaveError {
+		render("☥ Scan", "Scan save needs attention. Check the Pantheon logs for details.")
 		return
 	}
-
-	// 🟢 GREEN / ⚪️ WHITE — nothing needs you. White until the first refresh
-	// populates a snapshot (idle/unknown), green once confirmed healthy.
+	if !hasDiskAccess() {
+		render("☥ Access", "Let Sirsi see your Mac so it can keep it healthy")
+		return
+	}
 	if ramPressure == "" {
-		systray.SetTitle("☥ Sirsi")
-		systray.SetTooltip("Sirsi — starting up")
+		render("☥ Sirsi", "Sirsi — starting up")
 		return
 	}
-	systray.SetTitle("☥ Ready")
-	systray.SetTooltip("Sirsi Pantheon — local intelligence control plane")
+	render("☥ Ready", "Sirsi Pantheon — local intelligence control plane")
 }
 
 // startGuardBridge starts the guard watchdog and pipes alerts into live state.
@@ -704,8 +705,16 @@ func rescanWaste(ctx context.Context) {
 		return
 	}
 	jackal.EnrichAdvisory(res)
-	_ = jackal.Persist(res, time.Since(start))
+	if err := jackal.Persist(res, time.Since(start)); err != nil {
+		fmt.Fprintf(os.Stderr, "scan persistence: %v\n", err)
+		liveState.mu.Lock()
+		liveState.scanSaveError = true
+		liveState.mu.Unlock()
+		liveState.updateTitle()
+		return
+	}
 	liveState.mu.Lock()
+	liveState.scanSaveError = false
 	// Show RECLAIMABLE waste, not the full inventory: warning-tier findings (AI
 	// model weights, data) are protected from one-click clean, so counting them
 	// would put a scary 67 GB of Gemma weights in the title that the cleaner will
@@ -763,6 +772,11 @@ func refreshFromLatest() {
 // refresh is wholly separate from the resident-surface liveness heartbeat
 // (A27, ≥60s) — do not conflate them.
 func startLiveRefresh(ctx context.Context) {
+	startLiveRefreshWith(ctx, refreshFromLatest)
+}
+
+// startLiveRefreshWith permits the watcher and its debounce to be tested without a UI.
+func startLiveRefreshWith(ctx context.Context, refresh func()) {
 	dir := jackal.FindingsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
@@ -805,13 +819,15 @@ func startLiveRefresh(ctx context.Context) {
 				if !ok {
 					return
 				}
-				if filepath.Clean(ev.Name) == target && ev.Op&(fsnotify.Write|fsnotify.Create) != 0 {
+				name := filepath.Clean(ev.Name)
+				if (name == target || (filepath.Dir(name) == filepath.Clean(dir) && strings.HasPrefix(filepath.Base(name), ".latest-scan-"))) &&
+					ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) != 0 {
 					schedule()
 				}
 			case <-sig:
 				schedule() // manual nudge, still debounced/serialized
 			case <-fire:
-				refreshFromLatest()
+				refresh()
 			case _, ok := <-watcher.Errors:
 				if !ok {
 					return

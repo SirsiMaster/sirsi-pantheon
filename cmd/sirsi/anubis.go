@@ -230,7 +230,7 @@ func runWeigh(ctx context.Context) error {
 
 	// Persist findings to disk so dashboard/judge can read them.
 	if err := jackal.Persist(res, elapsed); err != nil {
-		return fmt.Errorf("could not persist scan findings: %w", err)
+		return fmt.Errorf("scan persistence: %w", err)
 	}
 	if len(res.Errors) > 0 {
 		output.Warn("Scan is incomplete: %d stage(s) failed; findings are partial", len(res.Errors))

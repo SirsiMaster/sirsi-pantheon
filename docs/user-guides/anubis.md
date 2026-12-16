@@ -73,3 +73,18 @@ sirsi anubis apps --uninstall AppName    # Full uninstall with residual cleanup
 sirsi scan --json         # JSON output for scripting
 sirsi scan --quiet        # Suppress output except summary
 ```
+
+### Saved scan updates on macOS
+
+Pantheon stages the latest scan beside its existing results and replaces the
+results file after the staged write succeeds. If staging fails, the existing
+results remain available. A message saying the scan was saved but staging
+cleanup failed means the new scan is already in place; the message identifies
+the private staging path that needs attention.
+
+The findings directory must be writable and controlled by the same user. A
+symbolic link or multiply linked results file is rejected rather than silently
+replaced. Current macOS writers coordinate through a lock in that directory;
+older versions and other programs that write the file directly do not use that
+lock. Filesystems without clone support use the macOS metadata-preserving copy
+fallback. On other operating systems the previous in-place save remains in use.

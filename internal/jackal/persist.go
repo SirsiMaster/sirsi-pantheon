@@ -2,6 +2,7 @@ package jackal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,7 +109,76 @@ func Persist(result *ScanResult, duration time.Duration) error {
 		return fmt.Errorf("marshal findings: %w", err)
 	}
 
-	return os.WriteFile(LatestScanPath(), data, 0644)
+	return saveScan(LatestScanPath(), data)
+}
+
+// writeScanAtomically keeps the previous scan intact until the new file is complete.
+func writeScanAtomically(path string, data []byte, write func(*os.File, []byte) error) error {
+	return writeScanAtomicallyWithCleanup(path, data, write, cleanupScanStage)
+}
+
+func writeScanAtomicallyWithCleanup(path string, data []byte, write func(*os.File, []byte) error, cleanup func(string, string) error) (resultErr error) {
+	published := false
+	// Do not silently replace a link with a regular file. Atomic replacement
+	// requires a writable parent directory and operates on the named file.
+	var existingMode os.FileMode
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("scan target is not a regular file: %s", path)
+		}
+		existingMode = info.Mode().Perm()
+	case !os.IsNotExist(err):
+		return fmt.Errorf("inspect scan target: %w", err)
+	}
+
+	// Keep the staged bytes in a private directory until ready to publish.
+	// The initial file mode still respects the caller's umask.
+	stage, err := os.MkdirTemp(filepath.Dir(path), ".latest-scan-*")
+	if err != nil {
+		return fmt.Errorf("create scan staging directory: %w", err)
+	}
+	name := filepath.Join(stage, "scan")
+	defer func() {
+		if cleanupErr := cleanup(name, stage); cleanupErr != nil {
+			if published {
+				cleanupErr = fmt.Errorf("scan was saved, but staging cleanup failed: %w", cleanupErr)
+			}
+			resultErr = errors.Join(resultErr, cleanupErr)
+		}
+	}()
+	var f *os.File
+	if info == nil {
+		f, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	} else {
+		f, err = createReplacementScan(path, name, info)
+	}
+	if err != nil {
+		return fmt.Errorf("create temporary scan: %w", err)
+	}
+	if err := write(f, data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write scan: %w", err)
+	}
+	if info != nil {
+		if err := f.Chmod(existingMode); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("preserve scan permissions: %w", err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync scan: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close scan: %w", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("replace scan: %w", err)
+	}
+	published = true
+	return nil
 }
 
 // LoadLatest reads the most recent persisted scan from disk.
