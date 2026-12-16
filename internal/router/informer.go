@@ -183,7 +183,7 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 // — everything decisive lives in admission.go.
 func (l *informerLane) pass(now time.Time) {
 	items, lerr := OpenItems(l.routerRoot, l.agentID)
-	tload, terr := laneLoad(l.routerRoot, l.agentID, items)
+	tload, terr := LaneTaskLoad(l.routerRoot, l.agentID)
 	if terr != nil {
 		tload = TaskLoad{}
 	}

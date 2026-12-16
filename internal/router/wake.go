@@ -1283,7 +1283,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		agentID, thr.ThreadID, os.Getpid(), interval, consumer != nil, events != nil)
 	lastDepth := -1
 	lastTasks := 0
-	lastParked := ""
+	lastParked := 0
 	taskReadLogged := false
 	lastBeat := time.Now()
 	// The in-flight consumer, or nil. Completion — not elapsed time — is what
@@ -1329,7 +1329,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// routed through the cutover-aware entry point.
 		items, lerr := OpenItems(routerRoot, agentID)
 		// A dispatch and its progress accounting require a complete queue read.
-		tload, terr := laneLoad(routerRoot, agentID, items)
+		tload, terr := LaneTaskLoad(routerRoot, agentID)
 		var queueErr error
 		if lerr != nil {
 			queueErr = fmt.Errorf("inbox read failed: %w", lerr)
@@ -1345,14 +1345,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			lastTasks = tload.Dispatchable
 		}
 		taskReadLogged = terr != nil
-		if terr == nil && tload.ParkedWhy != lastParked {
-			msg := tload.ParkedWhy
-			if msg == "" {
-				msg = "no acknowledged item is parked now"
-			}
-			log.Printf("wake-loop %s: %s (inbox depth shown stays %d; dispatch depth %d)",
-				agentID, msg, shownDepth(len(items), tload), dispatchDepth(len(items), tload))
-			lastParked = tload.ParkedWhy
+		if terr == nil && tload.Parked != lastParked {
+			log.Printf("wake-loop %s: %d acknowledged item(s) parked (task row blocked or out of retries), not counted toward dispatch (was %d; inbox depth shown %d, dispatch depth %d)",
+				agentID, tload.Parked, lastParked, shownDepth(len(items), tload), dispatchDepth(len(items), tload))
+			lastParked = tload.Parked
 		}
 		// shown is what logs, the heartbeat status and boards report: parked items
 		// stay in it. depth is what dispatch, progress scoring and the drain rule use.
@@ -1547,9 +1543,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
 			// The drain rule watches DISPATCHABLE work (depth), not the shown depth:
 			// a lane quarantined on a stuck item that is now parked must be able to
-			// observe zero and earn a trial for new work. A parked-row read that
-			// failed makes that tick unknown (see drainReadErr).
-			drainedAndNew := drain.observe(fruitless, depth, drainReadErr(queueErr, tload))
+			// observe zero and earn a trial for new work. The parked count comes from
+			// the same RunnableFor read, so a failed read is queueErr (unknown).
+			drainedAndNew := drain.observe(fruitless, depth, queueErr)
 			if drainedAndNew || quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
 				fruitless = wakeLoopFruitlessQuarantine - 1
 				nextDispatchAllowed = time.Time{}
