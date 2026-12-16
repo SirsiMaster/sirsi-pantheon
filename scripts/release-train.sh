@@ -193,16 +193,26 @@ if ! git push -q origin "v$VERSION"; then
 fi
 RELEASE_PUBLISHED=1
 RELEASE_PUBLICATION_UNKNOWN=0
+# Keep each network observation bounded as well as the number of retries.
+gh_timed() {
+  python3 -c 'import subprocess, sys
+try:
+    result = subprocess.run(["gh", *sys.argv[2:]], timeout=float(sys.argv[1]), check=False)
+except subprocess.TimeoutExpired:
+    print("GitHub CLI observation timed out", file=sys.stderr)
+    sys.exit(124)
+sys.exit(result.returncode)' "$@"
+}
 RID=""
-for _ in $(seq 1 90); do
-  RID="$(gh run list --workflow 'Release — Build & Publish' --branch "v$VERSION" --limit 1 --json databaseId -q '.[0].databaseId')" || RID=""
+for _ in $(seq 1 12); do
+  RID="$(gh_timed 30 run list --workflow 'Release — Build & Publish' --branch "v$VERSION" --limit 1 --json databaseId -q '.[0].databaseId')" || RID=""
   [ -n "$RID" ] && break
   sleep 10
 done
 [ -n "$RID" ] || die "tag v$VERSION was pushed but its release run was not observed; reconcile the existing tag and workflow before retrying"
 release_complete=0
-for _ in $(seq 1 360); do
-  s="$(gh run view "$RID" --json status,conclusion -q '.status+" "+.conclusion')" || s=""
+for _ in $(seq 1 120); do
+  s="$(gh_timed 30 run view "$RID" --json status,conclusion -q '.status+" "+.conclusion')" || s=""
   case "$s" in
     "completed success") release_complete=1; break ;;
     completed*) die "release run $RID: $s; reconcile the existing tag and run before retrying" ;;
