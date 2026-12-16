@@ -156,6 +156,8 @@ jobs:
           python3 scripts/test_release_publication_wait.py
           python3 scripts/test_release_notes_delta.py
           python3 scripts/test_release_transition_observe.py
+          python3 scripts/test_release_gh_observe.py
+          python3 scripts/test_release_install_observation.py
           bash scripts/release-prep-changelog.test.sh
           bash scripts/release-consumer-preservation.test.sh
           bash scripts/router-service/rollback-serving.test.sh

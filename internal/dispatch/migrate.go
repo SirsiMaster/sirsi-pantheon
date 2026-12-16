@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
@@ -66,6 +67,13 @@ func (f *Facade) PrepareMigration() ([]routerstore.Item, error) {
 // Migrate retains the historical local migration behavior. Remote callers must
 // supply a retained batch and snapshot through MigrateWithBatch.
 func (f *Facade) Migrate() (MigrateReport, error) {
+	// The local backfill overwrites existing rows. Once this process observes
+	// store cutover, the legacy files are not an authority for those rows.
+	// This process-local guard is not a cross-process cutover fence: callers
+	// that override the configuration or race a cutover still need coordination.
+	if routercfg.StoreWake() {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: local legacy import refused after store cutover; use the supported receipt-backed remote import or reconcile authority")
+	}
 	items, err := f.PrepareMigration()
 	if err != nil {
 		return MigrateReport{}, err

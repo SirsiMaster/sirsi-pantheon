@@ -89,13 +89,33 @@ class ShellWhitespaceTests(unittest.TestCase):
         for agent, prompt in prompts.items():
             with self.subTest(agent=agent):
                 self.assertIn(dispatcher, prompt)
-                self.assertIn(coordination, prompt)
                 self.assertIn(source_read, prompt)
-                self.assertIn('Never pass the dispatcher binding as --thread.', prompt)
                 self.assertIn(payload, prompt)
                 self.assertNotIn('your worker thread is {{thread}}', prompt)
-                self.assertNotIn('--thread {{thread}}', prompt)
                 self.assertIn('No account/security changes', prompt)
+        # codex-compasspoint-contract: the old rule, unchanged.
+        codex = prompts['codex-compasspoint-contract']
+        self.assertIn(coordination, codex)
+        self.assertIn('Never pass the dispatcher binding as --thread.', codex)
+        self.assertNotIn('--thread {{thread}}', codex)
+        # claude-m5-compasspoint: a `claude --print` child cannot register a thread
+        # (ephemeralWorkerSkip), its router session is already bound to {{thread}}
+        # (bindConsumerThread), so only the router task claim may use it. This reverses
+        # part of #1246 for this one lane.
+        claude = prompts['claude-m5-compasspoint']
+        self.assertNotIn('Never pass the dispatcher binding as --thread.', claude)
+        self.assertNotIn(coordination, claude)
+        self.assertIn('Never pass the dispatcher binding to sirsi-maat-run; payload jobs use --register-executor.', claude)
+        self.assertIn('Router task claims are the one exception', claude)
+        self.assertIn('so claim with --thread {{thread}}.', claude)
+        self.assertIn('task claim {{agent}} --worker {{agent}} --thread {{thread}}', claude)
+        self.assertEqual(claude.count('--thread {{thread}}'), 2)
+        self.assertNotIn('claim-id', claude)
+        import re
+        for sentence in re.split(r'(?<=[.;])\s', claude):
+            if 'sirsi-maat-run' in sentence:
+                self.assertNotIn('{{thread}}', sentence.replace(dispatcher, '').replace(
+                    'Never pass the dispatcher binding to sirsi-maat-run', ''))
         codex_prompt = prompts['codex-compasspoint-contract']
         self.assertIn('Local payload work still uses ~/.local/bin/sirsi-maat-run.', codex_prompt)
         for native_fact in (

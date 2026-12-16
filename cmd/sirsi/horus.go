@@ -376,6 +376,9 @@ func (g *superviseGate) emit(w io.Writer, key, block string, now time.Time) erro
 // shown only when withAges is set; the dedupe key omits them.
 func renderSuperviseAgents(report *router.SuperviseReport, withAges bool) string {
 	var sb strings.Builder
+	if report.LegacyImport != nil && report.LegacyImport.ErrorCount > 0 {
+		fmt.Fprintf(&sb, "  ! Legacy import reported %d issue(s); the operational store may be incomplete.\n", report.LegacyImport.ErrorCount)
+	}
 	for _, agent := range report.Agents {
 		if agent.PendingCount == 0 && agent.Operational.Classification == routerstore.LaneComplete {
 			continue

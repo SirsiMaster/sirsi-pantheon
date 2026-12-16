@@ -40,6 +40,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Retain a versioned repair manifest and a pre-publication transition observation after verifying the journal, backup and replacement. The observation does not prove that the repair call returned successfully or authorize recovery after a journal replacement; interrupted and legacy repairs still need separate reconciliation.
 
+- Refuse local legacy item migration when the invoking process observes store cutover, so a routine import cannot overwrite newer store-only closures with old files. Pre-cutover file refresh and receipt-backed remote import remain available; cross-process cutover fencing remains separate.
+
 ## [0.24.185] — 2026-12-14
 
 ### Changes since the v0.24.184 source

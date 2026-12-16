@@ -383,7 +383,7 @@ var routerPullCmd = newRouterPullCmd(readRouterPullInbox)
 // The per-command reader seam permits inert command fixtures; the production
 // command always uses readRouterPullInbox, with no alternate CLI/config path.
 func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Command {
-	var buildFilter bool
+	var buildFilter, unackedOnly bool
 	cmd := &cobra.Command{
 		Use:   "pull <agent>",
 		Short: "Pull open work items addressed to an agent",
@@ -421,6 +421,19 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				items = buildable
 			}
 
+			// --unacked narrows to items the recipient has not acknowledged
+			// (acked_at is already on every inbox read, local or remote).
+			open := len(items)
+			if unackedOnly {
+				unacked := make([]work.Item, 0, len(items))
+				for _, it := range items {
+					if it.AckedAt == "" {
+						unacked = append(unacked, it)
+					}
+				}
+				items = unacked
+			}
+
 			out := cmd.OutOrStdout()
 			if JsonOutput {
 				// Match the canonical item array used by wait's items member;
@@ -433,10 +446,18 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				return encoder.Encode(items)
 			}
 			if len(items) == 0 {
+				if unackedOnly && open > 0 {
+					_, err := fmt.Fprintf(out, "  No unacknowledged items for %s (0 unacknowledged of %d open).\n", args[0], open)
+					return err
+				}
 				_, err := fmt.Fprintf(out, "  No open items for %s.\n", args[0])
 				return err
 			}
-			if _, err := fmt.Fprintf(out, "  %d open items for %s:\n\n", len(items), args[0]); err != nil {
+			header := fmt.Sprintf("%d open items for %s:", len(items), args[0])
+			if unackedOnly {
+				header = fmt.Sprintf("%d unacknowledged of %d open items for %s:", len(items), open, args[0])
+			}
+			if _, err := fmt.Fprintf(out, "  %s\n\n", header); err != nil {
 				return err
 			}
 			for _, it := range items {
@@ -444,7 +465,11 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				if it.Type != "" {
 					typeHint = fmt.Sprintf("  type: %s\n    ", it.Type)
 				}
-				if _, err := fmt.Fprintf(out, "  • %s\n    %sfrom: %s\n      title: %s\n      opened: %s\n\n", it.ID, typeHint, it.From, it.Title, it.Opened); err != nil {
+				acked := ""
+				if it.AckedAt != "" {
+					acked = "      acked: " + it.AckedAt + "\n"
+				}
+				if _, err := fmt.Fprintf(out, "  • %s\n    %sfrom: %s\n      title: %s\n      opened: %s\n%s\n", it.ID, typeHint, it.From, it.Title, it.Opened, acked); err != nil {
 					return err
 				}
 			}
@@ -456,6 +481,7 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 		},
 	}
 	cmd.Flags().BoolVar(&buildFilter, "build-filter", false, "Skip non-build items (decision/review/proposal) — safe for headless build workers")
+	cmd.Flags().BoolVar(&unackedOnly, "unacked", false, "List only items the recipient has not acknowledged, with an \"N unacknowledged of M open\" count")
 	return cmd
 }
 
@@ -1131,6 +1157,8 @@ var routerWakeLoopCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// This process exists only to run one wake loop, so process-wide GC settings are safe here.
+		router.ApplyWakeLoopMemoryDiscipline()
 		return router.RunWakeLoop(ctx, root, args[0], router.DefaultWakeLoopInterval)
 	},
 }

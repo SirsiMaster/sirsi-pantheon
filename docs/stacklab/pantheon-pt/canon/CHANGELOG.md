@@ -18,6 +18,7 @@
 - Make both MCP router send tools report known committed or deduplicated item IDs on audit-view failure and avoid describing an unknown send outcome as a refusal. Refs: ADR-036, ADR-068.
 - Ma'at can reconcile an existing reviewed release or credential attempt after one verified journal repair using independently retained transition evidence, without rerunning the observation or appending a duplicate decision. The reconciliation observation is not proof that later history was never truncated or that the repair call returned successfully.
 - Retain a versioned repair manifest and a pre-publication transition observation after verifying the journal, backup and replacement. The observation does not prove that the repair call returned successfully or authorize recovery after a journal replacement; interrupted and legacy repairs still need separate reconciliation.
+- Refuse local legacy item migration when the invoking process observes store cutover, so a routine import cannot overwrite newer store-only closures with old files. Pre-cutover file refresh and receipt-backed remote import remain available; cross-process cutover fencing remains separate.
 
 ## 2026-12-14 — v0.24.185 release candidate
 

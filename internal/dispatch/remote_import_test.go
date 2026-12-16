@@ -62,6 +62,8 @@ func TestRemoteMigrationReportsReplayAndConflict(t *testing.T) {
 	if err != nil || retainedAuthority != authority || len(snapshot) != 1 || snapshot[0].ID != id {
 		t.Fatalf("retained source snapshot changed: %+v err=%v", snapshot, err)
 	}
+	// Receipt-backed remote imports remain available after store cutover.
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "1")
 	first, err := f.MigrateWithBatch("11111111111111111111111111111111", authority, snapshot)
 	if err != nil || first.Inserted != 1 || first.CountOut() != 1 || len(first.Errors) != 0 {
 		t.Fatalf("first migration=%+v err=%v", first, err)
