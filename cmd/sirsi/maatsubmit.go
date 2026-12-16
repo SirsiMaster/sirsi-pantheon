@@ -296,6 +296,12 @@ eligibility, not live-session authentication — see dispatch.ValidateAgent),
 checks repo policy, and writes a decision record. It does not watch GitHub
 and does not mutate any tag, release, or PR.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Cobra sets a context during Execute; direct embedders and command
+		// fixtures can invoke RunE with no context.
+		commandCtx := cmd.Context()
+		if commandCtx == nil {
+			commandCtx = context.Background()
+		}
 		kind := strings.ToLower(strings.TrimSpace(submitKind))
 		ref := strings.TrimSpace(submitRef)
 
@@ -312,7 +318,7 @@ and does not mutate any tag, release, or PR.`,
 
 		resource := fmt.Sprintf("%s#%s@%s", repo, kind, ref)
 
-		requester, err := resolveSubmitRequesterContext(cmd.Context())
+		requester, err := resolveSubmitRequesterContext(commandCtx)
 		if err != nil {
 			// Cancellation and deadline expiry, including an internal transport
 			// deadline, abort the attempt rather than recording a policy refusal.
@@ -347,7 +353,7 @@ and does not mutate any tag, release, or PR.`,
 		determination, why := checkSubmitPolicy(repo, requester)
 		// This check honors cancellation observed before the append; it cannot
 		// fence cancellation racing a concurrent filesystem write.
-		if err := cmd.Context().Err(); err != nil {
+		if err := commandCtx.Err(); err != nil {
 			return err
 		}
 		if err := appendSubmitDecision(requester, resource, repo, kind, determination, why); err != nil {
