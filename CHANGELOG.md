@@ -18,7 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.
 
-- On supported relay log paths, rotate at a 50 MiB threshold when rotation succeeds and summarize routine forwards once per minute. Rotation failures and a single large write can leave the file above the threshold; the relay reports unsupported paths and keeps forwarding if logging fails. Spool files are unchanged.
+- On supported relay log paths, rotate at a 50 MiB threshold when rotation succeeds and periodically summarize routine forwards when there is activity. Rotation failures and a single large write can leave the file above the threshold; the relay warns when a regular stderr file uses an unsupported path and keeps forwarding if logging fails. Spool files are unchanged.
 
 - Give full Mac scans a longer, cancellable capture window and show an incomplete-scan warning alongside any previous results.
 
