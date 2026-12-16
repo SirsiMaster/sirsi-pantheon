@@ -67,6 +67,39 @@ cmd/sirsi verbs ──► dispatch.Facade ──► routerstore.Store (interface
 
 ## Tests
 
+### Task eligibility diagnostics are row-only
+
+`TaskEligibility(agent, taskID)` has no caller/session argument. Its `claimable`
+and `dispatchable` booleans retain their existing task-row predicates; neither
+means that a particular caller can claim or execute. New responses explicitly
+carry `scope: "task-row"` and `caller_evaluation: "not-evaluated"`. The default
+reason no longer promises that a lane's claim would succeed.
+
+`sirsi router task why` prints this boundary before its row verdict. Missing,
+partial or unrecognized metadata from an older service is unknown-scope; the CLI
+warns that caller/session eligibility is not confirmed rather than inferring
+authorization. JSON retains the received flags/metadata, including empty metadata
+for legacy responses, without a plain-text warning contaminating the JSON.
+
+This is an additive read-model/presentation change. No new RPC/signature/schema,
+authorization preview, claim attempt, session mutation, grant, reset or guard
+relaxation is involved. Service auth and actual claim/session fences remain
+separate and unchanged. This diagnostic change is not the M5 caller-binding
+repair: that operational recovery is documented separately. Current-main source
+verification must name the exact composed tree; old-base focused passes do not
+qualify a successor composition. No installed fix is claimed.
+
+### Fenced task withdrawal
+
+`WithdrawTaskLease` binds a withdrawal to the live task token and authenticated
+claim session. It preserves the existing unleased `WithdrawTask` API, which
+continues to refuse live leases. The operation locks the source and successor
+in stable order before checking either, samples the host clock after the locks,
+and also checks the database wall clock at the write. SQLite first reserves its
+writer; PostgreSQL locks the task rows. Withdrawal records the authenticated
+actor and successor but never creates a completion receipt. These locks protect
+the decision point; subsequent successor changes are separate transitions.
+
 ### Authenticated task claims
 
 Authenticated ClaimTask/ClaimNextTask require the requested agent/thread to

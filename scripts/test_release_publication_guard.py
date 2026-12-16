@@ -340,6 +340,43 @@ class GuardImageVerificationTests(unittest.TestCase):
             self.assertFalse(mount.exists())
             self.assertEqual(calls[-1][:2], ["/usr/bin/hdiutil", "detach"])
 
+    def test_canonical_mount_path_alias_is_matched_by_filesystem_identity(self):
+        payloads = {"sirsi-display-power-guard": b"guard", "sirsi-pretoolguard-install": b"installer"}
+        expected = {name: {"sha256": hashlib.sha256(data).hexdigest(), "identifier": name}
+                    for name, data in payloads.items()}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            mount = root / "mount"
+            mount.mkdir()
+            alias = root / "canonical-mount-alias"
+            alias.symlink_to(mount, target_is_directory=True)
+            calls = []
+
+            def run(argv):
+                calls.append(argv)
+                if argv[:2] == ["/usr/bin/hdiutil", "attach"]:
+                    for name, data in payloads.items():
+                        (mount / name).write_bytes(data)
+                        (mount / name).chmod(0o755)
+                    details = plistlib.dumps({"system-entities": [
+                        {"dev-entry": "/dev/disk123"},
+                        {"dev-entry": "/dev/disk123s1", "mount-point": str(alias)},
+                    ]})
+                elif argv[:2] == ["/usr/bin/hdiutil", "detach"]:
+                    for name in payloads:
+                        (mount / name).unlink()
+                    details = b""
+                elif argv[:2] == ["/usr/bin/codesign", "-d"]:
+                    details = b"Timestamp=fixture\nCodeDirectory v=1 flags=0x10000(runtime)\n"
+                else:
+                    details = b""
+                return subprocess.CompletedProcess(argv, 0, details, b"")
+
+            with mock.patch.object(publication.tempfile, "mkdtemp", return_value=str(mount)):
+                publication.verify_guard_image(Path("inert.dmg"), expected, run)
+            self.assertEqual(calls[-1][:2], ["/usr/bin/hdiutil", "detach"])
+            self.assertTrue(alias.is_symlink())
+
     def test_invalid_manifest_refuses_before_attach(self):
         with self.assertRaises(publication.Refusal):
             publication.verify_guard_image(Path("inert.dmg"), {},
@@ -547,7 +584,8 @@ class DraftReservationFixtureTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 1 if create_failure else 0, raw, b"")
             raise AssertionError("unexpected command " + repr(argv))
 
-        with mock.patch.object(reserve_release.subprocess, "run", side_effect=AssertionError("real process forbidden")):
+        with mock.patch.object(reserve_release.subprocess, "run", side_effect=AssertionError("real process forbidden")), \
+                mock.patch.object(reserve_release, "VISIBILITY_WAIT_SECONDS", 0):
             try:
                 reserve_release.reserve(fixture.VERSION, fixture.HEAD, record, run=run, persist=persist)
                 error = None
@@ -599,6 +637,15 @@ class DraftReservationFixtureTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(record["release_id"], 314)
         self.assertEqual(record["status"], "reserved")
+        self.assertEqual(len(self.creates(calls)), 1)
+
+    def test_post_create_draft_not_yet_listed_is_waited_for_never_recreated(self):
+        # v0.24.175: the list missed the just-created draft once (eventual consistency).
+        selected = {"id": 314, "tag_name": "v" + fixture.VERSION, "draft": True}
+        calls, record, error = self.invoke(post_pages=[{1: []}, {1: []}, {1: [selected]}])
+        self.assertIsNone(error)
+        self.assertEqual(record["status"], "reserved")
+        self.assertEqual(record["release_id"], 314)
         self.assertEqual(len(self.creates(calls)), 1)
 
     def test_intent_and_returned_id_are_persisted_before_next_operation(self):
@@ -963,7 +1010,7 @@ class GuardReleaseSourceContractTests(unittest.TestCase):
     def test_guard_build_is_inside_admission_and_before_both_app_builders(self):
         step = self.workflow.split("      - name: Build + sign + notarize DMG and PKG", 1)[1]
         step = step.split("      - name: Stage draft", 1)[0]
-        admitted = step.index('"$HOME/.local/bin/sirsi-maat-run"')
+        admitted = step.index('/bin/bash scripts/maat/release-supervisor.sh run')
         shell = step.index("-- /bin/bash -euo pipefail -c '", admitted)
         guard = step.index("bash scripts/ci-private-sdk.sh bash scripts/build-release-pretoolguard.sh", shell)
         dmg = step.index("bash scripts/ci-private-sdk.sh scripts/build-dmg.sh", guard)
@@ -988,10 +1035,9 @@ class GuardReleaseSourceContractTests(unittest.TestCase):
     def test_publish_and_retry_use_fresh_bound_supervisor(self):
         stage = self.workflow.split("      - name: Stage draft", 1)[1].split("      - name:", 1)[0]
         build = self.workflow.split("      - name: Build + sign + notarize DMG and PKG", 1)[1].split("      - name:", 1)[0]
-        binding = 'cmp -s "$HOME/.local/bin/sirsi-maat-run" scripts/maat/admitted-run.py'
+        binding = '/bin/bash scripts/maat/release-supervisor.sh run --agent codex-pantheon'
         for section in (build, stage):
             self.assertIn(binding, section)
-            self.assertIn("installed Ma’at supervisor does not match release source", section)
             self.assertLess(section.index(binding), section.index('--register-executor'))
         self.assertNotIn("if: github.run_attempt", stage)
         self.assertIn('--work "pantheon-publish-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', stage)
@@ -1001,9 +1047,7 @@ class GuardReleaseSourceContractTests(unittest.TestCase):
         def step(name):
             return self.workflow.split("      - name: " + name, 1)[1].split("\n      - name:", 1)[0]
 
-        for name in ("Import Developer ID signing identities",
-                     "Resolve enrolled or imported Developer ID identity",
-                     "Preflight imported Developer ID Installer identity",
+        for name in ("Select delegated signing client",
                      "Build + sign + notarize DMG and PKG",
                      "Preserve exact first-attempt publication inputs",
                      "Upload exact first-attempt publication inputs"):
@@ -1040,7 +1084,7 @@ class GuardReleaseSourceContractTests(unittest.TestCase):
         self.assertIn('PANTHEON_RELEASE_INPUTS=$RESTORED', restore)
         for section, work in ((step("Preserve exact first-attempt publication inputs"), 'pantheon-custody-create-'),
                               (restore, 'pantheon-custody-restore-')):
-            self.assertIn('cmp -s "$HOME/.local/bin/sirsi-maat-run" scripts/maat/admitted-run.py', section)
+            self.assertIn('/bin/bash scripts/maat/release-supervisor.sh run --agent codex-pantheon', section)
             self.assertIn('--register-executor', section)
             self.assertIn(work, section)
             self.assertIn('--cpu-cores 1 --timeout 600 --', section)

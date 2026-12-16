@@ -945,7 +945,7 @@ def valid(row, resource, agent, work, cpu_cores=None, regime=None):
         return False
 
 
-CONTROL_DENIAL_RE = re.compile(r'(?i)\b(401|403|unauthori[sz]ed|forbidden|denied|revoked|released|expired|scope|mismatch)\b')
+CONTROL_DENIAL_RE = re.compile(r"(?i)\b(?:401|403|unauthori[sz]ed|forbidden|denied|revoked|released|expired|scope|mismatch)\b|\bcaller['’]s session does not own this lease\b")
 
 
 def registration_transport_cause(error):
@@ -966,8 +966,9 @@ def registration_transport_cause(error):
 
 
 class Native:
-    def __init__(self):
-        self.cli = str(Path.home() / '.local/bin/sirsi')
+    def __init__(self, *, protected_cli=False):
+        self.cli = ('/usr/local/libexec/sirsi-pantheon/sirsi' if protected_cli
+                    else str(Path.home() / '.local/bin/sirsi'))
         self.executor_thread = None
         self.executor_identity = None
         self.cpu_cores = None
@@ -1033,9 +1034,23 @@ class Native:
                 raise TransientTransport('Control transport timed out') from error
             raise
         except subprocess.CalledProcessError as error:
-            detail = (error.stderr or '')[-1600:]
+            stderr = error.stderr or ''
+            detail = stderr[-1600:]
             # Denial takes precedence over transport text; unknown errors refuse.
-            denied = CONTROL_DENIAL_RE.search(detail)
+            # No control call may lose a denial because a longer diagnostic
+            # truncated it out of the displayed tail.
+            denied = CONTROL_DENIAL_RE.search(stderr)
+            # Only the exact never-sent read for our own admitted reservation
+            # is eligible; this does not extend the previously proven lease.
+            rendered = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', stderr)
+            sentinel = "routerstore: router service unavailable (retry): relay: Ma'at read unavailable; service not reached and read not queued"
+            exact_error = re.fullmatch(r'\s*(?:𓁵\s+)?' + re.escape(sentinel) + r'\s*', rendered)
+            unsent_read = (not denied and self.deadline is not None and self.owned_admission and
+                           isinstance(self.release_scope, dict) and self.release_scope.get('id') == self.owned_admission and
+                           args == ('maat', 'status', '--id', self.owned_admission, '--json') and
+                           exact_error is not None)
+            if unsent_read:
+                raise TransientTransport('Control transport unavailable: exact read not queued') from error
             transient = re.search(r'(?i)(\bHTTP (502|503|504)\b|TLS handshake timeout|relay[^\n]*OUTCOME UNKNOWN)', detail)
             # RegisterThread saves its own row before opportunistic terminal
             # pruning. A lost prune CAS can therefore report failure AFTER our
@@ -1158,9 +1173,27 @@ class Native:
                                 self.executor_identity['thread_id'])
             self.call('thread', 'heartbeat', '--thread', self.executor_thread, '--json', timeout=30, json_result=False)
 
-    def release(self, identity):
+    def release_supports_exit_code(self):
+        # An installed CLI older than `maat release --exit-code` rejects the
+        # flag; ask its help once instead of failing the release.
+        if getattr(self, '_release_exit_flag', None) is None:
+            try:
+                probe = subprocess.run([self.cli, 'maat', 'release', '--help'],
+                                       capture_output=True, text=True, timeout=10)
+                self._release_exit_flag = '--exit-code' in probe.stdout + probe.stderr
+            except (OSError, subprocess.SubprocessError):
+                self._release_exit_flag = False
+        return self._release_exit_flag
+
+    def release(self, identity, exit_code=None):
+        # The guarded run's exit status rides on the release so a maat:
+        # receipt can be verified (the ledger refuses one without it).
+        args = ('maat', 'release', identity)
+        if exit_code is not None and self.release_supports_exit_code():
+            args += ('--exit-code', str(exit_code))
+        args += ('--json',)
         try:
-            return self.call('maat', 'release', identity, '--json')
+            return self.call(*args)
         except TransientTransport as uncertain:
             # The write may already have committed. Never blindly replay it or
             # release a reservation selected only by a lane/work name.
@@ -1181,7 +1214,7 @@ class Native:
                         # Exact readback proves this same owned grant remains
                         # active. A repeated release is now deliberate, not a
                         # replay used to discover an unknown write outcome.
-                        return self.call('maat', 'release', identity, '--json')
+                        return self.call(*args)
                     except TransientTransport:
                         if attempt == 2 or time.monotonic() + 2 >= self.deadline:
                             raise uncertain
@@ -1673,7 +1706,7 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
             append_cleanup_debt(record, 'Owned reservation release deferred; lease may expire before child cleanup')
         elif owned:
             try:
-                backend.release(owned)
+                backend.release(owned, code)
             except (Exception, KeyboardInterrupt) as error:
                 append_cleanup_debt(record, 'Reservation release unconfirmed: '+str(error))
                 record['reservation_outcome_unconfirmed'] = True
@@ -1753,6 +1786,8 @@ def main():
     parser.add_argument('--thread', default=os.environ.get('SIRSI_THREAD_ID'))
     parser.add_argument('--register-executor', action='store_true',
                         help='Bind this job process on its execution host; never reuse a foreign host PID')
+    parser.add_argument('--protected-cli', action='store_true',
+                        help='Use the fixed system CLI for explicitly registered fabric execution')
     parser.add_argument('--timeout', type=int, default=300)
     parser.add_argument('--iterations', type=int, default=1,
                         help='Bounded foreground iterations; each obtains a fresh admission')
@@ -1766,6 +1801,8 @@ def main():
                         help='Default build shares the machine; loaded/model and quiet measurement must be explicit; quiet requires a fresh full-share native executor')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.protected_cli and (args.scope != 'fabric' or not args.register_executor or args.reconcile_local):
+        parser.error('Protected CLI selection requires explicit fabric scope and --register-executor')
     if args.reconcile_local:
         if args.command or args.register_executor or args.scope=='fabric':parser.error('Local debt reconciliation does not accept a payload or fabric operation')
         reconcile_local_debt(args.reconcile_local)
@@ -1824,7 +1861,7 @@ def main():
             return supervise_local(command, args.timeout, record, folder, persist)
         finally:
             print('Ma\'at local execution evidence: '+str(folder), file=sys.stderr)
-    backend = Native()
+    backend = Native(protected_cli=True) if args.protected_cli else Native()
     backend.execution_receipt_root = folder
     backend.cpu_cores = args.cpu_cores
     backend.requested_regime = regime

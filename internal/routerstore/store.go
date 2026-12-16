@@ -31,6 +31,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,6 +165,7 @@ type SQLiteStore struct {
 	path            string
 	escalationAgent string
 	now             func() time.Time // injectable clock (Rule A16); nil means time.Now().UTC()
+	schemaVersion   int              // Postgres ledger version verified by OpenPostgres; 0 = not recorded (SQLite reads user_version)
 
 	sessionGCMu   sync.Mutex // guards sessionGCNext: GC of dead sessions runs at most once per interval (sessions.go)
 	sessionGCNext time.Time
@@ -205,6 +207,29 @@ func OpenPath(path string) (*SQLiteStore, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// openPathReadOnly never creates or migrates the selected local database.
+// Querying an old schema may fail rather than silently changing it.
+func openPathReadOnly(path string) (*SQLiteStore, error) {
+	if path == ":memory:" {
+		return nil, errors.New("routerstore: read-only listing requires an existing database")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: resolve read-only path: %w", err)
+	}
+	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: open read-only %q: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("routerstore: open read-only %q: %w", path, err)
+	}
+	return &SQLiteStore{db: &dbHandle{db: db, d: sqliteDialect}, d: sqliteDialect, path: path}, nil
 }
 
 // Close releases the underlying database handle.
@@ -792,6 +817,67 @@ CREATE TABLE IF NOT EXISTS host_token_scopes (
     agent    TEXT NOT NULL,
     PRIMARY KEY (token_id, agent)
 );
+`},
+	// v26 — Ma'at decision ledger on the router service (SSA gate
+	// 20261009-184021, ACCEPT_BOUNDED_DESIGN). id is the full sha256 hex of
+	// raw_bytes, computed server-side, NOT the 8-hex display id
+	// internal/maat/decision.Read uses locally — a short id is a display
+	// convenience, never a dedup key (binding requirement #3). producer_host
+	// and producer_session are stamped from the authenticated call context,
+	// never taken from the payload (binding requirement #1). Append-only: no
+	// UPDATE or DELETE path is provided on this table.
+	{26, `
+CREATE TABLE IF NOT EXISTS maat_decisions (
+    id               TEXT PRIMARY KEY,
+    producer_host    TEXT NOT NULL,
+    producer_session TEXT NOT NULL,
+    receipt_time     TEXT NOT NULL,
+    source_time      TEXT NOT NULL DEFAULT '',
+    payload_version  TEXT NOT NULL DEFAULT 'v1',
+    raw_bytes        BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_maat_decisions_host_time ON maat_decisions(producer_host, receipt_time);
+`},
+	// v27 — first-claim timestamp (Ra charter M0 T4, wake latency). Set ONCE by
+	// the two claim UPDATEs (ClaimNext/ClaimItem) and never overwritten, unlike
+	// lease_updated which RenewLease/StartWork rewrite. No backfill: rows claimed
+	// before this column existed keep '' and are excluded from the report.
+	{27, `
+ALTER TABLE items ADD COLUMN first_claimed_at TEXT NOT NULL DEFAULT '';
+`},
+	// v28 — durable "was started" witness on tasks. Set ONCE by the two task
+	// claim UPDATEs (ClaimTask, resume-claim) and never rewritten or cleared:
+	// ResetTaskAttempts zeroes attempts, so attempts alone cannot say a task was
+	// ever started. '' = no recorded first claim. No backfill: rows claimed
+	// before v28 stay '' and keep counting through attempts>0 / in-progress.
+	{28, `
+ALTER TABLE tasks ADD COLUMN first_claimed_at TEXT NOT NULL DEFAULT '';
+`},
+	// v29 — the host token that issued each session. Set by the SERVER at mint from the
+	// authenticated bearer (never from client input), so DiscardMintedToken can revoke
+	// exactly the sessions one token issued instead of every session on the host.
+	// '' = bootstrap/legacy/in-process mint: unattributed, never matched by a discard.
+	// No backfill: pre-v29 sessions stay ''.
+	{29, `
+ALTER TABLE sessions ADD COLUMN token_id TEXT NOT NULL DEFAULT '';
+`},
+	// v30 — the router's own record of which Mac each lane belongs to (owner decision 2026-11-25). Set and
+	// retired ONLY by the router operator (never served, never relayed); never derived from a thread's
+	// self-asserted host. A lane may hold several active pins (it can run on more than one Mac). History is
+	// kept: a pin is retired (retired = timestamp), never deleted. REPORT-ONLY today: serve.go counts the
+	// verdict at Wait and changes no outcome. The partial unique index forbids two ACTIVE rows for one
+	// (agent, machine_id); a retired row does not block re-pinning.
+	{30, `
+CREATE TABLE IF NOT EXISTS lane_machine_pins (
+    agent      TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    set_by     TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    created    TEXT NOT NULL,
+    retired    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (agent, machine_id, created)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lane_machine_pins_active ON lane_machine_pins(agent, machine_id) WHERE retired = '';
 `},
 }
 

@@ -12,7 +12,9 @@ package routerstore
 //	                            is what the releaser reported. Scoped cloud tokens cannot
 //	                            reserve or release.
 //
-// Repos are bound to ReceiptRepoOwners and a receipt proves one task only.
+// Repos are bound to ReceiptRepoOwners and a receipt proves one task only. The
+// one exception: a pr receipt already used by another task may be used again by
+// a task the merged PR's description names (receiptnaming.go).
 // Owner sign-off is not a receipt string; it is CompleteTaskByOwner, served
 // remotely only to the IAP board's @ledger-editor token (serve.go ownerTerminals).
 // Every path that can write status='done' routes through verifyReceipt or that
@@ -20,6 +22,7 @@ package routerstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +30,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,7 +174,7 @@ func (s *SQLiteStore) verifyReceipt(agent, raw string, now time.Time) (Receipt, 
 	if v == nil {
 		return Receipt{}, fmt.Errorf("%w: no verifier configured", ErrReceiptUnverifiable)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), receiptVerifyTimeout)
 	defer cancel()
 	if err := v.Verify(ctx, kind, value); err != nil {
 		return Receipt{}, err
@@ -232,7 +236,7 @@ func (g *githubVerifier) get(ctx context.Context, path string, out any) error {
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnprocessableEntity:
-		return fmt.Errorf("%w: %s", errReceiptNotFound, path)
+		return fmt.Errorf("%w: GitHub has no %s, or the router token cannot read that repo", errReceiptNotFound, path)
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("%w: GitHub %s answered %d", ErrReceiptUnverifiable, path, resp.StatusCode)
 	}
@@ -373,15 +377,162 @@ func (g *githubVerifier) verifyTag(ctx context.Context, value string) error {
 
 // CompleteTaskByOwner is owner sign-off for work with nothing to build. Over the
 // wire only the @ledger-editor board token may call it, for a board:<email>
-// actor its IAP check verified. Any live lease is released.
+// actor its IAP check verified. Any retained custody, even expired or malformed,
+// refuses atomically; the original claim must be reconciled before sign-off.
 func (s *SQLiteStore) CompleteTaskByOwner(agent, taskID, actor, reason string) error {
 	return s.ownerTerminal(agent, taskID, actor, reason, "done")
 }
 
 // CancelTask ends a task that will not be done. Canceled never counts as done.
-// Like CompleteTaskByOwner it is owner-only: served to the board token alone.
+// It is owner-only and refuses any retained custody fields atomically, even
+// expired custody: reconcile the original lease before administrative retirement.
 func (s *SQLiteStore) CancelTask(agent, taskID, actor, reason string) error {
 	return s.ownerTerminal(agent, taskID, actor, reason, "canceled")
+}
+
+// WithdrawTask is a lane retiring its own task because other work carries it:
+// a duplicate, or a task superseded by a newer one. It never counts as done.
+// supersededBy ("agent/task-id") must name a different task that is not itself
+// withdrawn or canceled, so the work it stood for still lives on the ledger.
+// The audit trail is the result_ref (superseded:<agent/task>), the reason, and
+// a timeline entry naming the actor (over the wire, the authenticated session).
+func (s *SQLiteStore) WithdrawTask(agent, taskID, supersededBy, actor, reason string) error {
+	return s.withdrawTask(agent, taskID, "", supersededBy, actor, reason, false, false)
+}
+
+// LaneCancelTask is a lane ending its own task that will simply not be done,
+// with no successor. Same authorization, lease rules and audit as WithdrawTask;
+// the terminal status is canceled and the reason is required. It never counts
+// as done. (CancelTask above is the owner-only board route.)
+func (s *SQLiteStore) LaneCancelTask(agent, taskID, actor, reason string) error {
+	return s.withdrawTask(agent, taskID, "", "", actor, reason, false, true)
+}
+
+// LaneCancelTaskLease cancels under the caller's live task fence.
+func (s *SQLiteStore) LaneCancelTaskLease(agent, taskID, token, actor, reason string) error {
+	if token == "" {
+		return ErrLeaseInvalid
+	}
+	return s.withdrawTask(agent, taskID, token, "", actor, reason, true, true)
+}
+
+// WithdrawTaskLease withdraws under the caller's live task fence. Unlike an
+// owner completion, it never creates a completion receipt.
+func (s *SQLiteStore) WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error {
+	if token == "" {
+		return ErrLeaseInvalid
+	}
+	return s.withdrawTask(agent, taskID, token, supersededBy, actor, reason, true, false)
+}
+
+// withdrawTask retires a lane's own task. With cancel it ends the task with no
+// successor (status canceled); otherwise it needs a live successor (withdrawn).
+func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, reason string, fenced, cancel bool) error {
+	actor, reason, supersededBy = strings.TrimSpace(actor), strings.TrimSpace(reason), strings.TrimSpace(supersededBy)
+	verb, status := "withdraw", "withdrawn"
+	if cancel {
+		verb, status = "cancel", "canceled"
+	}
+	if actor == "" || reason == "" {
+		return fmt.Errorf("%w: %s needs an actor and a reason", ErrReasonRequired, verb)
+	}
+	toAgent, toTask, ok := strings.Cut(supersededBy, "/")
+	if !cancel && (!ok || toAgent == "" || toTask == "" || (toAgent == agent && toTask == taskID)) {
+		return fmt.Errorf("%w: withdraw needs --superseded-by <agent>/<task-id> naming another task", ErrInvalidInput)
+	}
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return fmt.Errorf("routerstore: withdraw begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// A zero-row write obtains SQLite's writer reservation before either read;
+	// Postgres instead locks both rows explicitly in a stable order below.
+	if s.dialect().name == "sqlite" {
+		if _, err = tx.Exec(`UPDATE tasks SET result_ref=result_ref WHERE 0;`); err != nil {
+			return fmt.Errorf("routerstore: withdraw write lock: %w", err)
+		}
+	}
+	type taskKey struct{ agent, id string }
+	keys := []taskKey{{agent, taskID}}
+	if !cancel {
+		keys = append(keys, taskKey{toAgent, toTask})
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].agent != keys[j].agent {
+			return keys[i].agent < keys[j].agent
+		}
+		return keys[i].id < keys[j].id
+	})
+	rows := make(map[taskKey]Task, len(keys))
+	lock := ""
+	if s.dialect().name == "postgres" {
+		lock = " FOR UPDATE"
+	}
+	for _, key := range keys {
+		row, _, readErr := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`+lock+`;`, key.agent, key.id))
+		if readErr != nil {
+			if errors.Is(readErr, sql.ErrNoRows) && key == (taskKey{toAgent, toTask}) {
+				return fmt.Errorf("%w: superseding task %s not found", ErrInvalidInput, supersededBy)
+			}
+			if errors.Is(readErr, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("routerstore: withdraw read: %w", readErr)
+		}
+		rows[key] = row
+	}
+	if !cancel {
+		successor := rows[taskKey{toAgent, toTask}]
+		if successor.Status == "withdrawn" || successor.Status == "canceled" {
+			return fmt.Errorf("%w: superseding task %s is itself %s", ErrInvalidInput, supersededBy, successor.Status)
+		}
+	}
+	t := rows[taskKey{agent, taskID}]
+	if terminalTaskStatus(t.Status) {
+		return fmt.Errorf("%w: %s/%s is already %s", ErrNotFound, agent, taskID, t.Status)
+	}
+	now := s.clock().UTC()
+	label, resultRef := "withdrawn, superseded by "+supersededBy+": "+reason, "superseded:"+supersededBy
+	if cancel {
+		label, resultRef = "canceled by lane: "+reason, "canceled:"+actor
+	}
+	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: actor, Label: label})
+	timeline, err := json.Marshal(t.Timeline)
+	if err != nil {
+		return err
+	}
+	// Read the clock after lock acquisition so waiting cannot extend a fence.
+	nowS := now.Format(time.RFC3339)
+	query := `UPDATE tasks SET status=?,result_ref=?,failure_reason=?,timeline=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=? AND status=?`
+	args := []any{status, resultRef, reason, string(timeline), nowS, agent, taskID, t.Status}
+	// A process can be paused after reading the host clock. The database must
+	// independently check its wall clock at the mutation, after row locks.
+	dbNow := `strftime('%Y-%m-%dT%H:%M:%SZ','now')`
+	if s.dialect().name == "postgres" {
+		dbNow = `to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+	}
+	if fenced {
+		query += taskLeaseFence + ` AND lease_expires>` + dbNow
+		args = append(args, token, nowS)
+	} else {
+		query += ` AND (lease_token='' OR (lease_expires<=? AND lease_expires<=` + dbNow + `))`
+		args = append(args, nowS)
+	}
+	res, err := tx.Exec(query+`;`, args...)
+	if err != nil {
+		return fmt.Errorf("routerstore: %s %s/%s: %w", verb, agent, taskID, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		if fenced {
+			return ErrLeaseInvalid
+		}
+		var holder, expires string
+		if tx.QueryRow(`SELECT claimed_by,lease_expires FROM tasks WHERE agent=? AND task_id=? AND lease_token<>'' AND (lease_expires>? OR lease_expires>`+dbNow+`);`, agent, taskID, nowS).Scan(&holder, &expires) == nil {
+			return fmt.Errorf("%w: %s/%s is leased to %q until %s; %s refused while a worker holds it", ErrLeaseHeld, agent, taskID, holder, expires, verb)
+		}
+		return fmt.Errorf("%w: %s/%s changed while %sing; retry", ErrNotFound, agent, taskID, verb)
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) ownerTerminal(agent, taskID, actor, reason, status string) error {
@@ -396,8 +547,17 @@ func (s *SQLiteStore) ownerTerminal(agent, taskID, actor, reason, status string)
 	}
 	defer func() { _ = tx.Rollback() }()
 	ref := "owner:" + actor
+	guard := ""
+	if status == "canceled" || status == "done" {
+		// The final UPDATE is the fence, not an earlier UI read or status edit.
+		// A concurrent claim either wins first (this predicate refuses) or sees
+		// the committed terminal status and cannot claim. Owner sign-off is not
+		// authority to settle another worker's claim. Unknown/expired lease
+		// fields are retained rather than interpreted as permission to interrupt.
+		guard = ` AND status IN ('pending','blocked','in-progress') AND lease_token='' AND lease_expires='' AND claimed_by='' AND thread_id=''`
+	}
 	res, err := tx.Exec(`UPDATE tasks SET status=?,result_ref=?,failure_reason=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=?
-		WHERE agent=? AND task_id=? AND status NOT IN ('done','canceled');`, status, ref, reason, now.Format(time.RFC3339), agent, taskID)
+		WHERE agent=? AND task_id=? AND status NOT IN ('done','canceled','withdrawn')`+guard+`;`, status, ref, reason, now.Format(time.RFC3339), agent, taskID)
 	if err != nil {
 		return fmt.Errorf("routerstore: owner %s %s/%s: %w", status, agent, taskID, err)
 	}
@@ -405,7 +565,7 @@ func (s *SQLiteStore) ownerTerminal(agent, taskID, actor, reason, status string)
 		return fmt.Errorf("%w: %s/%s is missing or already terminal", ErrNotFound, agent, taskID)
 	}
 	if status == "done" {
-		if err = s.putReceiptTx(tx, agent, taskID, Receipt{Kind: "owner", Value: actor, Tier: "owner", VerifiedAt: now.Format(time.RFC3339), Actor: actor, Reason: reason}); err != nil {
+		if err = s.putReceiptTx(tx, agent, taskID, Receipt{Kind: "owner", Value: actor, Tier: "owner", VerifiedAt: now.Format(time.RFC3339), Actor: actor, Reason: reason}, false); err != nil {
 			return err
 		}
 	}
@@ -418,7 +578,11 @@ const receiptLockKey = "task-receipt-lock"
 
 // putReceiptTx records the receipt beside its task. A pr/ci/tag/maat receipt
 // proves one task: the same receipt recorded for any other task is refused.
-func (s *SQLiteStore) putReceiptTx(tx *txHandle, agent, taskID string, r Receipt) error {
+//
+// reuseOK lifts that refusal for a pr receipt only; the caller sets it after
+// the service itself proved the merged PR body names this task
+// (receiptnaming.go). The scan still runs under the lock either way.
+func (s *SQLiteStore) putReceiptTx(tx *txHandle, agent, taskID string, r Receipt, reuseOK bool) error {
 	key := receiptKey(agent, taskID)
 	if r.Kind != "owner" {
 		// Serialize scan+insert across service replicas. Under PostgreSQL READ
@@ -446,7 +610,10 @@ func (s *SQLiteStore) putReceiptTx(tx *txHandle, agent, taskID string, r Receipt
 			}
 			var other Receipt
 			if json.Unmarshal([]byte(v), &other) == nil && other.Kind == r.Kind && other.Value == r.Value {
-				return fmt.Errorf("%w: %s already proves %s", ErrReceiptInvalid, r, strings.TrimPrefix(k, receiptStatePrefix))
+				if reuseOK && r.Kind == "pr" {
+					continue
+				}
+				return &receiptUsedError{fmt.Sprintf("%s: receipt already used by task %s: %s (one receipt proves one task)", ErrReceiptInvalid, strings.TrimPrefix(k, receiptStatePrefix), r)}
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -470,7 +637,24 @@ type ReceiptRecheck struct {
 	Receipt  string `json:"receipt"`
 	Reopened bool   `json:"reopened"`
 	Error    string `json:"error,omitempty"`
+	// Checked and Remaining are set only on the trailing summary entry (empty
+	// Agent/TaskID) a call appends when its time budget stopped it early.
+	Checked   int `json:"checked,omitempty"`
+	Remaining int `json:"remaining,omitempty"`
 }
+
+const (
+	// receiptRecheckCursorKey is outside receiptStatePrefix so receipt scans
+	// never see it. It holds the last receipt key attempted.
+	receiptRecheckCursorKey = "task-receipt-recheck-cursor"
+	// receiptRecheckBudget keeps one RecheckTaskReceipts call well inside the
+	// 90 s service limit; receiptVerifyTimeout is verifyReceipt's own bound.
+	receiptRecheckBudget = 60 * time.Second
+	receiptVerifyTimeout = 20 * time.Second
+)
+
+// receiptRecheckNow is the budget clock (a variable so tests can drive it).
+var receiptRecheckNow = time.Now
 
 // RecheckTaskReceipts re-verifies pr/ci/tag receipts last verified more than
 // olderThan ago. Only a receipt now positively proven false reopens its task
@@ -494,7 +678,14 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 		all = append(all, r)
 	}
 	rows.Close()
-	var out []ReceiptRecheck
+	// Eligible receipts in key order, starting after the persisted cursor: repeated calls walk the whole set even when some receipts stay
+	// unverifiable (those never refresh verified_at, so age order would starve
+	// the rest behind them).
+	type eligible struct {
+		row
+		rc Receipt
+	}
+	var queue []eligible
 	for _, r := range all {
 		var rc Receipt
 		if json.Unmarshal([]byte(r.value), &rc) != nil || rc.Tier != "router-verified" || rc.Kind == "maat" {
@@ -503,6 +694,29 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 		if at, perr := time.Parse(time.RFC3339, rc.VerifiedAt); perr == nil && now.Sub(at) < olderThan {
 			continue
 		}
+		queue = append(queue, eligible{r, rc})
+	}
+	sort.Slice(queue, func(i, j int) bool { return queue[i].key < queue[j].key })
+	cursor, _, _ := s.GetState(receiptRecheckCursorKey)
+	start := sort.Search(len(queue), func(i int) bool { return queue[i].key > cursor })
+	if start == len(queue) {
+		start = 0 // the cursor is past the last receipt: begin a new pass
+	}
+	queue = queue[start:] // a call never wraps: it ends at the end of the pass
+
+	var out []ReceiptRecheck
+	began := receiptRecheckNow()
+	attempted := 0
+	for _, e := range queue {
+		// Never start a verification that could outlive the call's budget: one
+		// verification is bounded by receiptVerifyTimeout. Skipped receipts are
+		// untouched (never reopened) and picked up by the next call.
+		if receiptRecheckNow().Sub(began)+receiptVerifyTimeout > receiptRecheckBudget {
+			break
+		}
+		attempted++
+		r, rc := e.row, e.rc
+		cursor = r.key
 		agent, taskID, _ := strings.Cut(strings.TrimPrefix(r.key, receiptStatePrefix), "/")
 		res := ReceiptRecheck{Agent: agent, TaskID: taskID, Receipt: rc.String()}
 		fresh, verr := s.verifyReceipt(agent, rc.String(), now)
@@ -524,6 +738,18 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 			res.Reopened = reopened
 		}
 		out = append(out, res)
+	}
+	remaining := len(queue) - attempted
+	next := cursor
+	if remaining == 0 {
+		next = "" // full pass done: start over at the first receipt
+	}
+	if _, err := s.exec(`INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value;`, receiptRecheckCursorKey, next); err != nil {
+		return out, fmt.Errorf("routerstore: save receipt recheck cursor: %w", err)
+	}
+	if remaining > 0 {
+		// In-band report, only when truncated, so a complete pass is unchanged.
+		out = append(out, ReceiptRecheck{Checked: attempted, Remaining: remaining, Error: fmt.Sprintf("time budget reached: checked %d, %d remain for the next call", attempted, remaining)})
 	}
 	return out, nil
 }

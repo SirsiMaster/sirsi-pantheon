@@ -16,7 +16,10 @@ import (
 // backend and an HTTP client behind the same interface. No production code
 // may depend on the concrete type.
 type Store interface {
+	ObserveSessionThread(context.Context) (SessionThreadObservation, error)
 	LaneClaimBarrier(context.Context, LaneClaimBarrierRequest) (LaneClaimBarrierResult, error)
+	TaskYieldCapabilities(agent string) (TaskYieldProtocol, error)
+	YieldTaskLease(agent, taskID, token, disposition, evidenceRef, dependency string) error
 	MaatDelegation(action string, req schedule.Delegation) (schedule.Delegation, error)
 	MaatGetDelegation(pod string) (*schedule.Delegation, error)
 	MaatAuthorityReserve(machine string, req schedule.Reservation) (schedule.ReserveResult, error)
@@ -24,6 +27,7 @@ type Store interface {
 	DesktopSleep(context.Context, desktopcustody.CustodyCall) (desktopcustody.CustodyState, error)
 	CompareAndSwapState(key, expected string, exists bool, value string) (bool, error)
 	MaatReserve(req schedule.Reservation, queue bool) (schedule.ReserveResult, error)
+	MaatReserveMulti(reqs []schedule.Reservation) (schedule.MultiResult, error)
 	MaatMutate(action, id, value string) (*schedule.Reservation, error)
 	MaatRead(kind, resource string) ([]schedule.Reservation, error)
 	AckItem(id string) error
@@ -35,6 +39,10 @@ type Store interface {
 	AddTask(t Task) error
 	AllocateIdentifier(namespace, title, owner string) (Identifier, error)
 	Backfill(items []Item) (BackfillReport, error)
+	// ImportAuthorityID identifies the logical ledger for a remote import.
+	ImportAuthorityID() (string, error)
+	// ImportReceiptPage returns a bounded page of an import's recorded decisions.
+	ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error)
 	BindItemSession(id, session string) error
 	BindTaskSession(agent, taskID, session string) error
 	Block(id, token, reason string) error
@@ -53,6 +61,8 @@ type Store interface {
 	ClaimWakeEvent(ttl time.Duration) (*WakeEvent, error)
 	ClaimWakeEventFor(agent string, ttl time.Duration) (*WakeEvent, error)
 	ClassifyLane(agent string, wakeRoutable bool, recentWithin time.Duration) (LaneOperationalState, error)
+	// ClassifyLanes is ClassifyLane for many lanes in one served call (same results, request order).
+	ClassifyLanes(reqs []LaneClassifyReq, recentWithin time.Duration) ([]LaneOperationalState, error)
 	Close() error
 	CloseItem(id, result string) error
 	// ConvertItemToTask closes an open item and adds it to agent's ledger in one transaction (convert.go).
@@ -68,11 +78,23 @@ type Store interface {
 	// served ONLY to an @ledger-editor token (the IAP board) acting for a board:<email> actor (serve.go ownerTerminals).
 	CompleteTaskByOwner(agent, taskID, actor, reason string) error
 	CancelTask(agent, taskID, actor, reason string) error
+	// WithdrawTask retires the lane's own task in favor of supersededBy ("agent/task-id"); never done.
+	// actor is overwritten server-side with the authenticated session over the wire.
+	WithdrawTask(agent, taskID, supersededBy, actor, reason string) error
+	// WithdrawTaskLease uses the authenticated holder's unexpired task fence.
+	WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error
+	// LaneCancelTask ends the lane's own task with no successor (terminal canceled, reason required; never done).
+	LaneCancelTask(agent, taskID, actor, reason string) error
+	// LaneCancelTaskLease cancels under the authenticated holder's unexpired task fence.
+	LaneCancelTaskLease(agent, taskID, token, actor, reason string) error
 	Counters() (DispatchCounters, error)
 	// DeleteThreadCAS retires the exact ordinary row to a retained pruned key
 	// with empty user payload. Existing fences remain unchanged. True means
 	// this CAS retired one row; stale predicates and repeat retirement are no-ops.
 	DeleteThreadCAS(threadID, status, lastSeenAt, host string) (bool, error)
+	// DiscardMintedToken revokes ONE freshly minted token and only the sessions it issued
+	// (sessions.token_id, v29). Server-side only (notServed); the publish-failure cleanup.
+	DiscardMintedToken(tokenID string) error
 	ExportItem(dir, id string) (string, error)
 	ExportMarkdown(dir string) (int, error)
 	Fail(id, token, reason, failureClass string) error
@@ -95,6 +117,10 @@ type Store interface {
 	HostIdentity(id string) (string, error)
 	ImportThreadsIfEmpty(records []ThreadRecord) error
 	Inbox(agent string) ([]Item, error)
+	// IngestDecision durably records one Ma'at decision ledger record
+	// (SSA gate 20261009-184021). host/session are the server-verified
+	// caller identity, never taken from the payload.
+	IngestDecision(host, session string, rec DecisionIngest) (DecisionIngestReceipt, error)
 	ItemSession(id string) (string, error)
 	ListAgents() ([]Agent, error)
 	ListAll(ctx context.Context) ([]Item, error)
@@ -110,6 +136,13 @@ type Store interface {
 	// spool's 64 MiB response ceiling; callers that need history page with ListAllPaged.
 	ListPage(ctx context.Context, afterID string, limit int) ([]Item, error)
 	ListHostTokens() ([]HostToken, error)
+	// Lane-to-Mac pins (v30, lanepins.go). Operator-only: none is served over the wire or forwarded by the relay.
+	// SetLanePin is idempotent for an existing active pin; RetireLanePin keeps the row (history); ListLanePins
+	// optionally includes retired rows; ActiveLanePinMachines is the evaluator's read (active pins only).
+	SetLanePin(agent, machineID, setBy, reason string) (LanePin, error)
+	RetireLanePin(agent, machineID string) error
+	ListLanePins(includeRetired bool) ([]LanePin, error)
+	ActiveLanePinMachines(agent string) ([]string, error)
 	ListIdentifiers(namespace string) ([]Identifier, error)
 	ListRequirements(owner string) ([]Requirement, error)
 	ListTasks(agent string) ([]Task, error)
@@ -131,6 +164,8 @@ type Store interface {
 	NotifyAgent(agent string)
 	NotifyPath(agent string) string
 	OperationalAgents() ([]string, error)
+	// LedgerSchemaVersion is the live ledger schema (Postgres: verified at open; SQLite: user_version).
+	LedgerSchemaVersion() (int, error)
 	PublishIdentifier(namespace string, number int, slug string) error
 	Put(it Item) error
 	ReclaimExpiredTaskLeases(dryRun bool) ([]ExpiredLeaseReclaim, error)
@@ -164,7 +199,7 @@ type Store interface {
 	SetState(key, value string) error
 	SetWake(id, status, attemptedAt, adapter, wakeErr string) error
 	StartWork(id, token string) error
-	// TaskEligibility is the read-only "why would a claim be refused" diagnosis.
+	// TaskEligibility diagnoses row predicates only, not caller/session eligibility.
 	TaskEligibility(agent, taskID string) (TaskEligibility, error)
 	// RecordTaskLeaseEvent is server-side only — a lane never writes the
 	// task-lease audit log itself (mirrors RecordAudience).
@@ -172,6 +207,12 @@ type Store interface {
 	// TaskLeaseEventsSince is the read-only audit query: every task_lease_log
 	// row at or after `since`, optionally narrowed to one (agent, taskID).
 	TaskLeaseEventsSince(agent, taskID, since string) ([]TaskLeaseLogEntry, error)
+	// TransferAliasTasks re-keys every task row of a retired alias to its successor (tasktransfer.go),
+	// skipping live leases. Over the wire actor is the authenticated session and the alias is checked
+	// against the service registry.
+	TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
+	// ReverseAliasTasks moves one alias pair's transferred rows back, driven by their audit rows.
+	ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
 	TaskSession(agent, taskID string) (string, error)
 	TouchSession(id string) error
 	UnmetRequirements(owner string) ([]Requirement, error)
@@ -182,6 +223,12 @@ type Store interface {
 	VerifyLease(id, token string) (bool, error)
 	Wait(ctx context.Context, agent string, timeout time.Duration) (bool, error)
 	Waive(reqID, reason, ownerDecisionRef string) error
+	// WakeLatencySamples is the read-only M0-T4 instrument: opened -> first-claim
+	// (first_claimed_at, set once at first claim) elapsed time per item, newest
+	// first. agent="" is every agent. Pre-v27 claims are excluded (no backfill).
+	// lease_updated/first_claimed_at are deliberately NOT exposed via Item/itemCols
+	// (TestFieldFidelityWithWorkItem) — this is a separate measurement-only path.
+	WakeLatencySamples(agent string, limit int) ([]WakeLatencySample, error)
 	WithdrawIdentifier(namespace string, number int) error
 }
 

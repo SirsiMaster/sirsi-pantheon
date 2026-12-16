@@ -55,9 +55,30 @@ var (
 // its singleton saturation escalation was updated. Nothing was appended.
 var ErrRecipientSaturated = errors.New("routerstore: recipient saturated — nothing appended")
 
-// RecipientLoad is one recipient's backlog as admission reads it: open items it
-// has not acknowledged, and ledger tasks not done whose row has not moved (no
-// claim, renewal or update) for RecipientStallAfter and that hold no live lease.
+// RecipientLoad is one recipient's backlog as admission reads it.
+//
+// Unacked: open items the recipient has not acknowledged.
+//
+// Stalled: ABANDONED work only (owner decision 2026-11-11, "count only abandoned
+// work"): a task someone STARTED and then left. Concretely, a nonterminal task
+// (not done/canceled/withdrawn) that has been claimed at least once
+// (first_claimed_at set, attempts > 0, or status 'in-progress'), whose row has
+// not moved for RecipientStallAfter, and that holds no live lease. Planned work
+// nobody has started (never claimed, attempts = 0) is NOT counted, however large.
+// first_claimed_at (schema v28) survives ResetTaskAttempts; attempts>0 stays in
+// the predicate because rows claimed before v28 have no backfilled timestamp.
+//
+// Any task with a named blocker (non-empty blocked_by), whatever its status, is
+// waiting and not counted.
+//
+// The JSON name "stalled" is kept for wire compatibility; only its meaning narrows.
+//
+// What this does not see (A35): a blocker reason that has silently gone stale
+// (the named dependency resolved or the reason stopped being true, but
+// blocked_by was never cleared); a started task whose evidence was erased
+// (a task claimed and reset BEFORE v28 has attempts = 0 and no timestamp, so it
+// reads as never started; from v28 on, a reset keeps first_claimed_at); a
+// planned backlog of any size; and work started outside the ledger (no claim, no status change).
 type RecipientLoad struct {
 	Unacked int `json:"unacked"`
 	Stalled int `json:"stalled"`
@@ -68,7 +89,7 @@ func (l RecipientLoad) Warning(agent string) string {
 	if max(l.Unacked, l.Stalled) < RecipientWarnAt {
 		return ""
 	}
-	return fmt.Sprintf("%s is backlogged: %d unacknowledged items, %d stalled tasks — new sends are refused at %d",
+	return fmt.Sprintf("%s is backlogged: %d unacknowledged items, %d started tasks untouched for 24h — new sends are refused at %d",
 		agent, l.Unacked, l.Stalled, RecipientHaltAt)
 }
 
@@ -81,7 +102,9 @@ func recipientLoad(q interface {
 	nowS, cutoff := now.Format(time.RFC3339), now.Add(-RecipientStallAfter).Format(time.RFC3339)
 	err := q.QueryRow(`SELECT
 	    (SELECT COUNT(*) FROM items WHERE to_agent = ? AND status = 'open' AND acked_at = ''),
-	    (SELECT COUNT(*) FROM tasks WHERE agent = ? AND status <> 'done' AND updated < ?
+	    (SELECT COUNT(*) FROM tasks WHERE agent = ? AND status NOT IN ('done','canceled','withdrawn')
+	        AND (status = 'in-progress' OR first_claimed_at <> '' OR attempts > 0) AND updated < ?
+	        AND COALESCE(blocked_by,'') = ''
 	        AND (lease_expires IS NULL OR lease_expires = '' OR lease_expires < ?));`,
 		agent, agent, cutoff, nowS).Scan(&l.Unacked, &l.Stalled)
 	if err != nil {
@@ -147,6 +170,8 @@ func (s *SQLiteStore) SendGuarded(r SendReq) (string, bool, error) {
 	}
 	if !deduped && id != "" {
 		s.notifyWaiters(r.To)
+		// Best-effort and after the commit: never fails or rolls back the send.
+		s.autoCloseCited(r, id)
 	}
 	return id, deduped, nil
 }
@@ -202,7 +227,7 @@ func (s *SQLiteStore) sendGuardedOnce(r SendReq) (string, bool, error) {
 		if load.saturated() {
 			if _, err = s.escalateTx(tx, now, "saturated:"+r.To, "recipient_saturated",
 				fmt.Sprintf("saturated: %s refusing new sends", r.To),
-				fmt.Sprintf("%s has %d unacknowledged items and %d stalled tasks (limit %d). New sends are refused until it drains; refused sends are counted here, not appended.",
+				fmt.Sprintf("%s has %d unacknowledged items and %d started tasks untouched for 24h (limit %d). New sends are refused until it drains; refused sends are counted here, not appended.",
 					r.To, load.Unacked, load.Stalled, RecipientHaltAt),
 			); err != nil {
 				return "", false, err
@@ -210,7 +235,7 @@ func (s *SQLiteStore) sendGuardedOnce(r SendReq) (string, bool, error) {
 			if err = tx.Commit(); err != nil {
 				return "", false, fmt.Errorf("routerstore: SendGuarded: commit: %w", err)
 			}
-			return "", false, fmt.Errorf("%w: %s has %d unacknowledged items and %d stalled tasks (limit %d)",
+			return "", false, fmt.Errorf("%w: %s has %d unacknowledged items and %d started tasks untouched for 24h (limit %d)",
 				ErrRecipientSaturated, r.To, load.Unacked, load.Stalled, RecipientHaltAt)
 		}
 	}

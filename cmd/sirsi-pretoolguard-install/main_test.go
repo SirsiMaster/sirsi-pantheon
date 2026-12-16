@@ -2,9 +2,22 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"strings"
 	"testing"
 )
+
+func TestHelpStopsBeforeRequestValidation(t *testing.T) {
+	for _, option := range []string{"-h", "-help", "--help"} {
+		if _, err := parse([]string{option, "-action", "install"}); !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("%s: got %v; want help", option, err)
+		}
+	}
+	if _, err := parse([]string{"-unknown"}); err == nil || errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("unknown option must remain an error, got %v", err)
+	}
+}
 
 func fixtureIdentity(inode uint64, hash string) string {
 	b, _ := json.Marshal(identity{1, inode, 501, 20, 0755, strings.Repeat(hash, 64)})

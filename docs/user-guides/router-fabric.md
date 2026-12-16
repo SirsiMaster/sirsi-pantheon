@@ -31,6 +31,25 @@ client-side waiting where supported, but does not retract remote work already
 dispatched. The legacy non-contextual fallback may also remain active until its
 call returns.
 
+## Why is a lane UNROUTABLE?
+
+The Fabric board (`sirsi dashboard`, `/api/fleet`) and `sirsi router fleet` show
+a one-line `reason` under every UNROUTABLE lane, so a lane whose attended session
+closed two days ago no longer looks the same as a broken one. The reason is read
+from the same router ping result that decides routability (plus the registry and
+alias table); it explains the state and never changes it. Examples:
+
+- `retired lane (not in registry); open rows left over`
+- `retired; forwards to <successor>`
+- `waiting for an attended session (none seen for 2d2h)`
+- `no worker configured; needs a person's session`
+- `3 wake failures since the lane last acknowledged work`
+
+`/api/fleet` also carries the ping `verdict` (LIVE, WAKEABLE, HELD, WATCH_ONLY,
+and so on); the board shows it as a tooltip. Lanes that are not UNROUTABLE have no
+reason. `sirsi router fleet` has no wake-failure counts, so for a lane that pings
+LIVE or WAKEABLE it can only say that no automated wake path reaches it.
+
 ## Retired thread history
 
 Thread pruning removes an exact old registration from ordinary views while
@@ -42,3 +61,16 @@ does not restore it. No new command or permission is required.
 The correction must first reach the canonical router store owner with its
 compatible-writer checks. Installing a newer desktop client alone does not
 upgrade that service or prove the fix is active across the fabric.
+
+## Experimental: node-side informer (default off)
+
+`sirsi router informer` (hidden) runs the ADR-065 informer in the foreground. It is
+experimental and **off by default**: nothing installs, boots or schedules it, and it
+serves only lanes whose registry row sets `"delivery": {"informer": true}`. With no
+opted-in lane it logs that and exits.
+
+It wakes on the existing store subscription, passes every spawn through the same
+dispatch gates and per-agent admission lock as the wake loop (including the shared
+hourly spawn ceiling), and marks delivered items `wake-attempted` with adapter
+`informer`. It never writes `acked_at`. On a RemoteStore (service client) backend it
+refuses to run.

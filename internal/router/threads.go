@@ -67,7 +67,18 @@ const (
 	// RegisterThread bypasses the live fast-path and routes through resume). The
 	// only way back to active is `sirsi thread resume`.
 	ThreadStatusSuspended ThreadStatus = "suspended"
+	// ThreadStatusQuarantined is a reversible, NON-terminal parking state for a
+	// record whose heartbeat aged out (threadquarantine.go). It is never pruned
+	// or reaped and is excluded from live/stale counts and wake targeting. The
+	// owning session's next heartbeat or re-register releases it.
+	ThreadStatusQuarantined ThreadStatus = "quarantined"
 )
+
+// IsParked reports a non-live resting state excluded from liveness, counts and
+// targeting: suspended (ADR-025) or quarantined.
+func (s ThreadStatus) IsParked() bool {
+	return s == ThreadStatusSuspended || s == ThreadStatusQuarantined
+}
 
 // hasPerpetualRegistration reports whether t is an attended claude/codex session.
 // Its registration lasts until it is explicitly closed or superseded: time passing
@@ -179,6 +190,9 @@ type Thread struct {
 	// This is the idempotency key: hasSuccessorFor checks this field so a
 	// second reconcile pass does not mint a duplicate successor.
 	ReapedFrom string `json:"reaped_from,omitempty"`
+	// Quarantine records who parked this thread, when and why while Status is
+	// quarantined; cleared on release.
+	Quarantine *ThreadQuarantine `json:"quarantine,omitempty"`
 }
 
 // IsInboxConsumer reports whether this thread can actually drain its agent's
@@ -243,16 +257,31 @@ func LoadThreadRegistry(routerRoot string) (*ThreadRegistry, error) {
 	return LoadThreadRegistryContext(context.Background(), routerRoot)
 }
 func LoadThreadRegistryContext(ctx context.Context, routerRoot string) (*ThreadRegistry, error) {
+	return loadThreadRegistryContext(ctx, routerRoot, true)
+}
+
+// LoadThreadRegistryReadOnly never imports legacy records as a side effect of a read.
+func LoadThreadRegistryReadOnly(routerRoot string) (*ThreadRegistry, error) {
+	return loadThreadRegistryContext(context.Background(), routerRoot, false)
+}
+
+func loadThreadRegistryContext(ctx context.Context, routerRoot string, importLegacy bool) (*ThreadRegistry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if routercfg.StoreWake() {
-		store, err := openThreadStore()
+		var store routerstore.Store
+		var err error
+		if importLegacy {
+			store, err = openThreadStore()
+		} else {
+			store, err = routerstore.ResolveReadOnlyLocal()
+		}
 		if err != nil {
 			return nil, err
 		}
 		defer store.Close()
-		return loadThreadRegistryStoreContext(ctx, routerRoot, store)
+		return loadThreadRegistryStoreContextWithImport(ctx, routerRoot, store, importLegacy)
 	}
 	return loadLegacyThreadRegistry(routerRoot)
 }
@@ -261,6 +290,9 @@ func loadThreadRegistryStore(routerRoot string, store routerstore.Store) (*Threa
 	return loadThreadRegistryStoreContext(context.Background(), routerRoot, store)
 }
 func loadThreadRegistryStoreContext(ctx context.Context, routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
+	return loadThreadRegistryStoreContextWithImport(ctx, routerRoot, store, true)
+}
+func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -276,7 +308,7 @@ func loadThreadRegistryStoreContext(ctx context.Context, routerRoot string, stor
 	if err != nil {
 		return nil, err
 	}
-	if len(records) == 0 {
+	if importLegacy && len(records) == 0 {
 		if legacy, legacyErr := loadLegacyThreadRegistry(routerRoot); legacyErr == nil && len(legacy.Threads) > 0 {
 			seed, seedErr := threadRecords(legacy)
 			if seedErr != nil {
@@ -669,6 +701,13 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 				if !compatibleRegistration(existing, &intent) {
 					return fmt.Errorf("registration target is occupied by a conflicting or retired binding")
 				}
+				if existing.Status == ThreadStatusQuarantined {
+					releaseQuarantine(existing, "proved alive")
+					existing.LastSeenAt = time.Now().UTC()
+					if err := save(root, reg); err != nil {
+						return err
+					}
+				}
 				copy := *existing
 				copy.Watches = append([]string(nil), existing.Watches...)
 				out = &copy
@@ -792,6 +831,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			//
 			// Found the live record for this session — renew the lease.
 			existing.LastSeenAt = now
+			releaseQuarantine(existing, "proved alive")
 			if existing.MachineID == "" {
 				existing.MachineID = t.MachineID
 			}
@@ -869,10 +909,14 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 				// mismatch means the OS recycled this PID onto a DIFFERENT
 				// process — adopting the stale record would resurrect a dead
 				// thread, so mint a fresh one instead.
-				if existing.StartTime != "" && newStart != "" && existing.StartTime != newStart {
+				// An offset-shaped gap is the same process printed under another
+				// local zone: adopt. Any other gap is a recycled PID: mint fresh.
+				if existing.StartTime != "" && newStart != "" && existing.StartTime != newStart &&
+					!legacyStartMismatchAmbiguous(existing.StartTime, newStart) {
 					continue
 				}
 				existing.LastSeenAt = now
+				releaseQuarantine(existing, "proved alive")
 				if existing.MachineID == "" {
 					existing.MachineID = t.MachineID // backfill legacy record in place
 				}
@@ -938,6 +982,12 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	}
 	if t.StartTime == "" {
 		t.StartTime = newStart
+	}
+	if prev := reg.Threads[t.ThreadID]; prev != nil && prev.Status == ThreadStatusQuarantined {
+		releaseQuarantine(prev, "proved alive") // pinned re-register of a parked thread: keep its start time
+		if t.StartedAt.IsZero() {
+			t.StartedAt = prev.StartedAt
+		}
 	}
 	if t.StartedAt.IsZero() {
 		t.StartedAt = now
@@ -1054,6 +1104,7 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 			return fmt.Errorf("thread %q is suspended and cannot heartbeat; run `sirsi thread resume --thread %s` to restore it", threadID, threadID)
 		}
 		cur.LastSeenAt = time.Now().UTC()
+		releaseQuarantine(cur, "proved alive")
 		if upd.Status != "" {
 			cur.Status = upd.Status
 		}
@@ -1354,7 +1405,7 @@ func ReconcileExits(reg *ThreadRegistry, host, agentFilter string, now time.Time
 			reg.Threads[succ.ThreadID] = succ
 			outcomes = append(outcomes, ReconcileOutcome{ThreadID: t.ThreadID, AgentID: t.AgentID, Action: ReconcileMintedSuccessor, SuccessorID: succ.ThreadID})
 
-		case t.Status == ThreadStatusSuspended || t.Status.IsTerminal():
+		case t.Status.IsParked() || t.Status.IsTerminal():
 			continue // parked or cleanly closed — nothing to heal
 
 		case hasPerpetualRegistration(t):
@@ -1411,35 +1462,51 @@ type ReapedThread struct {
 //
 // The sweep is scoped to THIS machine's process table by stable machine identity
 // (MachineID / SameMachine), not hostname — a record with a different machine id
-// is provably foreign and left untouched; an id-less legacy record is treated as
-// local (the registry is per-machine). Threads without a PID are also handled
+// is provably foreign and left untouched. Unknown identity is treated as local
+// only for the legacy per-machine registry. Threads without a PID are also handled
 // (stale phantoms retire; fresh pid-less surfaces stay alive).
 //
 // Returns the reaped records (empty if none). The registry is saved only when
 // at least one thread was reaped.
 func ReapDeadThreads(routerRoot string) ([]ReapedThread, error) {
+	return ReapDeadThreadsForAgent(routerRoot, "")
+}
+
+// ReapDeadThreadsForAgent restricts the existing machine-scoped sweep to agent;
+// an empty agent is the existing all-agent behavior.
+func ReapDeadThreadsForAgent(routerRoot, agent string) ([]ReapedThread, error) {
 	return retryOnLostFence(func() ([]ReapedThread, error) {
-		return reapDeadThreadsOnce(routerRoot)
+		return reapDeadThreadsOnce(routerRoot, agent)
 	})
 }
 
-func reapDeadThreadsOnce(routerRoot string) ([]ReapedThread, error) {
-	reg, err := LoadThreadRegistry(routerRoot)
+// A shared registry can contain threads from every enrolled machine.
+// Missing identity does not establish which process table owns a PID.
+func threadReapMachineMatches(recordID, localID string, shared bool) bool {
+	if shared && (recordID == "" || localID == "") {
+		return false
+	}
+	return SameMachine(recordID, localID)
+}
+
+func reapDeadThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
+	reg, err := loadSweepRegistry(routerRoot, agent)
 	if err != nil {
 		return nil, err
 	}
 	var reaped []ReapedThread
 	now := time.Now().UTC()
 	thisMachine := MachineID()
+	shared := routercfg.StoreWake()
 	for _, t := range reg.Threads {
-		if t == nil || t.Status.IsTerminal() {
+		if t == nil || t.Status.IsTerminal() || (agent != "" && t.AgentID != agent) {
 			continue
 		}
 		// ADR-025: suspended is resumable, not dead. Its PID is EXPECTED to be
 		// gone (the session ended cleanly), so the reaper must NOT retire it to
 		// terminal `reaped` — that would destroy the recoverable continuation
 		// state. Suspended leaves the OS-truth sweep untouched.
-		if t.Status == ThreadStatusSuspended {
+		if t.Status.IsParked() {
 			continue
 		}
 		// Scope to THIS machine's process table by stable machine identity, not
@@ -1447,8 +1514,8 @@ func reapDeadThreadsOnce(routerRoot string) ([]ReapedThread, error) {
 		// guard treated a laptop's own older records (written under a prior name)
 		// as a foreign host and NEVER reaped their dead PIDs — the root cause of a
 		// 1d16h stranded inbox. A record with a DIFFERENT machine id is provably
-		// foreign; an id-less legacy record is local (the registry is per-machine).
-		if !SameMachine(t.MachineID, thisMachine) {
+		// foreign. The legacy id-less fallback applies only to a local registry.
+		if !threadReapMachineMatches(t.MachineID, thisMachine, shared) {
 			continue
 		}
 		// An attended session's thread lasts until it is closed. Reaping it on a
@@ -1506,7 +1573,7 @@ func reapDeadThreadsOnce(routerRoot string) ([]ReapedThread, error) {
 // Suspended is excluded even if its PID happens to linger — it is a parked
 // resting state (ADR-025), never an anchor that supersedes a sibling.
 func isLiveWatcher(t *Thread) bool {
-	if t == nil || t.Status.IsTerminal() || t.Status == ThreadStatusSuspended {
+	if t == nil || t.Status.IsTerminal() || t.Status.IsParked() {
 		return false
 	}
 	if t.PID < minAgentPID {
@@ -1541,27 +1608,35 @@ func isLiveWatcher(t *Thread) bool {
 // Returns the retired records (empty if none). The registry is saved only when at
 // least one record was retired.
 func ReapStrayThreads(routerRoot string) ([]ReapedThread, error) {
+	return ReapStrayThreadsForAgent(routerRoot, "")
+}
+
+// ReapStrayThreadsForAgent restricts both supersession passes to agent.
+func ReapStrayThreadsForAgent(routerRoot, agent string) ([]ReapedThread, error) {
 	return retryOnLostFence(func() ([]ReapedThread, error) {
-		return reapStrayThreadsOnce(routerRoot)
+		return reapStrayThreadsOnce(routerRoot, agent)
 	})
 }
 
-func reapStrayThreadsOnce(routerRoot string) ([]ReapedThread, error) {
-	reg, err := LoadThreadRegistry(routerRoot)
+func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
+	reg, err := loadSweepRegistry(routerRoot, agent)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
 	thisMachine := MachineID()
+	shared := routercfg.StoreWake()
 
 	type groupKey struct{ agent, surface string }
 	// Pass 1: find the canonical live watcher per group (newest by last_seen).
 	live := map[groupKey]*Thread{}
 	for _, t := range reg.Threads {
-		if t == nil || !SameMachine(t.MachineID, thisMachine) {
+		if t == nil || (agent != "" && t.AgentID != agent) || !threadReapMachineMatches(t.MachineID, thisMachine, shared) {
 			continue
 		}
-		if !isLiveWatcher(t) {
+		// Unknown liveness protects this record from retirement, but cannot
+		// prove it is a live successor that supersedes another session.
+		if !isLiveWatcher(t) || PIDStateOfThread(t) != PIDAlive {
 			continue
 		}
 		k := groupKey{t.AgentID, t.Surface}
@@ -1591,7 +1666,7 @@ func reapStrayThreadsOnce(routerRoot string) ([]ReapedThread, error) {
 		salvage []pendingSalvage
 	)
 	for _, t := range reg.Threads {
-		if t == nil || t.Status.IsTerminal() || !SameMachine(t.MachineID, thisMachine) {
+		if t == nil || t.Status.IsTerminal() || t.Status == ThreadStatusQuarantined || (agent != "" && t.AgentID != agent) || !threadReapMachineMatches(t.MachineID, thisMachine, shared) {
 			continue
 		}
 		anchor, ok := live[groupKey{t.AgentID, t.Surface}]
@@ -1628,6 +1703,15 @@ func reapStrayThreadsOnce(routerRoot string) ([]ReapedThread, error) {
 		}
 	}
 	return retired, nil
+}
+
+// A scoped sweep must not import other agents from a legacy registry.
+// Preserve the pre-existing import behavior for legacy all-agent callers.
+func loadSweepRegistry(routerRoot, agent string) (*ThreadRegistry, error) {
+	if agent != "" {
+		return LoadThreadRegistryReadOnly(routerRoot)
+	}
+	return LoadThreadRegistry(routerRoot)
 }
 
 // boilerplateResumePrompts are the auto-generated continuation strings that carry

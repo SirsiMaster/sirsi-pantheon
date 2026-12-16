@@ -90,7 +90,11 @@ build-menubar:
 # for Developer-ID signed, notarized, stapled artifacts.
 bundle: bundle-dev
 
-bundle-dev: build build-menubar
+bundle-dev: build-menubar
+	@cache=$$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX) || exit 1; \
+		echo "Retaining isolated CLI build cache: $$cache"; \
+		GOCACHE="$$cache" MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 go build $(GO_FLAGS) -o $(BUILD_DIR)/sirsi ./cmd/sirsi/
+	@python3 -B scripts/verify-macos-executables.py "$(shell uname -m)" "$(BUILD_DIR)/sirsi" "$(BUILD_DIR)/sirsi-menubar"
 	@echo "📦 Building Pantheon.app development bundle..."
 	@rm -rf Pantheon.app
 	@mkdir -p Pantheon.app/Contents/MacOS

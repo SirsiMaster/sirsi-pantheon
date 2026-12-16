@@ -119,7 +119,10 @@ func publishScopedRouterSecretWithClient(ctx context.Context, resource, plain st
 	}
 	decodeErr = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&result)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || decodeErr != nil || !regexp.MustCompile(`^`+regexp.QuoteMeta(resource)+`/versions/[1-9][0-9]*$`).MatchString(result.Name) {
+	// Secret Manager may answer with the project NUMBER even when the request used the project ID.
+	parts := strings.Split(resource, "/") // projects/<P>/secrets/<S>, already matched routerSecretResourcePattern
+	confirm := regexp.MustCompile(`^projects/(` + regexp.QuoteMeta(parts[1]) + `|[0-9]+)/secrets/` + regexp.QuoteMeta(parts[3]) + `/versions/[1-9][0-9]*$`)
+	if resp.StatusCode != http.StatusOK || decodeErr != nil || !confirm.MatchString(result.Name) {
 		return "", errors.New("secret publication not confirmed")
 	}
 	return result.Name, nil

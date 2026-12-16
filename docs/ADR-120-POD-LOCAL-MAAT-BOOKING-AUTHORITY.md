@@ -108,6 +108,33 @@ authority, whether or not the cloud is reachable.
 - **The cloud ledger refuses direct bookings.** `Reserve` on a delegated
   resource returns "delegated to pod `<pod>` (epoch N) at `<addr>`" and grants
   nothing.
+  - *Amendment 2026-11-10 (adr120-s3-06, "forgiving sharing").* A hard refusal
+    locked a lane out of a machine (incident 2026-10-24), against the standing
+    "never totally block lanes" directive. A non-authority `Reserve` on a
+    delegated resource now gets the bounded **floor share** (no authority
+    stamp). It is still refused when the delegation is revoked or expired
+    inside the handback margin, when the request is `quiet`, when it is
+    `--queue`, or when the canonical ledger holds a live overlapping authority
+    `quiet`/`loaded` hold of the current epoch. **Known limit:** the canonical
+    ledger sees only holds already replayed by reconciliation; an offline quiet
+    hold not yet replayed is invisible, so a floor grant can land beside it.
+    *Correction (adr120-s3-06b):* the earlier text said the pod's own conflict
+    probe invalidates that measurement. No such probe exists: `PodJournal`
+    holds only the pod's own rows and never calls `CheckConflicts`. The only
+    detector is `sirsi maat conflict-check` against the canonical ledger;
+    floor-lane processes are `Shared` only if a probe attributes an owner, and
+    the default probe does not, so they are counted as intruders; the
+    `invalidated_by` text is the conflict summary, not the floor holder.
+    *Update 2026-11-11 (maat-conflict-probe-owner-attribution):* the report now
+    carries `floor_holders` and the summary appends the live floor holders as
+    co-presence (never attribution); invalidation itself is unchanged.
+    **Second known limit:** floor rows are bounded in size (capacity/4, min 1)
+    but not in number: N holders take N x floor (m1 10 cores, floor 2, passed at
+    6 holders; m5 18 cores, floor 4, passed at 5). The ordinary floor path is
+    equally uncapped and a holder may stack rows; a cap is left to a separate
+    design decision. **Handback margin:** a legacy writer may release its
+    unstamped floor row after expiry/revocation (capacity only returns);
+    nothing else is admitted. No pod authority runs on any Mac today.
 - **While online, the authority writes through.** Each grant it makes is copied
   to the canonical ledger immediately, so the cloud record stays current.
 - **Pod authority = `sirsi maat authority-serve`** on `authority_machine`.
@@ -122,6 +149,37 @@ authority, whether or not the cloud is reachable.
   - Moving authority means a new delegation, which needs the cloud.
   - The authority never manufactures authority on a second Mac. This is the
     owner's "no stale cached lease" rule, applied to the authority itself.
+
+*Amendment 2026-11-10 (adr120-s3-08, "forgiving sharing" part 5: waiters go
+first).* One lane took back-to-back `build` holds on a machine every 1-2
+minutes and another lane's measurement cells, queued behind it, never started.
+Not a cooldown timer: on the ordinary (non-delegated) path, when a request
+would be granted the FULL share and a lane that **queued behind this same
+holder** (`queued_behind`, a new additive row field set only by the queue
+branch) still waits on the resource with a live lease and an overlapping
+window, the requester gets no full hold. With `--queue` it is queued behind the
+waiter; otherwise it is refused (typed `ErrWaiterFirst`, nothing saved). It is
+never floor-granted. The oldest waiter (earliest `created`) is named; the
+reason code is `waiter-first`, or `waiter-bound` once that waiter has queued
+longer than the owner's standing 120 s. Rows queued before the field existed
+trigger nothing. A running hold keeps its hold (Heartbeat/Extend untouched);
+the authority paths (`ReserveAsAuthority`, `UpsertReservation`) are unchanged.
+**Known limit:** the rule protects only a lane that QUEUES. A lane that polls
+for "clear", takes a floor grant, or gives up is invisible to it. **Second
+known limit:** a queued row is never heartbeated (`Heartbeat` refuses
+non-active rows) and `reserve --queue` returns immediately, so a waiter is
+protected only for its row's lease: default 120 s from queueing, capped at
+600 s for a queued row (Mercury review, so a dead queuer cannot block for an
+hour), until `reserve --queue --wait` exists. `waiter-bound` (queued > 120 s) is
+therefore reachable only with a lease of 121-600 s; re-queueing extends it.
+**Precedence and service (SSA review 20261111-072352):** a queued row does not
+count against a requester holding its own older live queued row on the resource
+(ties by row id), so cyclic queueing cannot starve the oldest waiter; a waiter
+is served only by a FULL-share row of its holder, created at or after it
+queued, overlapping its window (active, released, done, invalidated or
+expired-after-grant all count: the turn was granted; queued rows do not). On a delegated resource `quiet` and `--queue` are
+refused earlier and the pod journal retains no queued rows, so the rule is
+inert there.
 
 ### 3. The fence
 

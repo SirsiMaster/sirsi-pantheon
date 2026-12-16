@@ -14,9 +14,14 @@ fi
 service=$(gcloud run services describe sirsi-router "$@" --format=json) || fail "cannot describe existing service"
 revision=$(jq -er '
   if .metadata.name != "sirsi-router" or (.status.traffic | type) != "array" then error("invalid service") else .status.traffic end
-  | if all(.[]; type == "object" and
-      ((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent
-       or (.percent == null and (.tag | type == "string" and length > 0))))
+  # Cloud Run defines an omitted TrafficTarget.percent as zero, including for
+  # untagged revisions retained in status. Treat null/omitted as zero only after
+  # validating that every entry still names a concrete revision; any positive
+  # allocation must remain an explicit integer below.
+  | if all(.[]; type == "object"
+      and (.revisionName | type == "string" and test("^[a-z]([-a-z0-9]*[a-z0-9])?$"))
+      and ((.percent == null) or ((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent))
+      and ((.tag == null) or (.tag | type == "string" and length > 0)))
     then . else error("invalid traffic") end
   | [ .[] | select((.percent // 0) > 0) ]
   | if length == 1 and .[0].percent == 100 and (.[0].revisionName | type == "string" and test("^[a-z]([-a-z0-9]*[a-z0-9])?$"))

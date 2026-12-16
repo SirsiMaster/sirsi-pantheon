@@ -33,7 +33,7 @@ func setApolloAppDependencies(deps apolloAppDependencies) {
 
 func runInstalledApolloAppChat(cmd *cobra.Command, messages []apollo.ChatMessage) error {
 	if !cmd.Flags().Changed("precision") || !cmd.Flags().Changed("mode") {
-		return fmt.Errorf("installed Qwen requires explicit --precision %s and --mode plain|flash|mlx-certified", apollo.InstalledAppPrecision)
+		return fmt.Errorf("installed Qwen requires explicit --precision %s and --mode plain|flash-max|mlx-certified (flash aliases flash-max)", apollo.InstalledAppPrecision)
 	}
 	// Native conversation IDs do not apply to the app's OpenAI text request.
 	// Refuse rather than silently imply authenticated native-session binding.
@@ -54,6 +54,14 @@ func runInstalledApolloAppChat(cmd *cobra.Command, messages []apollo.ChatMessage
 	}
 	if JsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}
+	if result.Guarantee == "" {
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "[Apollo tier: %s; guarantee unavailable]\n", result.Tier)
+	} else {
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "[Apollo tier: %s; %s]\n", result.Tier, result.Guarantee)
+	}
+	if err != nil {
+		return err
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), result.Text)
 	return err

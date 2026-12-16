@@ -53,6 +53,28 @@ Statuses are `pending`, `in-progress`, `blocked`, and `done`.
 `--blocked-by <task-id>` when a task has a prerequisite; pass an empty
 `--blocked-by` on update to clear it.
 
+## Withdraw work carried by another task
+
+When another task actually carries the same work, a lane can retire its own
+duplicate as `withdrawn`. Name that task and give a reason; withdrawal is not
+completion and does not create a completion receipt. A canceled or withdrawn
+task cannot be the successor. The successor is checked at the transition; a
+later change to that task is a separate action.
+
+For a task you hold, use the live token from your task claim:
+
+```sh
+sirsi router task withdraw codex-pantheon old-task \
+  --lease "$SIRSI_TASK_LEASE" \
+  --superseded-by codex-pantheon/carrying-task \
+  --reason "Work continues in the carrying task"
+```
+
+The hosted router must support fenced withdrawal as well as the client. An
+expired, wrong or foreign session's token is refused. The existing command
+without `--lease` remains available for unleased tasks and refuses every live
+lease; it cannot spend a worker's lease.
+
 ## Turn a router item into ledger work
 
 ```sh
@@ -106,7 +128,14 @@ sirsi router task complete <agent> <task-id> --lease <token> --receipt pr:SirsiM
 - **Bound.** Repos must belong to an allowed GitHub owner (`SirsiMaster` by
   default, `routerstore.ReceiptRepoOwners`); empty, `.` and `..` path segments are
   refused; and one receipt proves one task — a receipt already recorded for
-  another task is refused.
+  another task is refused. **One exception:** a `pr:` receipt already used by
+  another task is accepted again when the router, reading the PR from GitHub
+  itself, finds the PR merged and its description naming this exact task id as
+  `Task `<id>``, `Task <id>` or `Closes task <id>` (whole id, any case for the
+  word "task"; `foo` does not match `foo-bar` or `xfoo`). A description edited
+  at or after the merge, or metadata the router cannot read, refuses with the
+  usual "already used" message. `ci:`, `tag:` and `maat:` receipts stay
+  single-use.
 - **Ma'at exit outcome.** A release only carries an exit status when it is made
   with `sirsi maat release <id> --exit-code N`. Until the launcher
   (`sirsi-maat-run`) passes it, `maat:` receipts are refused as unverifiable.

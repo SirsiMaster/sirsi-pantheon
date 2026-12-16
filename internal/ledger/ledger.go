@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
@@ -81,25 +82,40 @@ func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now ti
 		return Snapshot{}, nil, err
 	}
 	defer f.Close()
-	all, _, err := f.ListActiveContext(ctx)
-	if err != nil {
-		return Snapshot{}, nil, err
-	}
-	var tasks []routerstore.Task
-	if contextual, ok := f.Store().(interface {
-		ListTasksContext(context.Context, string) ([]routerstore.Task, error)
-	}); ok {
-		tasks, err = contextual.ListTasksContext(ctx, agent)
-	} else {
-		tasks, err = f.Store().ListTasks(agent)
-	}
-	if err != nil {
-		return Snapshot{}, nil, err
-	}
-	routerRoot := repoRoot + "/.agents/idea-router"
-	threads, err := router.LoadThreadRegistryContext(ctx, routerRoot)
-	if err != nil {
-		return Snapshot{}, nil, err
+	// The three reads are independent remote calls (measured 1-2 s each on the
+	// M1 against the service); run them together so the snapshot stage costs
+	// the slowest, not the sum. Errors keep the original precedence.
+	var (
+		all                          []work.Item
+		tasks                        []routerstore.Task
+		threads                      *router.ThreadRegistry
+		errAll, errTasks, errThreads error
+		wg                           sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		all, _, errAll = f.ListActiveContext(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		if contextual, ok := f.Store().(interface {
+			ListTasksContext(context.Context, string) ([]routerstore.Task, error)
+		}); ok {
+			tasks, errTasks = contextual.ListTasksContext(ctx, agent)
+		} else {
+			tasks, errTasks = f.Store().ListTasks(agent)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		threads, errThreads = router.LoadThreadRegistryContext(ctx, repoRoot+"/.agents/idea-router")
+	}()
+	wg.Wait()
+	for _, err := range []error{errAll, errTasks, errThreads} {
+		if err != nil {
+			return Snapshot{}, nil, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, nil, err
@@ -127,7 +143,7 @@ func BuildFrom(all []work.Item, tasks []routerstore.Task, threads *router.Thread
 			agents[t.Agent] = &Agent{AgentID: t.Agent}
 		}
 		agents[t.Agent].Tasks = append(agents[t.Agent].Tasks, t)
-		if t.Status == "done" {
+		if routerstore.IsTerminalTaskStatus(t.Status) {
 			continue
 		}
 		agents[t.Agent].OpenTasks++
@@ -140,7 +156,7 @@ func BuildFrom(all []work.Item, tasks []routerstore.Task, threads *router.Thread
 	picked := map[string]bool{}
 	if threads != nil {
 		for _, t := range threads.Threads {
-			if t == nil || t.Status.IsTerminal() || t.Status == router.ThreadStatusSuspended {
+			if t == nil || t.Status.IsTerminal() || t.Status.IsParked() {
 				continue
 			}
 			if t.LastSeenAt.After(latest[t.AgentID]) {

@@ -9,6 +9,24 @@ verify() {
   fi
   grep -q 'installation alone is not rollout completion' "$1" || return 1
   grep -q 'loaded-image adoption remains unverified' "$1" || return 1
+  grep -q 'sirsi router send --from sirsi-software-admin --to claude-home' "$1" || return 1
+  grep -q 'REQUIRE_PREVIOUS=1 bash scripts/router-service/stage.sh' "$1" || return 1
+  grep -q 'automatic rollback is suppressed' "$1" || return 1
+  grep -q 'RELEASE_PUBLISHED=1' "$1" || return 1
+  grep -q 'RELEASE_PUBLICATION_UNKNOWN=1' "$1" || return 1
+  grep -q 'reconcile-release-tag.sh' "$1" || return 1
+  local unknown push published clear
+  unknown="$(grep -n '^RELEASE_PUBLICATION_UNKNOWN=1$' "$1" | tail -1 | cut -d: -f1)"
+  push="$(grep -n '^if ! git push -q origin' "$1" | cut -d: -f1)"
+  published="$(grep -n '^RELEASE_PUBLISHED=1$' "$1" | tail -1 | cut -d: -f1)"
+  clear="$(grep -n '^RELEASE_PUBLICATION_UNKNOWN=0$' "$1" | tail -1 | cut -d: -f1)"
+  [ -n "$unknown" ] && [ -n "$push" ] && [ -n "$published" ] && [ -n "$clear" ] && [ "$unknown" -lt "$push" ] && [ "$push" -lt "$published" ] && [ "$published" -lt "$clear" ] || return 1
+  grep -q 'attempting version-checked rollback' "$1" || return 1
+  grep -q 'rollback-serving.sh' "$1" || return 1
+  if grep -q 'sirsi router send --from ra ' "$1"; then
+    echo 'release receipt must not impersonate Ra from a scoped publisher session' >&2
+    return 1
+  fi
 }
 # Exercise the exact former hazards without invoking launchctl or git push.
 for unsafe in 'launchctl kickstart -k gui/501/ai.sirsi.router.wake.example' 'MAAT_WINDOW_OVERRIDE=1 git push origin main'; do
@@ -18,4 +36,5 @@ for unsafe in 'launchctl kickstart -k gui/501/ai.sirsi.router.wake.example' 'MAA
   fi
 done
 verify "$source_path"
+grep -q 'rollback-serving.sh' "$root/scripts/router-service/stage.sh"
 echo 'release consumer preservation: PASS'

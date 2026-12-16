@@ -1,7 +1,227 @@
 # 𓃣 Anubis Engineering Journal
+## Nov28 — `sirsi maat gate` lands on current main (Codex takeover)
+
+Owner direction 2026-11-28: Codex rows are taken back. Codex's last reviewed
+gate lineage (5ddb0efb fixes, 82a047ce inherited-Git-config fixture, 5d8afce7
+range lint-only, 7057da86 bare lint-only refusal) was cherry-picked clean onto
+main 2df5067c and squashed. The Nov25 entries below describe that lineage; their
+"untested/unpushed" notes refer to the isolated candidates of the time.
+## Nov25 — make the range-scoped lint-only contract explicit
+
+Owner-directed recovery of the FinalWishes pre-push compatibility command is
+being carried on current Pantheon main in an isolated worktree. Source inspection
+found that `sirsi maat gate --lint-only --base X --head Y` already flowed through
+the range linter, but the CLI mode table had no explicit positive case and help
+documented only `--all --lint-only`. The successor adds the exact mode control,
+reports `lint-only-range`, and pins that only one changed-blob lint step executes
+against the pushed head (not the dirty working tree). No test or build has run
+yet; the Pantheon candidate, installed CLI, hook qualification, independent
+review, and merge remain open.
+## Nov25 — PR1455 current-main terminal-projection source candidate (unqualified)
+
+Started from freshly read `origin/main` `2c7f432f0deae705c5691ca4ea06bd40a739031a`
+(tree `1f09d4b65a9c8b65d7b833c6a5ad3653924e0c1f`) in a separate clean clone.
+Integrated only the Fleet/task-history projection portions of predecessor
+`ab1a7886ea2232b4496f4e525000b0e484f428fb` (tree
+`081b71a7e1860502d4321561088c4443b5bd96c4`; bundle SHA-256
+`3f11533942ef1acfaef9e171e3f651916f5b93086b0ab990c741cdca618bc009`). The
+source commit is `15834ca7a7e454e8332193b8f637eec3ae0e098f` (tree
+`8831ce469a77b16e288f559d7a6302ba543e98e9`); exact binary source diff from
+the base, using `git diff --binary --full-index origin/main 15834ca7...`, hashes
+to `913b9e5f6f7fe823c558b50a653a2207869d3055e719c048ca6878defb529dca`.
+
+FleetTracker and generation-backed Fleet now report canceled/withdrawn as
+retired, outside active/open/stalled denominators and touch recency. The API and
+all-task projection preserve original rows and statuses; paged work views reject
+terminal rows. `routerdoctorledger.go` was not changed because this exact base
+already uses `routerstore.IsTerminalTaskStatus`, with a canceled/withdrawn
+regression test.
+
+Nov28 (Codex takeover, claude-finalwishes-m5): rebased onto main `2df5067c`
+as the #1455 successor. Two fixes on top: the Fleet text summary states its
+numerator and denominator again (M1 review item 2), and a canceled/withdrawn row
+with stalled liveness keeps the Dim role instead of Warn (the candidate's own
+`TestClosedNotDoneTasksLeaveTheBoard` failed without it). Red controls: removing
+the retired count fails `TestFleetTracker_RetiredTasksAreHistoryNotInFlightWork`;
+removing the terminal guard fails `TestClosedNotDoneTasksLeaveTheBoard`.
+
+## Nov24 — composed source checkpoint
+
+Normal deep publication of328ba6d passed107 Go packages and unchanged gates,
+native7a6cf91/ownae829 RELEASED0,929.619seconds, exact remote head verified.
+Packaging8f05e61 has four new fixtures plus both existing staging fixtures
+passing and actual static builds with0755/0644 assets/private0700 context,
+exact clean VCS metadata. Go1.26.11 does not recognize linked-worktree gitfiles;
+the qualified normal .git-directory layout is required, not synthesized stamps.
+Compose these independently reviewed changes without modifying any Go file or
+the already reviewed v165 workflow. This new composition needs its own checks
+and publication. Earlier dated candidate notes below remain historical.
+
+Composed e212a9e qualification completed:21 release/commercial fixtures,4 context
+mode fixtures, both staging fixtures and targeted Go preflight passed; a fresh
+independent Sonnet source review accepted the composition. No Go or release
+workflow blob changed from the full-test-passed328 source. Normal publication
+and exact-head hosted checks remain required; no deployment pass is inferred.
+
+## Nov24 — v165 protected native continuation, unqualified source
+
+The v165 release preparation had merged, but the executing release workflow
+selected protected supervisor/signer preflight, secret-free delegated signing
+and npm exclusion only for v164. Before consuming any v165 tag or signing
+attempt, explicitly carry that narrow native-only route to v165. Reuse the exact
+enrolled root-owned v164 runtime, CLI/interpreter/supervisor pins and signer;
+do not invent another enrollment, copy keys, weaken modes or install anything.
+Mismatched refs/versions refuse rather than using the legacy supervisor.
+
+Actual unchanged-source causal controls failed10 assertions/subcases, including
+the real shell invoking a synthetic legacy tripwire for v165. That RED is not a
+product pass. Corrected source and controls still need independent review,
+admitted execution and normal protected publication. Actual M1 enrolled-pair
+readback, exact release-source CI and signing/artifact/cask receipts remain owed;
+SHA owns subsequent per-host adoption, not this source change.
+
+Qualification update: final47084 test/source snapshot passed19 focused fixtures
+and the commercial source contract. Twelve finite Sonnet facets inspected71ef
+runtime; one unsupported retry claim was rejected against the actual existing
+first-attempt build guard, with an additional causal mutant fixture. The first
+extra fixture c89 failed on its own subTest/assertRaises boundary; that failure
+is retained, and the corrected direct-assert helper passed fresh execution.
+A fresh exact47084 Sonnet review accepted the source. SHA's11:53 M1 metadata
+readback matches the unchanged pins/signer and was accepted only at that scope.
+No source publication, tag, signing, artifact or installed-adoption pass yet.
+
+CI integration now invokes both protected-route suites in the existing Lint job,
+without another runner, privilege or skip. Actual20 focused fixtures plus the
+commercial contract passed on5ab2. The subsequent synthetic-only fixed PATH
+avoids inheriting real runner context/secrets. Compose on reviewed signoff1c8;
+fresh combined-source fixtures, independent review and normal gates remain due.
+
+Normal deep publication of60693b6 failed at the deliberate release-workflow
+digest pin in Ma'at fixture construction; no remote push occurred. The exact
+reviewed workflow now pins b2ce4acf instead of the prior f897c869. Runtime
+observer needles and all missing-control/symlink/duplicate-publisher negatives
+remain unchanged. This is a deliberate provenance update, not a waived gate;
+fresh targeted and full normal publication checks remain required.
+
+## Nov24 — accepted context repair, existing fixture compatibility
+
+Parent SOURCE_ACCEPT bound64505/63b70 and authorized the two existing inert Go
+mock adaptations. Each now creates the exact -o executable with private0700
+mode; all traffic/tag/refusal assertions remain unchanged and the real builder
+still performs the chmod. Fresh own Native b249ed76 passed all4 new tests and
+both existing fixtures. No real compilation is claimed by these inert controls.
+
+This commit is the clean source boundary for the separately admitted Go1.26.11
+offline stage+board builds. Preserve actual embedded VCS metadata, exact modes
+and static ELF evidence; refusal must be diagnosed, never remove buildvcs=true.
+No Cloud Build, deployment, push or publication runs in this workstream.
+
+## Nov24 — private-umask service context repair
+
+The owner's original zero-traffic stage failed before application startup:
+root-owned COPY inputs created under umask077 were not accessible to the
+distroless nonroot user. Original native8a0db/own e46 and board artifact build
+metadata remain untouched. This isolated d8d56013/e917 repair uses exact-file
+0755/0644 publication modes and mandatory buildvcs=true in both builders.
+
+Fresh own native runs on M5 used a cooperative CPU1 mask, never a parent lease.
+Initial RED d19db369 failed4 expected checks. Strengthened RED cc45eac1 failed
+all8 binary/public-asset/VCS checks across4 tests on unchanged d8 source.
+GREEN cfbd113a passed4 tests with no skips; canonical exact-ID readbacks were
+released with exit1 and exit0 respectively. The compiler is explicitly inert:
+these runs prove mode handling and argv, not real VCS metadata or ELF startup.
+
+Parent source review and a clean-commit real compile remain next. Existing
+staged-tag/traffic-target fixtures have outputless Go mocks; minimal output-file
+adaptations were requested, not silently made outside the named file scope.
+No push, deployment, IAM/secret, installed CLI or service change was performed.
+
+## Nov24 — versioned production completion policy candidate
+
+Replace caller-selected external algorithm authority with newly authored
+embedded production Python, exact item/contract command and classification
+checks, bounded captured proof stdin, fixed launchers and nearest physical Git
+boundary. Keep existing actor/session/lease authorization unchanged. Explicit
+standalone export is non-overwriting and does not install or auto-trust a path.
+
+Old caller-helper selection and upward core.worktree bypass each have actual
+failing controls. Corrected31af targeted execution passed21root44sub tests,
+zero test skips; entryfixture is explicitly a no-test package. Source reviewed
+through twelve finite Sonnet facets; candidate composes onto main349. Full
+normal gates, source publication, standalone distribution and three-home sync
+are not implied by those focused results. Historical152, interpreter/library
+provenance and atomic contract/canon/proof snapshots remain separate.
+
+## Nov24 — verified idle owner sign-off candidate
+
+The shared hosted board withholds private task rows, leaving existing owner
+sign-off unavailable in its visible workflow. Extend the existing surface with
+one deliberate exact-task/evidence form rather than exposing enumeration or
+calling cancellation completion. New verified action binds the opening IAP
+owner; transport failures stay unconfirmed and are not automatically retried.
+
+Owner completion now uses the same final custody-empty predicate as cancellation,
+so a live, expired or malformed retained claim is never erased by sign-off.
+Existing editor/board-actor authorization and owner-tier receipt attribution
+remain unchanged. Source preparation and authored controls are not executed
+qualification, deployed behavior, original admission repair or whole-lane DONE.
+
+Qualification update: exact sign-off runtime/test tree bc9 passed19 root and34
+subtests plus13 Node tests with no skips; the detector returned no findings.
+Owned synthetic browser capture at desktop1280x900 and mobile390x844 confirmed
+one exact POST, retained evidence and in-dialog keyboard focus. Fresh independent
+Sonnet finish review returned ship at this UI-extension scope; normal publication,
+hosted CI, deployment and actual ledger actions remain separate.
+
+Completion policy PR1441 merged as b6968fd3 after full normal/hosted qualification;
+its approved standalone source bb2c698 was restored to the canonical tools path
+and passed check-contract. Older installed v162 still lacks the new exact-item
+argument and has not been replaced. Both histories are preserved in this merge.
+
 # Running commentary and insights — a documentary of the build process.
 # Each entry is timestamped with context and reasoning.
 # This is the "why" behind every decision.
+
+## 2026-11-22 — Combined diagnostic and inert-fixture candidate, unrun
+
+Classification: platform-foundation. Source composition on main7e56 applies the
+eight non-memory paths from TaskWhybaca and two from thread-watch fixture4b757,
+without changing their code/test/document blobs. Independent review of this
+composition and fresh exact-source qualification remain required. Separatebaca
+positive5+13, six diagnostic reds and pristine5+13 pass; subsequent full current-
+platform vet/lint pass under declared tooling/config. Separate fixture4b757 five
+positive tests, safe ambient-spy red and five pristine tests pass. Both packets
+were independently inspected, but none is silently promoted to this new tree.
+
+The row diagnostic remains additive metadata/presentation only; actual claim and
+session authorization is unchanged. Private inert launchctl is a test-helper
+boundary, not a product uninstall exception, service restart or proof of general
+hostile-code isolation. A temporary HOME alone did not isolate GUI launchd;
+the source-derived conditional risk was not an observed consumer incident.
+
+Remaining: combined-source review/testing/race and required full gates, approved
+completion-validator custody, normal source publication and three-home document
+access. No installed change, live job controller, counter-retention action or
+product completion is claimed. Root105 and its legacy canonical-outcome gap stay
+separate; no unrelated proof receipt may be substituted.
+
+## 2026-11-08 — Isolated recipient terminal-task accounting candidate
+
+Classification: platform-foundation; source preparation only. Owner requested
+the confirmed RecipientLoad defect be corrected in a new isolated worktree,
+separate from Ma'at PR1375. Base is freshly fetched origin/main
+1ddd5291cf835f60b4c280e8617cf46e45d026b7. The shared admission query now excludes
+both terminal statuses (done and canceled), consistently affecting guarded/raw
+sends without changing recipient, age, expiry, threshold or exemption guards.
+Owner-canceled history previously began counting as stalled after 24 hours.
+Superseded prose alone remains nonterminal and must not erase real obligations.
+
+Added deterministic-clock private-store fixtures for aged canceled/done history,
+pending superseded descriptions, genuine pending/blocked saturation, active and
+expired leases, and fresh pending work on both send paths. No tests or builds
+have run; separate explicit SHA scope and fresh admission are required before
+parent verification. No live sends, capacity changes, production changes or
+completion claim. No source change is made to the Ma'at repair worktree.
 
 ## 2026-10-25 — v0.24.137 corrective preparation and preserved release notes
 
@@ -2493,6 +2713,40 @@ selection. A named SNE/Native-v2/OMLX engine must provide its own loopback
 endpoint; it cannot silently adopt `gemma-server.port`. A direct native-v2
 fixture proves the CLI sends the configured model to the configured service.
 
+### v0.24.165 publication attempt and safe correction (2026-11-24)
+
+The authorized sole-publisher workflow `45427969009` verified source commit
+`9f7b0362018e5ecd738dbbf7c91899c3a8f2c723`, bound the qualified M1 runner,
+created the exact reserved draft (`456974029`), signed/notarized the DMG and
+PKG, retained custody, and then refused publication before any upload. The
+retained receipt reports that hdiutil spelled the same mount `/private/var/...`
+while Python had requested `/var/...`; literal path comparison rejected the
+mount/device association. Signature and stapler checks passed, but the draft
+has no assets and release is not complete.
+
+On a clean exact-source clone, branch
+`codex/recover-v165-publication-mount-alias-20261124` commit
+`21aa4a36384369cfcc521a4cea2c64bdbf1ba748` changes the guard verifier to use
+`os.path.samefile`, retaining the exact-one-mount and device-topology gates,
+and adds a symlink-alias regression. Publisher and guard suites passed 83/83
+under Maat terminal `ecabf6a0a6b9421084b24a11e22a9b80`; an earlier failed test
+attempt exposed and corrected a test-fixture cleanup branch and remains in its
+own terminal. Draft PR #1444 is open; CI and claude-deck review are pending.
+Do not retry the old tag workflow with its old helper. A publication-only
+continuation must first be reviewed and use the exact retained signed inputs,
+same draft identity, and sole qualified M1 route—no rebuild, re-sign, or host
+restart. No release completion, production adoption, or counter-retention
+approval is implied. Counter retention remains HELD until the in-flight upload
+gap is resolved.
+
+The same review found the #1863 composed evidence tree has a real stale Rules
+catalog entry: its `firestore.indexes.json` digest differs from the merged
+source; catalog, selector, and qualification wording need a fresh cut. The
+reported reset-related “not a git repository” diagnostics come from a separate
+attach-evidence fixture lacking `.git`/`treeOf`; reset's actual test gap is
+missing Functions `firebase-admin/firestore` dependencies and the rerun used
+Node 25 rather than the supported Node 22. No code or tests were changed there.
+
 MCP startup failure output is engine-neutral. A failed Native v2/SNE/OMLX probe
 now preserves the actual cause and points to the shared engine-selection guide,
 instead of falsely telling an operator to install MLX.
@@ -2564,3 +2818,248 @@ contract was failing before it evaluated the product. The shell guard now starts
 the renamed probe itself, polls its PID for five seconds, terminates a hung probe,
 and records that as the same launch failure. Normal output and exit semantics are
 unchanged; this makes the behavioral assertion executable on the release target.
+
+### `sirsi maat gate` isolated restoration candidate (2026-11-25)
+
+Restored the historical command and `internal/maat/trustboundary` implementation
+in `/private/tmp/sirsi-pantheon-maat-gate-20261125`, based on `origin/main`
+`16e80ab0922e4d96b8881f84e491f8f9f816d5d`. The current ADR index explicitly
+keeps ADR-076 unallocated, so A–H are described as optional heuristics and the
+report worksheet is explicitly non-canonical. Exact-head blob checking,
+per-ref pre-push aggregation, strict range selection, JSON failure exit and
+explicit `--lint-only` compatibility are retained. `--report` does not locate
+or inspect a repository or configure hooks. Source is uncommitted; tests/builds
+were not run because fresh Ma'at admission was not obtained. No FinalWishes
+changes, hook installation, commit, push, publication or deployment occurred.
+
+### Review successor (2026-11-25)
+
+Independent review of frozen tree `eeba7612af11b9a714fdd4457e8b42ddbb850793`
+found that `--install` only changed `core.hooksPath`, without wiring the hook,
+and could overwrite custom configuration. Successor is isolated in a new
+worktree: the CLI no longer exposes `--install`; the retained `ArmHooks` helper
+refuses conflicting worktree/local/global/system values. Nonempty malformed
+pre-push records now produce errors, including malformed-only and mixed input.
+Result JSON adds scope, skipped-step names and `complete`, so `ok` is not a
+standalone full-pass signal. A–H remains explicitly heuristic-only. Tests are
+authored but not run; no hook, test/build, commit, push, or deployment occurred.
+
+### Fail-closed review correction (2026-11-25)
+
+Newton's exact staged review of the restored gate found scanner configuration
+could come from mutable worktree files; new branches guessed `origin/*` instead
+of destination context; incomplete required checks, empty pre-push input and
+JSON early-return paths could appear successful. Corrected the isolated
+candidate to use the base commit's unchanged `.gitleaks.toml`/`.gitleaksignore`,
+require explicit `--new-branch-base`, reject empty input, fail pre-push on
+incomplete checks, and route report/no-content JSON through the command writer.
+Added command and gate regressions. The first fresh admitted run failed because
+the host injected `GIT_CONFIG_COUNT` into ArmHooks tests; fixtures now clear and
+restore every inherited `GIT_CONFIG_*` variable. A follow-up vet run found an
+append-with-no-values construction in the hook-path test helper; that was
+replaced with direct `exec.Command` arguments. Both failed runs remain recorded.
+The latest fresh admitted `go test ./cmd/sirsi ./internal/maat/trustboundary
+-count=1`, `go vet` on both packages, and `git diff --check` passed (exit 0,
+terminal `/Users/thekryptodragon/.sirsi/evidence/maat-runs/5cd643bec2924b3ca93501a7bce6c38f/terminal.json`; admission
+`20261125T110732Z-m5-codex-finalwishes-b8280cbb7c62b6ac5fb5aaa9632259fa`).
+Hilbert's exact-diff follow-up found no remaining concrete findings in the
+correction set. The candidate remains uncommitted/unmerged/uninstalled;
+current-main composition and operational adoption remain open. The root
+checkout's broad tracked deletions remain untouched.
+
+Follow-up review then found that a caller-supplied new-branch base could equal
+or descend from the pushed head, producing an empty/reversed range; report JSON
+also carried gate-like `ok`/`complete` fields, and the hook fixture did not
+clear all possible `GIT_CONFIG_*` variables. The isolated candidate now rejects
+equal/non-ancestor bases, report JSON contains only `scope` and `report`, and
+the fixture clears/restores the complete variable prefix. Hilbert reviewed the
+exact correction and reported no remaining concrete findings; the admitted
+test, vet, and diff-check results are recorded above.
+
+Repository-wide fresh Ma'at admission then passed `go test ./...`, `go vet
+./...`, and `git diff --check HEAD` on this exact candidate, exit 0, terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/19884e009e4d4071844decda1b40b0e7/terminal.json`
+(admission `20261125T111453Z-m5-codex-finalwishes-4aca36e4e58a7ab8a098c186fca545b8`,
+617.743 seconds, one core). No current-main commits had moved at the read-only
+`git ls-remote` check (`16e80ab`). The candidate is still local/uncommitted;
+this does not establish installation, hook adoption, merge, or release.
+
+The repository completion contract's remaining gates were run under fresh
+admission. The first attempt stopped at golangci-lint because one parser-local
+zero constant was unused; it was removed and remains recorded as a failed run.
+The subsequent exact candidate run passed `go build ./cmd/sirsi/`, `go vet
+./...`, `golangci-lint run ./...` (0 issues), `go test ./... -race`, and final
+`git diff --check HEAD`, exit 0, terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/7ad0750cf3ac4b43804f4aba06e78336/terminal.json`
+(admission `20261125T113329Z-m5-codex-finalwishes-d0fef7e2b2b9d26802cd163399e2320f`,
+1160.269 sec, one core). Source remains uncommitted/unmerged/uninstalled.
+
+After that gate passed, the exact source and current Thoth state were committed
+locally on an isolated branch based on current main
+`16e80ab0922e4d96b8881f84e491f8f9f816d5d5`. The exact latest commit/tree and
+Claude Deck review request are recorded in the linked handoff. The first review
+request named an earlier commit and was superseded before review. No push, PR,
+merge, install, publication, or deployment has occurred; review and operational
+adoption remain open.
+
+## 2026-11-29 Ma'at update-helper release identity
+
+The installed v0.24.174 CLI refused to stage the published v0.24.180 package
+before any Installer handoff: its package helper reported `v0.24.180`, while
+the selected package tag was passed as `0.24.180` and compared literally.
+Reconciliation returned `no_pending_attempt`. On an isolated worktree at
+current main `d334bea99664eeced4736a86caf947ac54955c16` (v0.24.180), the
+candidate accepts only the exact bare or single-`v` spelling of the selected
+release and keeps the selected tag's bare version in the staged plan/manifest.
+Current-engine helper equality remains strict. An independent source review
+accepted this bounded correction. Fresh Ma'at evidence: focused regression
+terminal `8b60ad1e97894bae9e4caa07bcf87833`, full `cmd/sirsi` tests terminal
+`7a612c30fd7c4d9996b728a6e72e4839`, and `go vet ./cmd/sirsi` terminal
+`861d60e9fec04fbb9b76fae60a89db22`; diff-check clean. The signed package was
+not staged after correction, Installer was not opened, and nothing was
+installed. The shared router remains undeployed/unqualified; M5's inbox and
+ledger remain M5-owned and are not represented as clear.
+
+The target repository completion scaffold also passed on the exact candidate
+worktree under separate fresh one-core Ma'at admissions: `go build ./cmd/sirsi/`
+terminal `281e1e905cf5481f8f47c868d74d04e6`; `go vet ./...` terminal
+`6eff6eee220a494590f675f158d43ea4`; `golangci-lint run ./...` (0 issues)
+terminal `1174fe3fa7c54eea8472267254c8cbaf`; `go test ./... -race` terminal
+`bf1dfe05b62147529befff642d8f243a`. Focused regression and full `cmd/sirsi`
+tests also passed (terminals `8b60ad1e97894bae9e4caa07bcf87833` and
+`7a612c30fd7c4d9996b728a6e72e4839`); `go vet ./cmd/sirsi` passed in
+`861d60e9fec04fbb9b76fae60a89db22`. The bounded source review accepted the
+normalization. These checks do not replace hosted CI, package staging/readback,
+Installer, installed-version, or shared-router service evidence.
+### 2026-11-29 — FinalWishes web lane transfer and router release safety
+
+Registered this actual Codex runtime as `sirsi-software-admin` on the isolated
+Pantheon release worktree. Fresh task read showed `maat-router-v181-and-m5-handoff-20261129`
+in progress. Current M5 inbox read returned empty, but its ledger still has
+pending/blocked/in-progress work; Codex FinalWishes web rows are 54 blocked +
+27 done. The web tasks remain assigned to the retired `codex-finalwishes-web`
+identity and are NOT closed or completed.
+
+Found #1513's task transfer already exists in current Pantheon source, while the
+installed CLI/service are older and host registry remains pinned before the new
+alias. The existing transfer preserved task status/receipt/history but failed to
+create a durable wake under the successor. Added `insertAliasTransferWake` to the
+same transaction as forward/reverse namespace re-key for nonterminal rows,
+preserving previous wake rows and avoiding wakes for terminal tasks. New tests
+cover pending, blocked, done and reverse-restored rows. Fresh Ma'at admission
+`20261129T135006Z-m5-sirsi-software-admin-23439227320fd5b9ddf6f085ae4f0535`
+ran `go test ./internal/routerstore ./internal/dispatch ./internal/router -count=1`
+successfully (terminal `/Users/thekryptodragon/.sirsi/evidence/maat-runs/854b6b72cfff480d817be4722d851428/terminal.json`, exit 0, M5 floor share, 2 requested cores).
+
+Candidate also has the alias registry change (remove retired worker entry, map
+it to M5), release-train/CAS safety changes, and a changelog. No PR/commit/push/
+merge/release/deploy or live transfer has occurred. A source-built dry-run was
+correctly refused because the host registry remains pinned to the older main
+snapshot (`a91d31e6`).
+
+Tesla's independent review found stale task-specific wakes and wakes for
+blocked/unclaimable tasks. The candidate now marks pending/expired old wakes as
+superseded history, defers transfer while a wake-delivery lease is live, and
+creates a successor wake only for a dispatchable task. PostgreSQL locks matching
+wake rows; SQLite's immediate transaction serializes the equivalent operation.
+Reverse transfer applies the same treatment. The transfer API now authorizes the
+successor's scoped session only; the server validates the exact alias→successor
+mapping. Alias-only and unrelated scopes are refused. The initial correction
+gate caught a compile error and a stale dual-scope test; both were corrected.
+Final fresh Ma'at gate passed Go tests (routerstore/dispatch/router), vet, release
+consumer-preservation, staged-tag, rollback-serving and release-tag reconciliation
+tests, and diff-check; terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/f718fb19ea08413092358756a6496ca7/terminal.json`.
+Tesla's final re-review is still pending.
+
+Current M5 inbox pull is empty. Raw M5 task-list status conflicts with the
+worker's filtered report: raw state shows 245 pending, 143 blocked, 8 in-progress
+under M5 (plus 1 pending owner and 1 pending M1), while the worker report says
+zero actionable. This is unresolved projection/assignment state, not completion.
+The codex-finalwishes-web ledger remains 54 blocked and 27 done. Transfer remains
+held until the release is published/deployed, host registry is re-pinned, and an
+exact dry-run is reconciled. Unresolved task statuses must stay open under M5.
+
+## 2026-11-30 — Retired FinalWishes sub-lane alias candidate
+
+The user directed that remaining FinalWishes work formerly keyed to Codex be
+owned and worked by `claude-finalwishes-m5`. A fresh router query found four
+unfinished task rows still keyed to `codex-finalwishes-media-generation` and
+`codex-fw-estate-repair`; the shipped registry only maps the parent Codex
+FinalWishes aliases, so `task drain-aliases` correctly could not move these
+rows. I added the two exact aliases to `.agents/idea-router/agents.json`,
+extended the shipped-registry alias test, and added a changelog fragment in
+local commit `e5766014` on `codex/retired-finalwishes-sublanes-to-m5-20261130`.
+Fresh Ma'at-admitted `go test ./internal/dispatch -count=1` and
+`go vet ./internal/dispatch` passed (terminal
+`c22a8af34c334607a512a12671ab8576`). A direct router handoff to M5 was refused
+without appending because the saturation guard reports 139 stale started
+records (limit 99). No task row was transferred or marked done. PR, merge and
+host re-pin occurred later; see the following continuation for current state.
+
+### 2026-11-30 — Alias service registry and Cloud Run traffic preflight
+
+PR #1530 (`2b271a4a5dc9bf92308fb5879af63bf14a01f56c`) merged as
+`2cb68f1dd7baa3c9c7746df1c090bfe91e516816`; hosted checks and independent
+`claude-home` source review passed. The host registry now pins that merged
+origin/main snapshot. The live task-transfer endpoint still rejects the new
+aliases, confirming the service image has not incorporated the packaged
+recipient registry. The four original task rows remain untouched.
+
+Ma'at-admitted `stage.sh --stage-only` stopped before image build or mutation:
+`traffic-target.sh` refused the live service status because it contains an
+untagged revision with omitted `percent`. Read-only Cloud Run output showed one
+explicit 100% serving revision plus that entry. Google's official Cloud Run v2
+API states omitted traffic `percent` defaults to zero. A follow-up change in
+`scripts/router-service/traffic-target.sh` now accepts omitted/null percent as
+zero only after requiring valid revision identities, and still requires one
+explicit 100% serving target. Synthetic traffic-target tests pass under Ma'at
+terminal `b424d0f8d3e949478157fa9d789a2f59`; controls cover untagged omitted/null
+zero entries and missing-revision refusal. `stage.test.sh` was not reached
+because it enforces clean committed source. This follow-up remains local pending
+independent review; no Cloud Run revision or traffic changed. The live transfer
+API still rejects the aliases, and direct M5 messaging remains refused by the
+139 stale-started-record saturation guard. Keep rows/statuses unchanged until a
+reviewed clean-source stage and separately authorized promotion are completed.
+
+### 2026-11-30 — Cloud Run alias promotion and transfer readback
+
+PR #1531 (`bfa51272a2541c02cb2fff6230a833e15f21199d`) merged as
+`46f9e2a823fbdaad99ed4b537d1038b4a0789f64`. Independent `claude-home` review
+returned ACCEPT for the exact PR head; required CI contexts passed. A fresh
+Ma'at stage-only admission built and health-probed a zero-traffic tagged
+revision. The subsequent guarded stage/promote path built a second revision
+and successfully shifted 100% of traffic, but then refused tag removal because
+the Cloud Run desired spec contains a valid untagged revision whose percent is
+omitted. The rollback helper encountered the same overly strict parser and
+failed closed without a rollback update. No assertion is made that the command
+completed cleanly; exact Ma'at terminal is
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/bf5d63059ac94a8a98e21dcb8d5b7d76/terminal.json`.
+Read-only Cloud Run inspection confirms the new revision
+`sirsi-router-s-5ba32f6134e6c181a4cbb68c` is Ready and serves 100%, old serving
+revision remains tagged at zero, and digest is
+`sha256:6a425a23b2ba235edd72dd2353dbd5006b408a93dbb06250a76228696bcdd631`.
+
+Using the canonical authenticated router client, task-drain dry-runs showed
+one open row under `codex-finalwishes-media-generation` and three under
+`codex-fw-estate-repair`, all targeting `claude-finalwishes-m5` with no live
+leases/collisions. Applied each named alias separately. Readback shows all four
+under M5 with unchanged statuses (in-progress, pending, two blocked), and
+`task why` confirms the first two row predicates claimable while the blocked
+rows remain unclaimable with their existing reasons. No row was completed and
+no task was claimed as M5. Inbox-level alias dry-run moved zero; M5 inbox is
+still empty. Global router status has 638 open messages; no global-clear claim.
+
+Follow-up source branch `codex/router-null-spec-traffic-guard-20261130` accepts
+valid Cloud Run untagged omitted/null percentages as zero in stage post-probe
+validation, tag removal and version-bound traffic-set/rollback validation. It
+adds synthetic end-to-end controls for a valid untagged null-percent target
+surviving stage/promotion/tag removal and for rollback with an untagged omitted
+target. Changelog and Thoth were updated. Fresh Ma'at admission passed
+`traffic-target.test.sh`, `staged-tag.test.sh`, `rollback-serving.test.sh`, and
+`git diff --check` (terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/ccc65ca85ba74c86bca52a376ed04510/terminal.json`).
+The earlier attempt failed because the first correction omitted the
+set-traffic-target status validator; that defect is fixed in the passing tree.
+Source review/PR and cleanup-tag mutation remain pending. Current serving state
+and the leftover stage tag remain as observed above.

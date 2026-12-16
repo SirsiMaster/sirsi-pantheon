@@ -274,7 +274,7 @@ func inspectPantheonPKG(ctx context.Context, path, release string, requireCurren
 			return inspection, errors.New("Published package does not contain the maintenance bridge; recheck after a compatible release.")
 		}
 		var next setup.LegacyAppCapability
-		if json.Unmarshal(raw, &next) != nil || next.Schema != 1 || !next.Native || next.Protocol != "root-relay-local-app-v1" || next.Release != release || len(next.Implementation) != 64 {
+		if json.Unmarshal(raw, &next) != nil || next.Schema != 1 || !next.Native || next.Protocol != "root-relay-local-app-v1" || !capabilityReleaseMatches(next.Release, release) || len(next.Implementation) != 64 {
 			return inspection, errors.New("Package helper is not compatible with this maintenance workflow.")
 		}
 		if cap.Schema != 0 && cap != next {
@@ -317,6 +317,18 @@ func inspectPantheonPKG(ctx context.Context, path, release string, requireCurren
 		TargetHelperPath: "/usr/local/libexec/sirsi-pantheon/sirsi",
 		Dependencies:     []string{"/Applications/Pantheon.app", "/usr/local/libexec/sirsi-pantheon/sirsi"}}
 	return inspection, nil
+}
+
+// capabilityReleaseMatches accepts the build-info spelling (vX.Y.Z) and the
+// package/tag spelling (X.Y.Z), but nothing else. The release selected from
+// the signed package remains the authority; this only reconciles its optional
+// leading v with the helper's self-reported version.
+func capabilityReleaseMatches(reported, selected string) bool {
+	selected = strings.TrimPrefix(selected, "v")
+	if selected == "" || strings.HasPrefix(selected, "v") {
+		return false
+	}
+	return reported == selected || reported == "v"+selected
 }
 
 func signedCodeDirectoryHash(ctx context.Context, path string) (string, error) {
@@ -437,7 +449,10 @@ func stageMaintenanceInstallerDirection(ctx context.Context, current string, ops
 	}
 	result.Schema = 1
 	result.CurrentRelease = strings.TrimPrefix(current, "v")
-	result.Release = inspection.Capability.Release
+	// Keep the selected signed tag's canonical spelling in the staged plan and
+	// Ma'at manifest. The helper capability may report the same release with a
+	// leading "v".
+	result.Release = strings.TrimPrefix(rel.TagName, "v")
 	result.PackageURL = asset.BrowserDownloadURL
 	result.Implementation = inspection.Capability.Implementation
 	result.EngineSHA256 = inspection.EngineSHA256

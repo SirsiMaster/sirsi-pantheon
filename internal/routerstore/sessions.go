@@ -65,6 +65,12 @@ func (s *SQLiteStore) MintSession(host, agent, runtimeHash string) (Session, err
 // of Ra, ADR-062 20b.1). threadID may be empty for legacy callers; the service
 // then treats every mutation from that session as unregistered.
 func (s *SQLiteStore) MintSessionForThread(host, agent, runtimeHash, threadID string) (Session, error) {
+	return s.mintSessionForToken("", host, agent, runtimeHash, threadID)
+}
+
+// mintSessionForToken is the one session INSERT. tokenID is the host token that authenticated the mint; only the
+// server (serve.go) supplies it, from the bearer it verified — it is never a wire argument. ” = unattributed.
+func (s *SQLiteStore) mintSessionForToken(tokenID, host, agent, runtimeHash, threadID string) (Session, error) {
 	if host == "" || agent == "" || runtimeHash == "" {
 		return Session{}, errors.New("routerstore: MintSession: host, agent and runtime hash are all required")
 	}
@@ -77,9 +83,24 @@ func (s *SQLiteStore) MintSessionForThread(host, agent, runtimeHash, threadID st
 		return Session{}, err
 	}
 	now := s.clock().Format(time.RFC3339)
-	if _, err := s.exec(`INSERT INTO sessions(session_id,secret,host,agent,runtime_hash,thread_id,created,last_seen,revoked)
-		VALUES(?,?,?,?,?,?,?,?,'')`, id, secret, host, agent, runtimeHash, threadID, now, now); err != nil {
+	// A token-attributed mint inserts only while its token is live, in the same statement, so a
+	// DiscardMintedToken that committed first leaves no live session behind. SQLite: the single writer
+	// serializes the two. Postgres: FOR SHARE on the token row conflicts with the discard's FOR UPDATE,
+	// and READ COMMITTED re-checks revoked='' after waiting on a committed discard.
+	q := `INSERT INTO sessions(session_id,secret,host,agent,runtime_hash,thread_id,token_id,created,last_seen,revoked)
+		VALUES(?,?,?,?,?,?,?,?,?,'')`
+	args := []any{id, secret, host, agent, runtimeHash, threadID, tokenID, now, now}
+	if tokenID != "" {
+		q = `INSERT INTO sessions(session_id,secret,host,agent,runtime_hash,thread_id,token_id,created,last_seen,revoked)
+		SELECT ?,?,?,?,?,?,?,?,?,'' WHERE EXISTS (SELECT 1 FROM host_tokens WHERE token_id=? AND revoked=''` + s.dialect().forShare + `)`
+		args = append(args, tokenID)
+	}
+	res, err := s.exec(q, args...)
+	if err != nil {
 		return Session{}, fmt.Errorf("routerstore: MintSession: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return Session{}, ErrTokenRevoked
 	}
 	s.maybeGCSessions()
 	return Session{ID: id, Secret: secret, Host: host, Agent: agent, RuntimeHash: runtimeHash, ThreadID: threadID, Created: now, LastSeen: now}, nil

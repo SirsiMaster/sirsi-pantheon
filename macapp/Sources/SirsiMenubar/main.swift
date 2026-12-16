@@ -41,12 +41,13 @@ MainActor.assumeIsolated {
     case let .snapshot(directory, width, appearance):
         let colorScheme: ColorScheme = appearance == .light ? .light : .dark
         runSnapshotMode(outDir: directory, width: CGFloat(width), appearance: colorScheme)
-    case .launch:
+    case .launch, .open:
         // A snapshot-only flag with no `--snapshot` is a mistyped command, not a
         // request to open the surface. Launching here is what made the original
         // bug so hard to see: the app did something plausible instead of failing.
         let app = NSApplication.shared
         let delegate = AppDelegate()
+        if case let .open(workspace) = command { delegate.initialWorkspace = workspace }
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         let servicesMenu = NSMenu(title: "Services")

@@ -157,6 +157,18 @@ type SendResult struct {
 	Warning string
 }
 
+// SendFailure describes whether a failed send returned a known committed item.
+// An empty ID may be a refusal or a transport failure with an unknown outcome.
+func SendFailure(result SendResult, err error) string {
+	if result.ID == "" {
+		return fmt.Sprintf("send failed; outcome may be unknown: %v", err)
+	}
+	if result.Deduped {
+		return fmt.Sprintf("send returned existing item %s; reconcile by ID and do not retry: %v", result.ID, err)
+	}
+	return fmt.Sprintf("send committed item %s; reconcile by ID and do not retry: %v", result.ID, err)
+}
+
 // Send is THE write path (§2b axiom 4). Guards run before dispatch:
 // idempotency (a retried/rephrased duplicate returns the existing id),
 // per-sender quotas (ErrOverQuota — throttle singleton updated, nothing
@@ -896,6 +908,16 @@ func (f *Facade) Wait(ctx context.Context, agent string, timeout time.Duration) 
 			return nil, err
 		}
 	}
+}
+
+// WaitInbox parks on the store until an item is open for agent or timeout
+// lapses. Unlike Wait it neither reads nor writes the per-agent edge cursor, so
+// an OBSERVER (the wake loop) can use it without stealing the delivery a lane's
+// own `router wait` consumer is owed. It is LEVEL-triggered: while any item is
+// open it returns true at once, so callers must not call it in a loop while
+// work is already open.
+func (f *Facade) WaitInbox(ctx context.Context, agent string, timeout time.Duration) (bool, error) {
+	return f.store.Wait(ctx, agent, timeout)
 }
 
 func (f *Facade) waitCursorPath(agent string) string {

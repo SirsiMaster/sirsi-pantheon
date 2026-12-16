@@ -105,7 +105,7 @@ func (l *Ledger) loadCedes() ([]Cede, error) {
 // (same retention policy as the reservation ledger).
 func (l *Ledger) saveCedes(cedes []Cede) error {
 	cutoff := l.now().Add(-24 * time.Hour)
-	kept := cedes[:0]
+	kept := make([]Cede, 0, len(cedes))
 	for _, c := range cedes {
 		if cedeIsTerminal(c.Status) {
 			if created, err := time.Parse(time.RFC3339, c.Created); err == nil && created.Before(cutoff) {

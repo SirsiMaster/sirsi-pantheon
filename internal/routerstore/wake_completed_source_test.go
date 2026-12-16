@@ -107,7 +107,14 @@ func TestCompletedTaskWakeDoesNotSuppressRunnableContinuation(t *testing.T) {
 	if report.WakeEventsCreated != 1 {
 		t.Fatalf("obsolete done wake suppressed continuation: %d", report.WakeEventsCreated)
 	}
-	if !reflect.DeepEqual(before, exactOldWake(t, s)) {
+	// The done-source wake is now relabelled `superseded` by reconcile; every
+	// other evidence field (attempts, error, lease, created) is preserved.
+	after := exactOldWake(t, s)
+	if after.Status != "superseded" || after.AckRef != "superseded:source-done" {
+		t.Fatalf("done wake not superseded: %+v", after)
+	}
+	after.Status, after.AckRef, after.Updated = before.Status, before.AckRef, before.Updated
+	if !reflect.DeepEqual(before, after) {
 		t.Fatal("reconcile changed old evidence")
 	}
 	event, err := s.ClaimWakeEventFor("lane", time.Minute)

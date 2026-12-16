@@ -176,6 +176,16 @@ func TestConsumerPromptCarriesThePermanentLoopContract(t *testing.T) {
 		"NOT COMPLETION", // the explicit correction of the old behavior
 		"EVIDENCE",       // never a bare ack
 	}
+	// ADR-079 D3: a lane with a live interactive session gets a one-pass headless
+	// worker (explicit onePassLanes list). That session owns the ledger, so the
+	// worker finishes the items it was woken for and exits instead of looping beside
+	// it. A one-pass prompt must be complete and on a listed lane; every other prompt
+	// keeps the loop contract.
+	for id := range onePassLanes {
+		if _, ok := reg.Agents[id]; !ok {
+			t.Errorf("%s: listed one-pass lane is missing from the registry", id)
+		}
+	}
 	for id, cfg := range reg.Agents {
 		p := cfg.Consumer.Prompt
 		if p == "" {
@@ -184,11 +194,68 @@ func TestConsumerPromptCarriesThePermanentLoopContract(t *testing.T) {
 		if strings.Contains(p, "exit immediately and do nothing else") {
 			t.Errorf("%s: prompt still tells the agent to quit on an empty inbox", id)
 		}
+		if msg := onePassViolation(id, p); msg != "" {
+			t.Errorf("%s: %s", id, msg)
+		}
+		if onePassLanes[id] {
+			continue
+		}
 		for _, want := range required {
 			if !strings.Contains(p, want) {
 				t.Errorf("%s: prompt omits %q — the permanent-loop contract is incomplete", id, want)
 			}
 		}
+	}
+}
+
+// onePassLanes is the EXPLICIT list of lanes with a live interactive session whose
+// headless worker is a one-pass job (ADR-079 D3; owner 2026-11-24). Adding a lane
+// takes a deliberate edit here, so the contract cannot spread by accident: every
+// lane not listed keeps the loop contract and must not carry ONE-PASS.
+var onePassLanes = map[string]bool{
+	"ra":                    true,
+	"claude-finalwishes-m1": true,
+	"mercury":               true,
+}
+
+// onePassViolation returns why prompt p breaks the list above for lane id, or "".
+func onePassViolation(id, p string) string {
+	if !onePassLanes[id] {
+		if strings.Contains(p, "ONE-PASS") {
+			return "one-pass prompt on a lane not in onePassLanes — add it to the list deliberately or restore the loop contract"
+		}
+		return ""
+	}
+	for _, want := range []string{"ONE-PASS", "EXIT", "EVIDENCE"} {
+		if !strings.Contains(p, want) {
+			return "one-pass lane's worker prompt omits " + want + " — the ADR-079 D3 contract is incomplete"
+		}
+	}
+	if strings.Contains(p, "pull again") {
+		return "one-pass lane's worker prompt still loops (pull again) beside the interactive session"
+	}
+	return ""
+}
+
+// Negative controls, both directions: a listed lane losing the contract fails, an
+// unlisted lane gaining it fails, and the right shape on each side passes.
+func TestOnePassGuardBothDirections(t *testing.T) {
+	onePass := "You are {{agent}}. ONE-PASS job: close each WITH EVIDENCE, then EXIT 0."
+	loop := "You are {{agent}}. LOOP: pull again. NOT COMPLETION. EVIDENCE."
+	if onePassViolation("claude-finalwishes-m1", loop) == "" {
+		t.Error("listed lane that lost the one-pass contract was not rejected")
+	}
+	if onePassViolation("claude-finalwishes-m1", "ONE-PASS EVIDENCE but never leaves") == "" {
+		t.Error("listed lane with an incomplete one-pass prompt was not rejected")
+	}
+	if onePassViolation("claude-home", onePass) == "" {
+		t.Error("unlisted lane that gained the one-pass contract was not rejected")
+	}
+	if msg := onePassViolation("mercury", onePass); msg != "" {
+		t.Errorf("complete one-pass prompt on a listed lane rejected: %s", msg)
+	}
+	if msg := onePassViolation("claude-home", loop); msg != "" {
+		t.Errorf("loop prompt on an unlisted lane rejected: %s", msg)
 	}
 }
 

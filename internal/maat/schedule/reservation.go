@@ -109,6 +109,10 @@ type Reservation struct {
 	// means the release carried no outcome (older launchers): a completion
 	// receipt naming this reservation cannot then prove the run succeeded.
 	ExitCode *int `json:"exit_code,omitempty"`
+	// EndedAt is when the reservation turned terminal (RFC3339), stamped by the
+	// transition itself. The router archives finished rows by this end time, not
+	// by start. Older rows lack it; the archiver then falls back conservatively.
+	EndedAt string `json:"ended_at,omitempty"`
 	// ExemptPID is the PID of the process tree that runs this reservation's own
 	// guarded work (e.g. the run-guard script that later spawns a same-run ssh
 	// launcher). CheckConflicts never counts a process in the same ancestry
@@ -127,6 +131,11 @@ type Reservation struct {
 	Authority string `json:"authority,omitempty"`
 	Epoch     int    `json:"epoch,omitempty"`
 	Seq       int64  `json:"seq,omitempty"`
+	// QueuedBehind is set only on a StatusQueued row: the HOLDER the request
+	// waited behind when it queued. waiterFor (waiterfirst.go) reads it to tell
+	// which lane's next full hold a waiter is owed ahead of. Additive: rows
+	// queued before this field existed read as empty and trigger nothing.
+	QueuedBehind string `json:"queued_behind,omitempty"`
 }
 
 // ShareFull and ShareFloor are the two values Reservation.Share takes.
@@ -225,6 +234,9 @@ func (l *Ledger) snapshot() (raw string, exists bool, rows []Reservation, change
 	for i := range doc.Reservations {
 		if doc.Reservations[i].Status == StatusActive && doc.Reservations[i].leaseExpired(now) {
 			doc.Reservations[i].Status = StatusExpired
+			if doc.Reservations[i].EndedAt == "" {
+				doc.Reservations[i].EndedAt = expiryInstant(doc.Reservations[i], now)
+			}
 			changed = true
 		}
 	}
@@ -263,29 +275,15 @@ func (l *Ledger) save(raw string, exists bool, reservations []Reservation) error
 	}
 	rows := make([]map[string]json.RawMessage, len(reservations))
 	for i, r := range reservations {
-		fields := map[string]json.RawMessage{}
+		var fields map[string]json.RawMessage
 		if i < len(previous) {
-			if previous[i] != nil {
-				fields = previous[i]
-			}
+			fields = previous[i]
 		}
-		encoded, err := json.Marshal(r)
+		merged, err := mergeRow(fields, r)
 		if err != nil {
-			return fmt.Errorf("maat: marshal reservation: %w", err)
-		}
-		var current map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &current); err != nil {
 			return err
 		}
-		// Remove all known fields (including omitted values), retaining future fields.
-		kind := reflect.TypeFor[Reservation]()
-		for field := 0; field < kind.NumField(); field++ {
-			delete(fields, strings.Split(kind.Field(field).Tag.Get("json"), ",")[0])
-		}
-		for k, v := range current {
-			fields[k] = v
-		}
-		rows[i] = fields
+		rows[i] = merged
 	}
 	encoded, err := json.Marshal(rows)
 	if err != nil {
@@ -306,6 +304,40 @@ func (l *Ledger) save(raw string, exists bool, reservations []Reservation) error
 	return nil
 }
 
+// mergeRow overlays r's known fields on the stored row, keeping fields this
+// build does not know (mixed-version writers). prev may be nil.
+func mergeRow(prev map[string]json.RawMessage, r Reservation) (map[string]json.RawMessage, error) {
+	fields := prev
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		return nil, fmt.Errorf("maat: marshal reservation: %w", err)
+	}
+	var current map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &current); err != nil {
+		return nil, err
+	}
+	// Remove all known fields (including omitted values), retaining future fields.
+	kind := reflect.TypeFor[Reservation]()
+	for field := 0; field < kind.NumField(); field++ {
+		delete(fields, strings.Split(kind.Field(field).Tag.Get("json"), ",")[0])
+	}
+	for k, v := range current {
+		fields[k] = v
+	}
+	return fields, nil
+}
+
+// expiryInstant is the moment a lapsed lease ended: heartbeat plus TTL.
+func expiryInstant(r Reservation, now time.Time) string {
+	if hb, err := time.Parse(time.RFC3339, r.HeartbeatAt); err == nil {
+		return hb.Add(time.Duration(r.LeaseTTLSec) * time.Second).UTC().Format(time.RFC3339)
+	}
+	return now.UTC().Format(time.RFC3339)
+}
+
 func isTerminal(s Status) bool {
 	switch s {
 	case StatusReleased, StatusExpired, StatusInvalidated, StatusDone:
@@ -324,6 +356,11 @@ type ReserveResult struct {
 	Conflict     *Reservation `json:"conflict,omitempty"` // the live holder that caused a floor grant (or a queue wait)
 	Queued       bool         `json:"queued,omitempty"`
 	PendingCedes []string     `json:"pending_cedes,omitempty"` // open cede ids that capped this grant to the floor
+	// ReasonCode and Waiter are set when a waiting lane goes first (waiter-first
+	// or waiter-bound, waiterfirst.go) — for the queued outcome here, and for the
+	// refusal on the typed *WaiterFirstError. Additive: absent otherwise.
+	ReasonCode string      `json:"reason_code,omitempty"`
+	Waiter     *WaiterInfo `json:"waiter,omitempty"`
 }
 
 // Reserve attempts to hold resource for the given window.
@@ -353,14 +390,18 @@ func (l *Ledger) Reserve(req Reservation, queue bool) (ReserveResult, error) {
 		return ReserveResult{}, err
 	}
 	if req.ID == "" {
-		var nonce [16]byte
-		if _, err := rand.Read(nonce[:]); err != nil {
-			return ReserveResult{}, fmt.Errorf("maat: reservation identity: %w", err)
+		id, err := l.NewReservationID(req.Resource, req.Holder)
+		if err != nil {
+			return ReserveResult{}, err
 		}
-		req.ID = newID(req.Resource, req.Holder, l.now()) + "-" + hex.EncodeToString(nonce[:])
+		req.ID = id
+	} else if _, _, archived, err := l.findArchived(req.ID); err != nil {
+		return ReserveResult{}, err
+	} else if archived {
+		return ReserveResult{}, fmt.Errorf("maat: duplicate reservation id %s", req.ID)
 	}
 	for attempt := 0; attempt < maxLedgerAttempts; attempt++ {
-		result, err := l.reserveAttempt(req, queue)
+		result, err := l.reserveAttempt(req, queue, false)
 		if !errors.Is(err, errLedgerConflict) {
 			return result, err
 		}
@@ -368,45 +409,123 @@ func (l *Ledger) Reserve(req Reservation, queue bool) (ReserveResult, error) {
 	return ReserveResult{}, fmt.Errorf("maat: reserve: contention limit: %w", errLedgerConflict)
 }
 
-func (l *Ledger) reserveAttempt(req Reservation, queue bool) (ReserveResult, error) {
+// NewReservationID returns a collision-proof id (clock + 128-bit nonce). A
+// caller that fixes the id before sending can re-query by it if the reply is lost.
+func (l *Ledger) NewReservationID(resource, holder string) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("maat: reservation identity: %w", err)
+	}
+	return newID(resource, holder, l.now()) + "-" + hex.EncodeToString(nonce[:]), nil
+}
+
+// reserveAttempt is one admission pass. With claim set, req is the stored
+// QUEUED row of that id: admission runs on its behalf and, if it now passes, the
+// row is replaced in place by the grant; otherwise the row stays queued with its
+// lease refreshed (Claim, reservewait.go).
+func (l *Ledger) reserveAttempt(req Reservation, queue, claim bool) (ReserveResult, error) {
 	if err := validate(req); err != nil {
-		return ReserveResult{}, err
-	}
-	// ADR-120 §2: while a delegation is live, its resources are booked only
-	// through the pod authority (ReserveAsAuthority) — never by a direct
-	// Reserve call, cloud-reachable or not. This is the single admission
-	// chokepoint every Reserve (local or server-transactional) already goes
-	// through, so the fence is real, not advisory.
-	if d, derr := l.delegationFor(req.Resource, l.now()); derr != nil {
-		return ReserveResult{}, derr
-	} else if d != nil {
-		return ReserveResult{}, fmt.Errorf("maat: %s delegated to pod %q (epoch %d) — book through the pod authority, not the canonical ledger directly", req.Resource, d.Pod, d.Epoch)
-	}
-	pendingCedes, err := l.pendingCedeIDs(req.Holder)
-	if err != nil {
-		return ReserveResult{}, err
-	}
-	floor, err := l.FloorShare(req.Resource)
-	if err != nil {
 		return ReserveResult{}, err
 	}
 	raw, exists, reservations, _, err := l.snapshot()
 	if err != nil {
 		return ReserveResult{}, err
 	}
-	for _, existing := range reservations {
+	rows, changed, res, err := l.admit(req, queue, claim, reservations)
+	if err != nil || !changed {
+		return res, err
+	}
+	if err := l.save(raw, exists, rows); err != nil {
+		return ReserveResult{}, err
+	}
+	return res, nil
+}
+
+// admit decides one validated request against the given snapshot rows and
+// returns the rows to write and whether they changed. It never writes: the
+// single-resource path saves once per call, a multi-resource request admits each
+// resource in turn against the accumulating rows and saves once for all of them
+// (multireserve.go), so the one decision procedure serves both.
+func (l *Ledger) admit(req Reservation, queue, claim bool, reservations []Reservation) ([]Reservation, bool, ReserveResult, error) {
+	// ADR-120 §2: a delegated resource is admitted by the pod authority
+	// (ReserveAsAuthority), not here. This is the single admission chokepoint
+	// every Reserve (local or server-transactional) goes through. A caller
+	// that cannot be served by the authority still gets the bounded floor
+	// share (owner directive 2026-09-26, never totally block a lane) unless
+	// delegatedFloor refuses it below.
+	d, err := l.delegationFor(req.Resource, l.now())
+	if err != nil {
+		return nil, false, ReserveResult{}, err
+	}
+	pendingCedes, err := l.pendingCedeIDs(req.Holder)
+	if err != nil {
+		return nil, false, ReserveResult{}, err
+	}
+	floor, err := l.FloorShare(req.Resource)
+	if err != nil {
+		return nil, false, ReserveResult{}, err
+	}
+	claimAt := -1
+	for i, existing := range reservations {
 		if existing.ID == req.ID {
-			return ReserveResult{}, fmt.Errorf("maat: duplicate reservation id %s", req.ID)
+			if !claim {
+				return nil, false, ReserveResult{}, fmt.Errorf("maat: duplicate reservation id %s", req.ID)
+			}
+			claimAt = i
+		}
+	}
+	if claim {
+		// Re-checked inside this snapshot: the row may have changed since Claim read it.
+		switch {
+		case claimAt < 0:
+			return nil, false, ReserveResult{}, fmt.Errorf("%w: %s not found", ErrNotQueued, req.ID)
+		case reservations[claimAt].Status == StatusActive:
+			row := reservations[claimAt] // already granted: idempotent
+			return reservations, false, ReserveResult{Granted: true, Reservation: &row}, nil
+		case reservations[claimAt].Status != StatusQueued:
+			return nil, false, ReserveResult{}, fmt.Errorf("%w: %s is %s", ErrNotQueued, req.ID, reservations[claimAt].Status)
 		}
 	}
 	now := l.now()
 	req.Created = now.Format(time.RFC3339)
 	req.HeartbeatAt = req.Created
+	if claim {
+		req.QueuedBehind = ""
+		req = startNow(req, now)
+	}
+	// put records a grant: in place of the claimed queued row, else appended.
+	put := func(r Reservation) []Reservation {
+		if claimAt >= 0 {
+			reservations[claimAt] = r
+			return reservations
+		}
+		return append(reservations, r)
+	}
+	// stillQueued is a claim that did not pass: refresh the row's lease, keep its place.
+	stillQueued := func(conflict *Reservation, code string, w *WaiterInfo) ([]Reservation, bool, ReserveResult, error) {
+		reservations[claimAt].HeartbeatAt = req.HeartbeatAt
+		row := reservations[claimAt]
+		return reservations, true, ReserveResult{Queued: true, Reservation: &row, Conflict: conflict, ReasonCode: code, Waiter: w}, nil
+	}
 	if req.LeaseTTLSec == 0 {
 		req.LeaseTTLSec = 120
 	}
 	if req.ID == "" {
 		req.ID = newID(req.Resource, req.Holder, now)
+	}
+
+	if d != nil {
+		conflict, ferr := delegatedFloor(d, req, queue, reservations, now)
+		if ferr != nil {
+			return nil, false, ReserveResult{}, ferr
+		}
+		req.Cores = floor
+		req.Share = ShareFloor
+		req.Reason = fmt.Sprintf("%s is delegated to pod %s (epoch %d) — granted the floor share; book through the pod authority for more", req.Resource, d.Pod, d.Epoch)
+		req.PendingCedes = pendingCedes
+		req.Status = StatusActive
+		reservations = put(req)
+		return reservations, true, ReserveResult{Granted: true, Reservation: &req, Conflict: conflict, PendingCedes: pendingCedes}, nil
 	}
 
 	if len(pendingCedes) > 0 {
@@ -415,11 +534,8 @@ func (l *Ledger) reserveAttempt(req Reservation, queue bool) (ReserveResult, err
 		req.Reason = "answer open cede requests to get more than the floor"
 		req.PendingCedes = pendingCedes
 		req.Status = StatusActive
-		reservations = append(reservations, req)
-		if err := l.save(raw, exists, reservations); err != nil {
-			return ReserveResult{}, err
-		}
-		return ReserveResult{Granted: true, Reservation: &req, PendingCedes: pendingCedes}, nil
+		reservations = put(req)
+		return reservations, true, ReserveResult{Granted: true, Reservation: &req, PendingCedes: pendingCedes}, nil
 	}
 
 	for _, r := range reservations {
@@ -450,33 +566,51 @@ func (l *Ledger) reserveAttempt(req Reservation, queue bool) (ReserveResult, err
 		// A live foreign holder is on the window — --queue waits for the
 		// full window; otherwise grant the floor share now (never a lockout).
 		if queue {
-			req.Status = StatusQueued
-			reservations = append(reservations, req)
-			if err := l.save(raw, exists, reservations); err != nil {
-				return ReserveResult{}, err
+			if claim {
+				conflict := r
+				return stillQueued(&conflict, "", nil)
 			}
+			req.Status = StatusQueued
+			req.QueuedBehind = r.Holder
+			capQueuedLease(&req)
+			reservations = append(reservations, req)
 			conflict := r
-			return ReserveResult{Granted: false, Queued: true, Reservation: &req, Conflict: &conflict}, nil
+			return reservations, true, ReserveResult{Granted: false, Queued: true, Reservation: &req, Conflict: &conflict}, nil
 		}
 		req.Cores = floor
 		req.Share = ShareFloor
 		req.Reason = fmt.Sprintf("%s holds %s until %s — granted the floor share", r.Holder, req.Resource, orOpen(r.EstEnd))
 		req.Status = StatusActive
-		reservations = append(reservations, req)
-		if err := l.save(raw, exists, reservations); err != nil {
-			return ReserveResult{}, err
-		}
+		reservations = put(req)
 		conflict := r
-		return ReserveResult{Granted: true, Reservation: &req, Conflict: &conflict}, nil
+		return reservations, true, ReserveResult{Granted: true, Reservation: &req, Conflict: &conflict}, nil
+	}
+
+	// Waiters go first (ADR-120 amendment 2026-11-10 part 2, task
+	// adr120-s3-08): the request would now be granted the FULL share. If a lane
+	// that queued behind THIS holder is still waiting, this holder does not chain
+	// another full hold ahead of it — queued (--queue) or refused, never
+	// floor-granted. Applies to this ordinary path only; delegated resources
+	// returned above (quiet and --queue are refused there).
+	if w := waiterFor(reservations, req, now); w != nil {
+		code, info := waiterReason(*w, now)
+		if !queue {
+			return nil, false, ReserveResult{ReasonCode: code, Waiter: &info}, newWaiterFirstError(req.Resource, code, info)
+		}
+		if claim {
+			return stillQueued(nil, code, &info)
+		}
+		req.Status = StatusQueued
+		req.QueuedBehind = w.Holder
+		capQueuedLease(&req)
+		reservations = append(reservations, req)
+		return reservations, true, ReserveResult{Queued: true, Reservation: &req, ReasonCode: code, Waiter: &info}, nil
 	}
 
 	req.Share = ShareFull
 	req.Status = StatusActive
-	reservations = append(reservations, req)
-	if err := l.save(raw, exists, reservations); err != nil {
-		return ReserveResult{}, err
-	}
-	return ReserveResult{Granted: true, Reservation: &req}, nil
+	reservations = put(req)
+	return reservations, true, ReserveResult{Granted: true, Reservation: &req}, nil
 }
 
 // orOpen renders an est-end for a Reason string ("open" if unset).
@@ -495,7 +629,7 @@ func (l *Ledger) Heartbeat(id string) (*Reservation, error) {
 	}
 	return l.mutate(id, func(r *Reservation) error {
 		if r.Status != StatusActive {
-			return fmt.Errorf("maat: reservation %s is %s, not active", id, r.Status)
+			return refuse("maat: reservation %s is %s, not active", id, r.Status)
 		}
 		r.HeartbeatAt = l.now().Format(time.RFC3339)
 		return nil
@@ -516,7 +650,7 @@ func (l *Ledger) Extend(id, newEstEnd string) (*Reservation, error) {
 	}
 	return l.mutate(id, func(r *Reservation) error {
 		if r.Status != StatusActive {
-			return fmt.Errorf("maat: reservation %s is %s, not active", id, r.Status)
+			return refuse("maat: reservation %s is %s, not active", id, r.Status)
 		}
 		pendingCedes, err := l.pendingCedeIDs(r.Holder)
 		if err != nil {
@@ -549,9 +683,10 @@ func (l *Ledger) Release(id string) (*Reservation, error) {
 	}
 	return l.mutate(id, func(r *Reservation) error {
 		if isTerminal(r.Status) {
-			return fmt.Errorf("maat: reservation %s already %s", id, r.Status)
+			return refuse("maat: reservation %s already %s", id, r.Status)
 		}
 		r.Status = StatusReleased
+		r.EndedAt = l.now().UTC().Format(time.RFC3339)
 		return nil
 	})
 }
@@ -564,9 +699,10 @@ func (l *Ledger) ReleaseExit(id string, exitCode int) (*Reservation, error) {
 	}
 	return l.mutate(id, func(r *Reservation) error {
 		if isTerminal(r.Status) {
-			return fmt.Errorf("maat: reservation %s already %s", id, r.Status)
+			return refuse("maat: reservation %s already %s", id, r.Status)
 		}
 		r.Status = StatusReleased
+		r.EndedAt = l.now().UTC().Format(time.RFC3339)
 		code := exitCode
 		r.ExitCode = &code
 		return nil
@@ -581,6 +717,19 @@ func (l *Ledger) Invalidate(id, intruder string) (*Reservation, error) {
 		return atomic.MaatMutate("invalidate", id, intruder)
 	}
 	return l.mutate(id, func(r *Reservation) error {
+		// A contaminated measurement must not also free the machine: ending a live
+		// hold here admitted a foreign lane mid-gate (Mercury 20261103-214714). The
+		// live hold keeps its status and carries the contamination; only a
+		// reservation that is not yet live is ended.
+		if start, _ := parseWindow(*r); r.Status == StatusActive && !l.now().Before(start) {
+			if r.InvalidatedBy == "" {
+				r.InvalidatedBy = intruder
+			}
+			return nil
+		}
+		if !isTerminal(r.Status) {
+			r.EndedAt = l.now().UTC().Format(time.RFC3339)
+		}
 		r.Status = StatusInvalidated
 		r.InvalidatedBy = intruder
 		return nil
@@ -614,7 +763,22 @@ func (l *Ledger) mutateAttempt(id string, fn func(*Reservation) error) (*Reserva
 			return &out, nil
 		}
 	}
-	return nil, fmt.Errorf("maat: reservation %s not found", id)
+	// Finished rows move to the archive; a mutation by id must behave exactly
+	// as it would on the same row in the hot document.
+	row, archRaw, ok, err := l.findArchived(id)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if err := fn(&row); err != nil {
+			return nil, err
+		}
+		if err := l.putArchived(id, archRaw, &row); err != nil {
+			return nil, err
+		}
+		return &row, nil
+	}
+	return nil, refuse("maat: reservation %s not found", id)
 }
 
 // WhoIsOn returns the current live (active, non-expired) holder of a resource

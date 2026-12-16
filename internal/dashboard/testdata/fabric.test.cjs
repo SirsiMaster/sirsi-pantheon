@@ -5,7 +5,7 @@ const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>'
 function board(){return {work:{done:1,open:2,in_progress:1,assigned_not_started:1,stalled:0,blocked:0,total:3},messages:{open:7,stranded:1,oldest_age_seconds:0},lanes:[],health:{ram_pct:null,swap:null,git_dirty:null,total_ram:null,cpu_cores:null,engine:'unknown',engine_state:'unavailable',issues:[]},activity:[],activity_seeded:false,runtime_available:false,generated_at:'2026-10-25T12:00:00Z',build:'fixture'}}
 function task(id){return {agent:'lane',id,subject:'Inert task '+id,status:'pending',liveness:'unknown',role:'gold',responsible:'fixture-owner',stage:'build',test_state:'untested',updated:'',blocker_recorded:false,text_limited:false,provenance:{source:'canonical-task-registry',created:'',commissioned_at:'',commissioned_by:'fixture-lead',charter_recorded:false,outline_recorded:false,result_recorded:false,public_links:[],withheld_links:0}}}
 function tasksBoard(count){const b=board();b.work.open=count;b.work.total=count+b.work.done;b.work.in_progress=0;b.work.assigned_not_started=count;b.tasks={state:'observed',rows:Array.from({length:Math.min(count,64)},(_,i)=>task('task-'+i)),offset:0,limit:64,total:count,snapshot:'a'.repeat(64),next_offset:count>64?64:null};return b}
-test('fabric streams retain exact producer values and unknown health',()=>{const html=fabric.render(board(),escape);assert.match(html,/1 \/ 2/);assert.match(html,/7/);assert.match(html,/Inbox messages/);assert.match(html,/Unavailable/);assert.match(html,/Baseline only/);assert.doesNotMatch(html,/undefined|NaN/)});
+test('fabric streams retain exact producer values and unknown health',()=>{const html=fabric.render(board(),escape);assert.match(html,/data-fabric-filter="done"[^>]*>1<\/button>/);assert.match(html,/data-fabric-filter="open"[^>]*>2<\/button>/);assert.match(html,/Messages pending/);assert.match(html,/7/);assert.match(html,/Inbox messages/);assert.match(html,/Unavailable/);assert.match(html,/Baseline only/);assert.doesNotMatch(html,/undefined|NaN/)});
 test('known empty differs from absent producer and first baseline from quiet',()=>{assert.match(fabric.render(null,escape),/unavailable/);const b=board();b.work={done:0,open:0,in_progress:0,assigned_not_started:0,stalled:0,blocked:0,total:0};b.messages={open:0,stranded:0,oldest_age_seconds:0};b.health.swap=0;b.activity_seeded=true;const html=fabric.render(b,escape);assert.match(html,/0 bytes/);assert.match(html,/No status transitions observed/);assert.doesNotMatch(html,/Baseline only/)});
 test('real supplied transitions render escaped without synthesizing events',()=>{const b=board();b.activity_seeded=true;b.activity=[{at:'now',agent:'<lane>',task_id:'one',from:'pending',to:'done'}];const html=fabric.render(b,escape);assert.match(html,/pending → done/);assert.match(html,/&lt;lane&gt;/);assert.doesNotMatch(html,/<lane>/);assert.equal(b.activity.length,1)});
 test('actual Go endpoint output is the web projection input',()=>{
@@ -31,6 +31,24 @@ test('known empty missing incomplete and continuation pages retain distinct trut
  fabric.bindTaskInspectors({querySelectorAll(selector){return selector==='[data-fabric-task-page]'?buttons:[]}},b,()=>assert.fail('unexpected detail'),page=>{selected=page});
  buttons[1].click();assert.deepEqual(selected,{offset:64,snapshot:'a'.repeat(64)});buttons[0].click();assert.equal(selected,null);
  delete b.tasks.next_offset;assert.equal(fabric.taskPage(b),null);
+});
+test('task rows group only supplied page and retain exact lane identities',()=>{
+ const b=tasksBoard(2);b.tasks.rows[0].agent='<lane>';b.tasks.rows[1].agent='other';b.tasks.rows[1].id=b.tasks.rows[0].id;
+ const html=fabric.render(b,escape);
+ assert.match(html,/Grouped by lane on this page only/);assert.match(html,/&lt;lane&gt;/);assert.doesNotMatch(html,/<lane>/);
+ b.tasks.rows[0].agent='lane-a';const buttons=Array.from(fabric.render(b,escape).matchAll(/data-fabric-task-agent="([^"]+)" data-fabric-task-id="([^"]+)"/g),m=>({dataset:{fabricTaskAgent:m[1],fabricTaskId:m[2]},addEventListener(_event,callback){this.click=callback}}));
+ assert.equal(buttons.length,2);const inspected=[];
+ fabric.bindTaskInspectors({querySelectorAll(selector){return selector==='[data-fabric-task-id]'?buttons:[]}},b,(_board,agent,id)=>inspected.push([agent,id]),()=>assert.fail('unexpected paging'));
+ buttons[0].click();buttons[1].click();assert.deepEqual(inspected,[['lane-a','task-0'],['other','task-0']]);
+});
+test('recent highlights require a fresh producer observation and matching transition',()=>{
+ const b=tasksBoard(2),now=Date.parse('2026-10-25T12:00:00Z');b.activity_seeded=true;
+ b.activity=[{at:'2026-10-25T11:59:55Z',agent:'lane',task_id:'task-0',from:'pending',to:'in-progress'}];
+ const html=fabric.render(b,escape,now,true);assert.match(html,/Observed transition: pending → in-progress/);assert.equal((html.match(/fabric-recent-row/g)||[]).length,1);
+ assert.doesNotMatch(fabric.render(b,escape,now,false),/fabric-recent-row/);
+ assert.doesNotMatch(fabric.render(b,escape,now+31000,true),/fabric-recent-row/);
+ b.activity_seeded=false;assert.doesNotMatch(fabric.render(b,escape,now,true),/fabric-recent-row/);
+ b.activity_seeded=true;b.activity[0].at='2026-10-25T11:58:00Z';assert.doesNotMatch(fabric.render(b,escape,now,true),/fabric-recent-row/);
 });
 test('semantic presentation uses producer role tokens and existing CSS palette only',()=>{
  const b=board();b.presentation={headlines:{completed:'ok',progress:'gold',stalled:'warn',messages:'ink2'}};b.lanes=[{agent:'lane',state_label:'WORKING',open:1,role:'dim'}];

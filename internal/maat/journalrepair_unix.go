@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +24,15 @@ import (
 // source descriptors, then checks the governed name immediately before the
 // descriptor-relative rename.
 var journalRepairBeforeInstall = func() {}
+
+// Adversarial tests may replace or mutate the installed name before readback.
+var journalRepairAfterInstall = func() {}
+
+// Adversarial tests may replace the named parent after its lock is acquired.
+var journalRepairAfterLock = func() {}
+
+// Adversarial tests may mutate a synced backup before its readback.
+var journalRepairBeforeBackupReadback = func() {}
 
 // journalRepairBeforeSourceRevalidation lets the adversarial tests mutate the
 // same open inode after the first read. The subsequent retained-descriptor
@@ -57,7 +67,34 @@ func isOwnedRegular(identity journalObjectIdentity) bool {
 	return identity.mode&unix.S_IFMT == unix.S_IFREG && identity.nlink == 1 && identity.uid == uint32(os.Geteuid())
 }
 
+// journalLockWait bounds how long a writer waits for another local writer.
+// The flock is released by the kernel when its holder dies, so a leftover
+// zero-byte lock file is never "stale"; the only way to see it held is a live
+// writer, and holders keep it for one append+fsync (or a readback scan of a
+// large journal), i.e. milliseconds. A non-waiting try-lock turned that
+// overlap into a spurious failure. Tests lower it to 0 to assert refusal.
+var journalLockWait = 3 * time.Second
+
+// flockWithin retries a non-blocking exclusive flock with jitter until wait elapses.
+func flockWithin(fd int, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err != unix.EWOULDBLOCK && err != unix.EINTR {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(time.Duration(5+time.Now().UnixNano()%20) * time.Millisecond) // jitter de-syncs waiters
+	}
+}
+
 func withJournalMutationLock(path string, fn func() error) error {
+	return withJournalMutationLockAt(path, func(_ int, _ string) error { return fn() })
+}
+
+func withJournalMutationLockAt(path string, fn func(parentFD int, base string) error) error {
 	parentFD, _, base, err := openJournalParent(path)
 	if err != nil {
 		return err
@@ -75,11 +112,11 @@ func withJournalMutationLock(path string, fn func() error) error {
 	if !isPrivateRegular(lockIdentity) || lockIdentity.uid != uint32(os.Geteuid()) {
 		return fmt.Errorf("maat decision journal: mutation lock is not an owned private singly-linked regular file")
 	}
-	if err := unix.Flock(lockFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := flockWithin(lockFD, journalLockWait); err != nil {
 		return fmt.Errorf("maat decision journal: another local write or repair is in progress; retry after it finishes")
 	}
 	defer func() { _ = unix.Flock(lockFD, unix.LOCK_UN) }()
-	return fn()
+	return fn(parentFD, base)
 }
 
 // openJournalMutationLockAt avoids Darwin's concurrent openat(O_CREAT) without
@@ -102,21 +139,39 @@ func repairInvalidRecords(j *FileDecisionJournal) (JournalRepairReceipt, error) 
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: empty path")
 	}
 	returnReceipt := JournalRepairReceipt{}
-	err := withJournalMutationLock(j.Path, func() error {
-		receipt, err := repairInvalidRecordsLocked(j)
+	err := withJournalMutationLockAt(j.Path, func(parentFD int, base string) error {
+		journalRepairAfterLock()
+		if err := verifyRepairParent(j.Path, parentFD); err != nil {
+			return fmt.Errorf("maat decision journal: parent changed after mutation lock; no repair performed")
+		}
+		receipt, err := repairInvalidRecordsLocked(parentFD, filepath.Dir(filepath.Clean(j.Path)), base)
 		returnReceipt = receipt
 		return err
 	})
 	return returnReceipt, err
 }
 
-func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, error) {
-	parentFD, parentPath, base, err := openJournalParent(j.Path)
+func verifyRepairParent(path string, lockedFD int) error {
+	checkFD, _, _, err := openJournalParent(path)
 	if err != nil {
-		return JournalRepairReceipt{}, err
+		return err
 	}
-	defer unix.Close(parentFD)
+	defer unix.Close(checkFD)
+	locked, lockErr := fstatJournal(lockedFD)
+	named, nameErr := fstatJournal(checkFD)
+	if lockErr != nil || nameErr != nil || locked.dev != named.dev || locked.ino != named.ino {
+		return fmt.Errorf("journal parent identity changed")
+	}
+	return nil
+}
 
+func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (result JournalRepairReceipt, resultErr error) {
+	installedForOutcome := false
+	defer func() {
+		if installedForOutcome && resultErr != nil {
+			resultErr = fmt.Errorf("maat decision journal: post-install outcome uncertain: %w", resultErr)
+		}
+	}()
 	sourceFD, err := unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if err == unix.ENOENT {
@@ -179,10 +234,30 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 	if err := backup.Sync(); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync preserved backup: %w", err)
 	}
-	if err := unix.Fsync(parentFD); err != nil {
-		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync backup directory: %w", err)
-	}
+	// Once synced, keep even a failed readback for investigation rather than
+	// silently removing a possibly useful preserved copy.
 	backupKept = true
+	journalRepairBeforeBackupReadback()
+	backupIdentity, err := fstatJournal(backupFD)
+	if err != nil || !isPrivateRegular(backupIdentity) || backupIdentity.uid != uint32(os.Geteuid()) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: synced backup identity invalid; name %s may have moved or been replaced, and directory durability is uncertain", filepath.Join(parentPath, backupName))
+	}
+	backupReadFD, err := unix.Openat(parentFD, backupName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: synced backup readback failed; name %s may have moved or been replaced, and directory durability is uncertain: %w", filepath.Join(parentPath, backupName), err)
+	}
+	backupRead := os.NewFile(uintptr(backupReadFD), backupName)
+	openedBackup, openErr := fstatJournal(backupReadFD)
+	backupBytes, readErr := io.ReadAll(io.LimitReader(backupRead, int64(len(raw))+1))
+	afterBackup, afterErr := fstatJournal(backupReadFD)
+	namedBackup, nameErr := fstatatJournal(parentFD, backupName)
+	closeErr := backupRead.Close()
+	if openErr != nil || readErr != nil || afterErr != nil || nameErr != nil || closeErr != nil || !backupIdentity.same(openedBackup) || !backupIdentity.same(afterBackup) || !backupIdentity.same(namedBackup) || !bytes.Equal(backupBytes, raw) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: backup readback mismatch at %s; the original backup name may have moved or been replaced, and directory durability is uncertain", filepath.Join(parentPath, backupName))
+	}
+	if err := unix.Fsync(parentFD); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: backup written at %s but directory sync failed; its durability is uncertain: %w", filepath.Join(parentPath, backupName), err)
+	}
 
 	replacementFD, replacementName, err := createJournalLeaf(parentFD, base+".repair-")
 	if err != nil {
@@ -202,8 +277,34 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 	if err := replacement.Sync(); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync replacement: %w", err)
 	}
+	replacementIdentity, err := fstatJournal(replacementFD)
+	if err != nil || !isPrivateRegular(replacementIdentity) || replacementIdentity.uid != uint32(os.Geteuid()) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement identity is invalid")
+	}
 	if err := unix.Fsync(parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync replacement directory: %w", err)
+	}
+
+	parentIdentity, err := fstatJournal(parentFD)
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	manifest := repairTransitionManifest{
+		Version: 1, ParentPath: parentPath, JournalName: base,
+		Parent:       repairIdentity(parentIdentity),
+		Source:       repairArtifact{Identity: repairIdentity(beforeStat), SHA256: repairDigest(raw)},
+		Backup:       repairArtifact{Name: backupName, Identity: repairIdentity(backupIdentity), SHA256: repairDigest(raw)},
+		Replacement:  repairArtifact{Name: base, Identity: repairIdentity(replacementIdentity), SHA256: repairDigest(valid)},
+		RemovedCount: invalid, RetainedCount: retained,
+	}
+	manifestName := base + ".repair-manifest-v1-" + strings.TrimPrefix(backupName, base+".invalid-backup-")
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	var manifestIdentity journalObjectIdentity
+	if err = publishRepairEvidence(parentFD, manifestName, manifestBytes, &manifestIdentity); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: prepare repair manifest; backup %s preserved: %w", filepath.Join(parentPath, backupName), err)
 	}
 
 	// Re-read through the retained source descriptor. This catches same-inode,
@@ -226,6 +327,9 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 	}
 
 	journalRepairBeforeInstall()
+	if err := verifyRepairParent(filepath.Join(parentPath, base), parentFD); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: parent changed before install; no replacement installed; backup name %s was created under the formerly locked parent", backupName)
+	}
 	nameStat, err := fstatatJournal(parentFD, base)
 	if err != nil || !beforeStat.same(nameStat) {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: governed journal name changed during repair; original was preserved at %s and no replacement was installed", filepath.Join(parentPath, backupName))
@@ -234,22 +338,61 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: install replacement: %w", err)
 	}
 	replacementInstalled = true
+	installedForOutcome = true
+	journalRepairAfterInstall()
 	if err := unix.Fsync(parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but parent sync failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
 	}
 	installed, err := fstatatJournal(parentFD, base)
 	if err != nil {
-		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: stat installed replacement: %w", err)
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but named readback failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
 	}
-	if !isPrivateRegular(installed) {
+	if !replacementIdentity.same(installed) || !isPrivateRegular(installed) || installed.uid != uint32(os.Geteuid()) {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement identity is invalid; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
 	}
-	if invalidAfter, retainedAfter := strictJournalBytes(valid); invalidAfter != 0 || retainedAfter != retained {
+	installedFD, err := unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but readback failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
+	}
+	installedFile := os.NewFile(uintptr(installedFD), base)
+	defer installedFile.Close()
+	opened, err := fstatJournal(installedFD)
+	if err != nil || !replacementIdentity.same(opened) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement changed before readback; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	installedBytes, err := io.ReadAll(io.LimitReader(installedFile, int64(len(valid))+1))
+	if err != nil || !bytes.Equal(installedBytes, valid) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement bytes differ; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	afterRead, readErr := fstatJournal(installedFD)
+	namedAfterRead, nameErr := fstatatJournal(parentFD, base)
+	if readErr != nil || nameErr != nil || !replacementIdentity.same(afterRead) || !replacementIdentity.same(namedAfterRead) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement changed during readback; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	if invalidAfter, retainedAfter := strictJournalBytes(installedBytes); invalidAfter != 0 || retainedAfter != retained {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement did not pass strict verification; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	if err := verifyRepairParent(filepath.Join(parentPath, base), parentFD); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement was installed but parent path changed; backup name %s was created under the formerly locked parent", backupName)
+	}
+	journalRepairBeforeObservation()
+	if err := verifyRepairTransition(parentFD, parentPath, base, source, backup, replacement, beforeStat, backupIdentity, replacementIdentity, raw, valid, backupName, manifestName, manifestIdentity, manifestBytes); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed; provenance uncertain; preserve backup %s and manifest %s: %w", filepath.Join(parentPath, backupName), filepath.Join(parentPath, manifestName), err)
+	}
+	observationName := base + ".repair-observation-v1-" + strings.TrimPrefix(backupName, base+".invalid-backup-")
+	observationBytes, err := json.Marshal(repairTransitionObservation{Kind: "pre_publication_transition_observation", Version: 1, ManifestName: manifestName, ManifestSHA256: repairDigest(manifestBytes)})
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	if err := publishRepairEvidence(parentFD, observationName, observationBytes, nil); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed; provenance observation publication uncertain; preserve backup %s, manifest %s and any observation %s: %w", filepath.Join(parentPath, backupName), filepath.Join(parentPath, manifestName), filepath.Join(parentPath, observationName), err)
+	}
+	if err := verifyRepairTransition(parentFD, parentPath, base, source, backup, replacement, beforeStat, backupIdentity, replacementIdentity, raw, valid, backupName, manifestName, manifestIdentity, manifestBytes); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: observation published but transition changed; provenance uncertain; preserve backup %s, manifest %s and observation %s: %w", backupName, manifestName, observationName, err)
 	}
 	digest := sha256.Sum256(raw)
 	return JournalRepairReceipt{
-		BackupPath: filepath.Join(parentPath, backupName), OriginalDigest: fmt.Sprintf("sha256:%x", digest), RemovedCount: invalid, RetainedCount: retained,
+		BackupPath: filepath.Join(parentPath, backupName), ManifestPath: filepath.Join(parentPath, manifestName), ObservationPath: filepath.Join(parentPath, observationName), OriginalDigest: fmt.Sprintf("sha256:%x", digest), RemovedCount: invalid, RetainedCount: retained,
 	}, nil
 }
 

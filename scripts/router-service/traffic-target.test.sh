@@ -34,6 +34,11 @@ SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"tag":"old","
 expect_target sirsi-router-v144-full-70efdaad
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"tag":"old","revisionName":"old"},{"revisionName":"current","percent":100}]}}'
 expect_target current
+# Cloud Run defaults an omitted or null percent to zero, even without a tag.
+SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"old"},{"revisionName":"current","percent":100}]}}'
+expect_target current
+SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"old","percent":null},{"revisionName":"current","percent":100}]}}'
+expect_target current
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"current","percent":100}]}}'
 expect_target current
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"a","percent":50},{"revisionName":"b","percent":50}]}}'
@@ -53,6 +58,16 @@ MOCK
 cat >"$tmp/bin/go" <<'MOCK'
 #!/usr/bin/env bash
 touch "$BUILD_DONE"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    printf '#!/bin/sh\nexit 0\n' >"$2"
+    chmod 0700 "$2"
+    exit 0
+  fi
+  shift
+done
+echo 'mock build omitted -o' >&2
+exit 88
 MOCK
 chmod +x "$tmp/bin/git" "$tmp/bin/go"
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"current","percent":100}]}}'
@@ -62,6 +77,8 @@ unset CHANGE_AFTER_BUILD
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[]}}'
 expect_failure
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"revisionName":"a"}]}}'
+expect_failure
+SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"percent":null}]}}'
 expect_failure
 SERVICE='{"metadata":{"name":"sirsi-router"},"status":{"traffic":[{"percent":100}]}}'
 expect_failure

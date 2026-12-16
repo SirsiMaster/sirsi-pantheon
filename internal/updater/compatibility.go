@@ -20,6 +20,16 @@ var ErrIncompatibleUpdate = errors.New("update would install an incompatible or 
 var updateVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
 var rollbackVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
+// ValidateUpdateCandidate rejects malformed and unsupported releases before
+// staging. Direction is checked separately against the observed installation.
+func ValidateUpdateCandidate(candidate string) error {
+	candidate = strings.TrimPrefix(candidate, "v")
+	if !updateVersionPattern.MatchString(candidate) || compareVersions(candidate, MinimumMaatUpdateVersion) < 0 {
+		return fmt.Errorf("%w: candidate=%q; require a release >=%s", ErrIncompatibleUpdate, candidate, MinimumMaatUpdateVersion)
+	}
+	return nil
+}
+
 // ValidateUpdateVersion runs before download/open on both unified install
 // aliases. It never treats a bare/dev/malformed version as update authority.
 func ValidateUpdateVersion(current, candidate string) error {

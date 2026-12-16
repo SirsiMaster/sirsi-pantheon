@@ -3,6 +3,7 @@ package maat
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ type ReleaseContractPreflight struct {
 	SchemaVersion int                  `json:"schema_version"`
 	Root          string               `json:"root"`
 	Fingerprint   string               `json:"fingerprint"`
+	ReviewDigest  string               `json:"review_digest"`
 	Files         []ObservedSourceFile `json:"files"`
 	Verdict       MaatVerdict          `json:"verdict"`
 }
@@ -52,6 +54,9 @@ var releaseContractRequirements = []releaseContractRequirement{
 			`"${PANTHEON_SIGN_CLIENT}" "${BUNDLE_DIR}" app`, `"${PANTHEON_SIGN_CLIENT}" "${DMG_PATH}" dmg`,
 			`codesign --verify --deep --strict`, `"${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "${DMG_PATH}"`,
 			`xcrun stapler validate "${DMG_PATH}"`,
+			`"${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "$archive_dir/Pantheon.zip"`,
+			`/usr/bin/xcrun stapler staple "$BUNDLE_DIR"`, `/usr/bin/xcrun stapler validate "$BUNDLE_DIR"`,
+			`/usr/bin/xcrun stapler validate "$final_app"`,
 		},
 		Hint: "Restore the explicit development/release DMG contract, then re-run this Ma'at preflight.",
 	},
@@ -66,8 +71,15 @@ var releaseContractRequirements = []releaseContractRequirement{
 			`SirsiPantheon-${VERSION}-dev-${ARCH}.pkg`, `PKGBUILD_ARGS+=(--sign "$DEVELOPER_ID_INSTALLER")`,
 			`"${PANTHEON_SIGN_CLIENT}" "${PKG_PATH}" pkg`, `/usr/sbin/pkgutil --check-signature "$PKG_PATH"`,
 			`"${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "$PKG_PATH"`, `xcrun stapler validate "$PKG_PATH"`,
+			`/usr/bin/xcrun stapler validate "$EXPANDED_ROOT/Payload/Applications/Pantheon.app"`,
+			`/usr/bin/xcrun stapler validate "$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"`,
 		},
 		Hint: "Restore the explicit development/release PKG contract, then re-run this Ma'at preflight.",
+	},
+	{
+		ID: "publication-app-ticket", Path: "scripts/publish-release-assets.py",
+		Needles: []string{`["/usr/bin/xcrun", "stapler", "validate", str(app)]`},
+		Hint:    "Restore app ticket validation before publication, then re-run this Ma'at preflight.",
 	},
 	{
 		ID: "delegated-notarization-contract", Path: "scripts/notarize-release-artifact.sh",
@@ -95,19 +107,18 @@ var releaseContractRequirements = []releaseContractRequirement{
 		Hint:    "Route tag publication only through --release packaging mode, then re-run this Ma'at preflight.",
 	},
 	{
-		ID: "installer-identity-keychain-preflight", Path: ".github/workflows/release.yml",
+		ID: "delegated-workflow-signing", Path: ".github/workflows/release.yml",
 		Needles: []string{
-			`KEYCHAIN="${PANTHEON_SIGNING_KEYCHAIN:?Signing keychain was not selected}"`,
-			`test -f "$KEYCHAIN" \
-            || { echo "Selected signing keychain is absent: $KEYCHAIN" >&2; exit 1; }`,
-			`security find-identity -v -p codesigning "$KEYCHAIN"`,
-			`/Developer ID Application:.*\(9D382WV988\)/`, `if [ -z "$ID" ]; then`,
-			`: "${DEVELOPER_ID_INSTALLER:?DEVELOPER_ID_INSTALLER is required for the commercial Pantheon PKG}"`,
-			`"Developer ID Installer: "*"(9D382WV988)") ;;`, `security find-identity -v "$KEYCHAIN"`,
-			`/Developer ID Installer:.*\(9D382WV988\)/`, `if [ -z "$IMPORTED_INSTALLER" ]; then`,
-			`if [ "$IMPORTED_INSTALLER" != "$DEVELOPER_ID_INSTALLER" ]; then`,
+			`PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'`,
+			`      - name: Verify delegated signer before reserving a draft`,
+			`cmp -s "$HOME/sirsi-sign/bin/sirsi-signd.sh" tools/signing/sirsi-signd.sh`,
+			`launchctl print "gui/$(id -u)/ai.sirsi.signd"`,
+			`      - name: Select delegated signing client`,
+			`echo "PANTHEON_SIGNING_EXECUTION=remote-service" >> "$GITHUB_ENV"`,
+			`[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`,
 		},
-		Hint: "Restore the workflow's selected-keychain Application and Installer identity checks, then re-run this source preflight. A missing source check does not establish a missing certificate; use the separate public certificate-readiness observation for local metadata and the protected release workflow for actual signing proof.",
+		Forbidden: []string{`secrets.MACOS_CERTIFICATE`, `secrets.MACOS_CERTIFICATE_PWD`, `secrets.KEYCHAIN_PWD`, `secrets.APPLE_APP_PASSWORD`, `secrets.APOLLO_CI_INFERENCE_READ_KEY`, `secrets.APOLLO_CI_MERCURY_READ_KEY`, `security import certificate.p12`, `security create-keychain`},
+		Hint:      "Restore the workflow's delegated signer selection and pre-draft checks, then re-run this source preflight. This does not establish signer readiness or notarization; verify those through the qualified release route.",
 	},
 	{
 		ID: "canonical-cask-publication-workflow", Path: ".github/workflows/release.yml",
@@ -118,6 +129,43 @@ var releaseContractRequirements = []releaseContractRequirement{
 			"git clone --depth 1",
 		},
 		Hint: "Publish the cask through the one canonical render, readback, and verify route; remove every mutable duplicate publisher.",
+	},
+	{
+		// Presence checks only: they do not prove workflow ordering or that
+		// the helper was executed. Artifact and fixture evidence is separate.
+		ID: "cask-custody-workflow", Path: ".github/workflows/release.yml",
+		Needles: []string{
+			`name: pantheon-release-custody-${{ github.run_id }}`,
+			`[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] ||`,
+			`CLI="$(python3 -B scripts/prepare-cask-cli.py`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release render`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release verify`,
+		},
+		Hint: "Restore same-run custody and the verified bundled CLI for Cask render and readback, then re-run this source preflight.",
+	},
+	{
+		ID: "cask-custody-verification", Path: "scripts/prepare-cask-cli.py",
+		Needles: []string{
+			`record.get('commit') != commit or record.get('version') != version`,
+			`custody.sha(regular(source / name)) != expected`,
+			`custody.sha(regular(public_dmg)) != record['sha256'][names[0]]`,
+			`custody.inspect_app_archive(archive)`,
+			`info.get('CFBundleIdentifier') != 'ai.sirsi.pantheon'`,
+			`info.get('CFBundleShortVersionString') != version`,
+			`certificate leaf[subject.OU] = "9D382WV988"`,
+			`(app, 'ai.sirsi.pantheon'), (cli, 'sirsi')`,
+			`'/usr/bin/codesign', '--verify', '--strict', '--deep', '-R', requirement`,
+		},
+		Hint: "Restore source, public artifact, archive, bundle and signer identity checks before using the custody CLI.",
+	},
+	{
+		ID: "cask-custody-archive", Path: "scripts/release-custody.py",
+		Needles: []string{
+			`def sha(path):`, `h = hashlib.sha256()`, `def inspect_app_archive(path):`,
+			`raise RuntimeError('app archive entry traverses symlink')`,
+			`raise RuntimeError('app archive symlink escapes app')`,
+		},
+		Hint: "Restore the shared custody digest and bounded app archive inspection used by the Cask helper.",
 	},
 	{
 		ID: "make-target-separation", Path: "Makefile",
@@ -188,9 +236,17 @@ var releaseContractRequirements = []releaseContractRequirement{
 // A failed observation returns a block verdict with an evidence-linked repair
 // hint rather than leaving an operator with an unexplained status.
 func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
+	return preflightReleaseContract(root, observeReleaseSource)
+}
+
+func preflightReleaseContract(root string, observe func(string, string) observedReleaseSource) (ReleaseContractPreflight, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: resolve root: %w", err)
+	}
+	resolvedRoot, err = filepath.Abs(resolvedRoot)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: absolute root: %w", err)
 	}
 	info, err := os.Stat(resolvedRoot)
 	if err != nil {
@@ -201,10 +257,15 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	}
 
 	observed := make(map[string]ObservedSourceFile, len(releaseContractRequirements))
+	snapshots := make(map[string]observedReleaseSource, len(releaseContractRequirements))
 	checks := make([]FloorCheck, 0, len(releaseContractRequirements))
 	findings := make([]ScreenFinding, 0)
 	for _, requirement := range releaseContractRequirements {
-		snapshot := observeReleaseSource(resolvedRoot, requirement.Path)
+		snapshot, ok := snapshots[requirement.Path]
+		if !ok {
+			snapshot = observe(resolvedRoot, requirement.Path)
+			snapshots[requirement.Path] = snapshot
+		}
 		file := snapshot.File
 		observed[requirement.Path] = file
 		if file.Error != "" {
@@ -255,13 +316,34 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: construct verdict: %w", err)
 	}
-	return ReleaseContractPreflight{
+	result := ReleaseContractPreflight{
 		SchemaVersion: SystemOneSchemaVersion,
 		Root:          resolvedRoot,
 		Fingerprint:   "sha256=" + fingerprint,
 		Files:         files,
 		Verdict:       verdict,
-	}, nil
+	}
+	result.ReviewDigest, err = releaseReviewDigest(result)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: review digest: %w", err)
+	}
+	return result, nil
+}
+
+// releaseReviewDigest binds the resolved root, observed files and exact verdict
+// to a versioned review identity. It is not an atomic filesystem snapshot.
+func releaseReviewDigest(p ReleaseContractPreflight) (string, error) {
+	raw, err := json.Marshal(struct {
+		Domain      string      `json:"domain"`
+		Root        string      `json:"root"`
+		Fingerprint string      `json:"fingerprint"`
+		Verdict     MaatVerdict `json:"verdict"`
+	}{"sirsi.maat.release-review.v1", p.Root, p.Fingerprint, p.Verdict})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256=" + hex.EncodeToString(sum[:]), nil
 }
 
 type observedReleaseSource struct {

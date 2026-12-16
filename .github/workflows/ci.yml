@@ -25,15 +25,22 @@ permissions:
 # CI-only, read-only deploy keys for exactly the two private SDK repositories.
 # No secrets are available to forks; the wrapper also rejects untrusted events.
 env:
-  APOLLO_CI_INFERENCE_READ_KEY: ${{ secrets.APOLLO_CI_INFERENCE_READ_KEY }}
-  APOLLO_CI_MERCURY_READ_KEY: ${{ secrets.APOLLO_CI_MERCURY_READ_KEY }}
+  # The v164 recovery and withdrawal-fence repair use the verified private-module cache.
+  # Never expose deploy keys to those runs; all other CI retains its normal path.
+  PANTHEON_CI_PRIVATE_CACHE_ONLY: ${{ ((github.event_name == 'pull_request' && (github.head_ref == 'codex/v164-guard-resume-20261123' || github.head_ref == 'codex/router-withdraw-fence-20261124' || github.head_ref == 'codex/delegated-release-signing-20261201')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123') || contains(github.event.head_commit.message, 'codex/router-withdraw-fence-20261124') || contains(github.event.head_commit.message, 'codex/delegated-release-signing-20261201')))) && '1' || '0' }}
+  APOLLO_CI_INFERENCE_READ_KEY: ${{ ((github.event_name == 'pull_request' && (github.head_ref == 'codex/v164-guard-resume-20261123' || github.head_ref == 'codex/router-withdraw-fence-20261124' || github.head_ref == 'codex/delegated-release-signing-20261201')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123') || contains(github.event.head_commit.message, 'codex/router-withdraw-fence-20261124') || contains(github.event.head_commit.message, 'codex/delegated-release-signing-20261201')))) && 'offline-no-key' || secrets.APOLLO_CI_INFERENCE_READ_KEY }}
+  APOLLO_CI_MERCURY_READ_KEY: ${{ ((github.event_name == 'pull_request' && (github.head_ref == 'codex/v164-guard-resume-20261123' || github.head_ref == 'codex/router-withdraw-fence-20261124' || github.head_ref == 'codex/delegated-release-signing-20261201')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123') || contains(github.event.head_commit.message, 'codex/router-withdraw-fence-20261124') || contains(github.event.head_commit.message, 'codex/delegated-release-signing-20261201')))) && 'offline-no-key' || secrets.APOLLO_CI_MERCURY_READ_KEY }}
   CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
   CI_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+  CI_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
 
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    # These scoped fixes use the hosted macOS private-module cache. The
+    # standard Linux cache does not contain the private SDK and fetching it
+    # would require materializing a key, which this release forbids.
+    runs-on: ${{ ((github.event_name == 'pull_request' && (github.head_ref == 'codex/v164-guard-resume-20261123' || github.head_ref == 'codex/router-withdraw-fence-20261124' || github.head_ref == 'codex/delegated-release-signing-20261201')) || (github.event_name == 'push' && (contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123') || contains(github.event.head_commit.message, 'codex/router-withdraw-fence-20261124') || contains(github.event.head_commit.message, 'codex/delegated-release-signing-20261201')))) && 'macos-15' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -48,12 +55,22 @@ jobs:
         run: bash scripts/ci-private-sdk.sh golangci-lint run --timeout=5m
 
       - name: Private SDK credential boundary fixtures
+        env:
+          PANTHEON_CI_PRIVATE_CACHE_ONLY: '0'
         run: bash scripts/ci-private-sdk.test.sh
+
+      - name: Protected native release admission fixtures
+        run: |
+          python3 -B -m unittest discover -s scripts/maat -p test_release_admission.py
+          python3 -B -m unittest discover -s scripts/maat -p test_v165_release_route.py
 
       # The router service image is built locally and only COPYed by Cloud Build (it cannot fetch the private
       # module). Proves no deploy path compiles in Cloud Build and the staged context is a static linux binary.
       - name: router service image context (stage.sh)
         run: bash scripts/ci-private-sdk.sh bash scripts/router-service/stage.test.sh
+
+      - name: router and board context modes under private umask (inert compiler)
+        run: python3 scripts/router-service/context_modes_test.py -v
 
       - name: router staged rollback traffic selection
         run: bash scripts/router-service/traffic-target.test.sh
@@ -63,6 +80,9 @@ jobs:
 
       - name: board mint principal binding check
         run: bash scripts/router-service/board-binding.test.sh
+
+      - name: owner reviewed-retirement workflow
+        run: node --test internal/dashboard/board_retire_ui_test.cjs
 
       - name: ADR number uniqueness
         run: bash scripts/check-adr-numbers.sh
@@ -132,8 +152,12 @@ jobs:
         run: |
           bash -n scripts/release-train.sh
           bash scripts/release-train.sh 9.9.9 --dry-run | grep -q "dry-run complete"
+          python3 scripts/test_release_train_binding.py
+          python3 scripts/test_release_publication_wait.py
           bash scripts/release-prep-changelog.test.sh
           bash scripts/release-consumer-preservation.test.sh
+          bash scripts/router-service/rollback-serving.test.sh
+          bash scripts/reconcile-release-tag.test.sh
           bash scripts/maat-gate-lock.test.sh
           bash scripts/maat-gate-advise.test.sh
           ! bash scripts/release-train.sh bad >/dev/null 2>&1
@@ -143,17 +167,103 @@ jobs:
           # Hermetic guards; the normal binder fixture doubles gh/sirsi/openssl (no keys/network).
           for t in a34-fail-closed router-rejection router-rejection-bind; do bash "scripts/bind/$t.test.sh"; done
 
-  test:
-    name: Test
-    # GitHub-hosted macOS 15 supports standard ARM64 runners: https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-    runs-on: macos-15
+  # The Go suite runs as four parallel shards (owner 2026-11-27: PR checks took
+  # 15-19 min, almost all of it one serial `go test ./...`). The three slowest
+  # packages each get their own job; everything else shares the fourth. The
+  # required status check is still the single job named "Test" below, which
+  # passes only when every shard and the extras job passed.
+  test-go:
+    name: Test go (${{ matrix.shard }})
+    timeout-minutes: 40
+    # Owner 2026-11-27: Pantheon CI runs on the least-encumbered fabric Macs (label pantheon-ci:
+    # studio-pantheon-ci-1..4 + m5-pantheon-ci-1, Nice 10). Hosted macOS queued shards 9-10 min.
+    runs-on: [self-hosted, macOS, ARM64, pantheon-ci]
+    defaults:
+      run:
+        # Strips the owner session settings (live relay URL, SSH agent) self-hosted runners inherit.
+        shell: bash scripts/ci-self-hosted-shell.sh {0}
+    # Several shards share one Mac with other work. Uncapped, each race build and
+    # test binary sized itself to the whole machine (load 63 on the 18-core M5) and
+    # time-bounded tests missed deadlines; at 3 per job the Studio, which is also
+    # the owner's exit node, still peaked near 27. 5 jobs x 2 = 10 cores.
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [maat, routerstore, cmd-sirsi, rest]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
+          cache: false
+
+      - name: Run tests (${{ matrix.shard }})
+        env:
+          CGO_ENABLED: 1
+          SHARD: ${{ matrix.shard }}
+          # This self-hosted runner's service process is launched outside the
+          # login session's own process tree (nohup, not launchd's GUI
+          # domain), so it inherits no TMPDIR — Go's t.TempDir() then falls
+          # back to /tmp (root:wheel) instead of the per-user sandboxed tmp
+          # (the invoking user's own primary group). Every routerstore spool
+          # test asserting a trust-group directory mode fails on gid 0 vs the
+          # expected primary-group gid as a result — reproduced on main,
+          # unrelated to any PR's diff (2026-09-16). runner.temp is scoped to
+          # this job and owned by the runner's own user on every runner,
+          # hosted or self-hosted, so this needs no host-specific path.
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          M=github.com/SirsiMaster/sirsi-pantheon
+          ALL="$(bash scripts/ci-private-sdk.sh go list ./...)"
+          SOLO=("$M/internal/maat" "$M/internal/routerstore" "$M/cmd/sirsi")
+          for p in "${SOLO[@]}"; do
+            grep -qxF "$p" <<< "$ALL" || { echo "::error::shard package $p no longer exists; update the shard list"; exit 1; }
+          done
+          case "$SHARD" in
+            maat)        PKGS="$M/internal/maat" ;;
+            routerstore) PKGS="$M/internal/routerstore" ;;
+            cmd-sirsi)   PKGS="$M/cmd/sirsi" ;;
+            rest)        PKGS="$(grep -vxF -e "${SOLO[0]}" -e "${SOLO[1]}" -e "${SOLO[2]}" <<< "$ALL")" ;;
+            *) echo "::error::unknown shard $SHARD"; exit 1 ;;
+          esac
+          [ -n "$PKGS" ] || { echo "::error::shard $SHARD selected no packages"; exit 1; }
+          # shellcheck disable=SC2086 # one package path per word
+          bash scripts/ci-private-sdk.sh go test -v -race -short -timeout 20m -coverprofile="coverage-$SHARD.out" $PKGS
+
+      - name: Upload shard coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage-${{ matrix.shard }}.out
+
+  test-extras:
+    name: Test extras
+    timeout-minutes: 40
+    # The menubar CLI guard builds the Swift app, which needs full Xcode; the
+    # shell wrapper selects /Applications/Xcode.app per process (see there).
+    runs-on: [self-hosted, macOS, ARM64, pantheon-ci]
+    defaults:
+      run:
+        # Strips the owner session settings (live relay URL, SSH agent) self-hosted runners inherit.
+        shell: bash scripts/ci-self-hosted-shell.sh {0}
+    # Same per-job CPU cap as test-go (see there).
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
+          cache: false
 
       - name: Ma'at supervisor reliability (model-free)
         run: python3 -B -m unittest discover -s scripts/maat -p 'test*.py' -v
@@ -167,23 +277,39 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_artifact_modes.py' -v
           python3 -B -m unittest discover -s scripts -p 'test_package_info_contract.py' -v
+          python3 -B -m unittest discover -s scripts -p 'test_verify_macos_executables.py' -v
 
-      - name: Run tests
-        shell: bash
-        run: bash scripts/ci-private-sdk.sh go test -v -race -short -coverprofile=coverage.out ./...
+      - name: v164 publication custody fixtures
+        if: ${{ (github.event_name == 'pull_request' && github.head_ref == 'codex/v164-guard-resume-20261123') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123')) }}
+        run: python3 -B -m unittest scripts.test_claim_v164_publication_resume scripts.test_claim_v164_metadata_resume scripts.test_claim_v164_resume scripts.test_compare_pretoolguard_macho scripts.test_release_publication_guard
+
+      # ADR-120: the native CLI pod-authority qualification is opt-in (it skips
+      # without PANTHEON_NATIVE_CLI), so the suite above never runs it. Build the
+      # CLI and drive real child processes of it. A skip or an unmatched -run is
+      # RED: the PASS line must be present. MAAT_SUBMIT_HELPER=1 takes TestMain's
+      # m.Run fast path (integration_test.go) so it skips its redundant CLI build.
+      - name: Native CLI pod-authority qualification (ADR-120)
         env:
-          CGO_ENABLED: 1
-          # This self-hosted runner's service process is launched outside the
-          # login session's own process tree (nohup, not launchd's GUI
-          # domain), so it inherits no TMPDIR — Go's t.TempDir() then falls
-          # back to /tmp (root:wheel) instead of the per-user sandboxed tmp
-          # (the invoking user's own primary group). Every routerstore spool
-          # test asserting a trust-group directory mode fails on gid 0 vs the
-          # expected primary-group gid as a result — reproduced on main,
-          # unrelated to any PR's diff (2026-09-16). runner.temp is scoped to
-          # this job and owned by the runner's own user on every runner,
-          # hosted or self-hosted, so this needs no host-specific path.
+          MAAT_SUBMIT_HELPER: '1'
           TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci-private-sdk.sh go build -o "$RUNNER_TEMP/sirsi-native-cli" ./cmd/sirsi
+          # Evidence, not a fix: authority-serve runs `git rev-parse --git-common-dir`
+          # at startup (internal/router/router.go:332) with this exact PATH, and run
+          # 42958098771 showed it still blocked after 2s. Print its wall time with
+          # fresh HOME/TMPDIR (first) and reused ones (second) so the log shows
+          # whether the git shim is the slow, cold part on this runner.
+          GT="$(mktemp -d)"; mkdir -p "$GT/repo" "$GT/h" "$GT/t"
+          for pass in cold warm; do
+            echo "git --git-common-dir ($pass):"
+            ( cd "$GT/repo" && /usr/bin/time -p env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$GT/h" TMPDIR="$GT/t" GIT_CEILING_DIRECTORIES="$GT" /usr/bin/git rev-parse --path-format=absolute --git-common-dir ) >/dev/null 2>"$GT/err" || true
+            tail -n 3 "$GT/err"
+          done
+          PANTHEON_NATIVE_CLI="$RUNNER_TEMP/sirsi-native-cli" \
+            bash scripts/ci-private-sdk.sh go test -count=1 -v -run '^TestNativeCLIPodAuthorityQualification$' ./cmd/sirsi/ | tee "$RUNNER_TEMP/native-cli-qualification.log"
+          grep -q -e '--- PASS: TestNativeCLIPodAuthorityQualification' "$RUNNER_TEMP/native-cli-qualification.log" \
+            || { echo "::error::native CLI qualification did not PASS (skipped or matched no test)"; exit 1; }
 
       # check-pg-schema.sh's router_migrator/router_service negative control
       # depends on PostgreSQL 16's ALTER ROLE ADMIN OPTION enforcement
@@ -199,21 +325,23 @@ jobs:
       # loudly (A35) instead of a silent skip reported as green.
       - name: Provision PostgreSQL on PATH
         run: |
-          brew list postgresql@16 >/dev/null 2>&1 || brew install postgresql@16
-          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+          # Runners run as a non-admin user who cannot run brew (even `brew list`
+          # needs its lock dir), so use the preinstalled keg; brew only if absent.
+          pg=/opt/homebrew/opt/postgresql@16/bin
+          if [ ! -x "$pg/postgres" ]; then
+            brew install postgresql@16
+            pg="$(brew --prefix postgresql@16)/bin"
+          fi
+          echo "$pg" >> "$GITHUB_PATH"
 
       # ADR-062 rs-07b: the same routerstore suite on PostgreSQL (the Ra backend),
       # plus pg/schema.sql structure/behaviour/least-privilege checks with their
       # negative controls. REQUIRED: a missing prerequisite now fails this step
       # instead of skipping silently (A35 — CI green must mean this ran).
       - name: Router store on PostgreSQL (ADR-062)
-        run: bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.out
+        run: |
+          bash scripts/ci-postgres-socket.test.sh
+          bash scripts/ci-private-sdk.sh bash scripts/ci-postgres.sh
 
       # ADR-057: ADR numbers are allocated through the router store, not by
       # counting files. Two documents claiming one number makes every citation
@@ -222,7 +350,6 @@ jobs:
       # ones are reported. Only ever REMOVE numbers from that list.
       # SIRSI_ROUTER_DB points at a scratch store so CI never touches the live one.
       - name: ADR number collisions
-        shell: bash
         env:
           SIRSI_ROUTER_DB: ${{ runner.temp }}/adr-audit/router.db
         run: |
@@ -245,7 +372,6 @@ jobs:
         run: ./macapp/check-cli-flags.sh
 
       - name: Ma'at Pulse — Dynamic Metrics
-        shell: bash
         run: |
           bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/
           ./sirsi maat pulse --skip-test --json > metrics.json
@@ -258,41 +384,83 @@ jobs:
           name: metrics
           path: metrics.json
 
+  # The required status check. Green only when all four Go shards and the
+  # extras job succeeded; it also merges shard coverage into the single
+  # `coverage` artifact the unsharded job used to publish.
+  test:
+    name: Test
+    needs: [test-go, test-extras]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every test part
+        env:
+          GO_RESULT: ${{ needs.test-go.result }}
+          EXTRAS_RESULT: ${{ needs.test-extras.result }}
+        run: |
+          echo "go shards: $GO_RESULT; extras: $EXTRAS_RESULT"
+          [ "$GO_RESULT" = success ] && [ "$EXTRAS_RESULT" = success ] \
+            || { echo "::error::Test failed: go shards=$GO_RESULT extras=$EXTRAS_RESULT"; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: cov
+          merge-multiple: true
+
+      - name: Merge shard coverage
+        run: |
+          set -euo pipefail
+          ls cov/coverage-*.out
+          { head -n 1 cov/coverage-maat.out; for f in cov/coverage-*.out; do tail -n +2 "$f"; done; } > coverage.out
+          wc -l coverage.out
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+
   build:
-    # Keep the published branch-protection context truthful while the runner
-    # migration is in progress; this job currently executes on hosted macOS.
+    # The name is the exact status context branch protection requires. Not a
+    # matrix: GitHub appends the matrix values to a matrix job's context.
     name: Build (self-hosted, macOS, ARM64, 1.25)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [macos-15]
-        go-version: ['1.25']
+    timeout-minutes: 20
+    runs-on: [self-hosted, macOS, ARM64, pantheon-ci]
+    defaults:
+      run:
+        # Strips the owner session settings (live relay URL, SSH agent) self-hosted runners inherit.
+        shell: bash scripts/ci-self-hosted-shell.sh {0}
+    # Same per-job CPU cap as test-go (see there).
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=2'
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          # matrix.go-version is only the required status-check label; the toolchain follows go.mod
+          # The toolchain follows go.mod; "1.25" in the job name is only the required status-check label.
           go-version-file: go.mod
-          cache: true
+          # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
+          cache: false
 
       - name: Build sirsi
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/sirsi/
+        run: bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/
 
       - name: Build sirsi-agent
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi-agent${{ matrix.os == 'windows-latest' && '.exe' || '' }} ./cmd/sirsi-agent/
+        run: bash scripts/ci-private-sdk.sh go build -o sirsi-agent ./cmd/sirsi-agent/
         env:
           CGO_ENABLED: '0'
 
       # Builds passing is not the same as the CLI working. Actually EXECUTE the
-      # built binary on every OS: prove it runs, JSON marshals, and every core
+      # built binary: prove it runs, JSON marshals, and every core
       # command is registered + its help renders. Non-destructive only — no
       # clean/purge apply, only --help and read-only commands.
-      - name: Runtime smoke (execute the built CLI per OS)
-        shell: bash
+      - name: Runtime smoke (execute the built CLI)
         run: |
           set -euo pipefail
-          BIN="./sirsi${{ matrix.os == 'windows-latest' && '.exe' || '' }}"
+          BIN="./sirsi"
           echo "== runtime smoke: $BIN on ${{ runner.os }} =="
           "$BIN" version
           "$BIN" version --json >/dev/null
@@ -305,8 +473,7 @@ jobs:
           "$BIN" setup --json >/dev/null 2>&1 || echo "::warning::'setup --json' non-zero on ${{ runner.os }}"
           echo "✅ runtime smoke passed on ${{ runner.os }}"
 
-      - name: Binary size guard (Unix)
-        if: matrix.os != 'windows-latest'
+      - name: Binary size guard
         run: |
           SIRSI_SIZE=$(stat -f%z sirsi 2>/dev/null || stat -c%s sirsi)
           AGENT_SIZE=$(stat -f%z sirsi-agent 2>/dev/null || stat -c%s sirsi-agent)
@@ -318,28 +485,3 @@ jobs:
           if [ "$AGENT_SIZE" -gt 12582912 ]; then
             echo "::warning::sirsi-agent binary exceeds 12MB (${AGENT_SIZE} bytes)"
           fi
-
-      - name: Binary size guard (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          $p_size = (Get-Item sirsi.exe).Length
-          $a_size = (Get-Item sirsi-agent.exe).Length
-          Write-Host "sirsi: $p_size bytes"
-          Write-Host "sirsi-agent: $a_size bytes"
-          if ($p_size -gt 26214400) { Write-Output "::warning::sirsi binary exceeds 25MB ($p_size bytes)" }
-          if ($a_size -gt 12582912) { Write-Output "::warning::sirsi-agent binary exceeds 12MB ($a_size bytes)" }
-
-  # Compatibility check for the repository's existing required-status context.
-  # The matrix build above remains the authoritative cross-platform build; this
-  # exact-name check keeps main mergeable while branch protection is migrated.
-  branch-protection-build:
-    name: Build (self-hosted, macOS, ARM64, 1.25)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Build CLI for required status context
-        run: bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/

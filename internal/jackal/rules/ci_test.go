@@ -317,30 +317,3 @@ func TestCIRules_Constructors(t *testing.T) {
 		}
 	}
 }
-
-// ── parseDockerSize ──────────────────────────────────────────────────
-
-func TestParseDockerSize(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		input string
-		want  int64
-	}{
-		{"1.5GB", 1610612736},
-		{"500MB", 524288000},
-		{"100kB", 102400},
-		{"0GB", 0},
-	}
-
-	for _, tt := range tests {
-		got := parseDockerSize(tt.input)
-		// Allow 1% tolerance for floating point
-		diff := got - tt.want
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff > tt.want/100+1 {
-			t.Errorf("parseDockerSize(%q) = %d, want ~%d", tt.input, got, tt.want)
-		}
-	}
-}

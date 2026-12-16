@@ -79,6 +79,7 @@ type Case struct {
 	PendingRepairAttemptEvidence   string                               `json:"pending_repair_attempt_evidence,omitempty"`
 	NextAction                     *ResolutionPath                      `json:"next_action,omitempty"`
 	SystemOne                      *maat.MaatVerdict                    `json:"system_one,omitempty"`
+	ReleaseReview                  *maat.ReleaseReviewAttempt           `json:"release_review,omitempty"`
 	SystemOneCalibration           *maat.CalibrationRecord              `json:"system_one_calibration,omitempty"`
 	FailureMemoryReceipt           *maat.PreflightReceiptReference      `json:"failure_memory_receipt,omitempty"`
 	FailureMemoryIncidentKeys      *[]string                            `json:"failure_memory_incident_keys,omitempty"`
@@ -171,6 +172,9 @@ func Build(decisions []maat.Decision) View {
 	states := linkedCaseStates(decisions, nil, nil)
 	cases := make([]Case, 0, len(decisions))
 	for _, decision := range decisions {
+		if decision.Kind == "release review attempt" && decision.ReleaseReview != nil {
+			continue
+		}
 		if isBinaryDriftDispositionArtifact(decision, states) {
 			continue
 		}
@@ -354,7 +358,7 @@ func SearchHistory(journal *maat.FileDecisionJournal, query HistoryQuery) (Histo
 	keyBytes, err := json.Marshal(struct {
 		ProjectionVersion, Scope, Evidence, Kind, Text, Status string
 		Limit                                                  int
-	}{"casebook-local-prevention-v4", query.Scope, query.Evidence, kind, text, string(status), query.Limit})
+	}{"casebook-local-prevention-v5", query.Scope, query.Evidence, kind, text, string(status), query.Limit})
 	if err != nil {
 		return HistorySearchResult{}, err
 	}
@@ -365,6 +369,9 @@ func SearchHistory(journal *maat.FileDecisionJournal, query HistoryQuery) (Histo
 		QueryKey: queryID, Limit: query.Limit,
 		Cursor: query.Cursor, Context: query.Context,
 		Match: func(decision maat.Decision) bool {
+			if decision.Kind == "release review attempt" && decision.ReleaseReview != nil {
+				return false
+			}
 			projected := project(decision)
 			if kind != "" && !strings.EqualFold(projected.Kind, kind) && !strings.EqualFold(projected.Category, kind) {
 				return false
@@ -464,6 +471,9 @@ func buildPage(decisions, related []maat.Decision, reviewedResolutionFor []strin
 	}
 	cases := make([]Case, 0, len(decisions))
 	for _, decision := range decisions {
+		if decision.Kind == "release review attempt" && decision.ReleaseReview != nil {
+			continue
+		}
 		if isBinaryDriftDispositionArtifact(decision, states) {
 			continue
 		}
@@ -481,7 +491,8 @@ func project(d maat.Decision) Case {
 	determination := strings.ToLower(strings.TrimSpace(d.Determination))
 	c := Case{
 		Time: d.Time, Host: d.Host, Kind: d.Kind, Category: classify(d),
-		Requester: d.Requester, Resource: d.Resource, Affected: d.Affected,
+		ReleaseReview: d.ReleaseReview,
+		Requester:     d.Requester, Resource: d.Resource, Affected: d.Affected,
 		Determination: d.Determination, Assessed: d.Assessed, Why: d.Why, Evidence: d.Evidence,
 		SystemOne: d.SystemOne, SystemOneCalibration: d.SystemOneCalibration, FailureMemoryReceipt: d.FailureMemoryReceipt, FailureMemoryIncidentKeys: d.FailureMemoryIncidentKeys,
 		SourceQualification: d.SourceQualification,

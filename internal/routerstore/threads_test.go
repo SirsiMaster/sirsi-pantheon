@@ -8,20 +8,20 @@ import (
 
 func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "router.db")
-	s, err := OpenPath(path)
+	s, err := OpenPath(seedFromTemplate(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := MaxSupportedSchemaVersion(); got != 25 {
-		t.Fatalf("schema ceiling = %d, want 25", got)
+	if got := MaxSupportedSchemaVersion(); got != 30 {
+		t.Fatalf("schema ceiling = %d, want 30", got)
 	}
 	var version int
 	err = s.db.QueryRow(`PRAGMA user_version`).Scan(&version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 25 {
-		t.Fatalf("fresh schema = %d, want 25", version)
+	if version != 30 {
+		t.Fatalf("fresh schema = %d, want 30", version)
 	}
 	// Rewind v21's scope columns/indexes too (drop the index before the columns
 	// it references — SQLite errors "error in index ... after drop column"
@@ -35,6 +35,9 @@ func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 		ALTER TABLE items DROP COLUMN project_id; ALTER TABLE items DROP COLUMN router_namespace;
 		ALTER TABLE tasks DROP COLUMN project_id; ALTER TABLE tasks DROP COLUMN router_namespace;
 		ALTER TABLE items DROP COLUMN acked_at;
+		ALTER TABLE items DROP COLUMN first_claimed_at; -- v27 rewound too
+		ALTER TABLE tasks DROP COLUMN first_claimed_at; -- v28 rewound too
+		DROP INDEX idx_lane_machine_pins_active; DROP TABLE lane_machine_pins; /* v30 */ ALTER TABLE sessions DROP COLUMN token_id; -- v29 rewound too
 		DROP INDEX idx_host_tokens_machine_id; ALTER TABLE host_tokens DROP COLUMN machine_id;
 		PRAGMA user_version=15;`)
 	if err != nil {
@@ -44,7 +47,7 @@ func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err = OpenPath(path)
+	s, err = OpenPath(seedFromTemplate(t, path))
 	if err != nil {
 		t.Fatalf("v15 to v16: %v", err)
 	}
@@ -56,7 +59,7 @@ func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 }
 
 func TestUpsertAndListThreads(t *testing.T) {
-	s, err := OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	s, err := OpenPath(seedFromTemplate(t, filepath.Join(t.TempDir(), "router.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +85,7 @@ func TestUpsertAndListThreads(t *testing.T) {
 // a full ListThreads response for a single-row lookup is large enough to hit
 // relay body-size/timeout ceilings under load).
 func TestGetThreadRecord(t *testing.T) {
-	s, err := OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	s, err := OpenPath(seedFromTemplate(t, filepath.Join(t.TempDir(), "router.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +109,12 @@ func TestGetThreadRecord(t *testing.T) {
 
 func TestConcurrentThreadUpsertsPreserveDistinctRowsAndTerminalState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "router.db")
-	a, err := OpenPath(path)
+	a, err := OpenPath(seedFromTemplate(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	b, err := OpenPath(path)
+	b, err := OpenPath(seedFromTemplate(t, path))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +163,7 @@ func TestConcurrentThreadUpsertsPreserveDistinctRowsAndTerminalState(t *testing.
 }
 
 func TestHeartbeatCannotImplicitlyResumeConcurrentSuspend(t *testing.T) {
-	s, err := OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	s, err := OpenPath(seedFromTemplate(t, filepath.Join(t.TempDir(), "router.db")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +209,7 @@ func TestHeartbeatCannotImplicitlyResumeConcurrentSuspend(t *testing.T) {
 }
 
 func TestStaleCrossRowSnapshotCannotOverwriteNewerHeartbeat(t *testing.T) {
-	s, err := OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	s, err := OpenPath(seedFromTemplate(t, filepath.Join(t.TempDir(), "router.db")))
 	if err != nil {
 		t.Fatal(err)
 	}

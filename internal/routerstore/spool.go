@@ -77,6 +77,16 @@ import (
 // (see the comment above).
 const spoolTrustGroupEnv = "SIRSI_RELAY_TRUST_GROUP"
 
+// sleepCtx sleeps d or until ctx is done, whichever comes first.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
 func laneModesFromRoot(st os.FileInfo) (dirMode, fileMode os.FileMode, trustGID int) {
 	if st.Mode().Perm()&0o020 == 0 {
 		return 0o700, 0o600, -1
@@ -267,7 +277,8 @@ const (
 
 // spoolRefused lists the methods the relay never forwards: a lane must not be
 // able to mint, list or revoke host tokens through the relay's own token.
-var spoolRefused = map[string]bool{"MintHostToken": true, "MintScopedHostToken": true, "RevokeHostToken": true, "ListHostTokens": true}
+var spoolRefused = map[string]bool{"MintHostToken": true, "MintScopedHostToken": true, "RevokeHostToken": true, "ListHostTokens": true, "DiscardMintedToken": true,
+	"SetLanePin": true, "RetireLanePin": true, "ListLanePins": true, "ActiveLanePinMachines": true}
 
 var errSpoolMaintenancePending = errors.New("spool admission: retained root maintenance transaction")
 var errRelaySettlementUnresolved = errors.New("relay: response settlement remains unresolved; retained inflight/outbox evidence requires recovery")
@@ -284,6 +295,7 @@ type spoolResponse struct {
 	Status         int    `json:"status"`
 	Body           []byte `json:"body"`
 	outcomeUnknown bool
+	unsentMaatRead bool
 }
 
 // SpoolDir returns the spool directory named by a spool:// URL, or "" when the
@@ -304,6 +316,14 @@ type spoolTransport struct {
 	now   func() time.Time
 	seqMu sync.Mutex
 	seq   uint64
+	poll  time.Duration // response poll backstop; zero means spoolPoll (tests only)
+}
+
+func (t *spoolTransport) pollInterval() time.Duration {
+	if t.poll > 0 {
+		return t.poll
+	}
+	return spoolPoll
 }
 
 type spoolResponseBody struct {
@@ -461,6 +481,12 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return fmt.Errorf("spool: %s id %s: OUTCOME UNKNOWN — a relay consumed the request but no response arrived (%s); re-query before retrying a mutation", method, id, cause)
 	}
+	// Watch res/ BEFORE the first response check: EV_CLEAR keeps an event that
+	// lands between that check and the wait queued, so no arrival is lost. A
+	// waker error or a missing directory only costs the poll backstop.
+	waker, _ := newDirWaker()
+	defer waker.close()
+	_ = waker.add("res", filepath.Join(t.root, resDir))
 	for {
 		if err := callCtx.Err(); err != nil {
 			return nil, uncertain(err.Error())
@@ -490,11 +516,9 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: sr.Status, Status: http.StatusText(sr.Status), Header: http.Header{"Content-Type": {"application/json"}},
 				Body: &spoolResponseBody{root: root, path: resPath, reader: bytes.NewReader(sr.Body)}, ContentLength: int64(len(sr.Body)), Request: r}, nil
 		}
-		select {
-		case <-callCtx.Done():
-			return nil, uncertain(callCtx.Err().Error())
-		case <-time.After(spoolPoll):
-		}
+		// Returns on a res/ change, the poll backstop, or the call deadline;
+		// the loop top re-checks the context and the response file.
+		waker.wait(callCtx, t.pollInterval())
 	}
 }
 
@@ -675,6 +699,7 @@ type Relay struct {
 	Client *http.Client
 	Log    *slog.Logger
 	now    func() time.Time
+	tally  forwardTally // routine successes, summarized once a minute (relaylog.go)
 
 	// TrustGroup opts into CheckSpoolDirTrustingGroup instead of the default
 	// single-UID CheckSpoolDir — for a relay deployed under a dedicated service
@@ -697,9 +722,13 @@ type Relay struct {
 	drainPaused      bool
 	unreadable       map[string]bool // lane dirs already reported as not readable by this uid
 	handled          atomic.Int32
-	scans            atomic.Int32 // discovery passes (tests assert no spin under backlog)
+	scans            atomic.Int32  // discovery passes (tests assert no spin under backlog)
+	poll             time.Duration // discovery poll backstop; zero means spoolPoll (tests only)
+	waker            *dirWaker     // owned by the serve goroutine; nil means pure polling
 	// Per-instance deterministic scheduler probe; nil uses real discovery.
 	discoverFn func(context.Context) int
+	// Per-instance directory failure fixture; nil uses the OS reader.
+	readDirFn func(string) ([]os.DirEntry, error)
 	// Instance-local fixture seam; nil always uses the retained native marker.
 	maintenanceStartup func(context.Context) (io.Closer, error)
 	// Instance-local filesystem seam; nil uses os.Remove.
@@ -823,11 +852,22 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 	}()
 	nextObservation := rl.now()
 	rl.recoverInflight()
+	// Wake on directory change, with the poll as backstop. Registration happens
+	// BEFORE the first discovery pass: EV_CLEAR keeps an event raised between a
+	// scan and the wait queued, so an arrival is never lost to that gap.
+	waker, wakeErr := newDirWaker()
+	if wakeErr != nil {
+		rl.Log.Warn("relay: wake-on-arrival unavailable; polling only", "err", wakeErr)
+	}
+	defer waker.close()
+	rl.waker = waker
+	_ = waker.add("", rl.Spool)
 	discover := func(ctx context.Context) int { return rl.discoverTracked(ctx, duties) }
 	if rl.discoverFn != nil {
 		discover = rl.discoverFn
 	}
 	lastSweep := rl.now()
+	defer rl.flushForwardSummary()
 	for {
 		select {
 		case <-ctx.Done():
@@ -848,21 +888,24 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		}
 		if rl.now().Sub(lastSweep) > time.Minute {
 			rl.sweep()
+			rl.flushForwardSummary()
 			lastSweep = rl.now()
 		}
 		// A delivered wake is not proof the request file was claimed yet:
 		// its worker can consume the wake before the forward goroutine runs.
 		// Bound EVERY discovery pass, including continuous fresh wakes, while
 		// independent lane workers keep draining without this polling delay.
-		select {
-		case <-ctx.Done():
-			if waitWorkers {
-				rl.workers.Wait()
-			}
-			return rl.settlementError()
-		case <-time.After(spoolPoll):
-		}
+		// Wakes on a spool-root or lane change, else after the poll; the loop top
+		// handles ctx.Done, so cancellation latency stays at most one poll.
+		waker.wait(ctx, rl.pollInterval())
 	}
+}
+
+func (rl *Relay) pollInterval() time.Duration {
+	if rl.poll > 0 {
+		return rl.poll
+	}
+	return spoolPoll
 }
 
 func (rl *Relay) settlementError() error {
@@ -950,10 +993,35 @@ func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) in
 		return 0
 	}
 	rl.scans.Add(1)
-	files, _ := filepath.Glob(filepath.Join(rl.Spool, "*", "req", "*.json"))
+	// One directory enumeration supplies both request discovery and the
+	// existing permission diagnostic. The prior glob plus diagnostic opened
+	// every lane's req directory twice on every 150ms pass.
 	seen := map[string]bool{}
-	for _, f := range files {
-		seen[filepath.Base(filepath.Dir(filepath.Dir(f)))] = true
+	unreadable := map[string]error{}
+	readDir := os.ReadDir
+	if rl.readDirFn != nil {
+		readDir = rl.readDirFn
+	}
+	if lanes, _ := readDir(rl.Spool); lanes != nil {
+		for _, lane := range lanes {
+			// Register BEFORE listing req/ (see serve): the lane dir catches a
+			// req/ created later, req/ catches arrivals. Both are skipped
+			// silently when absent; the poll backstop covers them.
+			if lane.IsDir() {
+				_ = rl.waker.add(lane.Name(), filepath.Join(rl.Spool, lane.Name()))
+				_ = rl.waker.add(lane.Name()+"/req", filepath.Join(rl.Spool, lane.Name(), "req"))
+			}
+			entries, err := readDir(filepath.Join(rl.Spool, lane.Name(), "req"))
+			if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
+				unreadable[lane.Name()] = err
+			}
+			for _, entry := range entries {
+				if strings.HasSuffix(entry.Name(), ".json") {
+					seen[lane.Name()] = true
+					break
+				}
+			}
+		}
 	}
 	rl.laneMu.Lock()
 	if rl.lanes == nil {
@@ -963,17 +1031,13 @@ func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) in
 	// Glob silently skips a lane directory this uid cannot enter (a client
 	// without the trust group created it 0700). Say so ONCE per lane in the
 	// relay's own log, so a hung client has a daemon-side trace to find.
-	if lanes, _ := os.ReadDir(rl.Spool); lanes != nil {
-		for _, l := range lanes {
-			if !l.IsDir() || rl.unreadable[l.Name()] {
-				continue
-			}
-			if _, err := os.ReadDir(filepath.Join(rl.Spool, l.Name(), "req")); err != nil && errors.Is(err, fs.ErrPermission) {
-				rl.unreadable[l.Name()] = true
-				rl.Log.Warn("relay: lane directory not readable by this uid; its requests will never be seen — "+
-					"chmod g+rwx it (owner) or start the client with SIRSI_RELAY_TRUST_GROUP", "lane", l.Name(), "err", err)
-			}
+	for lane, err := range unreadable {
+		if rl.unreadable[lane] {
+			continue
 		}
+		rl.unreadable[lane] = true
+		rl.Log.Warn("relay: lane directory not readable by this uid; its requests will never be seen — "+
+			"chmod g+rwx it (owner) or start the client with SIRSI_RELAY_TRUST_GROUP", "lane", lane, "err", err)
 	}
 	delivered := 0
 	for agent := range seen {
@@ -1120,6 +1184,12 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 	}
 	rl.handled.Add(1)
 	sr := rl.forward(agent, id, inflight)
+	if sr.Status == statusHoldForRetry && sr.unsentMaatRead {
+		// Only initial, provably unsent reads fail without queueing; existing
+		// outbox entries keep their existing retry custody.
+		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: "relay: Ma'at read unavailable; service not reached and read not queued"}})
+		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
+	}
 	if sr.Status == statusHoldForRetry {
 		// ADR-069: the service was unreachable — HOLD the request in the
 		// relay-owned outbox/ (which the client never touches, so no ownership
@@ -1296,7 +1366,7 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		}
 		return outboxHeld
 	}
-	sr := rl.forward(agent, id, inflight)
+	sr := rl.forwardQueued(agent, id, inflight)
 	switch {
 	case sr.Status == statusHoldForRetry:
 		if err := os.Rename(inflight, f); err != nil { // provably never reached
@@ -1527,6 +1597,31 @@ func neverReachedService(err error) bool {
 	return false
 }
 
+// A nested DNS/dial cause is not sufficient when another wrapper identifies
+// a read/write phase or several competing causes. Leave those outcomes unknown.
+// This stricter check applies to initial MaatRead forwards only. Legacy queued
+// reads keep their old classification until an independently safe durable
+// frontier exists; that compatibility retains the legacy replay risk.
+func maatReadNeverReached(err error) bool {
+	if err == nil {
+		return false
+	}
+	current := err
+	for depth := 0; current != nil; depth++ {
+		if depth >= 32 {
+			return false
+		}
+		if _, joined := current.(interface{ Unwrap() []error }); joined {
+			return false
+		}
+		if op, ok := current.(*net.OpError); ok && op.Op != "dial" {
+			return false
+		}
+		current = errors.Unwrap(current)
+	}
+	return neverReachedService(err)
+}
+
 // isTLSHandshakeTimeout reports whether err is exactly what http.Client.Do
 // returns for a stalled TLS handshake: a *url.Error whose Err is net/http's own
 // unexported tlsHandshakeTimeoutError leaf. It is matched by the leaf's type
@@ -1569,6 +1664,16 @@ func queuedForRetryResponse(id string) spoolResponse {
 }
 
 func (rl *Relay) forward(agent, id, path string) spoolResponse {
+	return rl.forwardWithQueuePolicy(agent, id, path, false)
+}
+
+// Preserve legacy queued-read classification until an ordering frontier is
+// available; this is compatibility, not proof that ambiguous replay is safe.
+func (rl *Relay) forwardQueued(agent, id, path string) spoolResponse {
+	return rl.forwardWithQueuePolicy(agent, id, path, true)
+}
+
+func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spoolResponse {
 	fail := func(status int, msg string) spoolResponse {
 		b, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: msg}})
 		return spoolResponse{Status: status, Body: b}
@@ -1637,6 +1742,7 @@ func (rl *Relay) forward(agent, id, path string) spoolResponse {
 	forwardClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	t0 := time.Now()
 	resp, err := forwardClient.Do(httpReq)
 	// rs-30 SAFE re-dial (ADR-062 relay trust boundary): if the first attempt
 	// PROVABLY never reached the service (neverReachedService — a dial/DNS-phase
@@ -1650,7 +1756,11 @@ func (rl *Relay) forward(agent, id, path string) spoolResponse {
 	// CRITICAL: the retry is gated on neverReachedService — a post-send failure
 	// (response lost mid-flight) is NEVER retried here; it falls through to the
 	// OUTCOME-UNKNOWN branch below, the exact discipline the durable outbox uses.
-	if err != nil && neverReachedService(err) {
+	neverReached := neverReachedService
+	if req.Method == "MaatRead" && !queued {
+		neverReached = maatReadNeverReached
+	}
+	if err != nil && neverReached(err) {
 		forwardClient.CloseIdleConnections()
 		if hr2, berr := buildReq(); berr == nil {
 			rl.Log.Warn("relay: forward never reached service, re-dialing once on a fresh connection", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
@@ -1658,12 +1768,11 @@ func (rl *Relay) forward(agent, id, path string) spoolResponse {
 		}
 	}
 	if err != nil {
-		if neverReachedService(err) {
-			// Provably never reached the service → NOT committed → hold for
-			// ordered retry rather than drop (ADR-069). The sentinel tells
-			// handleOne to move it to the outbox and tell the client it is queued.
-			rl.Log.Warn("relay: service unreachable, holding request for ordered retry", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
-			return spoolResponse{Status: statusHoldForRetry}
+		if neverReached(err) {
+			// Every attempted forward was classified never sent. The caller
+			// decides whether to hold the request or return a read failure.
+			rl.Log.Warn("relay: service unreachable before request was sent", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
+			return spoolResponse{Status: statusHoldForRetry, unsentMaatRead: req.Method == "MaatRead"}
 		}
 		return unknown("service unreachable or connection lost: " + err.Error())
 	}
@@ -1675,7 +1784,7 @@ func (rl *Relay) forward(agent, id, path string) spoolResponse {
 	if len(body) > spoolMaxResponse {
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
-	rl.Log.Info("relay: forwarded", "agent", agent, "method", req.Method, "id", id, "status", resp.StatusCode)
+	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: resp.StatusCode == http.StatusBadGateway}
 }
 

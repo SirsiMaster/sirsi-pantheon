@@ -1,6 +1,6 @@
 # RA-P04 — Release train
 
-Owner: Ra. Source: `scripts/release-train.sh`, `scripts/release-prep-changelog.py`. Revision: main `c1a78077`. Observed: v0.24.69 run on 2026-10-05.
+Owner: Ra. Source: `scripts/release-train.sh`, `scripts/release-train-qualify.py`, `scripts/release-prep-changelog.py`. The source change below is a candidate; the historical v0.24.69 run does not establish its deployment.
 
 ## Logical view
 ```mermaid
@@ -9,18 +9,19 @@ flowchart TD
   B -- yes --> STOP1([STOP])
   B -- no --> C[Changelog prep on release/version from origin/main]
   C --> D[Push - confirm remote head equals local]
-  D --> E[Open PR - wait for CI]
+  D --> E[Open PR - wait for all named CI gates]
   E -- CI failed --> STOP2([STOP])
-  E -- green --> F[Squash-merge - confirm MERGED]
-  F --> G{deploy-service?}
-  G -- yes --> H[gcloud run deploy sirsi-router from origin/main - require 100% traffic on new revision]
+  E -- green --> F[Merge exact reviewed head and verify merge tree]
+  F --> Q[Qualify CI, canon and secrets on exact merge]
+  Q --> G{deploy-service?}
+  G -- yes --> H[Deploy router from verified merge - require 100% traffic on new revision]
   G -- no --> I
-  H --> I[Tag origin/main, push tag]
+  H --> I[Tag verified merge, push tag]
   I --> J[Wait for the Release workflow to finish green]
   J --> K[brew upgrade on the M1, check version]
   K -- wrong version --> STOP3([STOP])
-  K --> L[M5 best effort: hostname then LAN address, upgrade and restart loops]
-  L --> M[Kickstart the M1 loops, print the M5 outcome]
+  K --> L[M5 best effort: configured endpoints, report installation]
+  L --> M[Preserve running consumers; report loaded-image adoption separately]
 ```
 Every gate through the M1 upgrade is a hard stop. The M5 is best-effort and never a gate: the last line reports whether it was upgraded, reached but not on the version, or unreachable. Service deploy precedes the tag so a new Store method exists server-side before clients ship.
 
@@ -28,13 +29,15 @@ Every gate through the M1 upgrade is a hard stop. The M5 is best-effort and neve
 ```mermaid
 flowchart LR
   CL[CHANGELOG Unreleased] --> PREP[release-prep-changelog.py] --> PR[(release PR)]
-  PR --> MAIN[(origin/main)]
-  MAIN -->|source| RUN[(Cloud Run revision)]
-  MAIN -->|tag| WF[Release workflow] --> CASK[(Homebrew cask)]
+  PR --> MERGE[(verified merge)]
+  MERGE -->|source| RUN[(Cloud Run revision)]
+  MERGE -->|tag| WF[Release workflow] --> CASK[(Homebrew cask)]
   CASK --> M1[M1 binary]
   CASK --> M5[M5 binary over SSH]
 ```
 ## Failure and recovery
 - Tag collision (observed 2026-10-05: another line tagged v0.24.70-86): STOP, no force. Reconciliation is by merging the lines (PR #983), not by retagging.
 - Combined push that fails lint no longer proceeds: each step verifies its own result.
-- Rollback of a bad release: OPEN, not scripted.
+- Version-bound router rollback is attempted before publication when appropriate; unknown or published tag outcomes suppress automatic rollback. Client rollback remains a separate operation.
+- Existing release branches and worktrees are preserved. A timeout, missing or failed gate, changed head, or mismatched merge tree stops the train before it signs or publishes.
+- A workflow can be rerun after client-side qualification and before merge, deployment, or tagging. GitHub's server-side required-check policy must cover the PR gates to close the merge race; the robot's protection read returned HTTP 403, so that coverage is not yet verified. The post-merge check is also a point-in-time observation and is not atomic with deployment or tagging. For a partial rerun, the candidate checks each required job's most recent actual attempt and its matching check-run identity.

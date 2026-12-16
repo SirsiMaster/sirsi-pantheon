@@ -284,6 +284,17 @@ CREATE INDEX IF NOT EXISTS idx_tasks_scope ON tasks(project_id, router_namespace
 -- A2A property 6). First-ack-wins; never touches status. Same IF NOT EXISTS
 -- idiom as v21 so it upgrades a live ledger and equips a fresh one.
 ALTER TABLE items ADD COLUMN IF NOT EXISTS acked_at TEXT NOT NULL DEFAULT '';
+-- v27 — first-claim timestamp (Ra charter M0 T4, wake latency). Written once by
+-- the claim UPDATEs (CASE WHEN first_claimed_at='' ...), never by renew/start/
+-- requeue; no backfill, so rows claimed before v27 stay '' and are excluded.
+ALTER TABLE items ADD COLUMN IF NOT EXISTS first_claimed_at TEXT NOT NULL DEFAULT '';
+-- v28 — durable "was started" witness on tasks. Written once by the task claim
+-- UPDATEs (CASE WHEN first_claimed_at='' ...), never cleared by reset-attempts,
+-- release or withdraw; no backfill, so rows claimed before v28 stay ''.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS first_claimed_at TEXT NOT NULL DEFAULT '';
+-- v29 — the host token that issued each session, set by the server from the authenticated bearer at mint.
+-- '' = bootstrap/legacy/unattributed; no backfill. DiscardMintedToken revokes only sessions with a matching id.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS token_id TEXT NOT NULL DEFAULT '';
 
 
 -- Which session holds each lease. A side table, not columns on items/tasks:
@@ -519,6 +530,31 @@ CREATE TABLE IF NOT EXISTS host_token_scopes (
     PRIMARY KEY (token_id, agent)
 );
 
+-- v26 — Ma'at decision ledger (see store.go v26). Append-only; not granted to router_reader.
+CREATE TABLE IF NOT EXISTS maat_decisions (
+    id               TEXT PRIMARY KEY,
+    producer_host    TEXT NOT NULL,
+    producer_session TEXT NOT NULL,
+    receipt_time     TEXT NOT NULL,
+    source_time      TEXT NOT NULL DEFAULT '',
+    payload_version  TEXT NOT NULL DEFAULT 'v1',
+    raw_bytes        BYTEA NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_maat_decisions_host_time ON maat_decisions(producer_host, receipt_time);
+
+-- v30 — lane-to-Mac pins, operator-set, report-only (see store.go v30). Retired rows are kept. Not granted to
+-- router_reader.
+CREATE TABLE IF NOT EXISTS lane_machine_pins (
+    agent      TEXT NOT NULL,
+    machine_id TEXT NOT NULL,
+    set_by     TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    created    TEXT NOT NULL,
+    retired    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (agent, machine_id, created)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lane_machine_pins_active ON lane_machine_pins(agent, machine_id) WHERE retired = '';
+
 -- ── grants: the service is DML-only; DDL belongs to router_migrator ────────
 GRANT USAGE ON SCHEMA router TO router_service;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA router TO router_service;
@@ -543,6 +579,6 @@ DO $$ BEGIN
 END $$;
 
 -- ── version — last, so a partial apply never publishes a version it does not have ──
-INSERT INTO schema_version(version, applied_at) VALUES (25, router.now_rfc3339())
-  ON CONFLICT (singleton) DO UPDATE SET version = 25, applied_at = router.now_rfc3339()
-  WHERE schema_version.version < 25;
+INSERT INTO schema_version(version, applied_at) VALUES (30, router.now_rfc3339())
+  ON CONFLICT (singleton) DO UPDATE SET version = 30, applied_at = router.now_rfc3339()
+  WHERE schema_version.version < 30;

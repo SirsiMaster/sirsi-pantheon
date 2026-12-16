@@ -81,6 +81,8 @@ func (e *Engine) applicableRules(opts ScanOptions) []ScanRule {
 
 // ScanResult holds the aggregated results of a full scan.
 type ScanResult struct {
+	// FullScan is set only by the full-scan orchestrator after all scan stages.
+	FullScan bool
 	// All findings across all rules
 	Findings []Finding
 

@@ -14,6 +14,7 @@ struct PantheonReleaseWorkspaceView: View {
     @State private var credentialError: String?
     @State private var readingSource = false
     @State private var readingCredentials = false
+    @State private var sourceBinding = MaatReleaseReviewBinding()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,6 +32,7 @@ struct PantheonReleaseWorkspaceView: View {
             }
         }
         .task { engine.loadProjectRoot() }
+        .onChange(of: engine.projectRoot) { _ in resetSource() }
     }
 
     private var header: some View {
@@ -65,7 +67,6 @@ struct PantheonReleaseWorkspaceView: View {
             } else {
                 Button { Task { await readSourceContract() } } label: {
                     Label("Inspect source contract", systemImage: "checklist")
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(emerald)
@@ -88,7 +89,6 @@ struct PantheonReleaseWorkspaceView: View {
             } else {
                 Button { Task { await readCredentials() } } label: {
                     Label("Check local signing identities", systemImage: "checkmark.shield")
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
             }
@@ -107,7 +107,7 @@ struct PantheonReleaseWorkspaceView: View {
                     Label("Open Stack Lab recipes", systemImage: "square.3.layers.3d")
                 }
                 .buttonStyle(.bordered)
-                NavLink { StackLabView(engine: engine) } label: {
+                NavLink { MaatWorkspaceView(engine: engine, opensReleasePreflight: true) } label: {
                     Label("Review readiness", systemImage: "checkmark.circle")
                 }
                 .buttonStyle(.bordered)
@@ -239,12 +239,17 @@ struct PantheonReleaseWorkspaceView: View {
     }
 
     @MainActor private func readSourceContract() async {
-        guard let root = engine.projectRoot else { return }
+        guard let root = engine.projectRoot, !readingSource else { return }
+        let ticket = sourceBinding.begin(root: root)
         readingSource = true
         sourceError = nil
         source = nil
         let raw = await SirsiEngine.run(args: ["maat", "preflight", "release", "--root", root, "--json"], stdin: nil)
-        source = MaatReleaseContractPreflight.decode(raw)
+        guard sourceBinding.isCurrent(ticket, selectedRoot: engine.projectRoot) else { return }
+        if let result = MaatReleaseContractPreflight.decode(raw),
+           MaatReleaseReviewBinding.canonical(result.root) == ticket.root {
+            source = result
+        }
         if source == nil {
             sourceError = "Pantheon could not decode the typed source-contract result. No build or release action ran. Retry this read or open Ma'at evidence."
         }
@@ -264,6 +269,8 @@ struct PantheonReleaseWorkspaceView: View {
     }
 
     private func resetSource() {
+        sourceBinding.invalidate()
+        readingSource = false
         source = nil
         sourceError = nil
     }

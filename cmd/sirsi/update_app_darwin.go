@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/selfupdate"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/setup"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/updater"
@@ -30,6 +31,7 @@ type maatAppUpdateStore interface {
 
 type maatAppUpdateOps struct {
 	storeStatus        func() maat.DefaultStoreStatus
+	initStore          func() (string, error)
 	openStore          func() (maatAppUpdateStore, error)
 	journal            func() (maat.DecisionJournal, error)
 	stage              func(context.Context, string, *updater.Release) (maintenanceInstallerPlan, error)
@@ -43,6 +45,7 @@ type maatAppUpdateOps struct {
 
 var maatAppUpdateDependencies = maatAppUpdateOps{
 	storeStatus:        maat.InspectDefaultStore,
+	initStore:          maat.InitializeDefaultStore,
 	openStore:          func() (maatAppUpdateStore, error) { return maat.OpenDefaultStore() },
 	journal:            func() (maat.DecisionJournal, error) { return maat.NewDefaultDecisionJournal() },
 	stage:              stageMaatAppUpdatePackage,
@@ -57,8 +60,26 @@ var maatAppUpdateDependencies = maatAppUpdateOps{
 var maatAppUpdatePackageInspector = inspectAppUpdatePKG
 var maatAppRollbackPackageInspector = inspectAppRollbackPKG
 
-func reconcilePendingMaatAppUpdate() (bool, error) {
+// appUpdateStoreStatus reports the failure-memory store status. Genuine first
+// use (exactly DefaultStoreUninitialized, nothing on disk) is initialized the
+// way `sirsi maat repair` does; Incomplete or damaged state is returned
+// untouched so callers keep refusing it.
+func appUpdateStoreStatus() (maat.DefaultStoreStatus, error) {
 	status := maatAppUpdateDependencies.storeStatus()
+	if status.State != maat.DefaultStoreUninitialized || maatAppUpdateDependencies.initStore == nil {
+		return status, nil
+	}
+	if _, err := maatAppUpdateDependencies.initStore(); err != nil {
+		return status, fmt.Errorf("Ma'at app update: initialize failure-memory store on first use: %w; no Installer action occurred", err)
+	}
+	return maatAppUpdateDependencies.storeStatus(), nil
+}
+
+func reconcilePendingMaatAppUpdate() (bool, error) {
+	status, initErr := appUpdateStoreStatus()
+	if initErr != nil {
+		return true, initErr
+	}
 	if status.State != maat.DefaultStoreReady {
 		return true, errors.New("Ma'at app update requires the existing initialized failure-memory store; no network check or Installer action occurred")
 	}
@@ -141,7 +162,10 @@ func installAppReleaseWithMaatDirection(rel *updater.Release, rollback bool) err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	status := maatAppUpdateDependencies.storeStatus()
+	status, initErr := appUpdateStoreStatus()
+	if initErr != nil {
+		return initErr
+	}
 	if status.State != maat.DefaultStoreReady {
 		return errors.New("Ma'at app update requires the existing initialized failure-memory store; no installer was opened")
 	}
@@ -297,11 +321,35 @@ func sameInstalledAppUpdateObservation(a, b maat.AppUpdateObservation) bool {
 }
 
 func observeAppUpdateLiveSchema() (int, error) {
-	dbPath, err := resolveRouterDBPath()
+	return observeLiveSchemaWith(resolveRouterDBPath, resolveLiveSchema, serviceLedgerSchema)
+}
+
+// observeLiveSchemaWith reads the local ledger when this host has one. When the
+// ledger of record is the router service (SIRSI_ROUTER_URL https or spool relay)
+// there is no local DB, so the schema is asked of the service itself. An older
+// service without LedgerSchemaVersion, or an unreachable one, refuses.
+func observeLiveSchemaWith(path func() (string, error), local func(string) (int, error), service func() (int, error)) (int, error) {
+	dbPath, pathErr := path()
+	if pathErr == nil {
+		return local(dbPath)
+	}
+	schema, err := service()
+	if err != nil {
+		return 0, fmt.Errorf("no local ledger (%v) and the router service did not report its schema (older service without LedgerSchemaVersion, or unreachable): %w", pathErr, err)
+	}
+	if schema <= 0 {
+		return 0, fmt.Errorf("router service reported an invalid ledger schema %d", schema)
+	}
+	return schema, nil
+}
+
+func serviceLedgerSchema() (int, error) {
+	store, err := routerstore.Resolve()
 	if err != nil {
 		return 0, err
 	}
-	return resolveLiveSchema(dbPath)
+	defer func() { _ = store.Close() }()
+	return store.LedgerSchemaVersion()
 }
 
 func recheckAppUpdateSchema(reviewed int) error {

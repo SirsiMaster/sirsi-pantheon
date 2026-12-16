@@ -28,6 +28,8 @@ import (
 var loadBearingPidFiles = []string{
 	"gemma-server.pid", // the warm local-model broker (`sirsi gemma serve`)
 	"gemma-worker.pid", // the router-facing gemma worker
+	// ADR-065 informer; written by internal/router only while serving a lane.
+	"router-informer.pid",
 }
 
 // ColimaVMReservation reports the memory reservation the running Colima VM was

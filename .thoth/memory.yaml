@@ -1,4 +1,129 @@
 # 𓁟 Thoth — Project Memory for Sirsi Pantheon
+# 2026-11-30: PR #1530 merged as 2cb68f1 and #1531 as 46f9e2a. Cloud Run
+# revision sirsi-router-s-5ba32f6134e6c181a4cbb68c is healthy and serves 100%;
+# image digest 6a425a23b2ba235edd72dd2353dbd5006b408a93dbb06250a76228696bcdd631.
+# Ma'at stage-only exact 46f9 succeeded (terminal 51efe72c16ae4ef280d721c7c34e806e).
+# Guarded promotion shifted traffic successfully, but post-promotion tag removal
+# refused Cloud Run's valid untagged/null spec entry; its rollback guard also
+# failed closed. Terminal bf5d63059ac94a8a98e21dcb8d5b7d76 is child_failed,
+# not a rollback claim. Readback confirms new revision healthy at 100%; prior
+# serving revision remains tagged at zero. Follow-up branch
+# codex/router-null-spec-traffic-guard-20261130 fixes stage/tag-remove/CAS-rollback
+# validation for omitted/null zero fields; traffic-target, staged-tag, and rollback
+# synthetic tests pass fresh Ma'at terminal ccc65ca85ba74c86bca52a376ed04510.
+# Source review/PR and cleanup-tag mutation remain pending; no follow-up traffic
+# mutation has occurred.
+# Live alias task-transfer dry-runs mapped the four expected records. Actual
+# router task drain moved all four to claude-finalwishes-m5 with status/history
+# preserved: 1 in-progress, 1 pending, 2 blocked; none completed. M5 inbox remains
+# empty. Global router still has 638 open messages; this is not a global-clear
+# claim. Two rows have claimable row predicates; the two blocked rows keep their
+# external blockers. No M5 claim is impersonated. See journal 2026-11-30.
+# Nov29 M5 handoff continuation: source/main already contains PR1513's task-ledger
+# alias transfer, but the installed v0.24.181 CLI/service do not expose it and
+# the host registry is pinned before the new web alias. Isolated release branch
+# ssa/retire-finalwishes-web-alias-20261129 adds the codex-finalwishes-web ->
+# claude-finalwishes-m5 alias, hardens release/train rollback and tag reconciliation,
+# and fixes task-transfer notification: only dispatchable tasks get an atomic
+# successor wake; blocked/nonactionable rows do not. Pending/expired old task
+# wakes become superseded history; a live wake-delivery lease defers forward or
+# reverse transfer. Successor-scoped authorization is sufficient only because
+# the service validates the exact retired-alias→successor mapping itself.
+# Fresh M5 Ma'at admission 854b6b72 passed Go tests for routerstore/dispatch/router;
+# Maat registration/run works with --register-executor. Remaining: finish exact
+# independent re-review after wake-lock and successor-scope corrections; then
+# PR/merge, publish/deploy/re-pin, dry-run and transfer with live leases skipped.
+# Current M5 inbox pull is 0; raw M5 task list reports 245 pending, 143 blocked,
+# 8 in-progress plus 1 pending owner and 1 pending M1 task, while M5's latest
+# worker report says its filtered actionable ledger is 0. This projection conflict
+# is unresolved, not completion evidence. Codex web rows remain 54 blocked + 27
+# done. No live
+# row transfer, router release, Cloud Run deployment or completion claim yet.
+# Nov29 isolated Ma'at updater correction: helper self-reports `vX.Y.Z`, while
+# the selected signed release tag is canonical `X.Y.Z`. The exact helper
+# comparison now accepts only those two spellings, keeps the selected tag's
+# canonical release in the staged plan, and preserves strict current-engine
+# capability equality. Full completion scaffold passes under fresh Ma'at
+# admissions: build, repository-wide vet/lint/race, and focused/full cmd/sirsi
+# tests. No installer handoff, installed update, router
+# service deployment, or M5 alias drain has occurred; independent source review
+# accepted the narrow diff. See journal 2026-11-29.
+# Nov28 `sirsi maat gate` restored on main (successor to #1454; Codex lineage
+# 5ddb0efb -> 82a047ce -> 7057da86): cmd/sirsi/maatgate.go +
+# internal/maat/trustboundary. Modes: --pre-push, --base/--head, --lint-only
+# (needs --all or both endpoints), --report. A–H are heuristics, not
+# certification; ADR-076 unallocated. No hook-install mode. FinalWishes
+# .githooks/pre-push probes `--report`, then runs `--base X --head Y`.
+# Nov28 PR1455 successor (Codex takeover): Fleet/task-history terminal
+# projections from 15834ca7 rebased on main 2df5067c. Fleet reports retired
+# (canceled/withdrawn) separately, outside the active denominator; task rows
+# keep their raw status; a stalled terminal row no longer renders as Warn.
+# Router doctor already uses routerstore.IsTerminalTaskStatus on main.
+# Current composition: release route328ba6d passed normal deep107 packages and
+# remote exact-head verification; packaging8f05e61 passed4 new+2 existing
+# fixtures and real static builds in a normal .git-directory clone. Both fixes
+# are composed here; this new head still needs its own checks/publication/CI.
+# Earlier candidate notes below are retained historical states, not new claims.
+# Composed e212a9e checks now pass21 release/commercial+4 context fixtures,
+# both staging fixtures and targeted Go preflight; fresh Sonnet SOURCE_ACCEPT.
+# Normal publication and exact-head hosted CI/deployment remain outstanding.
+# Nov24 v165 protected native continuation source: explicitly select the existing
+# pinned v164 runtime/signer and secret-free/no-npm artifact scope for v165;
+# mismatched ref/version cannot fall through to legacy. Original synthetic RED10
+# retained. Corrected tests/review/publication and real M1 source-bound readback
+# pending; no tag, signing, enrollment, keys or host adoption changed.
+# Qualification update: runtime71ef unchanged; final47084 synthetic19+contract
+# PASS, fresh exact-source Sonnet ACCEPT. OriginalRED10 and laterc89 test-harness
+# failure retained. SHA11:53 pinned M1 metadata accepted, not job/signing proof.
+# Normal publication/CI and actual artifact/cask acceptance remain required.
+# CI increment: both release-route suites now run unconditionally in existing
+# Lint; 20 focused fixtures plus the commercial contract passed on5ab2. Fixed
+# synthetic PATH does not inherit runner secrets/context. This composition on
+# reviewed signoff1c8 needs its own execution/review and normal publication.
+# Normal deep60693 publication failed on stale deliberate workflow test pin;
+# update only reviewed workflow SHA b2ce4acf and provenance, not observer policy
+# or negative controls. Preserve original failure; fresh full gate still owed.
+
+# Nov24 isolated service-context packaging repair on merged d8d56013/e917:
+# explicitly publish only binary0755 and copied public assets0644, preserving
+# private context0700 and unrelated private files0600; force buildvcs=true.
+# Actual inert-compiler RED cc45eac1: 4 tests/8 expected failures on d8 source;
+# GREEN cfbd113a: 4 tests PASS on repair, no skips. Fresh own M5 native CPU1
+# executions, canonical released outcomes1/0. Real compile/VCS stamping,
+# container startup and deployment remain unqualified. Parent source-accepted
+# exact64505/63b70 and authorized clean real compilation. Both existing staging
+# Go mocks now create only the named inert executable0700; all prior guards
+# remain. Fresh b249ed76 passed the4 new tests plus staged-tag/traffic-target
+# fixtures; clean-commit offline static compilation is the next qualification.
+# Original failed stage/image receipts preserved; no cloud/installed/policy change.
+# Go1.26.11 silently omits VCS data in linked worktrees even with buildvcs=true;
+# normal clone+exact embedded revision/modified=false checks are required by
+# the publisher. No failed revision was promoted; old service remains100%.
+# Nov24 production completion-policy candidate: embeds newly authored protocol,
+# exact item/required commands/classification, fixed launcher and independent
+# physical Git boundary. Initial helper-selector RED/GREEN and upward-Git RED
+# retained; corrected31af21root44sub PASS0testskip (entryfixture no-test package).
+# Current-main349 composition retains exact runtime/test blobs; normal full
+# publication, standalone distribution and owner-readable mirrors still pending.
+# No historical152, system-library provenance or atomic canon snapshot claim.
+# Nov24 verified idle owner sign-off candidate: shared board gains one exact-task
+# evidence form using existing IAP/editor authority, explicit opening-account
+# binding and single-attempt uncertainty handling. Owner completion must refuse
+# every retained custody field atomically, including expired/malformed state.
+# Authored synthetic controls UNRUN; no deployment, task completion or historical
+# admission backfill is implied. Original rootguard evidence separately accepted.
+# Qualification update: signoffbc9 actual19root34subGo+13NodePASS0skip; detector0;
+# synthetic desktop/mobile onePOST/focus-inside confirmed, fresh Sonnet finish
+# disposition ship for UI extension only. Publication/CI/deployment still owed.
+# PR1441 mergedb696, standalonebb2c698 restored/check-contractPASS; old installed
+# v162 exact-item incompatibility remains separately tracked, no CLI adoption.
+# Nov22 combined TaskWhy diagnostic+inert thread-watch fixture source onmain7e56.
+# Ten non-memory paths match reviewed baca(8) and4b757(2) blobs exactly. THIS
+# COMPOSITION UNRUN; separatebaca5+13/red6/staticpass andfixture5/red1 packets
+# are not combined-runtime proof. No claim/service/install guard changed.
+# Full gates/race, formal validator custody and publication remain open;
+# ReadingRoom/Workspace mirrors unpublished. Root105/retentionHOLD separate.
+# 2026-11-08 isolated router-recipient-terminal candidate on main1ddd529: RecipientLoad excludes done+canceled, preserving age/lease/threshold checks. Guarded/raw fixture controls added; no tests/builds run, pending separate explicit SHA scope and fresh admission. Disjoint from Ma'at PR1375; no sends, bypass, deployment or product-completion claim. See journal 2026-11-08.
 # Current release preparation 2026-10-25: candidate0.24.137 derives from exact
 # Main1f227096/treea1977180 on public136eff2. Qualified976 normal/race names each,
 # strict Swift Release and160Swift passes with explicit skips; not whole-product
@@ -318,6 +443,17 @@ sync_protocol:
 # Only loopback endpoints are accepted; the same local-provider predicate
 # prevents a selected Native v2 endpoint from becoming a remote rung. This is
 # ABI consumption only—SNE retains runtime lifecycle and qualification.
+# 2026-11-24: v0.24.165 tag 9f7b0362018e5ecd738dbbf7c91899c3a8f2c723 reached the
+# single M1 signer, and DMG/PKG signatures plus notarization validated, but run
+# 45427969009 stopped before upload/publication: hdiutil reported the guard mount
+# through /private/var while tempfile requested /var. Draft 456974029 remains
+# empty. Do not claim release completion. Branch
+# codex/recover-v165-publication-mount-alias-20261124 (21aa4a36384369cfcc521a4cea2c64bdbf1ba748)
+# compares actual mount identity with os.path.samefile; its 83 publisher/guard
+# tests passed under Maat. Draft PR #1444 is awaiting CI and claude-deck review.
+# Exact signed assets and failure receipts remain in Actions artifacts for run
+# 45427969009; any continuation must reuse them on the sole qualified M1 route,
+# without rebuilding or re-signing. Counter retention remains HELD.
 # 2026-09-27 (SSA): Pantheon v0.24.2 release candidate head 96d78cf1 binds
 # native Ra handoff messages to the declared local Horus identity `horus` and
 # removes the editable sender field/undeclared `horus-local` alias. Swift

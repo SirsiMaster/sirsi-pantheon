@@ -92,20 +92,135 @@ func (s *SQLiteStore) MintScopedHostToken(host, label string, agents []string) (
 	if len(list) == 0 {
 		return "", HostToken{}, errors.New("routerstore: MintScopedHostToken: at least one agent is required (use MintHostToken for an unscoped token)")
 	}
-	tok, rec, err := s.MintHostToken(host, label)
+	if host == "" {
+		return "", HostToken{}, errors.New("routerstore: MintScopedHostToken: host is required")
+	}
+	id, err := randomHex(8)
 	if err != nil {
 		return "", HostToken{}, err
 	}
-	for _, a := range list {
-		if _, err := s.exec(`INSERT INTO host_token_scopes(token_id,agent) VALUES(?,?)`, rec.ID, a); err != nil {
-			// A token minted without its scope would be UNSCOPED: revoke it rather than leave it behind.
-			_ = s.RevokeHostToken(rec.ID)
-			return "", HostToken{}, fmt.Errorf("routerstore: MintScopedHostToken: record scope: %w", err)
-		}
+	tok, err := randomHex(32)
+	if err != nil {
+		return "", HostToken{}, err
 	}
+	now := s.clock().Format(time.RFC3339)
+	// One transaction: no reader (or backup) can ever see this token without its scope,
+	// which would read as UNSCOPED (SSA 20261106-164621).
+	if err := s.mintScopedTx(id, tok, host, label, now, list, mintFaults{}); err != nil {
+		return "", HostToken{}, err
+	}
+	rec := HostToken{ID: id, Host: host, Label: label, Created: now}
 	sort.Strings(list)
 	rec.Agents = list
 	return tok, rec, nil
+}
+
+// Structured outcomes of a failed scoped mint (errors.Is-able on the returned *MintError). They are
+// nonsecret: a MintError names the attempt id (the token id) and never the token or its hash.
+var (
+	// ErrMintRolledBack: the transaction failed and was rolled back; no token row exists.
+	ErrMintRolledBack = errors.New("routerstore: scoped mint rolled back")
+	// ErrMintRollbackFailed: the rollback itself failed; the attempt id MUST be checked with ListHostTokens.
+	ErrMintRollbackFailed = errors.New("routerstore: scoped mint rollback failed")
+	// ErrMintCommitUncertain: Commit returned an error; the token may or may not exist (attempt id names it).
+	ErrMintCommitUncertain = errors.New("routerstore: scoped mint commit outcome uncertain")
+	// ErrMintPanic: the mint transaction panicked (it was rolled back first; see Outcomes for the rollback result).
+	ErrMintPanic = errors.New("routerstore: scoped mint panicked")
+)
+
+// MintError is a failed scoped mint. AttemptID is the nonsecret token id of the attempt.
+type MintError struct {
+	AttemptID string
+	Outcomes  []error // one or more of the ErrMint* sentinels
+	Cause     string  // sanitized cause text (token and hash redacted)
+}
+
+func (e *MintError) Error() string {
+	parts := make([]string, len(e.Outcomes))
+	for i, o := range e.Outcomes {
+		parts[i] = o.Error()
+	}
+	return fmt.Sprintf("routerstore: MintScopedHostToken attempt %s: %s: %s", e.AttemptID, strings.Join(parts, "; "), e.Cause)
+}
+
+// Unwrap exposes every outcome sentinel to errors.Is.
+func (e *MintError) Unwrap() []error { return e.Outcomes }
+
+// mintFaults lets tests inject failures at the real side-effect points; the zero value is real behavior.
+type mintFaults struct {
+	afterInsert func() error
+	commit      func(*txHandle) error
+	rollback    func(*txHandle) error
+}
+
+func (s *SQLiteStore) mintScopedTx(id, tok, host, label, now string, list []string, f mintFaults) (err error) {
+	tx, berr := s.beginImmediate()
+	if berr != nil {
+		return berr // nothing was started
+	}
+	redact := func(m string) string {
+		return strings.NewReplacer(tok, "[redacted]", hashToken(tok), "[redacted]").Replace(m)
+	}
+	// Once commitStarted is set the transaction's fate is unknowable from here (the commit may have applied, then
+	// failed or panicked), so no outcome after that point may ever say "rolled back". database/sql ends a Tx on
+	// Commit even when it errors (connection released), and a failed statement does NOT roll back by itself, so
+	// the explicit Rollback below is what releases the connection on the pre-commit paths.
+	commitStarted := false
+	outcome := func(base error, cause string) *MintError {
+		me := &MintError{AttemptID: id, Cause: redact(cause)}
+		if base != nil {
+			me.Outcomes = append(me.Outcomes, base)
+		}
+		rbErr := tx.Rollback()
+		if f.rollback != nil {
+			rbErr = f.rollback(tx)
+		}
+		switch {
+		case commitStarted:
+			me.Outcomes = append(me.Outcomes, ErrMintCommitUncertain)
+			// ErrTxDone is the expected answer after a Commit; anything else is a real rollback failure.
+			if rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
+				me.Outcomes = append(me.Outcomes, ErrMintRollbackFailed)
+				me.Cause += "; rollback: " + redact(rbErr.Error())
+			}
+		case rbErr == nil: // "rolled back" only when Rollback itself returned nil; ErrTxDone is not that
+			me.Outcomes = append(me.Outcomes, ErrMintRolledBack)
+		default:
+			me.Outcomes = append(me.Outcomes, ErrMintRollbackFailed)
+			me.Cause += "; rollback: " + redact(rbErr.Error())
+		}
+		return me
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			// the panic value is never printed: it could carry the token
+			err = outcome(ErrMintPanic, "panic during mint transaction")
+		}
+	}()
+	fail := func(cause error) error { return outcome(nil, cause.Error()) }
+	if _, e := tx.Exec(`INSERT INTO host_tokens(token_id,token_hash,host,label,created,revoked) VALUES(?,?,?,?,?,'')`,
+		id, hashToken(tok), host, label, now); e != nil {
+		return fail(fmt.Errorf("insert token: %w", e))
+	}
+	for _, a := range list {
+		if _, e := tx.Exec(`INSERT INTO host_token_scopes(token_id,agent) VALUES(?,?)`, id, a); e != nil {
+			return fail(fmt.Errorf("record scope: %w", e))
+		}
+	}
+	if f.afterInsert != nil {
+		if e := f.afterInsert(); e != nil {
+			return fail(e)
+		}
+	}
+	commit := tx.Commit
+	if f.commit != nil {
+		commit = func() error { return f.commit(tx) }
+	}
+	commitStarted = true
+	if e := commit(); e != nil {
+		return outcome(nil, e.Error()) // commit uncertain; also releases the tx if a seam left it open
+	}
+	return nil
 }
 
 // tokenAgents returns the lane scope of a token, sorted; nil = unscoped.
@@ -162,6 +277,47 @@ func (s *SQLiteStore) RevokeHostToken(id string) error {
 	}
 	if _, err := s.exec(`UPDATE sessions SET revoked=? WHERE host=? AND revoked=''`, now, host); err != nil {
 		return fmt.Errorf("routerstore: RevokeHostToken: revoke sessions: %w", err)
+	}
+	return nil
+}
+
+// ErrDiscardTokenID: DiscardMintedToken needs the exact id of the token it discards.
+var ErrDiscardTokenID = errors.New("routerstore: DiscardMintedToken: token id is required")
+
+// DiscardMintedToken is the publish-failure cleanup for a freshly minted token: one transaction marks THAT token
+// revoked and revokes only the sessions whose token_id equals it. Unlike RevokeHostToken it never touches another
+// token's sessions on the same host, so a failed same-host replacement cannot sign out the live fleet. Rows are
+// marked, never deleted (the revocation stays auditable; host_token_scopes is left in place like RevokeHostToken).
+// Idempotent: a token already revoked still has its sessions swept, so a retried cleanup converges. An id with no
+// token row is ErrTokenUnknown. Server-side only (notServed); the empty id is refused because ” is the
+// unattributed-session marker and would otherwise match every legacy session.
+func (s *SQLiteStore) DiscardMintedToken(tokenID string) error {
+	if strings.TrimSpace(tokenID) == "" {
+		return ErrDiscardTokenID
+	}
+	now := s.clock().Format(time.RFC3339)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("routerstore: DiscardMintedToken: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists string
+	// Postgres: lock the token row first so a concurrent session mint (FOR SHARE, mintSessionForToken)
+	// either commits before this tx revokes its sessions, or waits and then sees the revoked token.
+	if err := tx.QueryRow(`SELECT token_id FROM host_tokens WHERE token_id=?`+s.dialect().forUpdate, tokenID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTokenUnknown
+		}
+		return fmt.Errorf("routerstore: DiscardMintedToken: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE host_tokens SET revoked=? WHERE token_id=? AND revoked=''`, now, tokenID); err != nil {
+		return fmt.Errorf("routerstore: DiscardMintedToken: revoke token: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET revoked=? WHERE token_id=? AND revoked=''`, now, tokenID); err != nil {
+		return fmt.Errorf("routerstore: DiscardMintedToken: revoke sessions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("routerstore: DiscardMintedToken: commit: %w", err)
 	}
 	return nil
 }

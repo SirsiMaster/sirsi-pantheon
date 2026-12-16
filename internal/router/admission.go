@@ -1,0 +1,306 @@
+// Package router — admission.go
+//
+// Shared consumer admission (rs-37 part B, ADR-065). Two things live here so a
+// second dispatcher (the informer) can reuse them instead of copying them out
+// of RunWakeLoop:
+//
+//  1. dispatchGatesOpen — the ONE ordered sequence of gates that decides whether
+//     a consumer may be dispatched this pass. The first informer cut checked only
+//     some of these gates; that gap is why they are a single function.
+//  2. admitConsumer — adopt-or-spawn plus the pidfile marker write as one
+//     critical section under a per-agent flock, so two dispatchers racing on the
+//     same agent produce exactly one consumer.
+package router
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ── dispatch gates ──────────────────────────────────────────────────────────
+
+// Gate names, in evaluation order. dispatchGatesOpen reports the gate that
+// closed (or, when open, every gate it evaluated) by these names.
+//
+// ADDING A GATE: add it in dispatchGatesOpen AND to dispatchGateOrder here, in
+// the position it is evaluated. Never add a gate inline in RunWakeLoop — the
+// gate-coverage test (admission_test.go) fails if the two drift.
+const (
+	gateFruitlessQuarantine = "fruitless-quarantine"
+	gateQuota               = "provider-quota"
+	gateNoConsumer          = "no-dispatchable-consumer"
+	gateInboxUnreadable     = "inbox-unreadable"
+	gateInboxEmpty          = "inbox-empty"
+	gateConsumerRunning     = "consumer-running"
+	gateExitUnscored        = "exit-unscored"
+	gateBackoff             = "backoff"
+	gateFabricQuarantine    = "fabric-quarantine"
+	gateOverload            = "cpu-overload"
+	gateMeasurementWindow   = "measurement-window"
+	gateAttended            = "attended-session"
+	gateAnswerGrant         = "answer-grant"
+	gateHostSlots           = "host-consumer-slots"
+	gateSpawnCeiling        = "spawn-ceiling"
+)
+
+// dispatchGateOrder is the evaluation order of every gate.
+var dispatchGateOrder = []string{
+	gateFruitlessQuarantine, gateQuota, gateNoConsumer, gateInboxUnreadable,
+	gateInboxEmpty, gateConsumerRunning, gateExitUnscored, gateBackoff,
+	gateFabricQuarantine, gateOverload, gateMeasurementWindow, gateAttended,
+	gateAnswerGrant, gateHostSlots, gateSpawnCeiling,
+}
+
+// dispatchGateInput is the per-pass state the gates read.
+type dispatchGateInput struct {
+	RouterRoot, AgentID, ThreadID string
+	Depth                         int
+	InboxErr                      error // OpenItems error; depth is meaningless when set
+	QuotaBlocked                  bool
+	Consumer                      *ResolvedConsumer
+	Run                           *consumerRun // in-flight/last consumer, or nil
+	Scored                        bool         // Run's exit has been scored (#636 C1)
+	Fruitless                     int
+	NextDispatchAllowed           time.Time
+}
+
+// dispatchGateLatch holds the once-per-episode log latches that used to be
+// locals of RunWakeLoop; the caller owns one per lane.
+type dispatchGateLatch struct {
+	quarantineLogged bool
+	ceilingLogged    bool
+}
+
+// dispatchDecision is dispatchGatesOpen's verdict. Gate/Reason name the closing
+// gate when !Open. Evaluated lists the gates reached, in order (all of them when
+// Open) — the evidence the coverage test and a future informer log read.
+type dispatchDecision struct {
+	Open      bool
+	Gate      string
+	Reason    string
+	Evaluated []string
+}
+
+// dispatchGatesOpen is the single, ordered gate sequence for dispatching a
+// consumer. It evaluates the gates in dispatchGateOrder and short-circuits at
+// the first closed one, with the same logs and side effects the inline chain in
+// RunWakeLoop had: the gate helpers log and record exactly as before, and the
+// quarantine / spawn-ceiling latches fire once per episode.
+func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchDecision {
+	d := dispatchDecision{}
+	closed := func(gate, reason string) dispatchDecision {
+		d.Gate, d.Reason = gate, reason
+		return d
+	}
+	eval := func(gate string) { d.Evaluated = append(d.Evaluated, gate) }
+	agentID, depth := in.AgentID, in.Depth
+
+	// A lane that cannot make progress is a bug to REPORT, not a spawn to retry.
+	eval(gateFruitlessQuarantine)
+	if in.Fruitless >= wakeLoopFruitlessQuarantine {
+		if !latch.quarantineLogged {
+			latch.quarantineLogged = true
+			log.Printf("wake-loop %s: QUARANTINED after %d consecutive no-progress dispatches "+
+				"(depth %d) — dispatching stopped; this lane needs a human, not another spawn",
+				agentID, in.Fruitless, depth)
+			msg := fmt.Sprintf("dispatch quarantined: %d consecutive consumers made no progress at depth %d",
+				in.Fruitless, depth)
+			_, _ = Heartbeat(in.RouterRoot, in.ThreadID, HeartbeatUpdate{
+				Status: ThreadStatusBlocked, LastError: &msg,
+			})
+		}
+		return closed(gateFruitlessQuarantine, fmt.Sprintf("%d consecutive no-progress dispatches", in.Fruitless))
+	}
+
+	eval(gateQuota)
+	if in.QuotaBlocked {
+		return closed(gateQuota, "provider quota hold")
+	}
+	eval(gateNoConsumer)
+	if in.Consumer == nil || in.Consumer.Resident {
+		return closed(gateNoConsumer, "no dispatchable consumer")
+	}
+	eval(gateInboxUnreadable)
+	if in.InboxErr != nil {
+		return closed(gateInboxUnreadable, "inbox read failed: "+in.InboxErr.Error())
+	}
+	eval(gateInboxEmpty)
+	if depth <= 0 {
+		return closed(gateInboxEmpty, "inbox empty")
+	}
+	eval(gateConsumerRunning)
+	if in.Run.running() {
+		return closed(gateConsumerRunning, "consumer still running")
+	}
+	// An exit seen only here (after the scoring check) is next tick's to score
+	// and refresh; replacing it now would skip the #636 progress backoff and
+	// dispatch under a stale configuration.
+	eval(gateExitUnscored)
+	if in.Run != nil && !in.Scored {
+		return closed(gateExitUnscored, "previous exit not yet scored")
+	}
+	eval(gateBackoff)
+	if !time.Now().After(in.NextDispatchAllowed) {
+		return closed(gateBackoff, "within no-progress backoff")
+	}
+	eval(gateFabricQuarantine)
+	if fabricDispatchQuarantined(agentID, depth) {
+		return closed(gateFabricQuarantine, "fabric quarantined")
+	}
+	eval(gateOverload)
+	if fabricDispatchOverloaded(agentID, depth) {
+		return closed(gateOverload, "CPU overloaded")
+	}
+	eval(gateMeasurementWindow)
+	if measurementWindowOpen(agentID, depth) {
+		return closed(gateMeasurementWindow, "measurement window open")
+	}
+	eval(gateAttended)
+	if attendedSessionOwnsInbox(in.RouterRoot, agentID, depth) {
+		return closed(gateAttended, "attended session owns the inbox")
+	}
+	eval(gateAnswerGrant)
+	if workerLacksAnswerGrant(in.RouterRoot, agentID, depth) {
+		return closed(gateAnswerGrant, "worker lacks answering role")
+	}
+	eval(gateHostSlots)
+	if hostConsumerSlotsFull(in.RouterRoot, agentID, depth) {
+		return closed(gateHostSlots, "host consumer slots full")
+	}
+
+	// #636 C3 — hard hourly ceiling, enforced independently of everything above.
+	// This is what bounds a future variant whose gate logic is wrong.
+	eval(gateSpawnCeiling)
+	over, n := spawnCeilingReached(agentID, time.Now())
+	if over {
+		if !latch.ceilingLogged {
+			latch.ceilingLogged = true
+			log.Printf("wake-loop %s: SPAWN CEILING reached (%d dispatches in the last hour, max %d) "+
+				"— refusing to dispatch", agentID, n, wakeLoopMaxSpawnsPerHour)
+		}
+		return closed(gateSpawnCeiling, fmt.Sprintf("%d dispatches in the last hour (max %d)", n, wakeLoopMaxSpawnsPerHour))
+	}
+	latch.ceilingLogged = false
+	d.Open = true
+	return d
+}
+
+// noteConsumerDispatched records a successful dispatch in the hourly rate
+// ledger. It is the post-spawn half of the gate sequence: it must run only
+// after a consumer actually started (recording on a failed start would burn
+// the ceiling), so it cannot live inside dispatchGatesOpen.
+func noteConsumerDispatched(agentID string, now time.Time) {
+	if err := recordDispatch(agentID, now); err != nil {
+		// Forfeiting rate protection silently is how a ceiling becomes
+		// decorative — say so.
+		log.Printf("wake-loop %s: WARNING could not record dispatch in the rate ledger: %v",
+			agentID, err)
+	}
+}
+
+// ── consumer admission ──────────────────────────────────────────────────────
+
+// consumerAdmissionLock is the flock primitive; a var only so a test can
+// disable it (negative control for the exactly-one-spawn test).
+var consumerAdmissionLock = lockConsumerAdmission
+
+// admitAfterAdoptMiss, when non-nil, runs between the adopt check and the
+// spawn inside admitConsumer. Test seam: widens the race window deterministically.
+var admitAfterAdoptMiss func()
+
+// consumerAdmissionLockPath is the flock file guarding one agent's
+// adopt → spawn → write-marker critical section. A SEPARATE file from the pid
+// marker: the marker is rewritten/removed across the consumer's lifecycle,
+// while flock arbitration is only coherent while every locker holds an fd on
+// the same inode. The lock file is created once and never removed. Its name
+// does not match consumerslots' `wake-consumer-*.pid` glob.
+func consumerAdmissionLockPath(routerRoot, agentID string) string {
+	return consumerPIDFilePath(routerRoot, agentID) + ".lock"
+}
+
+// adoptRunningConsumer resolves the durable marker under the per-agent
+// admission flock, so a startup adoption cannot race a concurrent admitConsumer
+// publishing a successor. If the lock cannot be taken it proceeds unlocked —
+// exactly the pre-lock behavior — rather than refuse to adopt and risk a
+// duplicate spawn. Callers already holding the lock MUST call
+// adoptRunningConsumerLocked (flock is not reentrant across fds).
+func adoptRunningConsumer(routerRoot, agentID string) *consumerRun {
+	if unlock, err := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID)); err == nil {
+		defer unlock()
+	}
+	return adoptRunningConsumerLocked(routerRoot, agentID)
+}
+
+// adoptRunningConsumerLocked reads the durable marker and, if the recorded PID
+// is still OS-truth alive (recycle-guarded by its start signature), returns a
+// consumerRun to poll instead of blind-dispatching a duplicate. A stale marker
+// (process gone) is cleaned up so it never misreports again. The caller MUST
+// hold the admission flock; this performs no locking.
+func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
+	data, err := os.ReadFile(consumerPIDFilePath(routerRoot, agentID))
+	if err != nil {
+		return nil
+	}
+	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
+	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if perr != nil || pid < minAgentPID {
+		clearConsumerPIDFile(routerRoot, agentID)
+		return nil
+	}
+	startedAt := ""
+	if len(lines) > 1 {
+		startedAt = strings.TrimSpace(lines[1])
+	}
+	if DeadByOSTruth(PIDStateOf(pid, startedAt)) {
+		clearConsumerPIDFile(routerRoot, agentID)
+		return nil
+	}
+	return &consumerRun{pid: pid, startedAt: startedAt}
+}
+
+// admitConsumer is the coexistence boundary for dispatchers other than
+// RunWakeLoop's own loop: it holds a blocking per-agent flock across
+// adopt-or-spawn and the marker publish, so a second caller always blocks until
+// the first has either adopted or spawned-and-recorded, then re-checks under
+// the same lock. adopted=true means a live consumer was found rather than
+// spawned; callers treat its depthAtDispatch as unknown (-1).
+//
+// Publishing the marker is fail-closed: a live, unrecorded consumer is
+// indistinguishable from "nothing running" to the next admission. If the write
+// fails the fresh spawn is rolled back (SIGTERM, SIGKILL after the grace) and
+// admitConsumer waits for the child to be reaped BEFORE releasing the lock, so
+// no other caller can admit a second unrecorded consumer in the meantime.
+//
+// admitConsumer does not evaluate dispatch gates; call dispatchGatesOpen first.
+func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consumerRun, adopted bool, err error) {
+	unlock, lerr := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID))
+	if lerr != nil {
+		return nil, false, fmt.Errorf("admission lock: %w", lerr)
+	}
+	defer unlock()
+
+	if existing := adoptRunningConsumerLocked(routerRoot, agentID); existing != nil {
+		return existing, true, nil
+	}
+	if admitAfterAdoptMiss != nil {
+		admitAfterAdoptMiss()
+	}
+	run, err = dispatchConsumer(rc)
+	if err != nil {
+		return nil, false, err
+	}
+	startedAt := getPIDStartFn()(run.pid)
+	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
+		if terr := terminateConsumer(run.pid); terr != nil {
+			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
+		}
+		<-run.done
+		return nil, false, fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr)
+	}
+	run.startedAt = startedAt
+	return run, false, nil
+}

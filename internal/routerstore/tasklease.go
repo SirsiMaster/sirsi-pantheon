@@ -125,9 +125,9 @@ func (s *SQLiteStore) claimTaskSession(agent, exactTaskID, worker, threadID, ses
 		return nil, fmt.Errorf("routerstore: select task claim: %w", err)
 	}
 	expires := now.Add(ttl)
-	res, err := tx.Exec(`UPDATE tasks AS t SET status='in-progress',claimed_by=?,thread_id=?,lease_token=?,lease_expires=?,attempts=attempts+1,updated=?
+	res, err := tx.Exec(`UPDATE tasks AS t SET status='in-progress',claimed_by=?,thread_id=?,lease_token=?,lease_expires=?,attempts=attempts+1,updated=?,first_claimed_at=CASE WHEN first_claimed_at='' THEN ? ELSE first_claimed_at END
 		WHERE agent=? AND task_id=? AND `+claimableTaskPredicate("t")+`;`,
-		worker, threadID, token, expires.Format(time.RFC3339), now.Format(time.RFC3339), agent, taskID)
+		worker, threadID, token, expires.Format(time.RFC3339), now.Format(time.RFC3339), now.Format(time.RFC3339), agent, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: claim task: %w", err)
 	}
@@ -204,6 +204,22 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 	if err != nil {
 		return err
 	}
+	err = s.completeTaskLeaseTx(agent, taskID, token, receipt, now, false)
+	var used *receiptUsedError
+	if receipt.Kind != "pr" || !errors.As(err, &used) {
+		return err
+	}
+	// The PR receipt is already another task's. The network check runs outside
+	// any transaction; the retry re-takes the fence and the receipt lock, so
+	// concurrent completions stay serialized.
+	if nerr := prNamesTask(receipt.Value, taskID); nerr != nil {
+		return &receiptUsedError{used.msg + "; shared use refused: " + nerr.Error()}
+	}
+	receipt.Reason = "shared: merged PR description names task " + taskID
+	return s.completeTaskLeaseTx(agent, taskID, token, receipt, now, true)
+}
+
+func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt Receipt, now time.Time, reuseOK bool) error {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return err
@@ -217,7 +233,7 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrLeaseInvalid
 	}
-	if err = s.putReceiptTx(tx, agent, taskID, receipt); err != nil {
+	if err = s.putReceiptTx(tx, agent, taskID, receipt, reuseOK); err != nil {
 		return err
 	}
 	return tx.Commit()

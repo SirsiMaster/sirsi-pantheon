@@ -85,6 +85,11 @@ func (rs *RemoteStore) ClassifyLane(agent string, wakeRoutable bool, recentWithi
 	err := rs.call("ClassifyLane", []any{agent, wakeRoutable, recentWithin}, &o0)
 	return o0, err
 }
+func (rs *RemoteStore) ClassifyLanes(reqs []LaneClassifyReq, recentWithin time.Duration) ([]LaneOperationalState, error) {
+	var o0 []LaneOperationalState
+	err := rs.call("ClassifyLanes", []any{reqs, recentWithin}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) CloseItem(id, result string) error {
 	return rs.call("CloseItem", []any{id, result})
 }
@@ -105,6 +110,18 @@ func (rs *RemoteStore) CompleteTaskByOwner(agent, taskID, actor, reason string) 
 func (rs *RemoteStore) CancelTask(agent, taskID, actor, reason string) error {
 	return rs.call("CancelTask", []any{agent, taskID, actor, reason})
 }
+func (rs *RemoteStore) WithdrawTask(agent, taskID, supersededBy, actor, reason string) error {
+	return rs.call("WithdrawTask", []any{agent, taskID, supersededBy, actor, reason})
+}
+func (rs *RemoteStore) WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error {
+	return rs.call("WithdrawTaskLease", []any{agent, taskID, token, supersededBy, actor, reason})
+}
+func (rs *RemoteStore) LaneCancelTask(agent, taskID, actor, reason string) error {
+	return rs.call("LaneCancelTask", []any{agent, taskID, actor, reason})
+}
+func (rs *RemoteStore) LaneCancelTaskLease(agent, taskID, token, actor, reason string) error {
+	return rs.call("LaneCancelTaskLease", []any{agent, taskID, token, actor, reason})
+}
 func (rs *RemoteStore) Counters() (DispatchCounters, error) {
 	var o0 DispatchCounters
 	err := rs.call("Counters", nil, &o0)
@@ -114,6 +131,9 @@ func (rs *RemoteStore) DeleteThreadCAS(threadID, status, lastSeenAt, host string
 	var o0 bool
 	err := rs.call("DeleteThreadCAS", []any{threadID, status, lastSeenAt, host}, &o0)
 	return o0, err
+}
+func (rs *RemoteStore) DiscardMintedToken(tokenID string) error {
+	return rs.call("DiscardMintedToken", []any{tokenID})
 }
 func (rs *RemoteStore) ExportItem(dir, id string) (string, error) {
 	var o0 string
@@ -179,6 +199,11 @@ func (rs *RemoteStore) Inbox(agent string) ([]Item, error) {
 	err := rs.call("Inbox", []any{agent}, &o0)
 	return o0, err
 }
+func (rs *RemoteStore) IngestDecision(host, session string, rec DecisionIngest) (DecisionIngestReceipt, error) {
+	var o0 DecisionIngestReceipt
+	err := rs.call("IngestDecision", []any{host, session, rec}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) ItemSession(id string) (string, error) {
 	var o0 string
 	err := rs.call("ItemSession", []any{id}, &o0)
@@ -187,6 +212,24 @@ func (rs *RemoteStore) ItemSession(id string) (string, error) {
 func (rs *RemoteStore) ListAgents() ([]Agent, error) {
 	var o0 []Agent
 	err := rs.call("ListAgents", nil, &o0)
+	return o0, err
+}
+func (rs *RemoteStore) SetLanePin(agent, machineID, setBy, reason string) (LanePin, error) {
+	var o0 LanePin
+	err := rs.call("SetLanePin", []any{agent, machineID, setBy, reason}, &o0)
+	return o0, err
+}
+func (rs *RemoteStore) RetireLanePin(agent, machineID string) error {
+	return rs.call("RetireLanePin", []any{agent, machineID})
+}
+func (rs *RemoteStore) ListLanePins(includeRetired bool) ([]LanePin, error) {
+	var o0 []LanePin
+	err := rs.call("ListLanePins", []any{includeRetired}, &o0)
+	return o0, err
+}
+func (rs *RemoteStore) ActiveLanePinMachines(agent string) ([]string, error) {
+	var o0 []string
+	err := rs.call("ActiveLanePinMachines", []any{agent}, &o0)
 	return o0, err
 }
 func (rs *RemoteStore) ListHostTokens() ([]HostToken, error) {
@@ -242,6 +285,11 @@ func (rs *RemoteStore) MintScopedHostToken(host, label string, agents []string) 
 func (rs *RemoteStore) MintSession(host, agent, runtimeHash string) (Session, error) {
 	var o0 Session
 	err := rs.call("MintSession", []any{host, agent, runtimeHash}, &o0)
+	return o0, err
+}
+func (rs *RemoteStore) LedgerSchemaVersion() (int, error) {
+	var o0 int
+	err := rs.call("LedgerSchemaVersion", nil, &o0)
 	return o0, err
 }
 func (rs *RemoteStore) OperationalAgents() ([]string, error) {
@@ -345,6 +393,16 @@ func (rs *RemoteStore) TaskSession(agent, taskID string) (string, error) {
 	return o0, err
 }
 func (rs *RemoteStore) TouchSession(id string) error { return rs.call("TouchSession", []any{id}) }
+func (rs *RemoteStore) ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	var o0 TaskTransferReport
+	err := rs.call("ReverseAliasTasks", []any{from, to, actor, reason, dryRun}, &o0)
+	return o0, err
+}
+func (rs *RemoteStore) TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error) {
+	var o0 TaskTransferReport
+	err := rs.call("TransferAliasTasks", []any{from, to, actor, reason, dryRun}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) UnmetRequirements(owner string) ([]Requirement, error) {
 	var o0 []Requirement
 	err := rs.call("UnmetRequirements", []any{owner}, &o0)
@@ -375,6 +433,11 @@ func (rs *RemoteStore) VerifyLease(id, token string) (bool, error) {
 }
 func (rs *RemoteStore) Waive(reqID, reason, ownerDecisionRef string) error {
 	return rs.call("Waive", []any{reqID, reason, ownerDecisionRef})
+}
+func (rs *RemoteStore) WakeLatencySamples(agent string, limit int) ([]WakeLatencySample, error) {
+	var o0 []WakeLatencySample
+	err := rs.call("WakeLatencySamples", []any{agent, limit}, &o0)
+	return o0, err
 }
 func (rs *RemoteStore) WithdrawIdentifier(namespace string, number int) error {
 	return rs.call("WithdrawIdentifier", []any{namespace, number})

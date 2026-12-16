@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -116,6 +117,14 @@ func runRouterServe(cmd *cobra.Command, _ []string) error {
 	}
 
 	opts := routerstore.ServerOptions{Token: token, MaxWait: routerServeMaxWait, RuleOfRa: strings.TrimSpace(os.Getenv("SIRSI_ROUTER_RULE_OF_RA"))}
+	// Lane-pin enforcement is an owner decision: off unless explicitly turned on; a typo is a startup failure.
+	if v := strings.TrimSpace(os.Getenv("SIRSI_ROUTER_LANE_PIN_ENFORCE")); v != "" {
+		on, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return fmt.Errorf("router serve: SIRSI_ROUTER_LANE_PIN_ENFORCE=%q is not a boolean", v)
+		}
+		opts.LanePinEnforce = on
+	}
 	// Use the same declared registry as CLI dispatch. No local metadata is created.
 	repoRoot, err := router.FindRepoRoot()
 	if err == nil {
@@ -223,11 +232,13 @@ var routerTokenMintCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		// Publish-failure cleanup is DiscardMintedToken, not RevokeHostToken: a failed same-host replacement
+		// revokes only the fresh token and the sessions it issued, never every session on the host.
 		if secret != "" && hostWide {
-			return publishMintedHostWideToken(cmd.Context(), cmd.OutOrStdout(), plain, rec, secret, publishScopedRouterSecret, store.RevokeHostToken)
+			return publishMintedHostWideToken(cmd.Context(), cmd.OutOrStdout(), plain, rec, secret, publishScopedRouterSecret, store.DiscardMintedToken)
 		}
 		if secret != "" {
-			return publishMintedRouterToken(cmd.Context(), cmd.OutOrStdout(), plain, rec, secret, publishScopedRouterSecret, store.RevokeHostToken)
+			return publishMintedRouterToken(cmd.Context(), cmd.OutOrStdout(), plain, rec, secret, publishScopedRouterSecret, store.DiscardMintedToken)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "token id: %s  host: %s  created: %s\n", rec.ID, rec.Host, rec.Created)
 		if len(rec.Agents) > 0 {

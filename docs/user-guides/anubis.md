@@ -12,6 +12,12 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+In the Pantheon app, choose **Anubis → Scan & Clean → Scan now**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
+
+If a scan stage fails, Pantheon keeps the findings it did collect and marks them as incomplete. Older saved scans and scans that did not run the full set of stages are marked as unverified.
+
+Docker cannot move images to Trash, so Pantheon’s Trash-based clean refuses to remove them. When using Docker’s own image management, review its current dangling images first; that set can change after a scan. Pantheon reports their reclaimable size as unknown because Docker’s overall image total also includes other images.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned
@@ -67,3 +73,25 @@ sirsi anubis apps --uninstall AppName    # Full uninstall with residual cleanup
 sirsi scan --json         # JSON output for scripting
 sirsi scan --quiet        # Suppress output except summary
 ```
+
+### Saved scan updates on macOS
+
+Pantheon stages the latest scan beside its existing results and replaces the
+results file after the staged write succeeds. If staging fails, the existing
+results remain available. A message saying the scan was saved but staging
+cleanup failed means the new scan is already in place; the message identifies
+the private staging path that needs attention.
+
+The findings directory must be writable and controlled by the same user. A
+symbolic link or multiply linked results file is rejected rather than silently
+replaced. Current macOS writers coordinate through a lock in that directory;
+older versions and other programs that write the file directly do not use that
+lock. Filesystems without clone support use the macOS metadata-preserving copy
+fallback. On other operating systems the previous in-place save remains in use.
+
+A deny-delete access-control entry can prevent replacement even when the file
+is writable in place. In that case Pantheon reports a save error and leaves the
+previous scan in place. Inspect the entries with
+`ls -le ~/.config/pantheon/findings/latest-scan.json`; adjust only the relevant
+entry using your normal macOS permissions process, then run the scan again.
+Keep any other access restrictions that are needed for the file.
