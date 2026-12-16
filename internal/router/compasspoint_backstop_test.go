@@ -137,6 +137,9 @@ func TestCompassPointImplementationConsumerResolution(t *testing.T) {
 	if !strings.Contains(c.Argv[len(c.Argv)-1], "task list claude-m5-compasspoint --json") {
 		t.Fatal("actual resolved own-task read missing")
 	}
+	if !strings.Contains(c.Argv[len(c.Argv)-1], "task resume-claim claude-m5-compasspoint <exact-task-id>") {
+		t.Fatal("exhausted-task recovery step missing")
+	}
 	if !strings.Contains(c.Argv[len(c.Argv)-1], "--thread {{thread}}") {
 		t.Fatal("resolver must retain dispatcher placeholder for existing bindConsumerThread")
 	}
