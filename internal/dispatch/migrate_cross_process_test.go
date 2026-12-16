@@ -127,3 +127,39 @@ func TestLegacyImportAcrossProcessesPreservesStoreClosure(t *testing.T) {
 		t.Fatalf("stale cross-process import (%s) replaced closure/ack: before=%+v after=%+v", strings.TrimSpace(line), before, after)
 	}
 }
+
+// Negative control: a database writer lock alone cannot order independently
+// captured file snapshots. This synthetic fixture records the still-open gap;
+// it is not proof that production took this path.
+func TestLegacyImportReorderedSnapshotsNegativeControl(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	f := testFacade(t)
+	id, err := work.SendTyped(f.root, "a", "b", "fixture", "review", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := f.PrepareMigration()
+	if err != nil || len(older) != 1 {
+		t.Fatalf("older snapshot: count=%d err=%v", len(older), err)
+	}
+	if err := work.Close(f.root, id, "newer file result"); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := f.PrepareMigration()
+	if err != nil || len(newer) != 1 {
+		t.Fatalf("newer snapshot: count=%d err=%v", len(newer), err)
+	}
+	if _, err := f.migrate("", "", newer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.migrate("", "", older); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.Store().Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "open" || got.Result != "" {
+		t.Fatalf("negative control no longer reproduces snapshot reorder: %+v", got)
+	}
+}
