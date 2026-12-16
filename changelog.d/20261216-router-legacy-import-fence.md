@@ -6,3 +6,4 @@
 - Prototype a private create-only single-file legacy snapshot envelope with crash and identity controls; supervisor integration and retained-snapshot cleanup remain unqualified.
 - Validate any different active-attempt record on readback and exercise receipt recovery after a process exits following acknowledgement.
 - Add an opt-in experimental local path joining snapshot retention, import receipts and active-attempt inspection; supervisor wiring, delivery acknowledgement and ledger-lineage recovery remain unqualified.
+- Keep a retained or possibly published snapshot discoverable across import rollback or uncertain retention; detect capture-lock drift when retention fails. This is local prototype behavior, not deployed recovery.

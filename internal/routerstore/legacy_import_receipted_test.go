@@ -55,7 +55,7 @@ func TestLegacyReceiptedImportPreApplyFailuresAbort(t *testing.T) {
 			}
 			retain := func(string, string, []Item) (string, error) {
 				if point == "retain" {
-					return "fixture-private-locator", sentinel
+					return "", sentinel
 				}
 				return "fixture-locator", nil
 			}
@@ -65,11 +65,8 @@ func TestLegacyReceiptedImportPreApplyFailuresAbort(t *testing.T) {
 			}
 			if point == "retain" {
 				var retained *LegacyRetentionError
-				if !errors.As(err, &retained) || retained.Locator != "fixture-private-locator" || retained.AttemptID != rep.BatchID {
+				if !errors.As(err, &retained) || retained.Locator != "" || retained.AttemptID != rep.BatchID {
 					t.Fatalf("retention details unavailable: %v", err)
-				}
-				if strings.Contains(err.Error(), retained.Locator) {
-					t.Fatal("private locator leaked in error")
 				}
 			}
 			if _, err := s.Get("never-applied"); !errors.Is(err, ErrNotFound) {
@@ -99,6 +96,45 @@ func TestLegacyReceiptedImportPreApplyFailuresAbort(t *testing.T) {
 	}
 }
 
+func TestLegacyReceiptedImportRetainsUncertainSnapshotPointer(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("publication may have happened")
+	rep, _, err := s.BackfillLegacyWithReceipt(func() ([]Item, error) { return []Item{{ID: "never-applied"}}, nil }, func(string, string, []Item) (string, error) { return "fixture-private-locator", sentinel })
+	var retained *LegacyRetentionError
+	if !errors.Is(err, sentinel) || !errors.As(err, &retained) || retained.Locator != "fixture-private-locator" || retained.AttemptID != rep.BatchID || strings.Contains(err.Error(), retained.Locator) {
+		t.Fatalf("retention result: %+v %v", rep, err)
+	}
+	if _, err := s.Get("never-applied"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unexpected item: %v", err)
+	}
+	view, found, err := s.InspectActiveLegacyAttempt()
+	if err != nil || !found || view.AttemptID != rep.BatchID || view.State != "pending" {
+		t.Fatalf("active evidence: %+v found=%v err=%v", view, found, err)
+	}
+}
+
+func TestLegacyReceiptedImportEmptySuccessIsUncertain(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	rep, _, err := s.BackfillLegacyWithReceipt(func() ([]Item, error) { return []Item{{ID: "never-applied"}}, nil }, func(string, string, []Item) (string, error) { return "", nil })
+	var retained *LegacyRetentionError
+	if !errors.As(err, &retained) || rep.BatchID == "" {
+		t.Fatalf("result: %+v %v", rep, err)
+	}
+	if _, err := s.Get("never-applied"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unexpected item: %v", err)
+	}
+	view, found, err := s.InspectActiveLegacyAttempt()
+	if err != nil || !found || view.AttemptID != rep.BatchID || view.State != "pending" {
+		t.Fatalf("active evidence: %+v found=%v err=%v", view, found, err)
+	}
+}
+
 func TestLegacyReceiptedImportLeavesPendingAfterLockDrift(t *testing.T) {
 	s, _ := legacyFencePair(t)
 	if err := s.InitLegacyFileAuthority(); err != nil {
@@ -120,6 +156,89 @@ func TestLegacyReceiptedImportLeavesPendingAfterLockDrift(t *testing.T) {
 	}
 	if _, err := s.Get("never-applied"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("item unexpectedly written: %v", err)
+	}
+	if a := readLegacyAttempt(t, s); a.ID != rep.BatchID || a.State != "pending" {
+		t.Fatalf("pending: %+v", a)
+	}
+}
+
+func TestLegacyReceiptedImportRetainerErrorWithLockDrift(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := errors.New("uncertain publication")
+	rep, _, err := s.BackfillLegacyWithReceipt(func() ([]Item, error) { return nil, nil }, func(string, string, []Item) (string, error) {
+		path := filepath.Join(filepath.Dir(s.path), legacyCaptureLockName)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return "private-locator", sentinel
+	})
+	var retained *LegacyRetentionError
+	if !errors.Is(err, ErrLegacyTransactionUncertain) || !errors.Is(err, sentinel) || !errors.As(err, &retained) || retained.Locator != "private-locator" || retained.AttemptID != rep.BatchID {
+		t.Fatalf("result: %+v %v", rep, err)
+	}
+	if a := readLegacyAttempt(t, s); a.ID != rep.BatchID || a.State != "pending" {
+		t.Fatalf("pending: %+v", a)
+	}
+}
+
+func TestLegacyReceiptedImportRollbackKeepsRetainedAttempt(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	rep, _, err := s.BackfillLegacyWithReceipt(func() ([]Item, error) { return []Item{{ID: "rolled-back"}}, nil }, func(string, string, []Item) (string, error) {
+		_, err := s.db.Exec(`CREATE TRIGGER reject_completion BEFORE UPDATE ON state WHEN NEW.key LIKE '%local-legacy-attempt-v1%' BEGIN SELECT RAISE(ABORT, 'fixture completion failure'); END`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "private-locator", nil
+	})
+	var outcome *LegacyImportOutcomeError
+	if err == nil || !errors.As(err, &outcome) || outcome.Locator != "private-locator" {
+		t.Fatalf("result: %+v %v", rep, err)
+	}
+	if _, err := s.Get("rolled-back"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("item not rolled back: %v", err)
+	}
+	view, found, err := s.InspectActiveLegacyAttempt()
+	if err != nil || !found || view.AttemptID != rep.BatchID || view.State != "pending" {
+		t.Fatalf("active evidence: %+v found=%v err=%v", view, found, err)
+	}
+}
+
+func TestLegacyReceiptedImportApplyFailureReportsLockDrift(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	hooks := legacyImportHooks{afterApplyAttempt: func() {
+		path := filepath.Join(filepath.Dir(s.path), legacyCaptureLockName)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	rep, _, err := s.backfillLegacyWithReceipt(func() ([]Item, error) { return []Item{{ID: "rolled-back"}}, nil }, func(string, string, []Item) (string, error) {
+		_, err := s.db.Exec(`CREATE TRIGGER reject_completion BEFORE UPDATE ON state WHEN NEW.key LIKE '%local-legacy-attempt-v1%' BEGIN SELECT RAISE(ABORT, 'fixture completion failure'); END`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "private-locator", nil
+	}, hooks)
+	var outcome *LegacyImportOutcomeError
+	if !errors.Is(err, ErrLegacyTransactionUncertain) || !errors.As(err, &outcome) || outcome.Locator != "private-locator" {
+		t.Fatalf("result: %+v %v", rep, err)
+	}
+	if _, err := s.Get("rolled-back"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("item not rolled back: %v", err)
 	}
 	if a := readLegacyAttempt(t, s); a.ID != rep.BatchID || a.State != "pending" {
 		t.Fatalf("pending: %+v", a)
@@ -180,6 +299,9 @@ func TestLegacyReceiptedImportRejectsMutatingRetainer(t *testing.T) {
 		if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s unexpectedly written: %v", id, err)
 		}
+	}
+	if view, found, err := s.InspectActiveLegacyAttempt(); err != nil || !found || view.AttemptID != rep.BatchID || view.State != "pending" {
+		t.Fatalf("active evidence: %+v found=%v err=%v", view, found, err)
 	}
 }
 

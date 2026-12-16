@@ -9,8 +9,9 @@ import (
 )
 
 // LegacySnapshotRetainer is trusted to publish and verify a create-only private
-// snapshot before returning nil. A locator returned with an error may identify
-// a published or uncertain artifact; implementations must not replace it.
+// snapshot before returning nil. It must return a locator whenever publication
+// may have happened, including on error; an empty locator on error asserts that
+// no final snapshot was published. Implementations must not replace an artifact.
 type LegacySnapshotRetainer func(attemptID, authorityID string, items []Item) (string, error)
 
 // LegacyRetentionError preserves a possible snapshot locator without printing it
@@ -38,8 +39,9 @@ func (e *LegacyImportOutcomeError) Error() string {
 func (e *LegacyImportOutcomeError) Unwrap() error { return e.Cause }
 
 type legacyImportHooks struct {
-	afterAbortAck func() error
-	afterApply    func() error
+	afterAbortAck     func() error
+	afterApply        func() error
+	afterApplyAttempt func()
 }
 
 // BackfillLegacyWithReceipt is an experimental local import path. It leaves a
@@ -48,6 +50,7 @@ type legacyImportHooks struct {
 // exclude old writers, filesystem writers, restore and database replacement.
 // After an error, the returned attempt ID needs readback: a failed post-abort
 // identity check can occur after the active pointer was already retired.
+// Report counts returned with an error are provisional and may reflect rollback.
 func (s *SQLiteStore) BackfillLegacyWithReceipt(source func() ([]Item, error), retain LegacySnapshotRetainer) (report BackfillReport, items []Item, resultErr error) {
 	return s.backfillLegacyWithReceipt(source, retain, legacyImportHooks{})
 }
@@ -118,25 +121,44 @@ func (s *SQLiteStore) backfillLegacyWithReceipt(source func() ([]Item, error), r
 	}
 	locator, retainErr := retain(attempt.ID, attempt.Authority, retainerItems)
 	retainedLocator = locator
+	contractViolation := false
 	if retainErr == nil && locator == "" {
 		retainErr = errors.New("retainer did not supply a snapshot locator")
+		contractViolation = true
 	}
 	if retainErr == nil && !reflect.DeepEqual(items, retainerItems) {
 		retainErr = errors.New("retainer changed the snapshot")
 	}
 	if retainErr != nil {
-		return report, items, abort(&LegacyRetentionError{AttemptID: attempt.ID, Locator: locator, Cause: retainErr})
+		retentionErr := &LegacyRetentionError{AttemptID: attempt.ID, Locator: locator, Cause: retainErr}
+		// A published or uncertain artifact needs durable reconciliation. Do
+		// not retire the only active pointer before the caller gets its ID.
+		if locator != "" || contractViolation {
+			if err := lock.Check(); err != nil {
+				return report, items, errors.Join(ErrLegacyTransactionUncertain, retentionErr, err)
+			}
+			return report, items, retentionErr
+		}
+		return report, items, abort(retentionErr)
 	}
 	if err := lock.Check(); err != nil {
 		return report, items, errors.Join(ErrLegacyTransactionUncertain, err)
 	}
 	report, err = s.backfillLegacyWithAttempt(items, &attempt)
 	report.BatchID = attempt.ID
+	if hooks.afterApplyAttempt != nil {
+		hooks.afterApplyAttempt()
+	}
 	if errors.Is(err, ErrLegacyTransactionUncertain) {
 		return report, items, err
 	}
 	if err != nil {
-		return report, items, abort(err)
+		// Retention already succeeded. Even a verified rollback must keep the
+		// attempt discoverable until its snapshot has been reconciled.
+		if checkErr := lock.Check(); checkErr != nil {
+			return report, items, errors.Join(ErrLegacyTransactionUncertain, err, checkErr)
+		}
+		return report, items, err
 	}
 	if hooks.afterApply != nil {
 		if err := hooks.afterApply(); err != nil {
