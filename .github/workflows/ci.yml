@@ -400,7 +400,7 @@ jobs:
     # and child processes away from the owner's active workstation.
     # ARM-hosted macOS capacity can be unavailable; the suite here exercises
     # Intel macOS and does not replace qualification on Apple Silicon.
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 30
     env:
       APOLLO_CI_INFERENCE_READ_KEY: ''
