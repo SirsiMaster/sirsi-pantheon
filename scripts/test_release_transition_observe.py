@@ -197,6 +197,7 @@ printf '[{"ok":true}]'
                 'PATH': '/unexpected', 'GH_TOKEN': 'fixture', 'GITHUB_TOKEN': 'fixture'}):
             self.assertEqual(observer.api('repos/example'), [{'ok': True}])
 
+    @unittest.skipUnless(Path(observer.GH).is_file(), "fleet wrapper not installed on this host")
     def test_fleet_wrapper_cannot_select_untrusted_inherited_path(self):
         wrapper = self.root / 'wrapper' / 'gh'
         wrapper.parent.mkdir()
