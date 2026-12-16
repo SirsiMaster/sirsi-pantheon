@@ -13,6 +13,16 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
+func clearRouterSubmitFixtureEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(key, "SIRSI_") {
+			t.Setenv(key, "")
+		}
+	}
+}
+
 func TestRouterSubmitReportsCommittedProjectionFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("permission control requires a non-root user")
@@ -23,6 +33,7 @@ func TestRouterSubmitReportsCommittedProjectionFailure(t *testing.T) {
 			name = "deduplicated"
 		}
 		t.Run(name, func(t *testing.T) {
+			clearRouterSubmitFixtureEnv(t)
 			root := setupRouterRepoRoot(t)
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("SIRSI_ALLOW_SCHEMA_MIGRATE", "1")
@@ -75,6 +86,8 @@ func TestRouterSubmitReportsCommittedProjectionFailure(t *testing.T) {
 }
 
 func TestRouterSubmitReportsUnknownAfterLostCommitResponse(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_SPKI_PIN", "inherited-invalid-pin")
+	clearRouterSubmitFixtureEnv(t)
 	setupRouterRepoRoot(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
