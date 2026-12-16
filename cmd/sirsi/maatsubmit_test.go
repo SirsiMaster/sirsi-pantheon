@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/machineid"
@@ -95,8 +99,8 @@ func TestSubmitThreadUsesAuthoritativeStoreEnvelope(t *testing.T) {
 		{"closed envelope", func(r *routerstore.ThreadRecord) { r.Status = "closed" }, true},
 		{"foreign agent", func(r *routerstore.ThreadRecord) { r.Agent = "other" }, true},
 		{"different id", func(r *routerstore.ThreadRecord) { r.ThreadID = "thr-other" }, true},
-		{"blank host", func(r *routerstore.ThreadRecord) { r.Host = "" }, true},
-		{"foreign host", func(r *routerstore.ThreadRecord) { r.Host = "other-host" }, true},
+		{"blank host", func(r *routerstore.ThreadRecord) { r.Host = "" }, false},
+		{"foreign host", func(r *routerstore.ThreadRecord) { r.Host = "other-host" }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "fixture.db"))
@@ -342,8 +346,8 @@ func TestResolveSubmitRequester(t *testing.T) {
 			{"row without start time refused", agent, thread, row(func(r *router.Thread) { r.StartTime = "" }), nil, parents, "", "process anchor"},
 			{"foreign machine refused", agent, thread, row(func(r *router.Thread) { r.MachineID = "foreign-machine" }), nil, parents, "gen-A", "machine"},
 			{"blank machine refused", agent, thread, row(func(r *router.Thread) { r.MachineID = "" }), nil, parents, "gen-A", "machine"},
-			{"foreign host refused", agent, thread, row(func(r *router.Thread) { r.Host = "foreign-host" }), nil, parents, "gen-A", "machine"},
-			{"blank host refused", agent, thread, row(func(r *router.Thread) { r.Host = "" }), nil, parents, "gen-A", "machine"},
+			{"renamed host with matching machine admitted", agent, thread, row(func(r *router.Thread) { r.Host = "old-host" }), nil, parents, "gen-A", ""},
+			{"blank host with matching machine admitted", agent, thread, row(func(r *router.Thread) { r.Host = "" }), nil, parents, "gen-A", ""},
 			{"ancestry cycle refused", agent, thread, row(func(r *router.Thread) { r.PID = 777 }), nil, map[int]int{self: 9000, 9000: self}, "gen-A", "ancestry"},
 			{"only thread id set refused", "", thread, row(nil), nil, parents, "gen-A", "no wrapper thread"},
 			{"only agent id set refused", agent, "", row(nil), nil, parents, "gen-A", "no wrapper thread"},
@@ -359,11 +363,11 @@ func TestResolveSubmitRequester(t *testing.T) {
 				t.Setenv("SIRSI_THREAD_ID", c.envThread)
 
 				oldRow := getSubmitThreadRow()
-				setSubmitThreadRow(func(_ *dispatch.Facade, id string) (router.Thread, error) {
+				setSubmitThreadRow(func(_ context.Context, _ *dispatch.Facade, id string) (submitThreadObservation, error) {
 					if id != c.envThread {
 						t.Errorf("looked up %q, want %q", id, c.envThread)
 					}
-					return c.row, c.rowErr
+					return submitThreadObservation{Thread: c.row}, c.rowErr
 				})
 				oldProbe := getAnchorProbe()
 				setAnchorProbe(anchorProbe{
@@ -399,12 +403,12 @@ func TestResolveSubmitRequester(t *testing.T) {
 			t.Setenv("SIRSI_THREAD_ID", thread)
 			oldRow, oldProbe := getSubmitThreadRow(), getAnchorProbe()
 			calls := 0
-			setSubmitThreadRow(func(_ *dispatch.Facade, _ string) (router.Thread, error) {
+			setSubmitThreadRow(func(_ context.Context, _ *dispatch.Facade, _ string) (submitThreadObservation, error) {
 				calls++
 				if calls == 1 {
-					return row(nil), nil
+					return submitThreadObservation{Thread: row(nil)}, nil
 				}
-				return row(func(r *router.Thread) { r.Status = router.ThreadStatusClosed }), nil
+				return submitThreadObservation{Thread: row(func(r *router.Thread) { r.Status = router.ThreadStatusClosed })}, nil
 			})
 			setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
 				p, ok := parents[pid]
@@ -430,7 +434,7 @@ func TestResolveSubmitRequester(t *testing.T) {
 
 		t.Run("environment cloud host does not establish local identity", func(t *testing.T) {
 			t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "foreign-host")
-			foreign := row(func(r *router.Thread) { r.Host = "foreign-host" })
+			foreign := row(func(r *router.Thread) { r.Host = "foreign-host"; r.MachineID = "foreign-machine" })
 			if err := verifySubmitMachine(foreign); err == nil {
 				t.Fatal("accepted an environment-selected host")
 			}
@@ -443,9 +447,9 @@ func TestResolveSubmitRequester(t *testing.T) {
 			t.Setenv("SIRSI_THREAD_ID", thread)
 			writeMarker(t, sid, "mercury")
 			oldRow := getSubmitThreadRow()
-			setSubmitThreadRow(func(*dispatch.Facade, string) (router.Thread, error) {
+			setSubmitThreadRow(func(context.Context, *dispatch.Facade, string) (submitThreadObservation, error) {
 				t.Error("thread row consulted although a provider marker resolved")
-				return router.Thread{}, errors.New("unexpected")
+				return submitThreadObservation{}, errors.New("unexpected")
 			})
 			t.Cleanup(func() { setSubmitThreadRow(oldRow) })
 			if got, err := resolveSubmitRequester(); err != nil || got != "mercury" {
@@ -652,5 +656,257 @@ func runSubmitHelper() {
 	if err := maatSubmitCmd.RunE(maatSubmitCmd, nil); err != nil {
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(1)
+	}
+}
+
+// Exercise the real scoped HTTP session path and ensure an older service does
+// not silently fall back to a caller-selected GetThreadRecord lookup.
+func TestObserveSubmitThreadRemote(t *testing.T) {
+	for _, oldServer := range []bool{false, true} {
+		name := "current"
+		if oldServer {
+			name = "old-server"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CODEX_SESSION_ID", "")
+			t.Setenv("CODEX_THREAD_ID", "")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+			t.Setenv("SIRSI_THREAD_ID", "thr-wrapper")
+			t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "cloud-fixture")
+			t.Setenv("SIRSI_ROUTER_USE_MACHINE_ID", "")
+			store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			payload, err := json.Marshal(router.Thread{ThreadID: "thr-wrapper", AgentID: "codex-apollo", Status: router.ThreadStatusActive, Host: "cloud-fixture", PID: 42, StartTime: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertThreads([]routerstore.ThreadRecord{{ThreadID: "thr-wrapper", Agent: "codex-apollo", Host: "cloud-fixture", Status: "active", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}}); err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := store.MintScopedHostToken("cloud-fixture", "fixture", []string{"codex-apollo"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler, err := routerstore.Handler(store, routerstore.ServerOptions{Token: "bootstrap", RuleOfRa: "enforce"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if oldServer && r.URL.Path == "/v1/call/ObserveSessionThread" {
+					http.NotFound(w, r)
+					return
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			client := routerstore.NewMemoryOnlyRemoteStore(srv.URL, token)
+			defer func() { _ = client.Close() }()
+			got, err := observeSubmitThread(context.Background(), client, "thr-wrapper")
+			if oldServer {
+				if err == nil {
+					t.Fatal("old server unexpectedly succeeded")
+				}
+				return
+			}
+			if err != nil || !got.HostTokenBound || got.Thread.ThreadID != "thr-wrapper" || got.Thread.PID != 42 {
+				t.Fatalf("remote observation: %+v %v", got, err)
+			}
+			if _, err := observeSubmitThread(context.Background(), client, "another-thread"); err == nil {
+				t.Fatal("mismatched requested thread accepted")
+			}
+			oldProbe := getAnchorProbe()
+			setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
+				if pid == os.Getpid() {
+					return 42, nil
+				}
+				return 1, nil
+			}, start: func(int) string { return "fixture" }})
+			defer setAnchorProbe(oldProbe)
+			if err := verifySubmitThread(got, "thr-wrapper", "codex-apollo"); err != nil {
+				t.Fatalf("valid local ancestor: %v", err)
+			}
+			got.TokenMachineID = "foreign-machine"
+			if err := verifySubmitThread(got, "thr-wrapper", "codex-apollo"); err == nil {
+				t.Fatal("foreign adopted token machine accepted")
+			}
+		})
+	}
+}
+
+// The real spool path permits 30 seconds per round trip. A reply after eleven
+// seconds must not be cut off by the old ten-second wrapper deadline.
+func TestObserveSubmitThreadDelayedSpool(t *testing.T) {
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+	t.Setenv("SIRSI_THREAD_ID", "thr-wrapper")
+	t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "cloud-fixture")
+	t.Setenv("SIRSI_ROUTER_USE_MACHINE_ID", "")
+	t.Setenv("HOME", t.TempDir())
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	payload := []byte(`{"thread_id":"thr-wrapper","agent_id":"codex-apollo","status":"active","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+	if err := store.UpsertThreads([]routerstore.ThreadRecord{{ThreadID: "thr-wrapper", Agent: "codex-apollo", Host: "cloud-fixture", Status: "active", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}}); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.MintScopedHostToken("cloud-fixture", "fixture", []string{"codex-apollo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := routerstore.Handler(store, routerstore.ServerOptions{Token: "bootstrap", RuleOfRa: "enforce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/call/ObserveSessionThread" {
+			time.Sleep(11 * time.Second)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	spool := t.TempDir()
+	relay := &routerstore.Relay{Spool: spool, Base: server.URL, Token: token}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- relay.Serve(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("relay stop: %v", err)
+		}
+	}()
+	client := routerstore.NewMemoryOnlyRemoteStore("spool://"+spool, "")
+	defer func() { _ = client.Close() }()
+	start := time.Now()
+	got, err := observeSubmitThread(context.Background(), client, "thr-wrapper")
+	if err != nil || got.Thread.ThreadID != "thr-wrapper" {
+		t.Fatalf("delayed spool observation: %+v %v", got, err)
+	}
+	if time.Since(start) < 11*time.Second {
+		t.Fatal("delay control did not run")
+	}
+}
+
+func TestObserveSubmitThreadCancellation(t *testing.T) {
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+	t.Setenv("SIRSI_THREAD_ID", "thr-wrapper")
+	t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "cloud-fixture")
+	t.Setenv("SIRSI_ROUTER_USE_MACHINE_ID", "")
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	token, _, err := store.MintScopedHostToken("cloud-fixture", "fixture", []string{"codex-apollo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := routerstore.Handler(store, routerstore.ServerOptions{Token: "bootstrap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/call/ObserveSessionThread" {
+			entered <- struct{}{}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	defer close(release)
+	client := routerstore.NewMemoryOnlyRemoteStore(server.URL, token)
+	defer func() { _ = client.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := observeSubmitThread(ctx, client, "thr-wrapper"); result <- err }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("observation did not reach server")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancellation lost: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("observation ignored cancellation")
+	}
+}
+
+func TestResolveSubmitRequesterCancellation(t *testing.T) {
+	root := submitRegistryFixture(t)
+	t.Chdir(root)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv("SIRSI_ROUTER_TOKEN", "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "router.db"))
+	t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+	t.Setenv("SIRSI_THREAD_ID", "thr-wrapper")
+	old := getSubmitThreadRow()
+	setSubmitThreadRow(func(ctx context.Context, _ *dispatch.Facade, _ string) (submitThreadObservation, error) {
+		return submitThreadObservation{}, ctx.Err()
+	})
+	defer setSubmitThreadRow(old)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := resolveSubmitRequesterContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("request cancellation lost: %v", err)
+	}
+}
+
+func TestObserveSubmitThreadLocalRenamedHost(t *testing.T) {
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	thread := router.Thread{ThreadID: "thr-local", AgentID: "codex-apollo", Status: router.ThreadStatusActive, Host: "old-host", MachineID: "fixture-machine", PID: 42, StartTime: "fixture"}
+	payload, err := json.Marshal(thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertThreads([]routerstore.ThreadRecord{{ThreadID: thread.ThreadID, Agent: thread.AgentID, Status: string(thread.Status), Host: thread.Host, LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}}); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := observeSubmitThread(context.Background(), store, "thr-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMachine := machineid.GetProbe()
+	machineid.SetProbe(func() string { return "fixture-machine" })
+	defer machineid.SetProbe(oldMachine)
+	oldProbe := getAnchorProbe()
+	setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
+		if pid == os.Getpid() {
+			return 42, nil
+		}
+		return 1, nil
+	}, start: func(int) string { return "fixture" }})
+	defer setAnchorProbe(oldProbe)
+	if err := verifySubmitThread(observed, "thr-local", "codex-apollo"); err != nil {
+		t.Fatalf("renamed local host: %v", err)
 	}
 }

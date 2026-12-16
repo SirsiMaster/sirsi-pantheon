@@ -1,1 +1,1 @@
-- Prototype a host-credential-bound session-thread observation using a consistent read snapshot without reserving the SQLite writer. A token holder can name a same-host sibling; the read neither proves process ownership nor fences later operations. Ma’at Submit does not yet consume it.
+- Add a host-credential-bound session-thread observation using a consistent read snapshot without reserving the SQLite writer. A token holder can name a same-host sibling; the read neither proves process ownership nor fences later operations.

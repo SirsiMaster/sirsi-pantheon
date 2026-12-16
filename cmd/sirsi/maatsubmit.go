@@ -24,11 +24,14 @@ package main
 // their own independent review (router item 20260930-225059).
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/decision"
@@ -86,6 +89,17 @@ func canonicalRepo(repo string) (string, error) {
 // signature has one-second resolution, so it reduces PID-reuse risk rather
 // than uniquely proving a process generation. A bare env var is not enough.
 func resolveSubmitRequester() (string, error) {
+	return resolveSubmitRequesterContext(context.Background())
+}
+
+func resolveSubmitRequesterContext(parent context.Context) (string, error) {
+	// Discovery, session mint and two observations may each use the relay’s
+	// 30-second round-trip budget. Honor caller cancellation across the full sequence.
+	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	sid := router.CurrentSessionID()
 	agent := ""
 	if sid != "" {
@@ -112,9 +126,12 @@ func resolveSubmitRequester() (string, error) {
 		if err := f.ValidateAgent("requester", agent); err != nil {
 			return "", fmt.Errorf("session %s marker names %q, which is not a declared agent: %w", sid, agent, err)
 		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return agent, nil
 	}
-	row, err := getSubmitThreadRow()(f, envThread)
+	row, err := getSubmitThreadRow()(ctx, f, envThread)
 	if err != nil {
 		return "", fmt.Errorf("verify wrapper thread %s: %w", envThread, err)
 	}
@@ -127,66 +144,102 @@ func resolveSubmitRequester() (string, error) {
 	// Registration may change while the local process ancestry is inspected.
 	// Re-read before deciding; this reduces the window but is not a transactional
 	// fence across the later decision-ledger append.
-	latest, err := getSubmitThreadRow()(f, envThread)
+	latest, err := getSubmitThreadRow()(ctx, f, envThread)
 	if err != nil {
 		return "", fmt.Errorf("recheck wrapper thread %s: %w", envThread, err)
 	}
-	if latest.PID != row.PID || latest.StartTime != row.StartTime || latest.MachineID != row.MachineID || latest.Host != row.Host {
+	if latest.Thread.PID != row.Thread.PID || latest.Thread.StartTime != row.Thread.StartTime || latest.Thread.MachineID != row.Thread.MachineID || latest.Thread.Host != row.Thread.Host || latest.HostTokenBound != row.HostTokenBound || latest.TokenMachineID != row.TokenMachineID {
 		return "", fmt.Errorf("wrapper thread %s registration changed during verification", envThread)
 	}
 	if err := verifySubmitThread(latest, envThread, envAgent); err != nil {
 		return "", fmt.Errorf("recheck wrapper thread %s: %w", envThread, err)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	return envAgent, nil
 }
 
-func verifySubmitThread(row router.Thread, thread, agent string) error {
+// A host-token observation binds to a credential, not an individual process.
+// The separately checked local ancestry and start signature remain necessary.
+type submitThreadObservation struct {
+	Thread         router.Thread
+	HostTokenBound bool
+	TokenMachineID string
+}
+
+func verifySubmitThread(obs submitThreadObservation, thread, agent string) error {
+	row := obs.Thread
 	if row.ThreadID != thread || row.AgentID != agent || (row.Status != router.ThreadStatusActive && row.Status != router.ThreadStatusIdle) {
 		return fmt.Errorf("not an active registration for agent %q", agent)
 	}
-	if err := verifySubmitMachine(row); err != nil {
+	if obs.HostTokenBound {
+		if obs.TokenMachineID != "" && (router.MachineID() == "" || obs.TokenMachineID != router.MachineID()) {
+			return fmt.Errorf("token-bound machine does not match this machine")
+		}
+	} else if err := verifySubmitMachine(row); err != nil {
 		return err
 	}
 	return verifyThreadAnchor(row, submitAnchorMaxHops)
 }
 
-// submitThreadRowFunc fetches one thread's registration row from the router
-// the facade already opened. Injectable for tests (Rule A16/A21).
-type submitThreadRowFunc func(f *dispatch.Facade, threadID string) (router.Thread, error)
+// Remote observations use the authenticated session selected by the store,
+// never an arbitrary thread lookup. An older server fails closed. Local stores
+// use their own local registration and a matching machine ID.
+type submitThreadRowFunc func(ctx context.Context, f *dispatch.Facade, threadID string) (submitThreadObservation, error)
+
+func observeSubmitThread(ctx context.Context, store routerstore.Store, id string) (submitThreadObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return submitThreadObservation{}, err
+	}
+	switch s := store.(type) {
+	case *routerstore.RemoteStore:
+		o, err := s.ObserveSessionThread(ctx)
+		if err != nil {
+			return submitThreadObservation{}, fmt.Errorf("server session-thread observation: %w", err)
+		}
+		if o.Binding != "host-token" || o.ThreadID != id {
+			return submitThreadObservation{}, fmt.Errorf("server session does not match requested wrapper thread")
+		}
+		return submitThreadObservation{Thread: router.Thread{ThreadID: o.ThreadID, AgentID: o.Agent, Status: router.ThreadStatus(o.Status), PID: o.PID, StartTime: o.StartTime}, HostTokenBound: true, TokenMachineID: o.MachineID}, nil
+	case *routerstore.SQLiteStore:
+		rec, err := s.GetThreadRecordContext(ctx, id)
+		if err != nil {
+			return submitThreadObservation{}, err
+		}
+		t, err := decodeSubmitThreadRecord(rec)
+		return submitThreadObservation{Thread: t}, err
+	default:
+		return submitThreadObservation{}, fmt.Errorf("unsupported router store for wrapper thread verification")
+	}
+}
 
 var (
 	submitThreadRowMu sync.RWMutex
-	submitThreadRowFn submitThreadRowFunc = func(f *dispatch.Facade, id string) (router.Thread, error) {
-		rec, err := f.Store().GetThreadRecord(id)
-		if err != nil {
-			return router.Thread{}, err
-		}
-		return decodeSubmitThreadRecord(rec)
+	submitThreadRowFn submitThreadRowFunc = func(ctx context.Context, f *dispatch.Facade, id string) (submitThreadObservation, error) {
+		return observeSubmitThread(ctx, f.Store(), id)
 	}
 )
 
-// The store envelope is authoritative for lifecycle and owner fields. Do not
-// accept a more permissive payload if it differs from that envelope.
+// ID, agent and lifecycle fields must agree. A legacy thread may have an
+// empty payload host while the store supplies a host in its envelope.
 func decodeSubmitThreadRecord(rec routerstore.ThreadRecord) (router.Thread, error) {
 	var t router.Thread
 	if err := json.Unmarshal(rec.Payload, &t); err != nil {
 		return t, fmt.Errorf("malformed thread row: %w", err)
 	}
-	if rec.ThreadID == "" || rec.Agent == "" || rec.Host == "" || t.Host == "" ||
-		rec.ThreadID != t.ThreadID || rec.Agent != t.AgentID || rec.Status != string(t.Status) || rec.Host != t.Host {
-		return router.Thread{}, fmt.Errorf("thread envelope and payload disagree or lack host identity")
+	if rec.ThreadID == "" || rec.Agent == "" || rec.ThreadID != t.ThreadID || rec.Agent != t.AgentID || rec.Status != string(t.Status) {
+		return router.Thread{}, fmt.Errorf("thread envelope and payload identity or status disagree")
 	}
 	return t, nil
 }
 
-// MachineID is a local identifier, not a cryptographic attestation. Blank or
-// foreign identities cannot support this fallback. Host aliases and logical
-// cloud identities need a separately authenticated server-side binding.
+// The local store is machine-local. A stable ID, not a mutable hostname,
+// scopes its process-table observation; this is not cryptographic attestation.
 func verifySubmitMachine(t router.Thread) error {
 	machine := router.MachineID()
-	host, err := os.Hostname()
-	if err != nil || machine == "" || t.MachineID == "" || t.MachineID != machine || host == "" || (t.Host != host && t.Host != machine) {
-		return fmt.Errorf("registration does not match this machine's identity and OS host")
+	if machine == "" || t.MachineID == "" || t.MachineID != machine {
+		return fmt.Errorf("registration does not match this machine's identity")
 	}
 	return nil
 }
@@ -259,8 +312,13 @@ and does not mutate any tag, release, or PR.`,
 
 		resource := fmt.Sprintf("%s#%s@%s", repo, kind, ref)
 
-		requester, err := resolveSubmitRequester()
+		requester, err := resolveSubmitRequesterContext(cmd.Context())
 		if err != nil {
+			// Cancellation and deadline expiry, including an internal transport
+			// deadline, abort the attempt rather than recording a policy refusal.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			// codex-pantheon review (router item 20261001-041706): this branch
 			// discarded the ledger-append error while the policy branch below
 			// correctly propagates it, making the documented "every grant/
@@ -287,6 +345,11 @@ and does not mutate any tag, release, or PR.`,
 		}
 
 		determination, why := checkSubmitPolicy(repo, requester)
+		// This check honors cancellation observed before the append; it cannot
+		// fence cancellation racing a concurrent filesystem write.
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
 		if err := appendSubmitDecision(requester, resource, repo, kind, determination, why); err != nil {
 			return fmt.Errorf("append decision ledger (determination was %q): %w", determination, err)
 		}

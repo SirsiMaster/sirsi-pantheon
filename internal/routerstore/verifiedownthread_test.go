@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestSessionThreadObservationBoundSnapshot(t *testing.T) {
 			if (err == nil) != tc.want {
 				t.Fatalf("got %+v err=%v want success %v", got, err, tc.want)
 			}
-			if tc.want && (got.ThreadID != "thread" || got.PID != 42 || got.Agent != "agent") {
+			if tc.want && (got.ThreadID != "thread" || got.PID != 42 || got.Agent != "agent" || got.Binding != "host-token" || got.MachineID != tc.tokenMachine) {
 				t.Fatalf("wrong projection %+v", got)
 			}
 		})
@@ -259,7 +260,9 @@ func TestSessionThreadObservationConcurrentChange(t *testing.T) {
 			defer cancel()
 			actor := sessionThreadActor{Session: sess, TokenID: tok.ID}
 			var writeErr error
+			interleaved := false
 			mutate := func() {
+				interleaved = true
 				tx, err := writer.db.BeginTx(ctx, nil)
 				if err != nil {
 					writeErr = err
@@ -276,8 +279,13 @@ func TestSessionThreadObservationConcurrentChange(t *testing.T) {
 					default:
 						id = "thread"
 					}
-					if _, err := tx.ExecContext(ctx, query, id); err != nil {
+					res, err := tx.ExecContext(ctx, query, id)
+					if err != nil {
 						writeErr = err
+						return
+					}
+					if rows, err := res.RowsAffected(); err != nil || rows != 1 {
+						writeErr = fmt.Errorf("fixture update affected %d rows: %v", rows, err)
 						return
 					}
 				}
@@ -289,7 +297,7 @@ func TestSessionThreadObservationConcurrentChange(t *testing.T) {
 						return fn(&sessionThreadInterleavingTx{taskEvidenceTx: tx, change: mutate})
 					})
 				}
-				tx, err := reader.db.BeginTx(ctx, nil)
+				tx, err := reader.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 				if err != nil {
 					return err
 				}
@@ -300,20 +308,40 @@ func TestSessionThreadObservationConcurrentChange(t *testing.T) {
 				return tx.Commit()
 			}
 			got, observeErr := reader.observeSessionThread(ctx, actor, snapshot)
-			if writeErr != nil {
+			if !interleaved || writeErr != nil {
 				t.Fatalf("concurrent change: %v", writeErr)
 			}
 			if mode == "repeatable-snapshot" {
 				if observeErr != nil || got.ThreadID != "thread" || got.Status != "active" {
 					t.Fatalf("snapshot was mixed: %+v %v", got, observeErr)
 				}
-			} else if observeErr == nil {
-				t.Fatal("read-committed negative control unexpectedly saw a coherent old snapshot")
+			} else if observeErr == nil || !strings.Contains(observeErr.Error(), "session changed or revoked") {
+				t.Fatalf("read-committed negative control did not observe the changed session: %v", observeErr)
 			}
 			stamped := context.WithValue(ctx, sessionThreadActorKey{}, actor)
 			if _, err := reader.ObserveSessionThread(stamped); err == nil {
 				t.Fatal("revocation committed before new observation was ignored")
 			}
 		})
+	}
+}
+
+// A local read queued behind the store's single connection honors its caller's
+// deadline; the held transaction is an isolated test fixture only.
+func TestSessionThreadLocalReadCancellation(t *testing.T) {
+	s, err := OpenPath(filepath.Join(t.TempDir(), "cancel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	held, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.GetThreadRecordContext(ctx, "thread"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued local read did not cancel: %v", err)
 	}
 }
