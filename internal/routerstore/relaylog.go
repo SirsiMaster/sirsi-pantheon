@@ -1,9 +1,11 @@
 package routerstore
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -24,7 +26,10 @@ const (
 // renamed file, so rotation copies the file to <path>.1 and truncates the SAME
 // inode in place; the newest line is written after the truncate, never lost.
 // Write never returns an error: a logging failure must not fail request
-// forwarding. ponytail: one previous generation, copy cost is O(cap) once per cap bytes.
+// forwarding. Rotation copies at most the newest max bytes to .1 (never the whole
+// file) while holding the write lock, so the stall is bounded by the cap size
+// (tens of ms for 50 MB) even if the file was already many times over the cap.
+// ponytail: one previous generation.
 type CappedLog struct {
 	mu    sync.Mutex
 	f     *os.File
@@ -62,12 +67,27 @@ func (c *CappedLog) rotate() error {
 		return err
 	}
 	defer func() { _ = src.Close() }()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	// Copy only the newest max bytes, from a whole line: an already oversized
+	// log (the M5's was 5.3 GB) must not be copied whole under the write lock.
+	var from io.Reader = src
+	if start := st.Size() - c.max; start > 0 {
+		if _, err := src.Seek(start, io.SeekStart); err != nil {
+			return err
+		}
+		br := bufio.NewReader(src)
+		_, _ = br.ReadBytes('\n') // drop the partial line at the cut
+		from = br
+	}
 	tmp := c.path + ".1.tmp"
 	dst, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, src)
+	_, err = io.Copy(dst, from)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
@@ -86,16 +106,35 @@ func (c *CappedLog) rotate() error {
 	return nil
 }
 
-// OpenRelayLog returns a capped writer when stderr is a regular file that is
-// the same file as logPath (the launchd case); otherwise it returns stderr
-// unchanged (terminal, pipe, or an unrelated file).
-func OpenRelayLog(stderr *os.File, logPath string) io.Writer {
-	a, err1 := stderr.Stat()
-	b, err2 := os.Stat(logPath)
-	if err1 != nil || err2 != nil || !a.Mode().IsRegular() || !os.SameFile(a, b) {
-		return stderr
+// relayLogMax is RelayLogCap; a variable only so tests can use a small cap.
+var relayLogMax = RelayLogCap
+
+// RelayLogCandidates lists where a relay's stderr file may live: the per-user
+// LaunchAgent path, then beside the spool directory (the M5 system daemon keeps
+// router-relay.log next to its spool).
+func RelayLogCandidates(home, spool string) []string {
+	return []string{
+		filepath.Join(home, ".sirsi", "logs", "router-relay.log"),
+		filepath.Join(filepath.Dir(spool), "router-relay.log"),
 	}
-	return NewCappedLog(stderr, logPath, RelayLogCap)
+}
+
+// OpenRelayLog returns a capped writer when stderr is a regular file that is
+// the same file (os.SameFile) as the first matching candidate. note is a startup
+// line for the log: the active cap, or a warning that the log is uncapped when
+// stderr is a regular file matching no candidate. A terminal or pipe gets
+// stderr back unchanged and an empty note.
+func OpenRelayLog(stderr *os.File, candidates ...string) (w io.Writer, note string) {
+	a, err := stderr.Stat()
+	if err != nil || !a.Mode().IsRegular() {
+		return stderr, ""
+	}
+	for _, c := range candidates {
+		if b, err := os.Stat(c); err == nil && os.SameFile(a, b) {
+			return NewCappedLog(stderr, c, relayLogMax), fmt.Sprintf("log capped at %d MB, one previous generation in %s.1 (%s)", relayLogMax>>20, c, c)
+		}
+	}
+	return stderr, fmt.Sprintf("WARNING: log is uncapped: stderr is a regular file that matches none of %s", strings.Join(candidates, ", "))
 }
 
 // forwardTally counts routine successful forwards so the log carries one
