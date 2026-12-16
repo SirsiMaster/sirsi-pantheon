@@ -151,6 +151,14 @@ service on Tailscale or a VPC until the hosted deployment lands.
 
 ## Migrating an existing ledger
 
+`sirsi router migrate` imports legacy item files, which is separate from the
+ledger transfer below. Local file import refuses when the process observes
+store cutover: an old file can otherwise overwrite a newer store closure.
+Before cutover, local file-authoritative migration retains its existing refresh
+behavior. Remote migration uses its retained batch and conflict receipt instead.
+This check is process-local: an explicit cutover override or a cutover racing
+an import still requires coordination; it is not a cross-process authority fence.
+
 `sirsi router migrate-store` copies a SQLite ledger into the service backend
 and proves it. Run it on the service host, with the fabric quiet:
 
