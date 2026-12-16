@@ -134,27 +134,38 @@ def qualify(head, number, base):
             return 1
 
     expected_jobs = {}
-    for path, pages in zip(WORKFLOWS, job_pages):
-        jobs = flatten(pages, "jobs")
-        if jobs == "moving":
+    for path, attempts in zip(WORKFLOWS, job_pages):
+        if not isinstance(attempts, list) or len(attempts) != selected[path]["run_attempt"]:
             return 2
-        if jobs is None:
-            return 1
-        seen_jobs = set()
-        for job in jobs:
-            if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] in seen_jobs:
+        seen_jobs, latest = set(), {}
+        for attempt, pages in enumerate(attempts, 1):
+            jobs = flatten(pages, "jobs")
+            if jobs == "moving":
+                return 2
+            if jobs is None:
                 return 1
-            seen_jobs.add(job["id"])
-            if job.get("run_id") != selected[path]["id"] or job.get("run_attempt") != selected[path]["run_attempt"] or job.get("head_sha") != head:
-                return 1
-            name = job.get("name")
-            if name in WORKFLOWS[path]:
-                if job.get("status") != "completed":
-                    pending = True
-                elif job.get("conclusion") != "success":
+            if not jobs:
+                return 2
+            names_in_attempt = set()
+            for job in jobs:
+                if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] in seen_jobs:
                     return 1
-                else:
-                    expected_jobs.setdefault((path, name), set()).add(job["id"])
+                seen_jobs.add(job["id"])
+                if job.get("run_id") != selected[path]["id"] or job.get("run_attempt") != attempt or job.get("head_sha") != head:
+                    return 1
+                name = job.get("name")
+                if name in WORKFLOWS[path]:
+                    if name in names_in_attempt:
+                        return 1
+                    names_in_attempt.add(name)
+                    latest[name] = job
+        for name, job in latest.items():
+            if job.get("status") != "completed":
+                pending = True
+            elif job.get("conclusion") != "success":
+                return 1
+            else:
+                expected_jobs[(path, name)] = {job["id"]}
     seen, passed = set(), set()
     for check in checks:
         if not isinstance(check, dict) or type(check.get("id")) is not int or check["id"] in seen:

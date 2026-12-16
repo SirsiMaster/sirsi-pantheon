@@ -63,7 +63,11 @@ def jobs_pages(workflows=None):
                  "run_attempt": attempt, "head_sha": HEAD, "status": "completed",
                  "conclusion": "success"}
                 for run in passing_gates() if gate_workflow(run["name"]) == path]
-        result.append([{"total_count": len(jobs), "jobs": jobs}])
+        result.append([[{"total_count": len(jobs), "jobs": [dict(job) for job in jobs]}]
+                       for _ in range(attempt)])
+        for number, pages in enumerate(result[-1], 1):
+            for job in pages[0]["jobs"]:
+                job["run_attempt"] = number
     return result
 
 
@@ -137,17 +141,56 @@ class ChecksTests(unittest.TestCase):
             with self.subTest(run_id=run_id):
                 self.check_payload(check_pages(runs), 2)
 
-    def test_prior_attempt_job_cannot_qualify_current_attempt(self):
-        # Both URLs have the selected workflow run ID, but job 999 belongs to
-        # its prior attempt. The current-attempt jobs API must reject it.
-        # Positive control prevents a blanket refusal from passing this test.
-        pages = workflow_pages()
-        pages[0]["workflow_runs"][0]["run_attempt"] = 2
-        self.check_payload(check_pages(passing_gates()), 0, workflows=pages)
-        runs = passing_gates()
-        runs[0]["details_url"] = "https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/101/job/999"
-        result = run_helper("checks", HEAD, PR, BASE, stdin=payload(check_pages(runs), workflows=pages))
-        self.assertNotEqual(result.returncode, 0, "prior-attempt job qualified current workflow attempt")
+    def test_partial_and_full_rerun_attempt_history(self):
+        workflows = workflow_pages()
+        workflows[0]["workflow_runs"][0]["run_attempt"] = 2
+        jobs = jobs_pages(workflows)
+        first = jobs[0][0][0]["jobs"]
+        newer = {**first[0], "id": 201, "run_attempt": 2}
+        jobs[0][1] = [{"total_count": 1, "jobs": [newer]}]
+        checks = passing_gates()
+        checks[0]["details_url"] = checks[0]["details_url"].rsplit("/", 1)[0] + "/201"
+
+        def check(expected, checks=checks, jobs=jobs):
+            result = run_helper("checks", HEAD, PR, BASE,
+                                stdin=payload(check_pages(checks), workflows=workflows, jobs=jobs))
+            self.assertEqual(result.returncode, expected, result.stderr)
+
+        check(0)  # Other required jobs are retained from attempt 1.
+        for status, conclusion, expected in (("completed", "failure", 1), ("in_progress", None, 2)):
+            altered = json.loads(json.dumps(jobs))
+            altered[0][1][0]["jobs"][0].update(status=status, conclusion=conclusion)
+            altered_checks = json.loads(json.dumps(checks))
+            altered_checks[0].update(status=status, conclusion=conclusion)
+            with self.subTest(status=status, conclusion=conclusion):
+                check(expected, altered_checks, altered)
+        stale = passing_gates()  # Attempt 1's success must not mask attempt 2.
+        self.assertNotEqual(run_helper("checks", HEAD, PR, BASE,
+                            stdin=payload(check_pages(stale), workflows=workflows, jobs=jobs)).returncode, 0)
+        empty_latest = json.loads(json.dumps(jobs))
+        empty_latest[0][1] = [{"total_count": 0, "jobs": []}]
+        self.assertEqual(run_helper("checks", HEAD, PR, BASE,
+                         stdin=payload(check_pages(stale), workflows=workflows, jobs=empty_latest)).returncode, 2)
+        for missing in (0, 1):
+            altered = json.loads(json.dumps(jobs))
+            del altered[0][missing]
+            with self.subTest(missing_attempt=missing + 1):
+                self.assertNotEqual(run_helper("checks", HEAD, PR, BASE,
+                                    stdin=payload(check_pages(checks), workflows=workflows, jobs=altered)).returncode, 0)
+        for field, value in (("run_id", 999), ("run_attempt", 1), ("id", 999)):
+            altered = json.loads(json.dumps(jobs))
+            altered[0][1][0]["jobs"][0][field] = value
+            with self.subTest(field=field):
+                self.assertNotEqual(run_helper("checks", HEAD, PR, BASE,
+                                    stdin=payload(check_pages(checks), workflows=workflows, jobs=altered)).returncode, 0)
+        full = json.loads(json.dumps(jobs))
+        full[0][1][0]["jobs"] = [{**j, "id": j["id"] + 200, "run_attempt": 2} for j in first]
+        full[0][1][0]["total_count"] = len(first)
+        full_checks = passing_gates()
+        for run in full_checks:
+            if gate_workflow(run["name"]) == CI:
+                run["details_url"] = run["details_url"].rsplit("/", 1)[0] + "/" + str(run["id"] + 200)
+        check(0, full_checks, full)
 
     def test_attempt_jobs_metadata_and_selection(self):
         selection = run_helper("select", HEAD, PR, BASE, stdin=json.dumps(workflow_pages()))
@@ -155,7 +198,7 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(selection.stdout.split(), ["101", "1", "102", "1", "103", "1", "104", "1"])
         for changes in ({"run_id": 999}, {"run_attempt": 2}, {"head_sha": "c" * 40}, {"id": None}):
             jobs = jobs_pages()
-            jobs[0][0]["jobs"][0].update(changes)
+            jobs[0][0][0]["jobs"][0].update(changes)
             with self.subTest(changes=changes):
                 result = run_helper("checks", HEAD, PR, BASE,
                                     stdin=payload(check_pages(passing_gates()), jobs=jobs))
@@ -256,7 +299,7 @@ class ShellIntegrationTests(unittest.TestCase):
             (tmp / "statuses").write_text(json.dumps(statuses if statuses is not None else status_pages()))
             (tmp / "workflows").write_text(json.dumps(workflows if workflows is not None else workflow_pages()))
             for run_id, pages in zip(WORKFLOW_IDS.values(), jobs_pages(workflows)):
-                (tmp / f"jobs{run_id}").write_text(json.dumps(pages))
+                (tmp / f"jobs{run_id}").write_text(json.dumps(pages[0]))
             harness = r'''set -uo pipefail
 ROOT="$TEST_ROOT"; B=synthetic; REVIEWED_HEAD="$(printf 'a%.0s' {1..40})"
 REVIEWED_TREE="$(printf 'b%.0s' {1..40})"

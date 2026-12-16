@@ -87,6 +87,16 @@ gh pr create --base main --head "$B" --title "release: prepare Pantheon v$VERSIO
 PR_NUMBER="$(gh pr view "$B" --json number -q .number)" || die "cannot identify release PR"
 sleep 15
 checks_passed=0
+attempt_jobs() {
+  local run="$1" attempts="$2" index payload separator=""
+  printf '['
+  for ((index=1; index<=attempts; index++)); do
+    payload="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs/$run/attempts/$index/jobs?per_page=100")" || return 1
+    printf '%s%s' "$separator" "$payload"
+    separator=,
+  done
+  printf ']'
+}
 for _ in $(seq 1 180); do
   workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$REVIEWED_HEAD&event=pull_request&per_page=100")" || die "cannot read exact-commit workflow runs"
   selection_state=0
@@ -96,10 +106,10 @@ for _ in $(seq 1 180); do
   read -r ci_run ci_attempt canon_run canon_attempt secrets_run secrets_attempt binding_run binding_attempt <<< "$selection"
   checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/check-runs?per_page=100")" || die "cannot read exact-commit check runs"
   statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/status?per_page=100")" || die "cannot read exact-commit statuses"
-  ci_jobs="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs/$ci_run/attempts/$ci_attempt/jobs?per_page=100")" || die "cannot read CI attempt jobs"
-  canon_jobs="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs/$canon_run/attempts/$canon_attempt/jobs?per_page=100")" || die "cannot read canon attempt jobs"
-  secrets_jobs="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs/$secrets_run/attempts/$secrets_attempt/jobs?per_page=100")" || die "cannot read secrets attempt jobs"
-  binding_jobs="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs/$binding_run/attempts/$binding_attempt/jobs?per_page=100")" || die "cannot read binding attempt jobs"
+  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || die "cannot read CI attempt jobs"
+  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || die "cannot read canon attempt jobs"
+  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || die "cannot read secrets attempt jobs"
+  binding_jobs="$(attempt_jobs "$binding_run" "$binding_attempt")" || die "cannot read binding attempt jobs"
   check_state=0
   printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$checks" "$statuses" "$workflows" "$ci_jobs" "$canon_jobs" "$secrets_jobs" "$binding_jobs" | python3 -c "$QUALIFIER" checks "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE" || check_state=$?
   [ "$check_state" != 1 ] || die "exact-commit checks failed, were cancelled or returned invalid data"
