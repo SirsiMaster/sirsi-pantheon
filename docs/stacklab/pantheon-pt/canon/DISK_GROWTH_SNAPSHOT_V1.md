@@ -5,6 +5,7 @@ comparison (`internal/jackal/growth.go`); the CLI adapter is
 `cmd/sirsi/diskgrowth.go`. Ma’at remains the product authority for future
 observation, retention, policy, attestation and cross-surface projection. The
 comparison is a source-level component, not an installed or certified alert.
+The opt-in Ma’at journal projection is specified by `MAAT_DISK_GROWTH_ALERT_V1.md`.
 
 `AnalyzeResult` v1 carries the root path, a local SHA-256 fingerprint derived
 from the machine identity and root device/inode, scan depth, requested and
@@ -21,8 +22,8 @@ reported omissions beyond the matching exclusions, complete included scope,
 filesystem-boundary and allocation data, non-overlapping scan windows and at
 least one hour between observations. It returns an allocated-byte delta, a
 24-hour rate, the configured bytes/day threshold, threshold result, and a
-root/scope/day/threshold key. The key permits future deduplication but is not a
-durable receipt or an alert. APFS clones, hard links, snapshots, remounts and
+root/scope/day/threshold key. The key alone is not a durable receipt or an alert; the separate opt-in
+Ma’at journal projection provides a local deduplicated advisory. APFS clones, hard links, snapshots, remounts and
 concurrent changes limit the meaning of the result; bytes are not guaranteed
 reclaimable. The input snapshots are user-supplied and not authenticated.
 
@@ -32,7 +33,7 @@ nonblocking refusal of FIFO input on supported platforms, and the distinction
 between an estimate and a deletion authorization. Changing this contract needs
 a versioned migration and consumers reviewed for compatibility.
 
-**Outstanding:** scheduled collection, durable daily alert deduplication,
-Ma’at evidence/decision integration, MCP/TUI/native/dashboard projection,
+**Outstanding:** scheduled collection, product notification delivery,
+MCP/TUI/native/dashboard projection,
 retention and owner controls, signed publication, and installed verification.
 No automatic notification or cleanup is asserted by this source contract.

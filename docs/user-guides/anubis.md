@@ -160,7 +160,7 @@ The report shows the observed allocated-byte change, its rate per 24 hours,
 volume availability when known, and whether it meets the default 1 GiB/day
 threshold. Override that threshold with `--threshold` in bytes per day. The
 stable `AlertKey` identifies the root and UTC day for a future alert consumer;
-this command does not schedule scans, persist deduplication, or send alerts.
+the default command does not schedule scans, persist deduplication, or send alerts.
 Snapshots are supplied by the user, not authenticated by this command. Version 1
 includes a stable local fingerprint derived from the machine identity and root
 filesystem metadata; treat saved reports as sensitive because that fingerprint
@@ -169,3 +169,11 @@ comparability check, not proof of identity or protection against forged input.
 A path may refer to a different filesystem between observations. Hard links, APFS
 clones, snapshots and concurrent writes also limit the meaning of the estimates;
 they are not a promise of reclaimable space. The command never deletes files.
+
+To retain an advisory in the local Ma’at casebook when the threshold is met,
+add `--record-alert`. One advisory is retained per root, scope, threshold and
+UTC day. A repeat returns the first recorded advisory; the current comparison
+may differ. The journal stores hashes and measurements rather than root paths
+or excluded names. If recording or output fails, inspect the same casebook
+before retrying because the advisory may already exist. Recording is supported
+on Unix platforms only and does not send an OS notification or delete data.

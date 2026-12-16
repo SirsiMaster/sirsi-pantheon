@@ -172,3 +172,29 @@ func TestCompareGrowthNilAndEmptyScopeShareKey(t *testing.T) {
 		t.Fatal("equivalent empty scopes have different keys")
 	}
 }
+
+func TestValidateGrowthReportRejectsTampering(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	a := AnalyzeResult{Path: "/x", SnapshotVersion: 1, RootIdentity: strings.Repeat("a", 64), ScopeComplete: true, Complete: true, StartedAt: t0.Add(-time.Minute), FinishedAt: t0, AllocationAvailable: true, DeviceBoundaryChecked: true, AllocatedBytes: 10}
+	b := a
+	b.StartedAt = t0.Add(24*time.Hour - time.Minute)
+	b.FinishedAt = t0.Add(24 * time.Hour)
+	b.AllocatedBytes = 20
+	report, err := CompareGrowth(&a, &b, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateGrowthReport(report); err != nil {
+		t.Fatal(err)
+	}
+	changed := *report
+	changed.BytesPerDay++
+	if err := ValidateGrowthReport(&changed); err == nil {
+		t.Fatal("modified rate accepted")
+	}
+	changed = *report
+	changed.AlertKey = strings.Repeat("b", 64)
+	if err := ValidateGrowthReport(&changed); err == nil {
+		t.Fatal("modified key accepted")
+	}
+}

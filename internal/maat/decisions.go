@@ -54,6 +54,7 @@ type Decision struct {
 	SourceQualification            *QualificationEvent             `json:"source_qualification,omitempty"`
 	LifecycleAdoption              *LifecycleOwnerAdoption         `json:"lifecycle_owner_adoption,omitempty"`
 	BinaryDriftInactiveDisposition *BinaryDriftInactiveDisposition `json:"binary_drift_inactive_disposition,omitempty"`
+	DiskGrowthAlert                *DiskGrowthAlert                `json:"disk_growth_alert,omitempty"`
 }
 
 // A pointer preserves Decision's existing comparability while the optional
@@ -737,6 +738,17 @@ func normalizeDecision(decision *Decision) error {
 }
 
 func validateDecision(decision Decision) error {
+	if decision.Kind == "disk growth threshold" && decision.DiskGrowthAlert == nil {
+		return fmt.Errorf("disk growth decision requires typed evidence")
+	}
+	if decision.DiskGrowthAlert != nil {
+		if decision.Kind != "disk growth threshold" || decision.SystemOne != nil || decision.ReleaseReview != nil || decision.SystemOneCalibration != nil || decision.FailureMemoryReceipt != nil || decision.FailureMemoryIncidentKeys != nil || decision.SourceQualification != nil || decision.LifecycleAdoption != nil || decision.BinaryDriftInactiveDisposition != nil {
+			return fmt.Errorf("invalid disk growth decision payload combination")
+		}
+		if err := decision.DiskGrowthAlert.validate(decision); err != nil {
+			return err
+		}
+	}
 	if decision.Kind == "release review attempt" && decision.ReleaseReview == nil {
 		return fmt.Errorf("maat decision journal: release review attempt requires its binding")
 	}

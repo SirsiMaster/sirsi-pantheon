@@ -85,6 +85,7 @@ type Case struct {
 	FailureMemoryIncidentKeys      *[]string                            `json:"failure_memory_incident_keys,omitempty"`
 	SourceQualification            *maat.QualificationEvent             `json:"source_qualification,omitempty"`
 	BinaryDriftInactiveDisposition *maat.BinaryDriftInactiveDisposition `json:"binary_drift_inactive_disposition,omitempty"`
+	DiskGrowthAlert                *maat.DiskGrowthAlert                `json:"disk_growth_alert,omitempty"`
 }
 
 // Node and Edge form a deliberately small evidence graph. The dashboard can
@@ -495,8 +496,8 @@ func project(d maat.Decision) Case {
 		Requester:     d.Requester, Resource: d.Resource, Affected: d.Affected,
 		Determination: d.Determination, Assessed: d.Assessed, Why: d.Why, Evidence: d.Evidence,
 		SystemOne: d.SystemOne, SystemOneCalibration: d.SystemOneCalibration, FailureMemoryReceipt: d.FailureMemoryReceipt, FailureMemoryIncidentKeys: d.FailureMemoryIncidentKeys,
-		SourceQualification: d.SourceQualification,
-		Status:              statusFor(determination), Priority: priorityFor(determination),
+		SourceQualification: d.SourceQualification, DiskGrowthAlert: d.DiskGrowthAlert,
+		Status: statusFor(determination), Priority: priorityFor(determination),
 	}
 	// A calibration is a completed historical comparison between an existing
 	// auto-pass and an independent outcome. A block can be urgent in the

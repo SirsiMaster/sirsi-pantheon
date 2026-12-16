@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -40,5 +41,18 @@ func TestValidateGrowthJSONRequiresUniqueFields(t *testing.T) {
 	}
 	if err := validateGrowthJSON(append(raw, []byte(` {}`)...)); err == nil {
 		t.Fatal("trailing JSON accepted")
+	}
+}
+
+type growthFailWriter struct{}
+
+func (growthFailWriter) Write([]byte) (int, error) { return 0, errors.New("injected output failure") }
+
+func TestGrowthOutputFailureAfterRecordingIsUnknown(t *testing.T) {
+	for _, jsonMode := range []bool{false, true} {
+		err := writeGrowthOutput(growthFailWriter{}, jsonMode, &jackal.GrowthReport{}, &growthRecording{Status: "recorded"})
+		if err == nil || !strings.Contains(err.Error(), "may already be recorded") {
+			t.Fatalf("missing unknown outcome: %v", err)
+		}
 	}
 }

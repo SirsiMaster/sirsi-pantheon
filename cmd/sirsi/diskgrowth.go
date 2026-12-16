@@ -2,45 +2,54 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/jackal"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 	"github.com/spf13/cobra"
 )
 
 const maxGrowthSnapshotBytes = 32 << 20
 
 func readGrowthSnapshot(path string) (*jackal.AnalyzeResult, error) {
+	result, _, err := readGrowthSnapshotBound(path)
+	return result, err
+}
+
+func readGrowthSnapshotBound(path string) (*jackal.AnalyzeResult, string, error) {
 	f, err := openGrowthSnapshot(path)
 	if err != nil {
-		return nil, fmt.Errorf("growth: open snapshot: %w", err)
+		return nil, "", fmt.Errorf("growth: open snapshot: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("growth: stat snapshot: %w", err)
+		return nil, "", fmt.Errorf("growth: stat snapshot: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("growth: snapshot must be a regular file")
+		return nil, "", fmt.Errorf("growth: snapshot must be a regular file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxGrowthSnapshotBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("growth: read snapshot: %w", err)
+		return nil, "", fmt.Errorf("growth: read snapshot: %w", err)
 	}
 	if len(data) > maxGrowthSnapshotBytes {
-		return nil, fmt.Errorf("growth: snapshot exceeds size limit")
+		return nil, "", fmt.Errorf("growth: snapshot exceeds size limit")
 	}
 	if err := validateGrowthJSON(data); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var result jackal.AnalyzeResult
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("growth: invalid snapshot: %w", err)
+		return nil, "", fmt.Errorf("growth: invalid snapshot: %w", err)
 	}
-	return &result, nil
+	sum := sha256.Sum256(data)
+	return &result, hex.EncodeToString(sum[:]), nil
 }
 
 // Version 1 requires exactly the canonical top-level field names. Rejecting
@@ -99,8 +108,9 @@ func validateGrowthJSON(data []byte) error {
 var diskGrowthCmd = &cobra.Command{
 	Use: "disk-growth", Short: "Compare two complete disk analysis snapshots",
 	Long: `Compare allocated-byte observations from two saved sirsi analyze --json reports.
-This is report-only: it does not scan, delete, schedule, or send notifications.
-The daily alert key helps consumers deduplicate; it does not itself deliver an alert.
+This command does not scan, delete, schedule, or send notifications.
+With --record-alert, a met threshold can create a deduplicated local Ma’at
+casebook advisory. Without that flag it is report-only.
 Snapshots must be complete and refer to the same root. Filesystem changes, hard links,
 copy-on-write sharing and snapshots can make estimates differ from reclaimable space.`,
 	Args: cobra.NoArgs,
@@ -120,11 +130,15 @@ copy-on-write sharing and snapshots can make estimates differ from reclaimable s
 		if beforePath == "" || afterPath == "" {
 			return fmt.Errorf("growth: --before and --after are required")
 		}
-		before, err := readGrowthSnapshot(beforePath)
+		record, err := cmd.Flags().GetBool("record-alert")
 		if err != nil {
 			return err
 		}
-		after, err := readGrowthSnapshot(afterPath)
+		before, beforeHash, err := readGrowthSnapshotBound(beforePath)
+		if err != nil {
+			return err
+		}
+		after, afterHash, err := readGrowthSnapshotBound(afterPath)
 		if err != nil {
 			return err
 		}
@@ -132,15 +146,56 @@ copy-on-write sharing and snapshots can make estimates differ from reclaimable s
 		if err != nil {
 			return err
 		}
-		if JsonOutput {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
+		var recording *growthRecording
+		if record {
+			recording = &growthRecording{Status: "not-triggered"}
+			if report.ThresholdExceeded {
+				journal, err := maat.NewDefaultDecisionJournal()
+				if err != nil {
+					return err
+				}
+				retained, created, err := journal.RecordDiskGrowthAlertOnce(report, beforeHash, afterHash)
+				if err != nil {
+					return err
+				}
+				recording.Status = "already-recorded"
+				if created {
+					recording.Status = "recorded"
+				}
+				recording.Evidence, recording.Advisory = retained.Evidence, retained.DiskGrowthAlert
+			}
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Root: %s\nObservations: %s to %s\nAllocated-block estimates, report only; not guaranteed reclaimable.\nObserved allocated change: %d bytes\nRate: %d bytes/day (threshold %d)\nThreshold exceeded: %t\nMax depth: %d; requested exclusions: %q; matched exclusions: %q\nDaily key: %s\n", report.Path, report.BeforeAt.Format(time.RFC3339), report.AfterAt.Format(time.RFC3339), report.DeltaBytes, report.BytesPerDay, report.ThresholdBytesPerDay, report.ThresholdExceeded, report.MaxDepth, report.ExcludedPaths, report.ExcludedMatches, report.AlertKey)
-		return err
+		return writeGrowthOutput(cmd.OutOrStdout(), JsonOutput, report, recording)
 	},
 }
 
+func writeGrowthOutput(w io.Writer, asJSON bool, report *jackal.GrowthReport, recording *growthRecording) error {
+	var err error
+	if asJSON {
+		err = json.NewEncoder(w).Encode(struct {
+			*jackal.GrowthReport
+			Recording *growthRecording `json:"recording,omitempty"`
+		}{report, recording})
+	} else {
+		_, err = fmt.Fprintf(w, "Root: %s\nObservations: %s to %s\nAllocated-block estimates, report only; not guaranteed reclaimable.\nObserved allocated change: %d bytes\nRate: %d bytes/day (threshold %d)\nThreshold met: %t\nMax depth: %d; requested exclusions: %q; matched exclusions: %q\nDaily key: %s\n", report.Path, report.BeforeAt.Format(time.RFC3339), report.AfterAt.Format(time.RFC3339), report.DeltaBytes, report.BytesPerDay, report.ThresholdBytesPerDay, report.ThresholdExceeded, report.MaxDepth, report.ExcludedPaths, report.ExcludedMatches, report.AlertKey)
+		if err == nil && recording != nil {
+			_, err = fmt.Fprintf(w, "Ma’at casebook: %s (daily record may describe an earlier observation)\n", recording.Status)
+		}
+	}
+	if err != nil && recording != nil && recording.Status != "not-triggered" {
+		return fmt.Errorf("growth: advisory may already be recorded; inspect the same Ma’at casebook before retry: %w", err)
+	}
+	return err
+}
+
+type growthRecording struct {
+	Status   string                `json:"status"`
+	Evidence string                `json:"evidence,omitempty"`
+	Advisory *maat.DiskGrowthAlert `json:"advisory,omitempty"`
+}
+
 func init() {
+	diskGrowthCmd.Flags().Bool("record-alert", false, "retain one threshold advisory per day in the local Ma’at casebook")
 	diskGrowthCmd.Flags().String("before", "", "earlier sirsi analyze --json report")
 	diskGrowthCmd.Flags().String("after", "", "later sirsi analyze --json report")
 	diskGrowthCmd.Flags().Int64("threshold", 1<<30, "growth threshold in bytes/day")
