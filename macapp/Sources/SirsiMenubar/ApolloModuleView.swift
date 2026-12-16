@@ -144,14 +144,14 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     // MARK: navigation (only the exact loopback origin)
 
     func webView(_ w: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         let d = ApolloOrigin.decide(action.request.url, clicked: action.navigationType == .linkActivated, allows: allowsURL)
         decisionHandler(d.allow ? (action.shouldPerformDownload ? .download : .allow) : .cancel)
         if let u = d.external { openExternal(u) }
     }
 
     func webView(_ w: WKWebView, decidePolicyFor response: WKNavigationResponse,
-                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         guard allowsURL(response.response.url) else { return decisionHandler(.cancel) }
         if let http = response.response as? HTTPURLResponse,
            ApolloHTTPResponse.failed(status: http.statusCode, isMainFrame: response.isForMainFrame) {
@@ -202,10 +202,10 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     }
 
     func webView(_ w: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame f: WKFrameInfo,
-                 type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+                 type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
 
     func webView(_ w: WKWebView, runOpenPanelWith p: WKOpenPanelParameters, initiatedByFrame f: WKFrameInfo,
-                 completionHandler: @escaping ([URL]?) -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = p.allowsMultipleSelection
         panel.canChooseDirectories = p.allowsDirectories
@@ -213,12 +213,12 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     }
 
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo,
-                 completionHandler: @escaping () -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable () -> Void) {
         let a = NSAlert(); a.messageText = m; a.runModal(); completionHandler()
     }
 
     func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo,
-                 completionHandler: @escaping (Bool) -> Void) {
+                 completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
         let a = NSAlert(); a.messageText = m; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
         completionHandler(a.runModal() == .alertFirstButtonReturn)
     }
@@ -234,7 +234,7 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     }
 
     func download(_ d: WKDownload, willPerformHTTPRedirection r: HTTPURLResponse, newRequest: URLRequest,
-                  decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
+                  decisionHandler: @escaping @MainActor @Sendable (WKDownload.RedirectPolicy) -> Void) {
         decisionHandler(allowsURL(newRequest.url) ? .allow : .cancel)
     }
 }
