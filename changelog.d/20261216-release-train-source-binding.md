@@ -1,0 +1,1 @@
+- Release train inspects named normal checks on the reviewed PR head, pins the merge tree, and deploys and tags that exact merge. Existing local release branches and worktrees are preserved for reconciliation. Server-enforced check coverage and qualification of partial workflow reruns remain open.

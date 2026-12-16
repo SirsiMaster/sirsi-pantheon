@@ -1,0 +1,465 @@
+"""Offline CLI contract tests for release-train qualification."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+HELPER = Path(__file__).with_name("release-train-qualify.py")
+HEAD = "a" * 40
+BASE = "b" * 40
+PR = "42"
+CI = ".github/workflows/ci.yml"
+CANON = ".github/workflows/docs-canon-check.yml"
+SECRETS = ".github/workflows/gitleaks.yml"
+BINDING = ".github/workflows/binding-hold.yml"
+GATES = ("Test", "Lint", "Build (self-hosted, macOS, ARM64, 1.25)",
+         "Secrets Scan (gitleaks)", "Canon + ADR-INDEX guard",
+         "Classify complete changed-path set", "binding-hold", "Test go (maat)",
+         "Test go (cmd-sirsi)", "Test go (routerstore)", "Test go (rest)", "Test extras")
+WORKFLOW_IDS = {CI: 101, CANON: 102, SECRETS: 103, BINDING: 104}
+
+
+def gate_workflow(name):
+    return {"Secrets Scan (gitleaks)": SECRETS, "Canon + ADR-INDEX guard": CANON,
+            "Classify complete changed-path set": CANON, "binding-hold": BINDING}.get(name, CI)
+
+
+def passing_gates():
+    return [{"id": i, "name": name, "head_sha": HEAD, "status": "completed",
+             "conclusion": "success", "app": {"slug": "github-actions"},
+             "details_url": f"https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/{WORKFLOW_IDS[gate_workflow(name)]}/job/{i}"}
+            for i, name in enumerate(GATES, 1)]
+
+
+def check_pages(runs):
+    return [{"total_count": len(runs), "check_runs": runs}]
+
+
+def status_pages(statuses=(), head=HEAD):
+    return [{"sha": head, "total_count": len(statuses), "statuses": list(statuses)}]
+
+
+def workflow_pages():
+    runs = [{"id": run_id, "path": path, "head_sha": HEAD, "event": "pull_request",
+             "status": "completed", "conclusion": "success", "run_number": 1, "run_attempt": 1,
+             "created_at": "2026-12-16T00:00:00Z", "updated_at": "2026-12-16T00:01:00Z",
+             "pull_requests": [{"number": int(PR), "head": {"sha": HEAD},
+                                "base": {"sha": BASE, "ref": "main"}}]}
+            for path, run_id in WORKFLOW_IDS.items()]
+    return [{"total_count": len(runs), "workflow_runs": runs}]
+
+
+def jobs_pages(workflows=None):
+    workflows = workflow_pages() if workflows is None else workflows
+    by_path = {run["path"]: run for page in workflows for run in page.get("workflow_runs", [])}
+    result = []
+    for path, run_id in WORKFLOW_IDS.items():
+        attempt = by_path.get(path, {}).get("run_attempt", 1)
+        jobs = [{"id": run["id"], "name": run["name"], "run_id": run_id,
+                 "run_attempt": attempt, "head_sha": HEAD, "status": "completed",
+                 "conclusion": "success"}
+                for run in passing_gates() if gate_workflow(run["name"]) == path]
+        result.append([{"total_count": len(jobs), "jobs": jobs}])
+    return result
+
+
+def payload(checks, statuses=None, workflows=None, jobs=None):
+    return "\n".join(json.dumps(part) for part in
+                     (checks, status_pages() if statuses is None else statuses,
+                      workflow_pages() if workflows is None else workflows,
+                      *(jobs_pages(workflows) if jobs is None else jobs)))
+
+
+def run_helper(*args, stdin=""):
+    return subprocess.run([sys.executable, str(HELPER), *args], input=stdin,
+                          text=True, capture_output=True, check=False)
+
+
+class ChecksTests(unittest.TestCase):
+    def check_payload(self, checks, expected, *, statuses=None, workflows=None):
+        result = run_helper("checks", HEAD, PR, BASE, stdin=payload(checks, statuses, workflows))
+        self.assertEqual(result.returncode, expected, (checks, statuses, workflows, result.stderr))
+
+    def test_passing_checks(self):
+        runs = passing_gates()
+        optional = {**runs[0], "id": 99, "name": "Optional", "conclusion": "skipped"}
+        for pages in (check_pages(runs), check_pages(runs + [optional]),
+                      [{"total_count": len(runs), "check_runs": runs[:5]},
+                       {"total_count": len(runs), "check_runs": runs[5:]}]):
+            with self.subTest(pages=pages):
+                self.check_payload(pages, 0)
+
+    def test_partial_passing_checks_are_pending(self):
+        for missing in GATES:
+            with self.subTest(missing=missing):
+                self.check_payload(check_pages([r for r in passing_gates() if r["name"] != missing]), 2)
+        self.check_payload(check_pages([]), 2)
+
+    def test_pending_gate(self):
+        runs = passing_gates()
+        runs[0].update(status="in_progress", conclusion=None)
+        self.check_payload(check_pages(runs), 2)
+
+    def test_rejected_checks(self):
+        for changes in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
+                        {"conclusion": "skipped"}, {"head_sha": "c" * 40},
+                        {"app": {"slug": "other-app"}}, {"id": None},
+                        {"status": "completed", "conclusion": None}):
+            runs = passing_gates()
+            runs[0].update(changes)
+            with self.subTest(changes=changes):
+                self.check_payload(check_pages(runs), 1)
+        runs = passing_gates()
+        runs[1]["id"] = runs[0]["id"]
+        for pages in (check_pages(runs), [], {}, None, ["bad"], [{"total_count": 1}]):
+            with self.subTest(pages=pages):
+                self.check_payload(pages, 1)
+        self.check_payload([{"total_count": 99, "check_runs": runs}], 2)
+
+    def test_workflow_identity_and_collision(self):
+        for changes in ({"head_sha": "c" * 40}, {"event": "push"},
+                        {"pull_requests": [{"number": int(PR), "head": {"sha": HEAD}, "base": {"sha": "c" * 40, "ref": "main"}}]},
+                        {"conclusion": "failure"}):
+            pages = workflow_pages()
+            pages[0]["workflow_runs"][0].update(changes)
+            with self.subTest(changes=changes):
+                self.check_payload(check_pages(passing_gates()), 1, workflows=pages)
+        pages = workflow_pages()
+        pages[0]["workflow_runs"][0]["pull_requests"][0]["number"] = 43
+        self.check_payload(check_pages(passing_gates()), 2, workflows=pages)
+        for run_id in (103, 999):
+            runs = passing_gates()
+            runs[0]["details_url"] = f"https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/{run_id}/job/1"
+            with self.subTest(run_id=run_id):
+                self.check_payload(check_pages(runs), 2)
+
+    def test_prior_attempt_job_cannot_qualify_current_attempt(self):
+        # Both URLs have the selected workflow run ID, but job 999 belongs to
+        # its prior attempt. The current-attempt jobs API must reject it.
+        # Positive control prevents a blanket refusal from passing this test.
+        pages = workflow_pages()
+        pages[0]["workflow_runs"][0]["run_attempt"] = 2
+        self.check_payload(check_pages(passing_gates()), 0, workflows=pages)
+        runs = passing_gates()
+        runs[0]["details_url"] = "https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/101/job/999"
+        result = run_helper("checks", HEAD, PR, BASE, stdin=payload(check_pages(runs), workflows=pages))
+        self.assertNotEqual(result.returncode, 0, "prior-attempt job qualified current workflow attempt")
+
+    def test_attempt_jobs_metadata_and_selection(self):
+        selection = run_helper("select", HEAD, PR, BASE, stdin=json.dumps(workflow_pages()))
+        self.assertEqual(selection.returncode, 0, selection.stderr)
+        self.assertEqual(selection.stdout.split(), ["101", "1", "102", "1", "103", "1", "104", "1"])
+        for changes in ({"run_id": 999}, {"run_attempt": 2}, {"head_sha": "c" * 40}, {"id": None}):
+            jobs = jobs_pages()
+            jobs[0][0]["jobs"][0].update(changes)
+            with self.subTest(changes=changes):
+                result = run_helper("checks", HEAD, PR, BASE,
+                                    stdin=payload(check_pages(passing_gates()), jobs=jobs))
+                self.assertEqual(result.returncode, 1)
+
+    def test_pending_and_missing_workflows(self):
+        pages = workflow_pages()
+        pages[0]["workflow_runs"][0].update(status="in_progress", conclusion=None)
+        self.check_payload(check_pages(passing_gates()), 2, workflows=pages)
+        pages = workflow_pages()
+        pages[0]["workflow_runs"].pop()
+        pages[0]["total_count"] -= 1
+        self.check_payload(check_pages(passing_gates()), 2, workflows=pages)
+
+    def test_newer_failing_workflow_cannot_be_masked_by_old_success(self):
+        pages = workflow_pages()
+        newer = {**pages[0]["workflow_runs"][0], "id": 105, "run_number": 2, "conclusion": "failure",
+                 "created_at": "2026-12-16T00:02:00Z", "updated_at": "2026-12-16T00:03:00Z"}
+        pages[0]["workflow_runs"].insert(0, newer)
+        pages[0]["total_count"] += 1
+        self.check_payload(check_pages(passing_gates()), 1, workflows=pages)
+
+    def test_malformed_json_and_arguments(self):
+        for raw in ("", "[", "not json", payload(check_pages(passing_gates())) + " trailing"):
+            with self.subTest(raw=raw):
+                self.assertEqual(run_helper("checks", HEAD, PR, BASE, stdin=raw).returncode, 1)
+        self.assertEqual(run_helper("checks", "invalid", PR, BASE,
+                                    stdin=payload(check_pages(passing_gates()))).returncode, 1)
+
+
+class StatusTests(unittest.TestCase):
+    def test_status_pages(self):
+        for statuses, expected in (([], 0), ([{"context": "ci", "state": "success"}], 0),
+                                   ([{"context": "ci", "state": "pending"}], 2),
+                                   ([{"context": "ci", "state": "failure"}], 1),
+                                   ([{"context": "ci", "state": "error"}], 1),
+                                   ([{"context": "ci"}], 1)):
+            with self.subTest(statuses=statuses):
+                result = run_helper("checks", HEAD, PR, BASE,
+                                    stdin=payload(check_pages(passing_gates()), status_pages(statuses)))
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_wrong_head_and_malformed_statuses(self):
+        for pages in (status_pages(head="c" * 40), [], {},
+                      [{"sha": HEAD, "total_count": 1, "statuses": ["bad"]}]):
+            with self.subTest(pages=pages):
+                self.assertEqual(run_helper("checks", HEAD, PR, BASE,
+                                 stdin=payload(check_pages(passing_gates()), pages)).returncode, 1)
+        pages = [{"sha": HEAD, "total_count": 1, "statuses": []}]
+        self.assertEqual(run_helper("checks", HEAD, PR, BASE,
+                         stdin=payload(check_pages(passing_gates()), pages)).returncode, 2)
+
+
+class BindingTests(unittest.TestCase):
+    def test_valid_exact_merge_binding(self):
+        # A later main is irrelevant here: the shell checks ancestry separately
+        # and tags this exact merge OID, which is the third and final argument.
+        for length in (40, 64):
+            with self.subTest(length=length):
+                result = run_helper("binding", "a" * length, "a" * length, "b" * length)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_stale_reviewed_tree(self):
+        result = run_helper("binding", "a" * 40, "b" * 40, "c" * 40)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_malformed_identifiers_in_each_position(self):
+        invalid = ("", "a" * 39, "a" * 41, "a" * 63, "a" * 65,
+                   "A" * 40, "g" * 40, " " + "a" * 40,
+                   "a" * 40 + "\n", "0x" + "a" * 40)
+        for value in invalid:
+            for index in range(3):
+                args = ["a" * 40, "a" * 40, "b" * 40]
+                args[index] = value
+                with self.subTest(value=value, index=index):
+                    self.assertNotEqual(run_helper("binding", *args).returncode, 0)
+
+    def test_wrong_number_of_arguments(self):
+        for args in (("a" * 40, "a" * 40),
+                     ("a" * 40, "a" * 40, "b" * 40, "c" * 40)):
+            with self.subTest(args=args):
+                self.assertNotEqual(run_helper("binding", *args).returncode, 0)
+
+
+class ShellIntegrationTests(unittest.TestCase):
+    def run_sequence(self, checks, *, changed_head=False, changed_tree=False, statuses=None,
+                     workflows=None, mergeable="CLEAN"):
+        source = HELPER.with_name("release-train.sh").read_text()
+        # Execute exactly the bounded gate/merge/binding portion. Any source
+        # change to its delimiters fails this test instead of broadening scope.
+        start = source.index("checks_passed=0\n")
+        end = source.index('if [ "$DEPLOY" = 1 ]; then', start)
+        segment = source[start:end]
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            for index, value in enumerate(checks):
+                (tmp / f"checks{index}").write_text(json.dumps(value))
+            (tmp / "statuses").write_text(json.dumps(statuses if statuses is not None else status_pages()))
+            (tmp / "workflows").write_text(json.dumps(workflows if workflows is not None else workflow_pages()))
+            for run_id, pages in zip(WORKFLOW_IDS.values(), jobs_pages(workflows)):
+                (tmp / f"jobs{run_id}").write_text(json.dumps(pages))
+            harness = r'''set -uo pipefail
+ROOT="$TEST_ROOT"; B=synthetic; REVIEWED_HEAD="$(printf 'a%.0s' {1..40})"
+REVIEWED_TREE="$(printf 'b%.0s' {1..40})"
+PR_NUMBER=42; BASE_SHA="$(printf 'b%.0s' {1..40})"
+PREP_BASE="$BASE_SHA"; QUALIFIER="$(cat "$TEST_ROOT/scripts/release-train-qualify.py")"
+die() { echo "STOP: $*" >&2; exit 1; }
+sleep() { :; }
+gh() {
+  case "$*" in
+    api*"/commits/$REVIEWED_HEAD/check-runs"*)
+      case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
+      case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
+      n=0; [ ! -f "$TEST_DIR/count" ] || read -r n < "$TEST_DIR/count"
+      i=$n; [ "$i" -lt "$CHECK_COUNT" ] || i=$((CHECK_COUNT-1))
+      printf '%s\n' "$((n+1))" > "$TEST_DIR/count"
+      cat "$TEST_DIR/checks$i" ;;
+    api*"/commits/$REVIEWED_HEAD/status"*)
+      case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
+      case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
+      cat "$TEST_DIR/statuses" ;;
+    api*"/actions/runs/"*"/attempts/"*"/jobs"*)
+      case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
+      case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
+      case "$*" in
+        *"/runs/101/attempts/1/jobs"*) cat "$TEST_DIR/jobs101" ;;
+        *"/runs/102/attempts/1/jobs"*) cat "$TEST_DIR/jobs102" ;;
+        *"/runs/103/attempts/1/jobs"*) cat "$TEST_DIR/jobs103" ;;
+        *"/runs/104/attempts/1/jobs"*) cat "$TEST_DIR/jobs104" ;;
+        *) echo "unexpected jobs request: $*" >&2; return 93 ;;
+      esac ;;
+    api*"/actions/runs"*)
+      case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
+      case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
+      cat "$TEST_DIR/workflows" ;;
+    'pr merge synthetic --squash --match-head-commit '*)
+      printf '%s\n' "$*" >> "$TEST_DIR/merges" ;;
+    'pr view synthetic --json headRefOid -q .headRefOid')
+      if [ "$CHANGED_HEAD" = 1 ]; then printf 'd%.0s' {1..40}; else printf '%s' "$REVIEWED_HEAD"; fi ;;
+    'pr view synthetic --json mergeStateStatus -q .mergeStateStatus') printf '%s' "$MERGEABLE" ;;
+    'pr view synthetic --json state -q .state') printf MERGED ;;
+    'pr view synthetic --json mergeCommit -q .mergeCommit.oid') printf 'c%.0s' {1..40} ;;
+    *) echo "unexpected gh: $*" >&2; return 90 ;;
+  esac
+}
+git() {
+  case "$*" in
+    'fetch -q origin main'|'merge-base --is-ancestor '*) : ;;
+    'rev-parse '*)
+      if [ "$CHANGED_TREE" = 1 ]; then printf 'e%.0s' {1..40}; else printf '%s' "$REVIEWED_TREE"; fi ;;
+    *) echo "unexpected git: $*" >&2; return 91 ;;
+  esac
+}
+'''
+            env = os.environ.copy()
+            env.update(TEST_ROOT=str(HELPER.parent.parent), TEST_DIR=directory,
+                       CHECK_COUNT=str(len(checks)), CHANGED_HEAD=str(int(changed_head)),
+                       CHANGED_TREE=str(int(changed_tree)), MERGEABLE=mergeable)
+            result = subprocess.run(["/bin/bash", "-c", harness + segment + '\nprintf "BOUND\\n"\n'],
+                                    env=env, text=True, capture_output=True, timeout=40)
+            merges = (tmp / "merges").read_text().splitlines() if (tmp / "merges").exists() else []
+            count = int((tmp / "count").read_text()) if (tmp / "count").exists() else 0
+            return result, merges, count
+
+    def test_pending_then_success(self):
+        pending = passing_gates()
+        pending[0].update(status="in_progress", conclusion=None)
+        result, merges, count = self.run_sequence([check_pages(pending), check_pages(passing_gates())])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(count, 2)
+        self.assertEqual(merges, ["pr merge synthetic --squash --match-head-commit " + "a" * 40])
+        self.assertIn("BOUND", result.stdout)
+
+    def test_failed_cancelled_and_missing_checks_do_not_merge(self):
+        for checks in (check_pages([{**passing_gates()[0], "conclusion": "failure"}]),
+                       check_pages([{**passing_gates()[0], "conclusion": "cancelled"}]), []):
+            with self.subTest(checks=checks):
+                result, merges, _ = self.run_sequence([checks])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(merges, [])
+                self.assertNotIn("BOUND", result.stdout)
+
+    def test_partial_checks_time_out_without_merge(self):
+        result, merges, count = self.run_sequence([check_pages(passing_gates()[:1])])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(count, 180)
+        self.assertEqual(merges, [])
+        self.assertIn("wait limit", result.stderr)
+
+    def test_untrusted_or_wrong_commit_checks_cannot_merge(self):
+        for changes in ({"head_sha": "b" * 40}, {"app": {"slug": "other-app"}}):
+            runs = passing_gates()
+            runs[0].update(changes)
+            with self.subTest(changes=changes):
+                result, merges, _ = self.run_sequence([check_pages(runs)])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(merges, [])
+                self.assertNotIn("BOUND", result.stdout)
+
+    def test_failed_or_wrong_commit_status_cannot_merge(self):
+        for statuses in (status_pages(head="b" * 40),
+                         status_pages([{"context": "ci", "state": "failure"}])):
+            with self.subTest(statuses=statuses):
+                result, merges, _ = self.run_sequence([check_pages(passing_gates())], statuses=statuses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(merges, [])
+                self.assertNotIn("BOUND", result.stdout)
+
+    def test_wrong_workflow_base_cannot_merge(self):
+        workflows = workflow_pages()
+        workflows[0]["workflow_runs"][0]["pull_requests"][0]["base"]["sha"] = "c" * 40
+        result, merges, _ = self.run_sequence([check_pages(passing_gates())], workflows=workflows)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(merges, [])
+        self.assertNotIn("unexpected gh", result.stderr)
+
+    def test_changed_head_refuses_merge(self):
+        result, merges, _ = self.run_sequence([check_pages(passing_gates())], changed_head=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(merges, [])
+        self.assertIn("head changed", result.stderr)
+
+    def test_non_clean_mergeable_state_refuses_merge(self):
+        for state in ("BLOCKED", "DIRTY", "UNKNOWN", "BEHIND"):
+            with self.subTest(state=state):
+                result, merges, _ = self.run_sequence([check_pages(passing_gates())], mergeable=state)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(merges, [])
+                self.assertNotIn("BOUND", result.stdout)
+                self.assertNotIn("unexpected gh", result.stderr)
+
+    def test_merge_tree_mismatch_stops_before_binding(self):
+        result, merges, _ = self.run_sequence([check_pages(passing_gates())], changed_tree=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(merges), 1)
+        self.assertNotIn("BOUND", result.stdout)
+        self.assertIn("merged source differs", result.stderr)
+
+    def test_source_deploy_and_tag_use_merged_sha(self):
+        source = HELPER.with_name("release-train.sh").read_text()
+        self.assertIn('git worktree add -q --detach "$D" "$MERGED_SHA"', source)
+        self.assertIn('git tag -a "v$VERSION" "$MERGED_SHA"', source)
+
+    def test_source_loads_qualifier_from_reviewed_commit(self):
+        source = HELPER.with_name("release-train.sh").read_text()
+        self.assertIn('git show "$REVIEWED_HEAD:scripts/release-train-qualify.py"', source)
+        self.assertIn('python3 -c "$QUALIFIER" checks "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE"', source)
+        self.assertIn('python3 -c "$QUALIFIER" binding "$REVIEWED_TREE" "$MERGED_TREE" "$MERGED_SHA"', source)
+        self.assertIn('gh pr view "$B" --json mergeStateStatus -q .mergeStateStatus', source)
+        self.assertIn('gh pr merge "$B" --squash --match-head-commit "$REVIEWED_HEAD"', source)
+        self.assertIn('git show "$PREP_BASE:$source" | cmp - "$ROOT/$source"', source)
+        self.assertIn('git ls-remote --exit-code --heads origin "$B"', source)
+        self.assertIn('gh pr list --head "$B" --state all --json number -q length', source)
+
+
+class CreateOnlyLeaseTests(unittest.TestCase):
+    def test_create_then_refuse_existing_fast_forwardable_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            remote, work = root / "remote.git", root / "work"
+            env = os.environ.copy()
+            env.update(HOME=directory, GIT_CONFIG_NOSYSTEM="1",
+                       GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+
+            def git(*args, cwd=root, check=True):
+                return subprocess.run(["git", *args], cwd=cwd, env=env, text=True,
+                                      capture_output=True, check=check)
+
+            git("init", "--bare", str(remote))
+            git("init", str(work))
+            git("config", "user.name", "Synthetic Test", cwd=work)
+            git("config", "user.email", "synthetic@example.invalid", cwd=work)
+            git("remote", "add", "origin", str(remote), cwd=work)
+            (work / "fixture").write_text("first\n")
+            git("add", "fixture", cwd=work)
+            git("commit", "-m", "first", cwd=work)
+            git("branch", "release/1.2.3", cwd=work)
+            lease = "--force-with-lease=refs/heads/release/1.2.3:"
+            created = git("push", lease, "-u", "origin", "release/1.2.3", cwd=work)
+            self.assertEqual(created.returncode, 0)
+            before = git("--git-dir", str(remote), "rev-parse", "refs/heads/release/1.2.3").stdout.strip()
+            git("checkout", "release/1.2.3", cwd=work)
+            (work / "fixture").write_text("second\n")
+            git("commit", "-am", "second", cwd=work)
+            # Prove a normal push would be a fast-forward, while the empty
+            # expected-value lease rejects the concurrently present branch.
+            git("merge-base", "--is-ancestor", before, "HEAD", cwd=work)
+            refused = git("push", lease, "-u", "origin", "release/1.2.3", cwd=work, check=False)
+            self.assertNotEqual(refused.returncode, 0, refused.stderr)
+            after = git("--git-dir", str(remote), "rev-parse", "refs/heads/release/1.2.3").stdout.strip()
+            self.assertEqual(after, before)
+
+    def test_train_preserves_existing_branch_worktree(self):
+        source = HELPER.with_name("release-train.sh").read_text()
+        branch_check = 'git rev-parse -q --verify "refs/heads/$B"'
+        refusal = 'die "local branch $B exists; preserve its worktree'
+        checkout = 'git worktree add -q -b "$B" "$WT" "$PREP_BASE"'
+        push = 'git push -q --force-with-lease="refs/heads/$B:" -u origin "$B"'
+        self.assertLess(source.index(branch_check), source.index(refusal))
+        self.assertLess(source.index(refusal), source.index(checkout))
+        self.assertLess(source.index(checkout), source.index(push))
+        self.assertNotIn("git worktree remove", source)
+        self.assertNotIn("git worktree prune", source)
+
+
+if __name__ == "__main__":
+    unittest.main()

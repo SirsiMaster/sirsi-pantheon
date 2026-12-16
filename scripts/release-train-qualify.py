@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Validate exact-source release workflows, checks and the reviewed merge tree."""
+
+import json
+import re
+import sys
+
+WORKFLOWS = {
+    ".github/workflows/ci.yml": {"Test", "Lint", "Build (self-hosted, macOS, ARM64, 1.25)",
+        "Test go (maat)", "Test go (cmd-sirsi)", "Test go (routerstore)", "Test go (rest)", "Test extras"},
+    ".github/workflows/docs-canon-check.yml": {"Canon + ADR-INDEX guard", "Classify complete changed-path set"},
+    ".github/workflows/gitleaks.yml": {"Secrets Scan (gitleaks)"},
+    ".github/workflows/binding-hold.yml": {"binding-hold"},
+}
+
+
+def valid_oid(value):
+    return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value))
+
+
+def decode_documents(count):
+    try:
+        text = sys.stdin.read()
+        decoder = json.JSONDecoder()
+        result = []
+        for _ in range(count):
+            text = text.lstrip()
+            value, offset = decoder.raw_decode(text)
+            result.append(value)
+            text = text[offset:]
+        return result if not text.strip() else None
+    except (ValueError, OSError):
+        return None
+
+
+def flatten(data, key):
+    if not isinstance(data, list) or not data:
+        return None
+    rows, total = [], None
+    for page in data:
+        if not isinstance(page, dict) or not isinstance(page.get(key), list):
+            return None
+        n = page.get("total_count")
+        if type(n) is not int or n < 0:
+            return None
+        # GitHub can register a new job between pages; retry a moving snapshot.
+        if total is not None and total != n:
+            return "moving"
+        total = n
+        rows.extend(page[key])
+    return rows if len(rows) == total else "moving"
+
+
+def select_workflows(workflows, head, number, base):
+    selected, seen_runs = {}, set()
+    for run in workflows:
+        if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] in seen_runs:
+            return 1, None
+        seen_runs.add(run["id"])
+        path = run.get("path")
+        if path not in WORKFLOWS:
+            continue
+        if run.get("head_sha") != head or run.get("event") != "pull_request" or not isinstance(run.get("pull_requests"), list):
+            return 1, None
+        matches = [p for p in run["pull_requests"] if isinstance(p, dict) and p.get("number") == number]
+        if not matches:
+            continue
+        if len(matches) != 1 or not isinstance(matches[0].get("head"), dict) or not isinstance(matches[0].get("base"), dict) or matches[0]["head"].get("sha") != head or matches[0]["base"].get("sha") != base or matches[0]["base"].get("ref") != "main":
+            return 1, None
+        if type(run.get("run_number")) is not int or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
+            return 1, None
+        current = selected.get(path)
+        if current is None or (run["run_number"], run["run_attempt"]) > (current["run_number"], current["run_attempt"]):
+            selected[path] = run
+    if set(selected) != set(WORKFLOWS):
+        return 2, None
+    for run in selected.values():
+        if run.get("status") != "completed":
+            return 2, None
+        if run.get("conclusion") != "success":
+            return 1, None
+    return 0, selected
+
+
+def select(head, number, base):
+    documents = decode_documents(1)
+    if documents is None:
+        return 1
+    workflows = flatten(documents[0], "workflow_runs")
+    if workflows == "moving":
+        return 2
+    if workflows is None:
+        return 1
+    code, selected = select_workflows(workflows, head, number, base)
+    if code == 0:
+        print(" ".join(f"{selected[path]['id']} {selected[path]['run_attempt']}" for path in WORKFLOWS))
+    return code
+
+
+def qualify(head, number, base):
+    documents = decode_documents(7)
+    if documents is None:
+        return 1
+    check_pages, status_pages, workflow_pages, *job_pages = documents
+    checks = flatten(check_pages, "check_runs")
+    workflows = flatten(workflow_pages, "workflow_runs")
+    if checks == "moving" or workflows == "moving":
+        return 2
+    if checks is None or workflows is None or not isinstance(status_pages, list) or not status_pages:
+        return 1
+    code, selected = select_workflows(workflows, head, number, base)
+    if code:
+        return code
+    statuses, total = [], None
+    for page in status_pages:
+        if not isinstance(page, dict) or page.get("sha") != head or not isinstance(page.get("statuses"), list):
+            return 1
+        n = page.get("total_count")
+        if type(n) is not int or n < 0:
+            return 1
+        if total is not None and n != total:
+            return 2
+        total = n
+        statuses.extend(page["statuses"])
+    if len(statuses) != total:
+        return 2
+    pending = False
+    for status in statuses:
+        if not isinstance(status, dict) or not isinstance(status.get("context"), str) or not status["context"]:
+            return 1
+        if status.get("state") == "pending":
+            pending = True
+        elif status.get("state") != "success":
+            return 1
+
+    expected_jobs = {}
+    for path, pages in zip(WORKFLOWS, job_pages):
+        jobs = flatten(pages, "jobs")
+        if jobs == "moving":
+            return 2
+        if jobs is None:
+            return 1
+        seen_jobs = set()
+        for job in jobs:
+            if not isinstance(job, dict) or type(job.get("id")) is not int or job["id"] in seen_jobs:
+                return 1
+            seen_jobs.add(job["id"])
+            if job.get("run_id") != selected[path]["id"] or job.get("run_attempt") != selected[path]["run_attempt"] or job.get("head_sha") != head:
+                return 1
+            name = job.get("name")
+            if name in WORKFLOWS[path]:
+                if job.get("status") != "completed":
+                    pending = True
+                elif job.get("conclusion") != "success":
+                    return 1
+                else:
+                    expected_jobs.setdefault((path, name), set()).add(job["id"])
+    seen, passed = set(), set()
+    for check in checks:
+        if not isinstance(check, dict) or type(check.get("id")) is not int or check["id"] in seen:
+            return 1
+        seen.add(check["id"])
+        name, state = check.get("name"), check.get("status")
+        if not isinstance(name, str) or not name or check.get("head_sha") != head:
+            return 1
+        matched_path = next((path for path, names in WORKFLOWS.items() if name in names), None)
+        if matched_path:
+            app, url = check.get("app"), check.get("details_url")
+            prefix = "https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/"
+            if not isinstance(app, dict) or app.get("slug") != "github-actions" or not isinstance(url, str) or not url.startswith(prefix):
+                return 1
+            match = re.fullmatch(r"(\d+)/job/(\d+)", url[len(prefix):])
+            if not match:
+                return 1
+            if int(match.group(1)) != selected[matched_path]["id"] or int(match.group(2)) not in expected_jobs.get((matched_path, name), set()):
+                continue
+        if state in ("queued", "in_progress", "waiting", "pending", "requested"):
+            pending = True
+            continue
+        if state != "completed":
+            return 1
+        conclusion = check.get("conclusion")
+        if conclusion == "success":
+            if matched_path:
+                passed.add(name)
+        elif conclusion != "skipped" or matched_path:
+            return 1
+    required = set().union(*WORKFLOWS.values())
+    return 2 if pending or not required.issubset(passed) else 0
+
+
+def main(args):
+    if len(args) == 4 and args[0] in ("checks", "select") and valid_oid(args[1]) and args[2].isdigit() and int(args[2]) > 0 and valid_oid(args[3]):
+        return (qualify if args[0] == "checks" else select)(args[1], int(args[2]), args[3])
+    if len(args) == 4 and args[0] == "binding":
+        reviewed_tree, merge_tree, merge_commit = args[1:]
+        return 0 if all(map(valid_oid, (reviewed_tree, merge_tree, merge_commit))) and len(reviewed_tree) == len(merge_commit) and reviewed_tree == merge_tree else 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
