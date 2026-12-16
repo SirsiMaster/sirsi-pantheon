@@ -258,6 +258,39 @@ class ChecksTests(unittest.TestCase):
                 run["details_url"] = run["details_url"].rsplit("/", 1)[0] + "/" + str(run["id"] + 200)
         check(0, full_checks, full)
 
+    def test_optional_swift_job_uses_latest_attempt_without_requiring_history(self):
+        # Historical CI has no Swift job and remains qualified as configured.
+        self.assertEqual(run_helper("checks", HEAD, PR, BASE,
+                         stdin=payload(check_pages(passing_gates()))).returncode, 0)
+        workflows = workflow_pages()
+        workflows[0]["workflow_runs"][0]["run_attempt"] = 2
+        jobs = jobs_pages(workflows)
+        old = {"id": 900, "name": "Test Swift (hosted macOS)", "run_id": 101,
+               "run_attempt": 1, "head_sha": HEAD, "status": "completed", "conclusion": "failure"}
+        new = {**old, "id": 901, "run_attempt": 2, "conclusion": "success"}
+        jobs[0][0][0]["jobs"].append(old)
+        jobs[0][0][0]["total_count"] += 1
+        jobs[0][1] = [{"total_count": 1, "jobs": [new]}]
+        def check_run(job, check_id):
+            return {"id": check_id, "name": job["name"], "head_sha": HEAD,
+                    "status": job["status"], "conclusion": job["conclusion"],
+                    "app": {"slug": "github-actions"},
+                    "details_url": f"https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/101/job/{job['id']}"}
+        checks = passing_gates() + [check_run(old, 900), check_run(new, 901)]
+        def check(expected, check_values=checks, job_values=jobs):
+            result = run_helper("checks", HEAD, PR, BASE,
+                                stdin=payload(check_pages(check_values), workflows=workflows, jobs=job_values))
+            self.assertEqual(result.returncode, expected, result.stderr)
+        check(0)
+        for status, conclusion, expected in (("completed", "failure", 1), ("in_progress", None, 2)):
+            altered = json.loads(json.dumps(jobs))
+            altered[0][1][0]["jobs"][0].update(status=status, conclusion=conclusion)
+            altered_checks = json.loads(json.dumps(checks))
+            altered_checks[-1].update(status=status, conclusion=conclusion)
+            with self.subTest(status=status):
+                check(expected, altered_checks, altered)
+        check(2, checks[:-1], jobs)  # A successful job needs its matching check.
+
     def test_attempt_jobs_metadata_and_selection(self):
         selection = run_helper("select", HEAD, PR, BASE, stdin=json.dumps(workflow_pages()))
         self.assertEqual(selection.returncode, 0, selection.stderr)

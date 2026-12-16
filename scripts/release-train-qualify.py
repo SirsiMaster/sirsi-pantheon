@@ -73,6 +73,10 @@ WORKFLOWS = {
 PUSH_WORKFLOWS = {path: names for path, names in WORKFLOWS.items() if path != ".github/workflows/binding-hold.yml"}
 NOTES_PUSH_WORKFLOWS = {path: names for path, names in PUSH_WORKFLOWS.items()
                         if path != ".github/workflows/ci.yml"}
+# Existing historical commits predate this job. When it exists in a selected
+# workflow, bind its latest attempt exactly like required jobs; the aggregate
+# Test job enforces it for source versions whose CI declares the dependency.
+OPTIONAL_ATTEMPT_JOBS = {".github/workflows/ci.yml": {"Test Swift (hosted macOS)"}}
 
 
 def valid_oid(value):
@@ -272,7 +276,7 @@ def qualify(head, number, base, event="pull_request", documents=None, required_w
         elif status.get("state") != "success":
             return 1
 
-    expected_jobs = {}
+    expected_jobs, observed_optional = {}, {}
     for path, attempts in zip(required_workflows, job_pages):
         if not isinstance(attempts, list) or len(attempts) != selected[path]["run_attempt"]:
             return 2
@@ -295,11 +299,14 @@ def qualify(head, number, base, event="pull_request", documents=None, required_w
                 name = job.get("name")
                 if not isinstance(name, str) or not name:
                     return 1
-                if name in required_workflows[path]:
+                optional_names = OPTIONAL_ATTEMPT_JOBS.get(path, set())
+                if name in required_workflows[path] or name in optional_names:
                     if name in names_in_attempt:
                         return 1
                     names_in_attempt.add(name)
                     latest[name] = job
+                    if name in optional_names:
+                        observed_optional.setdefault(path, set()).add(name)
         for name, job in latest.items():
             if job.get("status") != "completed":
                 pending = True
@@ -315,7 +322,8 @@ def qualify(head, number, base, event="pull_request", documents=None, required_w
         name, state = check.get("name"), check.get("status")
         if not isinstance(name, str) or not name or check.get("head_sha") != head:
             return 1
-        matched_path = next((path for path, names in required_workflows.items() if name in names), None)
+        matched_path = next((path for path, names in required_workflows.items()
+                             if name in names or name in observed_optional.get(path, set())), None)
         if matched_path:
             app, url = check.get("app"), check.get("details_url")
             prefix = "https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/"
@@ -338,6 +346,7 @@ def qualify(head, number, base, event="pull_request", documents=None, required_w
         elif conclusion != "skipped" or matched_path:
             return 1
     required = set().union(*required_workflows.values())
+    required.update(*observed_optional.values())
     return 2 if pending or not required.issubset(passed) else 0
 
 
