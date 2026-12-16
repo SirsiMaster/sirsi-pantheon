@@ -151,7 +151,11 @@ func TestConcurrentDirectTaskClaimsOnlyWinnerAcknowledges(t *testing.T) {
 
 func TestDirectTaskCompletionResolvesOlderLaneFailure(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	now := time.Date(2026, 10, 20, 7, 0, 0, 0, time.UTC)
+	if s.dialect().name == "postgres" {
+		now = s.clock()
+	}
 	s.now = func() time.Time { return now }
 	if err := s.MarkRequirementAudit("lane", "audit://current"); err != nil {
 		t.Fatal(err)

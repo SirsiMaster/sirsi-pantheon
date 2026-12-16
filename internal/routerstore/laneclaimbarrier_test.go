@@ -16,6 +16,7 @@ func barrierCtx() context.Context {
 }
 func TestLaneClaimBarrierOwnershipSettlement(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	ctx := barrierCtx()
 	id, err := s.Send("ra", "gemma-pantheon", "real", "review", "x")
 	if err != nil {

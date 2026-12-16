@@ -103,6 +103,7 @@ func TestReconcileBackfillsWakeForSuccessfullyReleasedDependency(t *testing.T) {
 
 func TestCompletedTaskDependencyBecomesRunnableClaimableAndWoken(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	_ = s.MarkRequirementAudit("codex-home", "proof://empty")
 	if ifErr13 := s.AddTask(Task{Agent: "codex-home", TaskID: "A", Subject: "first"}); ifErr13 != nil {
 		t.Fatal(ifErr13)
@@ -146,6 +147,7 @@ func TestCompletedTaskDependencyBecomesRunnableClaimableAndWoken(t *testing.T) {
 
 func TestLaneWakeAcknowledgedOnlyBySameLaneRealClaim(t *testing.T) {
 	s := newTestStore(t)
+	s.now = func() time.Time { return time.Now().UTC() }
 	now := s.clock().UTC().Format(time.RFC3339)
 	if _, ifErr16 := s.db.Exec(`INSERT INTO wake_events(event_id,event_key,agent,source_kind,source_id,reason,created,updated) VALUES('lane-wake','lane-wake','codex-home','lane','codex-home','continue',?,?)`, now, now); ifErr16 != nil {
 		t.Fatal(ifErr16)
@@ -160,9 +162,9 @@ func TestLaneWakeAcknowledgedOnlyBySameLaneRealClaim(t *testing.T) {
 	if _, ifErr18 := s.ClaimNext("claude-home", time.Minute); ifErr18 != nil {
 		t.Fatal(ifErr18)
 	}
-	events, _ := s.ListWakeEvents("codex-home")
-	if events[0].Status != "leased" {
-		t.Fatalf("other lane acknowledged wake: %+v", events[0])
+	var status string
+	if err := s.db.QueryRow(`SELECT status FROM wake_events WHERE event_id=?`, e.EventID).Scan(&status); err != nil || status != "leased" {
+		t.Fatalf("other lane acknowledged wake: %s %v", status, err)
 	}
 	if _, ifErr19 := s.Send("owner", "codex-home", "mine", "review", "yes"); ifErr19 != nil {
 		t.Fatal(ifErr19)
@@ -174,9 +176,8 @@ func TestLaneWakeAcknowledgedOnlyBySameLaneRealClaim(t *testing.T) {
 	if ifErr20 := s.AckWakeEvent(e.EventID, e.LeaseToken, "router-lease:"+lease.ItemID+":"+lease.Token); ifErr20 != nil && !errors.Is(ifErr20, ErrLeaseInvalid) {
 		t.Fatal(ifErr20)
 	}
-	events, _ = s.ListWakeEvents("codex-home")
-	if events[0].Status != "acked" {
-		t.Fatalf("same-lane real claim did not acknowledge lane wake: %+v", events[0])
+	if err := s.db.QueryRow(`SELECT status FROM wake_events WHERE event_id=?`, e.EventID).Scan(&status); err != nil || status != "acked" {
+		t.Fatalf("same-lane real claim did not acknowledge lane wake: %s %v", status, err)
 	}
 }
 

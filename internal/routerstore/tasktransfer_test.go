@@ -222,6 +222,36 @@ func TestTransferAliasTasksDefersForLiveWakeLease(t *testing.T) {
 	}
 }
 
+func TestTransferAliasTasksHoldsWakeLeasedDependencyComponent(t *testing.T) {
+	s := openTestStore(t)
+	for _, id := range []string{"blocker", "child", "independent"} {
+		if err := s.AddTask(Task{Agent: "old", TaskID: id, Subject: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE tasks SET blocked_by='blocker' WHERE agent='old' AND task_id='child'`); err != nil {
+		t.Fatal(err)
+	}
+	until := s.clock().UTC().Add(time.Minute).Format(time.RFC3339)
+	if _, err := s.db.Exec(`UPDATE wake_events SET status='leased',lease_token='wake-token',lease_expires=? WHERE agent='old' AND source_kind='ledger_task' AND source_id='blocker'`, until); err != nil {
+		t.Fatal(err)
+	}
+	for _, preview := range []bool{true, false} {
+		rep, err := s.TransferAliasTasks("old", "new", "m5@host", "retired lane", preview)
+		if err != nil || rep.Skipped != 2 {
+			t.Fatalf("preview=%v: report=%+v error=%v", preview, rep, err)
+		}
+	}
+	for _, id := range []string{"blocker", "child"} {
+		if _, err := s.GetTask("old", id); err != nil {
+			t.Fatalf("held task %s: %v", id, err)
+		}
+	}
+	if _, err := s.GetTask("new", "independent"); err != nil {
+		t.Fatalf("independent task did not move: %v", err)
+	}
+}
+
 func TestTransferAliasTasksSkipsLiveLeases(t *testing.T) {
 	s := openTestStore(t)
 	for _, id := range []string{"busy", "free"} {
@@ -511,16 +541,13 @@ func TestReverseAliasTasksReturnsRowsFromTheAudit(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("%d reverse audit rows, want 2", n)
 	}
-	// The successor reuses a freed id: a second reverse must not take its new row.
-	if err := s.AddTask(Task{Agent: "new", TaskID: "child", Subject: "successor reused the id"}); err != nil {
-		t.Fatal(err)
+	// Reusing a retired address would let a stale dependency bind to unrelated work.
+	if err := s.AddTask(Task{Agent: "new", TaskID: "child", Subject: "successor reused the id"}); err == nil {
+		t.Fatal("retired task address was reused")
 	}
 	again, err := s.ReverseAliasTasks("old", "new", "m5@host", "undo", false)
 	if err != nil || again.Moved != 0 || again.Skipped != 1 {
 		t.Fatalf("second reverse = %+v, %v", again, err)
-	}
-	if reused, err := s.GetTask("new", "child"); err != nil || reused.Subject != "successor reused the id" {
-		t.Fatalf("successor's reused id taken: %+v %v", reused, err)
 	}
 	// Forward again re-transfers, and a later reverse follows the newest audit.
 	if rep, err := s.TransferAliasTasks("old", "new", "m5@host", "again", false); err != nil || rep.Moved != 2 {

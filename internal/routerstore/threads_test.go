@@ -12,16 +12,16 @@ func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := MaxSupportedSchemaVersion(); got != 30 {
-		t.Fatalf("schema ceiling = %d, want 30", got)
+	if got := MaxSupportedSchemaVersion(); got != 32 {
+		t.Fatalf("schema ceiling = %d, want 32", got)
 	}
 	var version int
 	err = s.db.QueryRow(`PRAGMA user_version`).Scan(&version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 30 {
-		t.Fatalf("fresh schema = %d, want 30", version)
+	if version != 32 {
+		t.Fatalf("fresh schema = %d, want 32", version)
 	}
 	// Rewind v21's scope columns/indexes too (drop the index before the columns
 	// it references — SQLite errors "error in index ... after drop column"
@@ -30,6 +30,7 @@ func TestThreadMigrationIsCeilingAndUpgradesV15(t *testing.T) {
 	// A forward migration must never see a duplicate-column error from this
 	// fixture (SSA review, PR #745): if it did, migrate() now fails closed
 	// instead of silently committing a partially-applied schema.
+	rewindTaskIdentityV31(t, s)
 	_, err = s.db.Exec(`DROP TABLE threads;
 		DROP INDEX idx_items_scope; DROP INDEX idx_tasks_scope;
 		ALTER TABLE items DROP COLUMN project_id; ALTER TABLE items DROP COLUMN router_namespace;

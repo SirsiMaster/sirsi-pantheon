@@ -160,12 +160,14 @@ type Item struct {
 // Store is a durable index over the work queue backed by SQLite.
 // A Store is safe for concurrent use by multiple goroutines.
 type SQLiteStore struct {
-	db              *dbHandle
-	d               *dialect // SQL flavor the handle rewrites for; nil means sqlite
-	path            string
-	escalationAgent string
-	now             func() time.Time // injectable clock (Rule A16); nil means time.Now().UTC()
-	schemaVersion   int              // Postgres ledger version verified by OpenPostgres; 0 = not recorded (SQLite reads user_version)
+	db                *dbHandle
+	d                 *dialect // SQL flavor the handle rewrites for; nil means sqlite
+	path              string
+	escalationAgent   string
+	now               func() time.Time // injectable clock (Rule A16); nil means time.Now().UTC()
+	databaseNow       func() time.Time // optional independent database-clock test seam
+	realDatabaseClock bool             // test seam: observe the actual DB clock despite injected app time
+	schemaVersion     int              // Postgres ledger version verified by OpenPostgres; 0 = not recorded (SQLite reads user_version)
 
 	sessionGCMu   sync.Mutex // guards sessionGCNext: GC of dead sessions runs at most once per interval (sessions.go)
 	sessionGCNext time.Time
@@ -878,6 +880,300 @@ CREATE TABLE IF NOT EXISTS lane_machine_pins (
     PRIMARY KEY (agent, machine_id, created)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_lane_machine_pins_active ON lane_machine_pins(agent, machine_id) WHERE retired = '';
+`},
+	// v31 gives each task row an identity independent of its editable contents
+	// and mutable (agent, task_id) address. Existing rows get one at migration.
+	{31, `
+ALTER TABLE tasks ADD COLUMN row_identity TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET row_identity=lower(hex(randomblob(16))) WHERE row_identity='';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_row_identity ON tasks(row_identity) WHERE row_identity<>'';
+CREATE TRIGGER IF NOT EXISTS tasks_reject_supplied_identity BEFORE INSERT ON tasks
+WHEN NEW.row_identity<>''
+BEGIN
+    SELECT RAISE(ABORT, 'task row identity is assigned by the store');
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_assign_row_identity AFTER INSERT ON tasks
+WHEN NEW.row_identity=''
+BEGIN
+    UPDATE tasks SET row_identity=lower(hex(randomblob(16))) WHERE agent=NEW.agent AND task_id=NEW.task_id;
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_keep_row_identity BEFORE UPDATE OF row_identity ON tasks
+WHEN OLD.row_identity<>'' AND NEW.row_identity<>OLD.row_identity
+BEGIN
+    SELECT RAISE(ABORT, 'task row identity is immutable');
+END;
+-- Receipt generations survive deletion as tombstones. Existing receipts are
+-- intentionally unbound: migration cannot prove their historic task identity.
+CREATE TABLE IF NOT EXISTS receipt_check_generation (
+    key TEXT PRIMARY KEY,
+    generation TEXT NOT NULL,
+    bound_identity TEXT NOT NULL DEFAULT ''
+);
+-- Local cutover epoch is deliberately not copied from another store.
+CREATE TABLE IF NOT EXISTS receipt_check_epoch (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    epoch TEXT NOT NULL
+);
+INSERT OR IGNORE INTO receipt_check_epoch(singleton,epoch) VALUES(1,lower(hex(randomblob(16))));
+INSERT OR IGNORE INTO receipt_check_generation(key,generation,bound_identity)
+ SELECT key,lower(hex(randomblob(16))),'' FROM state WHERE substr(key,1,13)='task-receipt:';
+CREATE TRIGGER IF NOT EXISTS receipt_generation_insert AFTER INSERT ON state
+WHEN substr(NEW.key,1,13)='task-receipt:'
+BEGIN
+ INSERT INTO receipt_check_generation(key,generation,bound_identity) VALUES(NEW.key,lower(hex(randomblob(16))),'')
+ ON CONFLICT(key) DO UPDATE SET generation=excluded.generation,bound_identity='';
+END;
+CREATE TRIGGER IF NOT EXISTS receipt_generation_update AFTER UPDATE ON state
+BEGIN
+ INSERT INTO receipt_check_generation(key,generation,bound_identity)
+ SELECT OLD.key,lower(hex(randomblob(16))),'' WHERE substr(OLD.key,1,13)='task-receipt:'
+ ON CONFLICT(key) DO UPDATE SET generation=excluded.generation,bound_identity='';
+ INSERT INTO receipt_check_generation(key,generation,bound_identity)
+ SELECT NEW.key,lower(hex(randomblob(16))),'' WHERE NEW.key<>OLD.key AND substr(NEW.key,1,13)='task-receipt:'
+ ON CONFLICT(key) DO UPDATE SET generation=excluded.generation,bound_identity='';
+END;
+CREATE TRIGGER IF NOT EXISTS receipt_generation_delete AFTER DELETE ON state
+WHEN substr(OLD.key,1,13)='task-receipt:'
+BEGIN
+ INSERT INTO receipt_check_generation(key,generation,bound_identity) VALUES(OLD.key,lower(hex(randomblob(16))),'')
+ ON CONFLICT(key) DO UPDATE SET generation=excluded.generation,bound_identity='';
+END;
+CREATE TRIGGER IF NOT EXISTS receipt_generation_task_change AFTER UPDATE OF status,result_ref,agent,task_id ON tasks
+WHEN OLD.status<>NEW.status OR OLD.result_ref<>NEW.result_ref OR OLD.agent<>NEW.agent OR OLD.task_id<>NEW.task_id
+BEGIN
+ UPDATE receipt_check_generation SET generation=lower(hex(randomblob(16))),bound_identity=''
+ WHERE key IN ('task-receipt:'||OLD.agent||'/'||OLD.task_id, 'task-receipt:'||NEW.agent||'/'||NEW.task_id);
+END;
+CREATE TABLE IF NOT EXISTS task_transfer_custody (
+    transfer_id TEXT PRIMARY KEY,
+    row_identity TEXT NOT NULL,
+    from_agent TEXT NOT NULL,
+    from_task_id TEXT NOT NULL,
+    to_agent TEXT NOT NULL,
+    to_task_id TEXT NOT NULL,
+    responsible_party TEXT NOT NULL,
+    collision INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_custody_pair ON task_transfer_custody(from_agent,to_agent,active);
+CREATE INDEX IF NOT EXISTS idx_transfer_custody_from ON task_transfer_custody(from_agent,from_task_id,active);
+CREATE INDEX IF NOT EXISTS idx_transfer_custody_to ON task_transfer_custody(to_agent,to_task_id,active);
+-- A validated component move installs an exact per-row plan only inside its transaction.
+CREATE TABLE IF NOT EXISTS task_transfer_scope (
+ row_identity TEXT PRIMARY KEY, from_agent TEXT NOT NULL, from_task_id TEXT NOT NULL,
+ to_agent TEXT NOT NULL, to_task_id TEXT NOT NULL, blocked_by TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS tasks_guard_direct_dependency_move BEFORE UPDATE OF agent,task_id ON tasks
+WHEN (OLD.agent<>NEW.agent OR OLD.task_id<>NEW.task_id)
+ AND NOT EXISTS (SELECT 1 FROM task_transfer_scope p WHERE p.row_identity=OLD.row_identity
+  AND p.from_agent=OLD.agent AND p.from_task_id=OLD.task_id
+  AND p.to_agent=NEW.agent AND p.to_task_id=NEW.task_id AND p.blocked_by=NEW.blocked_by)
+ AND (OLD.blocked_by<>'' OR EXISTS (SELECT 1 FROM tasks c WHERE c.agent=OLD.agent AND c.blocked_by=OLD.task_id)
+  OR EXISTS (SELECT 1 FROM tasks c WHERE c.agent=NEW.agent AND c.blocked_by=NEW.task_id))
+BEGIN SELECT RAISE(ABORT,'dependency move requires component transfer'); END;
+CREATE TRIGGER IF NOT EXISTS tasks_reject_moved_blocker_delete BEFORE DELETE ON tasks
+WHEN EXISTS (SELECT 1 FROM task_transfer_custody c WHERE c.row_identity=OLD.row_identity
+ AND ((c.active=1 AND c.to_agent=OLD.agent AND c.to_task_id=OLD.task_id)
+   OR (c.active=0 AND c.from_agent=OLD.agent AND c.from_task_id=OLD.task_id)))
+ AND EXISTS (SELECT 1 FROM tasks child WHERE child.agent=OLD.agent AND child.blocked_by=OLD.task_id)
+BEGIN SELECT RAISE(ABORT,'cannot delete transferred task with dependents'); END;
+CREATE TRIGGER IF NOT EXISTS tasks_reject_leased_move BEFORE UPDATE OF agent,task_id ON tasks
+WHEN (OLD.agent<>NEW.agent OR OLD.task_id<>NEW.task_id) AND (
+ (OLD.lease_token<>'' AND (datetime(OLD.lease_expires) IS NULL OR datetime(OLD.lease_expires)>datetime('now')))
+ OR EXISTS (SELECT 1 FROM wake_events w WHERE w.agent=OLD.agent AND w.source_kind='ledger_task' AND w.source_id=OLD.task_id AND w.status='leased'
+   AND (datetime(w.lease_expires) IS NULL OR datetime(w.lease_expires)>datetime('now'))))
+BEGIN SELECT RAISE(ABORT,'cannot move actively leased task'); END;
+CREATE TRIGGER IF NOT EXISTS tasks_capture_move AFTER UPDATE OF agent,task_id ON tasks
+WHEN OLD.agent<>NEW.agent OR OLD.task_id<>NEW.task_id
+BEGIN
+  UPDATE task_transfer_custody SET active=0 WHERE active=1 AND row_identity=OLD.row_identity
+    AND to_agent=OLD.agent AND to_task_id=OLD.task_id AND from_agent=NEW.agent AND from_task_id=NEW.task_id;
+  INSERT INTO task_transfer_custody(transfer_id,row_identity,from_agent,from_task_id,to_agent,to_task_id,responsible_party,collision,active)
+    SELECT lower(hex(randomblob(16))),OLD.row_identity,OLD.agent,OLD.task_id,NEW.agent,NEW.task_id,OLD.responsible_party,CASE WHEN OLD.task_id<>NEW.task_id THEN 1 ELSE 0 END,1 WHERE changes()=0;
+END;
+CREATE TABLE IF NOT EXISTS task_transfer_legacy_audit (
+    audit_id TEXT PRIMARY KEY, ts TEXT NOT NULL, task_id TEXT NOT NULL,
+    agent TEXT NOT NULL, op TEXT NOT NULL, session_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL, host TEXT NOT NULL, verdict TEXT NOT NULL,
+    reason TEXT NOT NULL
+);
+INSERT INTO task_transfer_legacy_audit(audit_id,ts,task_id,agent,op,session_id,thread_id,host,verdict,reason)
+SELECT lower(hex(randomblob(16))),ts,task_id,agent,op,session_id,thread_id,host,verdict,reason
+FROM task_lease_log WHERE op IN ('alias-transfer','alias-transfer-reverse');
+CREATE INDEX IF NOT EXISTS idx_transfer_legacy_from ON task_transfer_legacy_audit(
+  json_extract(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_agent'),
+  json_extract(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_task_id'))
+WHERE op IN ('alias-transfer','alias-transfer-reverse')
+  AND json_type(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_agent')='text'
+  AND json_type(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_task_id')='text';
+CREATE VIEW IF NOT EXISTS task_retired_addresses AS
+SELECT from_agent AS agent, from_task_id AS task_id, row_identity
+FROM task_transfer_custody c WHERE active=1
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.row_identity=c.row_identity AND t.agent=c.from_agent AND t.task_id=c.from_task_id)
+UNION ALL
+SELECT to_agent AS agent, to_task_id AS task_id, row_identity
+FROM task_transfer_custody c WHERE active=0
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.row_identity=c.row_identity AND t.agent=c.to_agent AND t.task_id=c.to_task_id)
+UNION ALL
+SELECT to_agent AS agent, to_task_id AS task_id, row_identity
+FROM task_transfer_custody c WHERE active=1
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.row_identity=c.row_identity AND t.agent=c.to_agent AND t.task_id=c.to_task_id)
+UNION ALL
+SELECT from_agent AS agent, from_task_id AS task_id, row_identity
+FROM task_transfer_custody c WHERE active=0
+  AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.row_identity=c.row_identity AND t.agent=c.from_agent AND t.task_id=c.from_task_id)
+UNION ALL
+SELECT json_extract(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_agent') AS agent,
+       json_extract(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_task_id') AS task_id,
+       '' AS row_identity
+FROM task_transfer_legacy_audit
+WHERE op IN ('alias-transfer','alias-transfer-reverse')
+  AND json_type(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_agent')='text'
+  AND json_type(CASE WHEN json_valid(reason) THEN reason ELSE '{}' END,'$.from_task_id')='text';
+-- A legacy wake at a retired address has no immutable source identity. A
+-- claim of today's occupant cannot establish that it fulfilled that wake.
+DROP TRIGGER IF EXISTS ack_wake_on_task_claim;
+CREATE TRIGGER ack_wake_on_task_claim AFTER UPDATE OF lease_token ON tasks
+WHEN NEW.lease_token<>'' AND OLD.lease_token=''
+BEGIN
+ UPDATE wake_events SET status='acked',ack_ref='task-lease:'||NEW.agent||':'||NEW.task_id||':'||NEW.lease_token,lease_token='',lease_expires='',updated=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ WHERE agent=NEW.agent AND status='leased'
+   AND ((source_kind='ledger_task' AND source_id=NEW.task_id) OR (source_kind='requirement' AND NEW.task_id='requirement/'||source_id) OR source_kind='lane')
+   AND NOT (source_kind='ledger_task' AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=wake_events.agent AND r.task_id=wake_events.source_id));
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fence_retired_insert BEFORE INSERT ON tasks
+WHEN EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id IN (NEW.task_id, NEW.blocked_by))
+BEGIN
+    SELECT RAISE(ABORT, 'retired task address');
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fence_retired_identity BEFORE UPDATE OF agent,task_id ON tasks
+WHEN (OLD.agent<>NEW.agent OR OLD.task_id<>NEW.task_id)
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.task_id)
+ AND NOT EXISTS (SELECT 1 FROM task_transfer_custody c WHERE c.active=1 AND c.row_identity=OLD.row_identity
+     AND c.to_agent=OLD.agent AND c.to_task_id=OLD.task_id AND c.from_agent=NEW.agent AND c.from_task_id=NEW.task_id)
+ AND NOT EXISTS (SELECT 1 FROM task_transfer_custody c WHERE c.active=0 AND c.row_identity=OLD.row_identity
+     AND c.from_agent=OLD.agent AND c.from_task_id=OLD.task_id AND c.to_agent=NEW.agent AND c.to_task_id=NEW.task_id)
+BEGIN
+    SELECT RAISE(ABORT, 'retired task address');
+END;
+CREATE TRIGGER IF NOT EXISTS tasks_fence_retired_dependency BEFORE UPDATE OF agent,blocked_by ON tasks
+WHEN (OLD.agent<>NEW.agent OR OLD.blocked_by<>NEW.blocked_by)
+ AND NEW.blocked_by<>''
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.blocked_by)
+ AND NOT EXISTS (
+     SELECT 1 FROM task_transfer_custody child JOIN task_transfer_custody blocker
+       ON blocker.from_agent=child.from_agent AND blocker.to_agent=child.to_agent
+     WHERE child.active=1 AND child.row_identity=OLD.row_identity
+       AND child.to_agent=OLD.agent AND child.to_task_id=OLD.task_id
+       AND child.from_agent=NEW.agent AND child.from_task_id=NEW.task_id
+       AND blocker.to_task_id=OLD.blocked_by AND blocker.from_task_id=NEW.blocked_by)
+ AND NOT EXISTS (
+     SELECT 1 FROM task_transfer_custody child JOIN task_transfer_custody blocker
+       ON blocker.from_agent=child.from_agent AND blocker.to_agent=child.to_agent
+     WHERE child.active=0 AND child.row_identity=OLD.row_identity
+       AND child.from_agent=OLD.agent AND child.from_task_id=OLD.task_id
+       AND child.to_agent=NEW.agent AND child.to_task_id=NEW.task_id
+       AND blocker.from_task_id=OLD.blocked_by AND blocker.to_task_id=NEW.blocked_by)
+BEGIN
+    SELECT RAISE(ABORT, 'retired task dependency');
+END;
+CREATE TRIGGER IF NOT EXISTS wakes_fence_retired_insert BEFORE INSERT ON wake_events
+WHEN NEW.source_kind='ledger_task' AND NEW.status IN ('pending','leased','acked')
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.source_id)
+BEGIN
+    SELECT RAISE(ABORT, 'retired task wake');
+END;
+CREATE TRIGGER IF NOT EXISTS wakes_fence_retired_update BEFORE UPDATE OF agent,source_kind,source_id,status ON wake_events
+WHEN NEW.source_kind='ledger_task' AND NEW.status IN ('pending','leased','acked')
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.source_id)
+ AND NOT (OLD.status='leased' AND NEW.status='pending'
+   AND OLD.agent=NEW.agent AND OLD.source_kind=NEW.source_kind AND OLD.source_id=NEW.source_id
+   AND OLD.event_id=NEW.event_id AND OLD.event_key=NEW.event_key
+   AND NEW.lease_token='' AND NEW.lease_expires='')
+BEGIN
+    SELECT RAISE(ABORT, 'retired task wake');
+END;
+`},
+	{32, `
+-- Identity-bound wake recovery and custody fencing.
+CREATE TABLE IF NOT EXISTS wake_task_binding (event_id TEXT PRIMARY KEY, row_identity TEXT NOT NULL);
+DROP TRIGGER IF EXISTS ack_wake_on_task_claim;
+CREATE TRIGGER ack_wake_on_task_claim AFTER UPDATE OF lease_token ON tasks
+WHEN NEW.lease_token<>'' AND OLD.lease_token=''
+BEGIN
+ UPDATE wake_events SET status='acked',ack_ref='task-lease:'||NEW.agent||':'||NEW.task_id||':'||NEW.lease_token,lease_token='',lease_expires='',updated=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ WHERE agent=NEW.agent AND status='leased'
+   AND NOT EXISTS (SELECT 1 FROM wake_task_binding b WHERE b.event_id=wake_events.event_id AND b.row_identity<>NEW.row_identity)
+   AND ((source_kind='ledger_task' AND source_id=NEW.task_id) OR (source_kind='requirement' AND NEW.task_id='requirement/'||source_id) OR source_kind='lane')
+   AND NOT (source_kind='ledger_task' AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=wake_events.agent AND r.task_id=wake_events.source_id) AND NOT EXISTS (SELECT 1 FROM wake_task_binding b WHERE b.event_id=wake_events.event_id AND b.row_identity=NEW.row_identity));
+END;
+-- Trusted service role can write this scope and may forge it; it is not an
+-- authorization boundary against arbitrary SQL by compromised service credentials.
+CREATE TABLE IF NOT EXISTS wake_legacy_failure_scope (event_id TEXT PRIMARY KEY, lease_token TEXT NOT NULL);
+DROP TRIGGER IF EXISTS wakes_guard_ambiguous_active;
+CREATE TRIGGER IF NOT EXISTS wakes_guard_ambiguous_active BEFORE UPDATE ON wake_events
+WHEN OLD.source_kind='ledger_task' AND OLD.status='leased'
+ AND (EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=OLD.agent AND r.task_id=OLD.source_id) OR EXISTS (SELECT 1 FROM wake_task_binding b WHERE b.event_id=OLD.event_id))
+ AND NOT EXISTS (SELECT 1 FROM wake_task_binding b JOIN tasks t ON t.row_identity=b.row_identity WHERE b.event_id=OLD.event_id AND t.agent=OLD.agent AND t.task_id=OLD.source_id)
+ AND NOT EXISTS (SELECT 1 FROM wake_legacy_failure_scope f WHERE f.event_id=OLD.event_id AND f.lease_token=OLD.lease_token)
+
+ AND NOT (NEW.status='superseded' AND NEW.lease_token='' AND NEW.lease_expires=''
+  AND NEW.agent=OLD.agent AND NEW.source_kind=OLD.source_kind AND NEW.source_id=OLD.source_id
+  AND NEW.event_id=OLD.event_id AND NEW.event_key=OLD.event_key AND NEW.reason=OLD.reason
+  AND NEW.attempts=OLD.attempts AND NEW.created=OLD.created AND NEW.last_error=OLD.last_error
+  AND julianday(OLD.lease_expires) IS NOT NULL AND julianday(OLD.lease_expires)<=julianday('now','-0.001 seconds')
+  AND EXISTS (SELECT 1 FROM task_transfer_scope p JOIN tasks t ON t.row_identity=p.row_identity
+    WHERE p.from_agent=OLD.agent AND p.from_task_id=OLD.source_id AND t.agent=p.to_agent AND t.task_id=p.to_task_id
+    AND NEW.ack_ref='superseded:alias-transferred:'||p.to_agent||'/'||OLD.source_id)) AND NOT (NEW.status IN ('pending','terminal_failed') AND NEW.lease_token='' AND NEW.lease_expires='' AND NEW.last_error='wake lease expired without a store acknowledgment' AND NEW.agent=OLD.agent AND NEW.source_kind=OLD.source_kind AND NEW.source_id=OLD.source_id AND NEW.event_id=OLD.event_id AND NEW.event_key=OLD.event_key AND NEW.reason=OLD.reason AND NEW.attempts=OLD.attempts AND NEW.created=OLD.created AND NEW.ack_ref=OLD.ack_ref AND julianday(OLD.lease_expires) IS NOT NULL AND julianday(OLD.lease_expires)<=julianday('now','-0.001 seconds'))
+BEGIN SELECT RAISE(ABORT,'active ambiguous wake custody'); END;
+DROP TRIGGER IF EXISTS wakes_fence_retired_insert;
+-- Every leased task wake keeps its address, lease and evidence until a
+-- fenced settlement, validated task claim, expiry or scoped transfer.
+DROP TRIGGER IF EXISTS wakes_guard_active_task_update;
+CREATE TRIGGER wakes_guard_active_task_update BEFORE UPDATE ON wake_events
+WHEN OLD.status='leased'
+ AND NOT (
+  NEW.event_id=OLD.event_id AND NEW.event_key=OLD.event_key AND NEW.agent=OLD.agent
+  AND NEW.source_kind=OLD.source_kind AND NEW.source_id=OLD.source_id
+  AND NEW.reason=OLD.reason AND NEW.attempts=OLD.attempts AND NEW.created=OLD.created
+  AND (
+   (NEW.status=OLD.status AND NEW.lease_token=OLD.lease_token AND NEW.lease_expires=OLD.lease_expires AND NEW.ack_ref=OLD.ack_ref AND NEW.last_error=OLD.last_error AND NEW.next_attempt=OLD.next_attempt AND NEW.updated=OLD.updated)
+   OR (NEW.status='acked' AND NEW.lease_token='' AND NEW.lease_expires='' AND NEW.last_error=OLD.last_error AND NEW.next_attempt=OLD.next_attempt
+      AND ((EXISTS (SELECT 1 FROM tasks t WHERE t.agent=OLD.agent AND t.status='in-progress' AND t.lease_token<>'' AND julianday(t.lease_expires)>julianday('now','+0.001 seconds') AND ((OLD.source_kind='ledger_task' AND t.task_id=OLD.source_id) OR (OLD.source_kind='requirement' AND t.task_id='requirement/'||OLD.source_id) OR (OLD.source_kind='lane' AND OLD.source_id=OLD.agent)) AND NEW.ack_ref='task-lease:'||t.agent||':'||t.task_id||':'||t.lease_token)) OR EXISTS (SELECT 1 FROM items i WHERE i.to_agent=OLD.agent AND i.status IN ('claimed','working') AND i.lease_token<>'' AND julianday(i.lease_expires)>julianday('now','+0.001 seconds') AND ((OLD.source_kind='router_item' AND i.id=OLD.source_id) OR (OLD.source_kind='lane' AND OLD.source_id=OLD.agent)) AND NEW.ack_ref='router-lease:'||i.id||':'||i.lease_token)))
+   OR (EXISTS (SELECT 1 FROM wake_legacy_failure_scope f WHERE f.event_id=OLD.event_id AND f.lease_token=OLD.lease_token)
+      AND NEW.lease_token='' AND NEW.lease_expires=''
+      AND ((NEW.status IN ('pending','terminal_failed') AND NEW.ack_ref=OLD.ack_ref) OR (NEW.status='acked' AND NEW.last_error=OLD.last_error AND NEW.next_attempt=OLD.next_attempt)))
+   OR (NEW.status IN ('pending','terminal_failed') AND NEW.lease_token='' AND NEW.lease_expires='' AND NEW.last_error='wake lease expired without a store acknowledgment' AND NEW.ack_ref=OLD.ack_ref AND julianday(OLD.lease_expires) IS NOT NULL AND julianday(OLD.lease_expires)<=julianday('now','-0.001 seconds'))
+   OR (NEW.status='superseded' AND NEW.lease_token='' AND NEW.lease_expires='' AND NEW.last_error=OLD.last_error AND NEW.next_attempt=OLD.next_attempt AND julianday(OLD.lease_expires) IS NOT NULL AND julianday(OLD.lease_expires)<=julianday('now','-0.001 seconds') AND EXISTS (SELECT 1 FROM task_transfer_scope p JOIN tasks t ON t.row_identity=p.row_identity WHERE p.from_agent=OLD.agent AND p.from_task_id=OLD.source_id AND t.agent=p.to_agent AND t.task_id=p.to_task_id AND NEW.ack_ref='superseded:alias-transferred:'||p.to_agent||'/'||OLD.source_id))
+  )
+ )
+BEGIN SELECT RAISE(ABORT,'active task wake custody'); END;
+DROP TRIGGER IF EXISTS wakes_guard_ambiguous_delete;
+CREATE TRIGGER wakes_guard_ambiguous_delete BEFORE DELETE ON wake_events
+WHEN OLD.status='leased'
+
+BEGIN SELECT RAISE(ABORT,'active ambiguous wake custody'); END;
+CREATE TRIGGER IF NOT EXISTS wakes_fence_retired_insert BEFORE INSERT ON wake_events
+WHEN NEW.source_kind='ledger_task' AND NEW.status IN ('pending','leased','acked')
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.source_id)
+ AND NOT EXISTS (SELECT 1 FROM wake_task_binding b JOIN tasks t ON t.row_identity=b.row_identity WHERE b.event_id=NEW.event_id AND t.agent=NEW.agent AND t.task_id=NEW.source_id)
+BEGIN
+    SELECT RAISE(ABORT, 'retired task wake');
+END;
+DROP TRIGGER IF EXISTS wakes_fence_retired_update;
+CREATE TRIGGER IF NOT EXISTS wakes_fence_retired_update BEFORE UPDATE OF agent,source_kind,source_id,status ON wake_events
+WHEN NEW.source_kind='ledger_task' AND NEW.status IN ('pending','leased','acked','terminal_failed')
+ AND EXISTS (SELECT 1 FROM task_retired_addresses r WHERE r.agent=NEW.agent AND r.task_id=NEW.source_id)
+ AND NOT EXISTS (SELECT 1 FROM wake_task_binding b JOIN tasks t ON t.row_identity=b.row_identity WHERE b.event_id=NEW.event_id AND t.agent=NEW.agent AND t.task_id=NEW.source_id)
+ AND NOT (OLD.status='leased' AND NEW.status IN ('pending','terminal_failed')
+   AND OLD.agent=NEW.agent AND OLD.source_kind=NEW.source_kind AND OLD.source_id=NEW.source_id
+   AND OLD.event_id=NEW.event_id AND OLD.event_key=NEW.event_key
+   AND NEW.lease_token='' AND NEW.lease_expires=''
+   AND ((julianday(OLD.lease_expires) IS NOT NULL AND julianday(OLD.lease_expires)<=julianday('now','-0.001 seconds'))
+     OR EXISTS (SELECT 1 FROM wake_legacy_failure_scope f WHERE f.event_id=OLD.event_id AND f.lease_token=OLD.lease_token)))
+BEGIN
+    SELECT RAISE(ABORT, 'retired task wake');
+END;
 `},
 }
 

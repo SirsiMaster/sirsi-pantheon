@@ -8,6 +8,50 @@ import (
 	"time"
 )
 
+// Remove the entire v31 identity schema before simulating an older store.
+func rewindTaskIdentityV31(t *testing.T, s *SQLiteStore) {
+	t.Helper()
+	_, err := s.db.Exec(`DROP TRIGGER tasks_reject_supplied_identity;
+		DROP TRIGGER receipt_generation_insert;
+		DROP TRIGGER receipt_generation_update;
+		DROP TRIGGER receipt_generation_delete;
+		DROP TRIGGER receipt_generation_task_change;
+		DROP TABLE receipt_check_generation;
+		DROP TABLE receipt_check_epoch;
+		DROP TRIGGER tasks_assign_row_identity;
+		DROP TRIGGER tasks_keep_row_identity;
+		DROP TRIGGER tasks_reject_moved_blocker_delete;
+		DROP TRIGGER tasks_guard_direct_dependency_move;
+		DROP TABLE task_transfer_scope;
+		DROP TRIGGER tasks_reject_leased_move;
+		DROP TRIGGER tasks_capture_move;
+		DROP TRIGGER tasks_fence_retired_insert;
+		DROP TRIGGER tasks_fence_retired_identity;
+		DROP TRIGGER tasks_fence_retired_dependency;
+		DROP TRIGGER wakes_fence_retired_insert;
+		DROP TRIGGER wakes_fence_retired_update;
+		DROP TRIGGER wakes_guard_ambiguous_active;
+        DROP TRIGGER wakes_guard_active_task_update;
+        DROP TRIGGER wakes_guard_ambiguous_delete;
+		DROP TABLE wake_legacy_failure_scope;
+		DROP TABLE wake_task_binding;
+		DROP TRIGGER ack_wake_on_task_claim;
+		DROP VIEW task_retired_addresses;
+		DROP INDEX idx_tasks_row_identity;
+		DROP TABLE task_transfer_custody;
+		DROP TABLE task_transfer_legacy_audit;
+		ALTER TABLE tasks DROP COLUMN row_identity;
+		CREATE TRIGGER ack_wake_on_task_claim AFTER UPDATE OF lease_token ON tasks
+		WHEN NEW.lease_token<>'' AND OLD.lease_token=''
+		BEGIN
+		 UPDATE wake_events SET status='acked',ack_ref='task-lease:'||NEW.agent||':'||NEW.task_id||':'||NEW.lease_token,lease_token='',lease_expires='',updated=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+		 WHERE agent=NEW.agent AND status='leased' AND ((source_kind='ledger_task' AND source_id=NEW.task_id) OR (source_kind='requirement' AND NEW.task_id='requirement/'||source_id) OR source_kind='lane');
+		END;`)
+	if err != nil {
+		t.Fatalf("rewind v31 identity schema: %v", err)
+	}
+}
+
 func TestMigration11ReplacesAgentWideWakeAckTriggers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "router.db")
 	s, err := OpenPath(seedFromTemplate(t, path))
@@ -16,6 +60,7 @@ func TestMigration11ReplacesAgentWideWakeAckTriggers(t *testing.T) {
 	}
 	// Recreate the unsafe v10 trigger and make the file look like an already
 	// deployed v10 database. Reopen must apply the corrective migration.
+	rewindTaskIdentityV31(t, s)
 	_, err = s.db.Exec(`DROP TRIGGER ack_wake_on_item_claim;
 		DROP INDEX idx_items_lease_updated;
 		ALTER TABLE items DROP COLUMN lease_updated;
@@ -80,7 +125,7 @@ func TestSourceTransitionsEmitDurableWakeEvents(t *testing.T) {
 
 func TestWakeClaimRequiresStoreAckAndFences(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	s.now = func() time.Time { return now }
 	if ifErr6 := s.MarkRequirementAudit("codex-home", "audit://current"); ifErr6 != nil {
 		t.Fatal(ifErr6)
@@ -187,6 +232,7 @@ func TestClaimingDifferentTaskCannotAcknowledgeLeasedWake(t *testing.T) {
 
 func TestWorkerLeaseAcknowledgesWakeThroughStoreMutation(t *testing.T) {
 	s := newTestStore(t)
+	s.now = func() time.Time { return time.Now().UTC() }
 	if _, ifErr16 := s.Send("owner", "codex-home", "item", "review", "work"); ifErr16 != nil {
 		t.Fatal(ifErr16)
 	}

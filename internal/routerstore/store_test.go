@@ -971,8 +971,8 @@ func TestConnEstablishRetriesReadonlyContention(t *testing.T) {
 // ceiling — 22 since the v22 read-ack column). Values stay empty —
 // derivation/backfill is rs-32b.
 func TestSchemaV21AddsScopeColumns(t *testing.T) {
-	if MaxSupportedSchemaVersion() != 30 {
-		t.Fatalf("MaxSupportedSchemaVersion = %d, want 30", MaxSupportedSchemaVersion())
+	if MaxSupportedSchemaVersion() != 32 {
+		t.Fatalf("MaxSupportedSchemaVersion = %d, want 32", MaxSupportedSchemaVersion())
 	}
 	path := filepath.Join(t.TempDir(), "v21.db")
 	s, err := OpenPath(path)
@@ -980,8 +980,8 @@ func TestSchemaV21AddsScopeColumns(t *testing.T) {
 		t.Fatalf("open (v21 migration must apply cleanly): %v", err)
 	}
 	defer s.Close()
-	if v, err := ReadSchemaVersion(path); err != nil || v != 30 {
-		t.Fatalf("fresh store version = %d (err %v), want 30", v, err)
+	if v, err := ReadSchemaVersion(path); err != nil || v != 32 {
+		t.Fatalf("fresh store version = %d (err %v), want 32", v, err)
 	}
 	// Columns must exist and be usable (WHERE 1=0 touches no rows but binds them).
 	if _, e := s.exec(`UPDATE items SET project_id='p', router_namespace='n' WHERE 1=0;`); e != nil {
@@ -1016,6 +1016,7 @@ func TestV20ToV21UpgradeWithExistingRows(t *testing.T) {
 	if taskErr := s.AddTask(Task{Agent: "a", TaskID: "t1", Subject: "pre-v21 task"}); taskErr != nil {
 		t.Fatalf("AddTask: %v", taskErr)
 	}
+	rewindTaskIdentityV31(t, s)
 	if _, e := s.db.Exec(`
 		DROP INDEX idx_items_scope; DROP INDEX idx_tasks_scope;
 		ALTER TABLE items DROP COLUMN project_id; ALTER TABLE items DROP COLUMN router_namespace;
@@ -1038,8 +1039,8 @@ func TestV20ToV21UpgradeWithExistingRows(t *testing.T) {
 		t.Fatalf("v20 to v21 upgrade must apply cleanly: %v", err)
 	}
 	defer s2.Close()
-	if v, e := ReadSchemaVersion(path); e != nil || v != 30 {
-		t.Fatalf("post-upgrade version = %d (err %v), want 30 (v20 upgrades through v21 to the current ceiling, including later additions)", v, e)
+	if v, e := ReadSchemaVersion(path); e != nil || v != 32 {
+		t.Fatalf("post-upgrade version = %d (err %v), want 32", v, e)
 	}
 	// Existing rows survive with default-empty scope values (no backfill guess).
 	var proj, ns string
@@ -1083,6 +1084,7 @@ func TestV21MigrationFailsClosedOnPartialDrift(t *testing.T) {
 	// Rewind to a genuine v20 physical schema, then apply ONLY ONE of the four
 	// v21 columns — the drift case, distinct from both "fresh v20" and "fully
 	// applied v21".
+	rewindTaskIdentityV31(t, s)
 	if _, e := s.db.Exec(`
 		DROP INDEX idx_items_scope; DROP INDEX idx_tasks_scope;
 		ALTER TABLE items DROP COLUMN project_id; ALTER TABLE items DROP COLUMN router_namespace;
@@ -1178,4 +1180,19 @@ func TestListAllHonorsContext(t *testing.T) {
 	if _, err := s.ListAll(ctx); err == nil {
 		t.Fatal("ListAll(canceled ctx) = nil error, want context.Canceled (or wrapped) — read is not bound to ctx")
 	}
+}
+
+// usePostgresFixtureClock keeps synthetic elapsed-time tests relative to the
+// database clock without changing the production database-clock fence.
+func usePostgresFixtureClock(t *testing.T, s *SQLiteStore) {
+	t.Helper()
+	if s.dialect().name != "postgres" {
+		return
+	}
+	var now time.Time
+	if err := s.db.QueryRow(`SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	fixed := now.UTC().Truncate(time.Second)
+	s.now = func() time.Time { return fixed }
 }

@@ -7,6 +7,7 @@ import (
 
 func TestRunnableForThreeSourcesAndAuditedEmpty(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	agent := "codex-home"
 
 	// No rows is not proof of completion: canon may simply never have been

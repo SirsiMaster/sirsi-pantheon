@@ -29,7 +29,7 @@ var PostgresRolesSQL string
 // postgresSchemaVersion pairs with SQLite's PRAGMA user_version high-water
 // mark that pg/schema.sql was translated from. OpenPostgres refuses any other
 // value: a ledger this binary does not understand must never be written.
-const postgresSchemaVersion = 30
+const postgresSchemaVersion = 32
 
 // postgresMaxConns is the pool cap per process: 4 by default (the ADR-062 §2
 // per-node limit), or SIRSI_ROUTER_PG_MAX_CONNS (1-64) on the router service,
@@ -94,7 +94,7 @@ func OpenPostgres(dsn string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("routerstore: postgres SELECT router.schema_version: %w (no such table → apply pg/schema.sql as router_migrator first)", err)
 	}
-	if version != postgresSchemaVersion {
+	if version != postgresSchemaVersion && version != 30 {
 		_ = db.Close()
 		return nil, fmt.Errorf("routerstore: postgres ledger schema_version %d, this binary expects %d", version, postgresSchemaVersion)
 	}
@@ -112,13 +112,21 @@ func OpenPostgres(dsn string) (*SQLiteStore, error) {
 	}, nil
 }
 
-// LedgerSchemaVersion reports the live ledger schema this store verified at
-// open (Postgres) or reads from PRAGMA user_version (SQLite). It is served to
+// LedgerSchemaVersion reads the current ledger schema. A PostgreSQL service
+// can stay connected during the staged v30-to-v31 transition, so its version
+// must not be cached at connection creation. It is served to
 // clients so a host with no local ledger (https service or spool relay) can run
 // the app-update schema-ceiling gate against the real service schema.
 func (s *SQLiteStore) LedgerSchemaVersion() (int, error) {
-	if s.schemaVersion > 0 {
-		return s.schemaVersion, nil
+	if s.d == postgresDialect {
+		if s.db == nil {
+			return 0, errors.New("routerstore: live postgres schema is unavailable")
+		}
+		var version int
+		if err := s.db.QueryRow(`SELECT version FROM router.schema_version`).Scan(&version); err != nil {
+			return 0, fmt.Errorf("routerstore: read live postgres schema version: %w", err)
+		}
+		return version, nil
 	}
 	if s.d != postgresDialect && s.path != "" {
 		return ReadSchemaVersion(s.path)

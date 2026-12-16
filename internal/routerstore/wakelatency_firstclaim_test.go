@@ -13,7 +13,7 @@ import (
 
 func TestWakeLatencyIgnoresStartWorkAndRenew(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	s.now = func() time.Time { return now }
 	if _, err := s.Send("sender", "ra", "T", "proposal", "body"); err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestWakeLatencyIgnoresStartWorkAndRenew(t *testing.T) {
 
 func TestWakeLatencyFirstClaimSurvivesRequeueAndReclaim(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	s.now = func() time.Time { return now }
 	if _, err := s.Send("sender", "ra", "T", "proposal", "body"); err != nil {
 		t.Fatal(err)

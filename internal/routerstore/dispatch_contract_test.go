@@ -163,6 +163,10 @@ func TestExpiredWorkerCannotCompleteNewerLeasedWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Minute) // w1's lease expires
+	// Reclaim checks the database wall clock as well as the injected clock.
+	if _, err := s.db.Exec(`UPDATE items SET lease_expires='2020-01-01T00:00:00Z' WHERE id=?`, w1.ItemID); err != nil {
+		t.Fatal(err)
+	}
 
 	w2, err := s.ClaimNext("worker", time.Minute) // reclaim path returns it to open, then claims
 	if err != nil {

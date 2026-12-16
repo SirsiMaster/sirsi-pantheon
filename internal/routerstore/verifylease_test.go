@@ -88,6 +88,9 @@ func TestVerifyLeaseReassignedLeaseOldTokenIsFalse(t *testing.T) {
 	// item to open, and B claims it fresh.
 	expired := s.now().Add(2 * time.Hour)
 	s.now = func() time.Time { return expired }
+	if _, err := s.db.Exec(`UPDATE items SET lease_expires='2020-01-01T00:00:00Z' WHERE id=?`, leaseA.ItemID); err != nil {
+		t.Fatal(err)
+	}
 	leaseB, err := s.ClaimNext("codex-home", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +119,7 @@ func TestVerifyLeaseReassignedLeaseOldTokenIsFalse(t *testing.T) {
 // against the token that legitimately completed it — terminal is terminal.
 func TestVerifyLeaseTerminalItemIsFalse(t *testing.T) {
 	s := newTestStore(t)
+	s.now = func() time.Time { return time.Now().UTC() }
 	if _, err := s.Send("owner", "codex-home", "item", "review", "x"); err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +161,7 @@ func TestVerifyLeaseUnknownItemIsFalse(t *testing.T) {
 // isolation.
 func TestVerifyLeaseRacePreventsStaleCloseFromClobberingReclaim(t *testing.T) {
 	s := newTestStore(t)
+	s.now = func() time.Time { return time.Now().UTC() }
 	if _, err := s.Send("owner", "codex-home", "item", "review", "x"); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +173,9 @@ func TestVerifyLeaseRacePreventsStaleCloseFromClobberingReclaim(t *testing.T) {
 	// A's lease expires; B (a second instance of the same agent) reclaims it.
 	expired := s.now().Add(2 * time.Hour)
 	s.now = func() time.Time { return expired }
+	if _, err := s.db.Exec(`UPDATE items SET lease_expires='2020-01-01T00:00:00Z' WHERE id=?`, leaseA.ItemID); err != nil {
+		t.Fatal(err)
+	}
 	leaseB, err := s.ClaimNext("codex-home", time.Minute)
 	if err != nil {
 		t.Fatal(err)

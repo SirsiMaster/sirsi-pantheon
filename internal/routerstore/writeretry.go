@@ -98,9 +98,11 @@ func (s *SQLiteStore) retryWrite(op func() error) error {
 			return err
 		}
 		if time.Now().After(deadline) {
+			if s.dialect().name == "sqlite" {
+				return fmt.Errorf("routerstore: write blocked by another process holding the store for %s (%d attempts; SQLITE_READONLY under WAL contention, not a permissions fault): %w", writeRetryBudget, attempts, err)
+			}
 			return fmt.Errorf(
-				"routerstore: write blocked by another process holding the store for %s "+
-					"(%d attempts; SQLITE_READONLY under WAL contention, not a permissions fault): %w",
+				"routerstore: write contention exceeded %s after %d attempts: %w",
 				writeRetryBudget, attempts, err)
 		}
 		time.Sleep(delay)

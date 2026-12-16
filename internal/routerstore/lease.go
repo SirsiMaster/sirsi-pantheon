@@ -111,6 +111,35 @@ func newToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// databaseClockSQL uses the database clock for production fences. The private
+// injected clock models that clock in deterministic tests; no production
+// construction path sets it.
+func (s *SQLiteStore) databaseClockSQL() string {
+	if s.databaseNow != nil {
+		return "'" + s.databaseNow().UTC().Format(time.RFC3339) + "'"
+	}
+	if s.now != nil && !s.realDatabaseClock {
+		return "'" + s.clock().UTC().Format(time.RFC3339) + "'"
+	}
+	if s.dialect().name == "postgres" {
+		return `to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+	}
+	return `strftime('%Y-%m-%dT%H:%M:%SZ','now')`
+}
+
+// databaseClockTime samples the same authority used by lease predicates.
+func (s *SQLiteStore) databaseClockTime(tx *txHandle) (time.Time, error) {
+	var value string
+	if err := tx.QueryRow(`SELECT ` + s.databaseClockSQL()).Scan(&value); err != nil {
+		return time.Time{}, fmt.Errorf("routerstore: read database clock: %w", err)
+	}
+	valueTime, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("routerstore: parse database clock: %w", err)
+	}
+	return valueTime, nil
+}
+
 // beginImmediate opens a write transaction that takes the write lock up front
 // (SQLite BEGIN IMMEDIATE), so every lifecycle mutation serializes cleanly
 // under WAL instead of failing mid-transaction on lock upgrade.
@@ -460,13 +489,17 @@ func (s *SQLiteStore) VerifyLease(id, token string) (bool, error) {
 
 // RenewLease extends a live lease's expiry (token-fenced).
 func (s *SQLiteStore) RenewLease(id, token string, ttl time.Duration) error {
+	return s.retryWrite(func() error { return s.renewLeaseOnce(id, token, ttl) })
+}
+
+func (s *SQLiteStore) renewLeaseOnce(id, token string, ttl time.Duration) error {
 	var err error
 	ttl, err = boundedLeaseTTL(ttl)
 	if err != nil {
 		return err
 	}
 	now := s.clock()
-	return s.fencedUpdate(id, token, now,
+	return s.fencedUpdate(id, token, true, ttl,
 		`UPDATE items SET lease_expires = ?, lease_updated = ? WHERE id = ?`+leaseFence+`;`,
 		now.Add(ttl).Format(time.RFC3339), now.Format(time.RFC3339), id, token, now.Format(time.RFC3339))
 }
@@ -474,8 +507,12 @@ func (s *SQLiteStore) RenewLease(id, token string, ttl time.Duration) error {
 // StartWork transitions claimed→working (token-fenced). Idempotent for an
 // item already working under the same live lease.
 func (s *SQLiteStore) StartWork(id, token string) error {
+	return s.retryWrite(func() error { return s.startWorkOnce(id, token) })
+}
+
+func (s *SQLiteStore) startWorkOnce(id, token string) error {
 	now := s.clock()
-	return s.fencedUpdate(id, token, now,
+	return s.fencedUpdate(id, token, true, 0,
 		`UPDATE items SET status = 'working', lease_updated = ? WHERE id = ?`+leaseFence+`;`,
 		now.Format(time.RFC3339), id, token, now.Format(time.RFC3339))
 }
@@ -485,12 +522,16 @@ func (s *SQLiteStore) StartWork(id, token string) error {
 // its token no longer matches the fence. This includes owner-session closes:
 // there is no unfenced complete short of the audited ForceOwner.
 func (s *SQLiteStore) Complete(id, token, result string) error {
+	return s.retryWrite(func() error { return s.completeOnce(id, token, result) })
+}
+
+func (s *SQLiteStore) completeOnce(id, token, result string) error {
 	now := s.clock()
 	body := strings.TrimSpace(result)
 	if body == "" {
 		body = "(completed without result)"
 	}
-	return s.fencedUpdate(id, token, now,
+	return s.fencedUpdate(id, token, true, 0,
 		`UPDATE items SET status='completed', closed=?, result=?, lease_token='', lease_expires='' WHERE id = ?`+leaseFence+`;`,
 		now.Format(time.RFC3339), body, id, token, now.Format(time.RFC3339))
 }
@@ -501,7 +542,10 @@ func (s *SQLiteStore) Complete(id, token, result string) error {
 // escalation (§2b axiom 5 — occurrences grow, rows do not), and records the
 // failure against the sender/target/class breaker domains.
 func (s *SQLiteStore) Fail(id, token, reason, failureClass string) error {
-	now := s.clock()
+	return s.retryWrite(func() error { return s.failOnce(id, token, reason, failureClass) })
+}
+
+func (s *SQLiteStore) failOnce(id, token, reason, failureClass string) error {
 	if failureClass == "" {
 		failureClass = "unclassified"
 	}
@@ -510,6 +554,18 @@ func (s *SQLiteStore) Fail(id, token, reason, failureClass string) error {
 		return fmt.Errorf("routerstore: Fail: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if s.dialect().name == "postgres" {
+		var locked string
+		if err := tx.QueryRow(`SELECT id FROM items WHERE id=? FOR UPDATE`, id).Scan(&locked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("routerstore: Fail: lock: %w", err)
+		}
+	} else if _, err := tx.Exec(`UPDATE items SET result=result WHERE 0`); err != nil {
+		return fmt.Errorf("routerstore: Fail: lock writer: %w", err)
+	}
+	now := s.clock()
 
 	if err = s.fenceErrTx(tx, id, token, now); err != nil {
 		return err
@@ -523,15 +579,22 @@ func (s *SQLiteStore) Fail(id, token, reason, failureClass string) error {
 	if err = bumpCounterTx(tx, "retries", 1); err != nil {
 		return err
 	}
+	dbNow := s.databaseClockSQL()
+	var res sql.Result
 
 	if attempts >= MaxRetriesPerItem {
-		_, err = tx.Exec(
-			`UPDATE items SET status='dead_letter', attempts=?, failure_class=?, closed=?, result=?, lease_token='', lease_expires='' WHERE id=?;`,
+		res, err = tx.Exec(
+			`UPDATE items SET status='dead_letter', attempts=?, failure_class=?, closed=?, result=?, lease_token='', lease_expires='' WHERE id=?`+leaseFence+` AND lease_expires>`+dbNow+`;`,
 			attempts, failureClass, now.Format(time.RFC3339),
-			fmt.Sprintf("DEAD LETTER after %d attempts — %s", attempts, strings.TrimSpace(reason)), id,
+			fmt.Sprintf("DEAD LETTER after %d attempts — %s", attempts, strings.TrimSpace(reason)), id, token, now.Format(time.RFC3339),
 		)
 		if err != nil {
 			return fmt.Errorf("routerstore: Fail: dead-letter: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrLeaseInvalid
 		}
 		if err = bumpCounterTx(tx, "dead_letters", 1); err != nil {
 			return err
@@ -546,12 +609,17 @@ func (s *SQLiteStore) Fail(id, token, reason, failureClass string) error {
 			return err
 		}
 	} else {
-		_, err = tx.Exec(
-			`UPDATE items SET status='open', attempts=?, failure_class=?, lease_token='', lease_expires='', claimed_by='' WHERE id=?;`,
-			attempts, failureClass, id,
+		res, err = tx.Exec(
+			`UPDATE items SET status='open', attempts=?, failure_class=?, lease_token='', lease_expires='', claimed_by='' WHERE id=?`+leaseFence+` AND lease_expires>`+dbNow+`;`,
+			attempts, failureClass, id, token, now.Format(time.RFC3339),
 		)
 		if err != nil {
 			return fmt.Errorf("routerstore: Fail: reopen: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrLeaseInvalid
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -564,8 +632,12 @@ func (s *SQLiteStore) Fail(id, token, reason, failureClass string) error {
 // fenced). Blocked is NOT terminal: an owner reopen or a future facade verb
 // unblocks it deliberately — but it is out of every claim path meanwhile.
 func (s *SQLiteStore) Block(id, token, reason string) error {
+	return s.retryWrite(func() error { return s.blockOnce(id, token, reason) })
+}
+
+func (s *SQLiteStore) blockOnce(id, token, reason string) error {
 	now := s.clock()
-	return s.fencedUpdate(id, token, now,
+	return s.fencedUpdate(id, token, false, 0,
 		`UPDATE items SET status='blocked', result=?, lease_token='', lease_expires='' WHERE id = ?`+leaseFence+`;`,
 		"BLOCKED: "+strings.TrimSpace(reason), id, token, now.Format(time.RFC3339))
 }
@@ -574,10 +646,13 @@ func (s *SQLiteStore) Block(id, token, reason string) error {
 // fence, requires an explicit reason, and writes an audit record in the same
 // transaction. action ∈ {complete, dead_letter, reopen}.
 func (s *SQLiteStore) ForceOwner(id, action, reason string) error {
+	return s.retryWrite(func() error { return s.forceOwnerOnce(id, action, reason) })
+}
+
+func (s *SQLiteStore) forceOwnerOnce(id, action, reason string) error {
 	if strings.TrimSpace(reason) == "" {
 		return ErrReasonRequired
 	}
-	now := s.clock()
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return fmt.Errorf("routerstore: ForceOwner: begin: %w", err)
@@ -585,13 +660,23 @@ func (s *SQLiteStore) ForceOwner(id, action, reason string) error {
 	defer func() { _ = tx.Rollback() }()
 
 	var status string
-	err = tx.QueryRow(`SELECT status FROM items WHERE id = ?;`, id).Scan(&status)
+	if s.dialect().name == "sqlite" {
+		if _, err := tx.Exec(`UPDATE items SET result=result WHERE 0`); err != nil {
+			return err
+		}
+	}
+	lock := ""
+	if s.dialect().name == "postgres" {
+		lock = " FOR UPDATE"
+	}
+	err = tx.QueryRow(`SELECT status FROM items WHERE id = ?`+lock+`;`, id).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("routerstore: ForceOwner: read: %w", err)
 	}
+	now := s.clock()
 
 	var q string
 	switch action {
@@ -628,19 +713,57 @@ func (s *SQLiteStore) ForceOwner(id, action, reason string) error {
 
 // fencedUpdate runs one token-fenced UPDATE inside an immediate transaction
 // and disambiguates a zero-row result into the precise lifecycle error.
-func (s *SQLiteStore) fencedUpdate(id, token string, now time.Time, q string, args ...any) error {
+func (s *SQLiteStore) fencedUpdate(id, token string, refreshFirst bool, renewalTTL time.Duration, q string, args ...any) error {
 	tx, err := s.beginImmediate()
 	if err != nil {
 		return fmt.Errorf("routerstore: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
+	if s.dialect().name == "postgres" {
+		var locked string
+		if err := tx.QueryRow(`SELECT id FROM items WHERE id=? FOR UPDATE`, id).Scan(&locked); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("routerstore: lock item: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE items SET result=result WHERE 0`); err != nil {
+			return fmt.Errorf("routerstore: lock item writer: %w", err)
+		}
+	}
+	now := s.clock()
+	if err := s.fenceErrTx(tx, id, token, now); err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return fmt.Errorf("routerstore: missing lease fence argument")
+	}
+	args[len(args)-1] = now.Format(time.RFC3339)
+	if refreshFirst {
+		args[0] = now.Format(time.RFC3339)
+	}
+	if renewalTTL > 0 {
+		args[0] = now.Add(renewalTTL).Format(time.RFC3339)
+		args[1] = now.Format(time.RFC3339)
+	}
+	dbNow := s.databaseClockSQL()
+	q = strings.TrimSuffix(strings.TrimSpace(q), ";") + ` AND lease_expires>` + dbNow
+	if renewalTTL > 0 {
+		// A process can pause after calculating the new deadline. Never report
+		// a successful renewal whose new deadline has already passed.
+		q += ` AND ?>` + dbNow
+		args = append(args, args[0])
+	}
 	res, err := tx.Exec(q, args...)
 	if err != nil {
 		return fmt.Errorf("routerstore: fenced update: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return s.fenceErrTx(tx, id, token, now) // precise error: not-found/terminal/invalid
+		if err := s.fenceErrTx(tx, id, token, s.clock()); err != nil {
+			return err
+		}
+		return ErrLeaseInvalid // the database clock rejected the expired lease
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("routerstore: commit: %w", err)
@@ -664,19 +787,19 @@ func (s *SQLiteStore) reclaimExpiredForTx(tx *txHandle, now time.Time, agent str
 		args = append(args, agent)
 	}
 	rows, err := tx.Query(
-		`SELECT id, attempts, from_agent, to_agent, failure_class FROM items
+		`SELECT id, attempts, from_agent, to_agent, failure_class, status, lease_token, lease_expires FROM items
 		 WHERE status IN ('claimed','working') AND lease_expires <> '' AND lease_expires <= ?`+filter+`;`, args...)
 	if err != nil {
 		return fmt.Errorf("routerstore: reclaim: select: %w", err)
 	}
 	type expired struct {
-		id, from, to, class string
-		attempts            int
+		id, from, to, class, status, token, expires string
+		attempts                                    int
 	}
 	var exp []expired
 	for rows.Next() {
 		var e expired
-		if err = rows.Scan(&e.id, &e.attempts, &e.from, &e.to, &e.class); err != nil {
+		if err = rows.Scan(&e.id, &e.attempts, &e.from, &e.to, &e.class, &e.status, &e.token, &e.expires); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("routerstore: reclaim: scan: %w", err)
 		}
@@ -687,18 +810,25 @@ func (s *SQLiteStore) reclaimExpiredForTx(tx *txHandle, now time.Time, agent str
 		return fmt.Errorf("routerstore: reclaim: rows: %w", err)
 	}
 
+	dbNow := s.databaseClockSQL()
 	for _, e := range exp {
 		attempts := e.attempts + 1 // an expiry consumes an attempt: a crash-looping holder must still converge to dead_letter
 		if e.class == "" {
 			e.class = "lease_expired"
 		}
+		var res sql.Result
 		if attempts >= MaxRetriesPerItem {
-			_, err = tx.Exec(
-				`UPDATE items SET status='dead_letter', attempts=?, failure_class=?, closed=?, result=?, lease_token='', lease_expires='' WHERE id=?;`,
+			res, err = tx.Exec(
+				`UPDATE items SET status='dead_letter', attempts=?, failure_class=?, closed=?, result=?, lease_token='', lease_expires='' WHERE id=? AND status=? AND lease_token=? AND lease_expires=? AND attempts=? AND lease_expires<=`+dbNow+`;`,
 				attempts, e.class, now.Format(time.RFC3339),
-				fmt.Sprintf("DEAD LETTER after %d attempts — final lease expired unreleased", attempts), e.id)
+				fmt.Sprintf("DEAD LETTER after %d attempts — final lease expired unreleased", attempts), e.id, e.status, e.token, e.expires, e.attempts)
 			if err != nil {
 				return fmt.Errorf("routerstore: reclaim: dead-letter %s: %w", e.id, err)
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				continue
 			}
 			if err = bumpCounterTx(tx, "dead_letters", 1); err != nil {
 				return err
@@ -713,11 +843,16 @@ func (s *SQLiteStore) reclaimExpiredForTx(tx *txHandle, now time.Time, agent str
 				return err
 			}
 		} else {
-			_, err = tx.Exec(
-				`UPDATE items SET status='open', attempts=?, lease_token='', lease_expires='', claimed_by='' WHERE id=?;`,
-				attempts, e.id)
+			res, err = tx.Exec(
+				`UPDATE items SET status='open', attempts=?, lease_token='', lease_expires='', claimed_by='' WHERE id=? AND status=? AND lease_token=? AND lease_expires=? AND attempts=? AND lease_expires<=`+dbNow+`;`,
+				attempts, e.id, e.status, e.token, e.expires, e.attempts)
 			if err != nil {
 				return fmt.Errorf("routerstore: reclaim: reopen %s: %w", e.id, err)
+			}
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				continue
 			}
 		}
 		if err := bumpCounterTx(tx, "lease_expiries", 1); err != nil {

@@ -48,6 +48,9 @@ apply "$T/base.sql" >/dev/null
 q "INSERT INTO router.items(id,from_agent,to_agent,title) VALUES ('it-1','a','b','t')" >/dev/null
 q "INSERT INTO router.threads(thread_id,agent,status,last_seen_at,payload) VALUES ('thr-1','a','active','2026-09-10T00:00:00Z','{}')" >/dev/null
 q "INSERT INTO router.sessions(session_id,secret,host,agent,runtime_hash,created,last_seen) VALUES ('s-1','sec','m1','a','h','2026-09-10T00:00:00Z','2026-09-10T00:00:00Z')" >/dev/null
+q "INSERT INTO router.tasks(agent,task_id,subject,status,responsible_party,created,updated) VALUES ('a','task-a','original A','blocked','self','2026-09-10T00:00:00Z','2026-09-10T00:00:00Z'),('b','task-b','original B','blocked','self','2026-09-10T00:00:00Z','2026-09-10T00:00:00Z')" >/dev/null
+q "INSERT INTO router.task_lease_log(ts,task_id,agent,op,session_id,thread_id,host,verdict,reason) VALUES ('2026-09-10T00:00:00Z','task-b','b','alias-transfer','','','','transferred','legacy synthetic audit')" >/dev/null
+q "INSERT INTO router.task_lease_log(ts,task_id,agent,op,session_id,thread_id,host,verdict,reason) VALUES ('2026-09-10T00:00:01Z','task-b','b','alias-transfer','','','','transferred','{\"from_agent\":\"old\",\"from_task_id\":\"task-b\",\"to_agent\":\"b\",\"to_task_id\":\"task-b\"}')" >/dev/null
 v0=$(q 'SELECT version FROM router.schema_version'); [ "$v0" = "$VB" ] || { echo "FAIL base version $v0"; exit 1; }
 col() { q "SELECT count(*) FROM information_schema.columns WHERE table_schema='router' AND table_name='sessions' AND column_name='thread_id'"; }
 [ "$VB" -ge 19 ] || [ "$(col)" = 0 ] || { echo "FAIL base already has thread_id"; exit 1; }
@@ -74,10 +77,23 @@ rows=$(q "SELECT (SELECT count(*) FROM router.items)||'/'||(SELECT count(*) FROM
 [ "$(q "SELECT thread_id FROM router.sessions WHERE session_id='s-1'")" = "" ] || { echo "FAIL legacy session thread_id not blank"; exit 1; }
 [ "$(q "SELECT count(*) FROM information_schema.tables WHERE table_schema='router' AND table_name='lane_machine_pins'")" = 1 ] || { echo "FAIL lane_machine_pins missing after upgrade"; exit 1; }
 [ "$(q "SELECT count(*) FROM router.lane_machine_pins")" = 0 ] || { echo "FAIL lane_machine_pins must start empty (no backfill)"; exit 1; }
+if [ "$VT" -ge 31 ]; then
+  [ "$(q "SELECT count(*) FROM router.tasks WHERE row_identity<>''")" = 2 ] || { echo "FAIL task identity backfill incomplete"; exit 1; }
+  [ "$(q "SELECT count(DISTINCT row_identity) FROM router.tasks")" = 2 ] || { echo "FAIL task identities not unique"; exit 1; }
+  identity_before=$(q "SELECT row_identity FROM router.tasks WHERE agent='a' AND task_id='task-a'")
+  [ "$(q "SELECT count(*) FROM router.task_transfer_legacy_audit WHERE reason='legacy synthetic audit'")" = 1 ] || { echo "FAIL legacy transfer audit was not preserved"; exit 1; }
+  [ "$(q "SELECT count(*) FROM router.task_retired_addresses WHERE agent='old' AND task_id='task-b'")" = 1 ] || { echo "FAIL legacy source address is not fenced"; exit 1; }
+  if q "SET ROLE router_service; INSERT INTO router.tasks(agent,task_id,subject,status,responsible_party,created,updated) VALUES ('old','task-b','replacement','pending','self','2026-09-10T00:00:00Z','2026-09-10T00:00:00Z')" >/dev/null 2>&1; then echo "FAIL legacy source address was reused"; exit 1; fi
+  if q "SET ROLE router_service; UPDATE router.tasks SET row_identity='forged' WHERE agent='a' AND task_id='task-a'" >/dev/null 2>&1; then echo "FAIL service changed a task identity"; exit 1; fi
+fi
 s1=$(snap); echo "   v$VT, thread_id present, rows/columns/triggers = $s1"
 
 echo "== 3. applying again is a no-op"
 apply "$ROOT/internal/routerstore/pg/schema.sql" >/dev/null
 [ "$(q 'SELECT version FROM router.schema_version')" = "$VT" ] && [ "$(snap)" = "$s1" ] || { echo "FAIL re-apply changed shape"; exit 1; }
+if [ "$VT" -ge 31 ]; then
+  [ "$(q "SELECT row_identity FROM router.tasks WHERE agent='a' AND task_id='task-a'")" = "$identity_before" ] || { echo "FAIL re-apply changed a task identity"; exit 1; }
+  [ "$(q "SELECT count(*) FROM router.task_transfer_legacy_audit WHERE reason='legacy synthetic audit'")" = 1 ] || { echo "FAIL re-apply duplicated a legacy audit"; exit 1; }
+fi
 echo "   v$VT, shape unchanged"
 echo "PASS: v$VB populated → failed apply rolls back → v$VT upgrade in place → re-apply no-op"

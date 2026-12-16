@@ -92,27 +92,50 @@ type TaskResumeResult struct {
 
 // Fixed complete persisted schema; adding a task column requires updating this
 // versioned snapshot too. NULL and empty remain distinct. Nothing derived enters.
-const taskResumeSelect = `SELECT agent,task_id,subject,status,phase,responsible_party,blocked_by,created,updated,charter,commissioned_at,commissioned_by,outline,timeline,links,test_state,stage,tokens_consumed,duration_seconds,result_ref,lease_token,lease_expires,claimed_by,thread_id,attempts,failure_reason,idempotency_key,project_id,router_namespace FROM tasks`
+const taskResumeSelectV30 = `SELECT agent,task_id,subject,status,phase,responsible_party,blocked_by,created,updated,charter,commissioned_at,commissioned_by,outline,timeline,links,test_state,stage,tokens_consumed,duration_seconds,result_ref,lease_token,lease_expires,claimed_by,thread_id,attempts,failure_reason,idempotency_key,project_id,router_namespace FROM tasks`
+const taskResumeSelect = `SELECT agent,task_id,subject,status,phase,responsible_party,blocked_by,created,updated,charter,commissioned_at,commissioned_by,outline,timeline,links,test_state,stage,tokens_consumed,duration_seconds,result_ref,lease_token,lease_expires,claimed_by,thread_id,attempts,failure_reason,idempotency_key,project_id,router_namespace,row_identity FROM tasks`
 
-type taskResumeSnapshot [29]sql.NullString
+type taskResumeSnapshot [30]sql.NullString
 
 func (r taskResumeSnapshot) version() string {
-	b, _ := json.Marshal(r)
-	h := sha256.Sum256(append([]byte("task-resume-row-v1\x00"), b...))
+	var b []byte
+	var domain string
+	if r[29].Valid {
+		b, _ = json.Marshal(r)
+		domain = "task-resume-row-v2\x00"
+	} else {
+		b, _ = json.Marshal(r[:29])
+		domain = "task-resume-row-v1\x00"
+	}
+	h := sha256.Sum256(append([]byte(domain), b...))
 	return hex.EncodeToString(h[:])
 }
 
 func taskResumeRead(ctx context.Context, tx taskEvidenceTx, agent, id string, pg bool) (taskResumeSnapshot, error) {
 	var r taskResumeSnapshot
-	args := make([]any, len(r))
-	for i := range r {
+	query := taskResumeSelect
+	fieldCount := len(r)
+	if pg {
+		var version int
+		if err := tx.QueryRowContext(ctx, `SELECT version FROM router.schema_version FOR SHARE`).Scan(&version); err != nil {
+			return r, err
+		}
+		if version == 30 {
+			query = taskResumeSelectV30
+			fieldCount--
+		} else if version != postgresSchemaVersion {
+			return r, fmt.Errorf("routerstore: unsupported task resume schema %d", version)
+		}
+	}
+	args := make([]any, fieldCount)
+	for i := range args {
 		args[i] = &r[i]
 	}
 	lock := ""
 	if pg {
 		lock = " FOR UPDATE"
 	}
-	err := tx.QueryRowContext(ctx, taskResumeSelect+` WHERE agent=? AND task_id=?`+lock, agent, id).Scan(args...)
+	err := tx.QueryRowContext(ctx, query+` WHERE agent=? AND task_id=?`+lock, agent, id).Scan(args...)
 	return r, err
 }
 
@@ -183,6 +206,21 @@ func (s *SQLiteStore) ResumeTaskClaim(ctx context.Context, req TaskResumeRequest
 	err := s.withTaskEvidenceTx(ctx, func(tx taskEvidenceTx) error {
 		out = TaskResumeResult{}
 		pg := s.dialect().name == "postgres"
+		versionQuery := `PRAGMA user_version`
+		if pg {
+			versionQuery = `SELECT version FROM router.schema_version FOR SHARE`
+		}
+		var schemaVersion int
+		if err := tx.QueryRowContext(ctx, versionQuery).Scan(&schemaVersion); err != nil {
+			return err
+		}
+		if schemaVersion > MaxSupportedSchemaVersion() || (pg && schemaVersion != 30 && schemaVersion != postgresSchemaVersion) {
+			return fmt.Errorf("routerstore: unsupported schema %d", schemaVersion)
+		}
+		wakeFilter := ""
+		if schemaVersion >= 31 {
+			wakeFilter = identityWakeExclusionSQL
+		}
 		if err := taskEvidencePrincipal(ctx, tx, a, s.clock(), pg); err != nil {
 			return err
 		}
@@ -258,7 +296,7 @@ func (s *SQLiteStore) ResumeTaskClaim(ctx context.Context, req TaskResumeRequest
 		if _, err := tx.ExecContext(ctx, `INSERT INTO lease_sessions(kind,key,session) VALUES('task',?,?) ON CONFLICT(kind,key) DO UPDATE SET session=excluded.session`, a.Agent+"/"+req.TaskID, a.SessionID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE wake_events SET status='acked',ack_ref=?,lease_token='',lease_expires='',updated=? WHERE agent=? AND source_kind='ledger_task' AND source_id=? AND status IN ('pending','leased')`, "task-lease:"+a.Agent+":"+req.TaskID+":"+token, now.Format(time.RFC3339), a.Agent, req.TaskID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE wake_events SET status='acked',ack_ref=?,lease_token='',lease_expires='',updated=? WHERE agent=? AND source_kind='ledger_task' AND source_id=? AND status IN ('pending','leased')`+wakeFilter, "task-lease:"+a.Agent+":"+req.TaskID+":"+token, now.Format(time.RFC3339), a.Agent, req.TaskID); err != nil {
 			return err
 		}
 		after, err := taskResumeRead(ctx, tx, a.Agent, req.TaskID, pg)

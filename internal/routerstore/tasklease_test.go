@@ -9,7 +9,11 @@ import (
 
 func TestTaskLeaseClaimRenewComplete(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	if s.dialect().name == "postgres" {
+		now = s.clock()
+	}
 	s.now = func() time.Time { return now }
 	if ifErr1 := s.AddTask(Task{Agent: "codex-home", TaskID: "R1", Subject: "runtime"}); ifErr1 != nil {
 		t.Fatal(ifErr1)
@@ -42,7 +46,8 @@ func TestTaskLeaseClaimRenewComplete(t *testing.T) {
 
 func TestTaskLeaseExpiryReclaimsAndFencesOldWorker(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	// Anchor the simulated advance to the real database clock on both backends.
+	now := time.Now().UTC()
 	s.now = func() time.Time { return now }
 	if ifErr5 := s.AddTask(Task{Agent: "codex-home", TaskID: "R2", Subject: "runtime"}); ifErr5 != nil {
 		t.Fatal(ifErr5)
@@ -77,7 +82,11 @@ func TestTaskLeaseCompletionRequiresEvidence(t *testing.T) {
 
 func TestTaskLeaseRetryExhaustionDoesNotForgeDependency(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+	if s.dialect().name == "postgres" {
+		now = s.clock()
+	}
 	s.now = func() time.Time { return now }
 	if ifErr10 := s.AddTask(Task{Agent: "codex-home", TaskID: "R4", Subject: "runtime"}); ifErr10 != nil {
 		t.Fatal(ifErr10)
@@ -133,6 +142,7 @@ func TestTaskLeaseCrashExpiryStopsAtRetryCeiling(t *testing.T) {
 // needed. An error that names the wrong source is a false negative about work.
 func TestTaskClaimErrorNamesTheLedgerNotTheInbox(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	if err := s.AddTask(Task{Agent: "codex-home", TaskID: "R1", Subject: "runtime"}); err != nil {
 		t.Fatal(err)
 	}

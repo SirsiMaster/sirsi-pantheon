@@ -39,7 +39,7 @@ func TestReconcileCreatesTaskForRequirementAndRejectsFalseDone(t *testing.T) {
 
 func TestReconcileExpiresOrphanTaskAndWakeLeases(t *testing.T) {
 	s := newTestStore(t)
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
 	s.now = func() time.Time { return now }
 	if ifErr2 := s.MarkRequirementAudit("codex-home", "audit://empty"); ifErr2 != nil {
 		t.Fatal(ifErr2)

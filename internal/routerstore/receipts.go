@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/schedule"
 )
@@ -71,6 +73,378 @@ func (r Receipt) String() string { return r.Kind + ":" + r.Value }
 const receiptStatePrefix = "task-receipt:"
 
 func receiptKey(agent, taskID string) string { return receiptStatePrefix + agent + "/" + taskID }
+
+// Reject ambiguous JSON before either struct decoding or rewriting a receipt.
+// Go treats case variants of tagged fields as aliases, while maps do not.
+func validateReceiptJSON(raw string) error {
+	if !utf8.ValidString(raw) {
+		return errors.New("receipt JSON contains invalid UTF-8")
+	}
+	// encoding/json replaces unpaired UTF-16 surrogates. Reject them before
+	// decoding so a refresh cannot silently change an unknown field or value.
+	inString := false
+	for i := 0; i < len(raw); i++ {
+		if !inString {
+			if raw[i] == '"' {
+				inString = true
+			}
+			continue
+		}
+		if raw[i] == '"' {
+			inString = false
+			continue
+		}
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(raw) {
+			break
+		}
+		if raw[i] != 'u' {
+			continue
+		}
+		if i+4 >= len(raw) {
+			return errors.New("invalid receipt Unicode escape")
+		}
+		n, err := strconv.ParseUint(raw[i+1:i+5], 16, 16)
+		if err != nil {
+			return errors.New("invalid receipt Unicode escape")
+		}
+		i += 4
+		if n >= 0xdc00 && n <= 0xdfff {
+			return errors.New("unpaired receipt Unicode surrogate")
+		}
+		if n >= 0xd800 && n <= 0xdbff {
+			if i+6 >= len(raw) || raw[i+1] != '\\' || raw[i+2] != 'u' {
+				return errors.New("unpaired receipt Unicode surrogate")
+			}
+			low, err := strconv.ParseUint(raw[i+3:i+7], 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return errors.New("unpaired receipt Unicode surrogate")
+			}
+			i += 6
+		}
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var readValue func(int, bool) error
+	readValue = func(depth int, root bool) error {
+		if depth > 128 {
+			return errors.New("receipt JSON exceeds nesting limit")
+		}
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, isDelim := token.(json.Delim)
+		if root && (!isDelim || delim != '{') {
+			return errors.New("receipt JSON must be an object")
+		}
+		if !isDelim {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				keyToken, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, ok := keyToken.(string)
+				if !ok || seen[key] {
+					return errors.New("receipt JSON contains a duplicate or invalid key")
+				}
+				seen[key] = true
+				if root {
+					for _, canonical := range []string{"kind", "value", "tier", "verified_at", "actor", "reason"} {
+						if key != canonical && strings.EqualFold(key, canonical) {
+							return fmt.Errorf("receipt JSON contains noncanonical field %q", key)
+						}
+					}
+				}
+				if err := readValue(depth+1, false); err != nil {
+					return err
+				}
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim('}') {
+				return errors.New("invalid receipt JSON object")
+			}
+		case '[':
+			for dec.More() {
+				if err := readValue(depth+1, false); err != nil {
+					return err
+				}
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim(']') {
+				return errors.New("invalid receipt JSON array")
+			}
+		default:
+			return errors.New("invalid receipt JSON delimiter")
+		}
+		return nil
+	}
+	if err := readValue(0, true); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("receipt JSON has trailing data")
+	}
+	return nil
+}
+
+// receiptObservation identifies a receipt instance and task as seen before
+// external verification. It does not itself authorize a later mutation.
+type receiptObservation struct {
+	key, value, generation, epoch, rowIdentity string
+}
+
+func isRecheckableReceipt(r Receipt) bool {
+	return r.Tier == "router-verified" && (r.Kind == "pr" || r.Kind == "ci" || r.Kind == "tag")
+}
+
+func (s *SQLiteStore) observeBoundReceipt(agent, taskID string) (receiptObservation, error) {
+	key := receiptKey(agent, taskID)
+	var obs receiptObservation
+	var bound, status, result string
+	err := s.db.QueryRow(`SELECT st.value,g.generation,g.bound_identity,e.epoch,t.row_identity,t.status,t.result_ref
+		FROM state st JOIN receipt_check_generation g ON g.key=st.key
+		CROSS JOIN receipt_check_epoch e JOIN tasks t ON t.agent=? AND t.task_id=?
+		WHERE st.key=?`, agent, taskID, key).Scan(&obs.value, &obs.generation, &bound, &obs.epoch, &obs.rowIdentity, &status, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return receiptObservation{}, fmt.Errorf("%w: receipt or task identity is unavailable", ErrReceiptUnverifiable)
+	}
+	if err != nil {
+		return receiptObservation{}, fmt.Errorf("routerstore: observe receipt identity: %w", err)
+	}
+	var receipt Receipt
+	if obs.generation == "" || obs.epoch == "" || obs.rowIdentity == "" || bound != obs.rowIdentity || status != "done" || validateReceiptJSON(obs.value) != nil ||
+		json.Unmarshal([]byte(obs.value), &receipt) != nil || receipt.String() != result {
+		return receiptObservation{}, fmt.Errorf("%w: receipt is not bound to the current completed task", ErrReceiptUnverifiable)
+	}
+	obs.key = key
+	return obs, nil
+}
+
+// validateReceiptObservationTx fences a final check against a concurrent
+// import and locks task then receipt state before comparing current evidence.
+// The caller must perform its mutation in this same transaction.
+func validateReceiptObservationTx(tx *txHandle, agent, taskID string, obs receiptObservation) (bool, error) {
+	if obs.key != receiptKey(agent, taskID) || obs.rowIdentity == "" || obs.generation == "" || obs.epoch == "" {
+		return false, nil
+	}
+	lock := ""
+	if tx.d.name == "postgres" {
+		version, err := supportedSchemaVersionTx(tx)
+		if err != nil {
+			return false, err
+		}
+		if version < 31 {
+			return false, fmt.Errorf("%w: receipt binding requires schema 31", ErrReceiptUnverifiable)
+		}
+		var isolation string
+		if err := tx.QueryRow(`SELECT current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
+			return false, err
+		}
+		if isolation != "read committed" {
+			return false, fmt.Errorf("routerstore: receipt observation requires read committed isolation, got %q", isolation)
+		}
+		if _, err := tx.Exec(`SELECT pg_advisory_xact_lock_shared(hashtextextended('sirsi-receipt-epoch',782342))`); err != nil {
+			return false, err
+		}
+		lock = " FOR UPDATE"
+	} else {
+		if _, err := tx.Exec(`UPDATE state SET value=value WHERE 0`); err != nil {
+			return false, err
+		}
+	}
+	var identity, status, result string
+	err := tx.QueryRow(`SELECT row_identity,status,result_ref FROM tasks WHERE agent=? AND task_id=?`+lock, agent, taskID).Scan(&identity, &status, &result)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var value string
+	err = tx.QueryRow(`SELECT value FROM state WHERE key=?`+lock, obs.key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var generation, bound, epoch string
+	err = tx.QueryRow(`SELECT g.generation,g.bound_identity,e.epoch FROM receipt_check_generation g CROSS JOIN receipt_check_epoch e WHERE g.key=?`, obs.key).Scan(&generation, &bound, &epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var receipt Receipt
+	return identity == obs.rowIdentity && bound == identity && status == "done" && value == obs.value && validateReceiptJSON(value) == nil &&
+		generation == obs.generation && epoch == obs.epoch && json.Unmarshal([]byte(value), &receipt) == nil && receipt.String() == result, nil
+}
+
+// reopenObservedReceipt applies a previously verified negative result only
+// while the exact bound task, receipt generation and store epoch still match.
+// Network verification is intentionally outside this retryable transaction.
+func (s *SQLiteStore) reopenObservedReceipt(agent, taskID string, obs receiptObservation, why error) (bool, error) {
+	var reopened bool
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		reopened, attemptErr = s.reopenObservedReceiptOnce(agent, taskID, obs, why)
+		return attemptErr
+	})
+	return reopened, err
+}
+
+// refreshObservedReceipt records a successful verification only while the
+// same bound completion and receipt instance remain current.
+func (s *SQLiteStore) refreshObservedReceipt(agent, taskID string, obs receiptObservation, fresh Receipt) (bool, error) {
+	var refreshed bool
+	err := s.retryWrite(func() error {
+		var attemptErr error
+		refreshed, attemptErr = s.refreshObservedReceiptOnce(agent, taskID, obs, fresh)
+		return attemptErr
+	})
+	return refreshed, err
+}
+
+func (s *SQLiteStore) refreshObservedReceiptOnce(agent, taskID string, obs receiptObservation, fresh Receipt) (bool, error) {
+	var previous Receipt
+	if validateReceiptJSON(obs.value) != nil || json.Unmarshal([]byte(obs.value), &previous) != nil || !isRecheckableReceipt(previous) || previous.Kind != fresh.Kind || previous.Value != fresh.Value ||
+		previous.Tier != fresh.Tier || previous.Actor != fresh.Actor || previous.Reason != fresh.Reason {
+		return false, fmt.Errorf("%w: refresh may only change the receipt verification timestamp", ErrReceiptInvalid)
+	}
+	if _, err := time.Parse(time.RFC3339, fresh.VerifiedAt); err != nil {
+		return false, fmt.Errorf("%w: invalid verification timestamp", ErrReceiptInvalid)
+	}
+	// Preserve fields from newer receipt formats; decoding into Receipt alone
+	// would otherwise silently discard fields unknown to this binary.
+	var preserved map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(obs.value), &preserved); err != nil || preserved == nil {
+		return false, fmt.Errorf("%w: malformed receipt", ErrReceiptInvalid)
+	}
+	stamp, err := json.Marshal(fresh.VerifiedAt)
+	if err != nil {
+		return false, err
+	}
+	preserved["verified_at"] = stamp
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	valid, err := validateReceiptObservationTx(tx, agent, taskID, obs)
+	if err != nil || !valid {
+		return false, err
+	}
+	encoded, err := json.Marshal(preserved)
+	if err != nil {
+		return false, err
+	}
+	if tx.d.name == "postgres" {
+		var refreshed bool
+		if err := tx.QueryRow(`SELECT router.refresh_bound_receipt_v2(?,?,?,?,?,?,?)`, agent, taskID, obs.value, obs.generation, obs.epoch, obs.rowIdentity, string(encoded)).Scan(&refreshed); err != nil {
+			return false, err
+		}
+		if !refreshed {
+			return false, nil
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	res, err := tx.Exec(`UPDATE state SET value=? WHERE key=? AND value=?`, string(encoded), obs.key, obs.value)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, nil
+	}
+	// The validated SQLite writer transaction is the trusted authority for the
+	// refresh. The state trigger invalidated the old generation; rebind only
+	// the exact newly written value to the same locked task before commit.
+	res, err = tx.Exec(`UPDATE receipt_check_generation SET bound_identity=? WHERE key=? AND generation<>''
+		AND EXISTS (SELECT 1 FROM state WHERE key=? AND value=?)`, obs.rowIdentity, obs.key, obs.key, string(encoded))
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *SQLiteStore) reopenObservedReceiptOnce(agent, taskID string, obs receiptObservation, why error) (bool, error) {
+	var receipt Receipt
+	if validateReceiptJSON(obs.value) != nil || json.Unmarshal([]byte(obs.value), &receipt) != nil || !isRecheckableReceipt(receipt) {
+		return false, fmt.Errorf("%w: receipt is not eligible for automatic recheck", ErrReceiptInvalid)
+	}
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	valid, err := validateReceiptObservationTx(tx, agent, taskID, obs)
+	if err != nil || !valid {
+		return false, err
+	}
+	t, _, err := scanTaskWithRawLinks(tx.QueryRow(taskSelect+` WHERE agent=? AND task_id=?`, agent, taskID))
+	if err != nil {
+		return false, err
+	}
+	now := s.clock().UTC()
+	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: "router", Label: "receipt no longer valid: " + why.Error()})
+	timeline, err := json.Marshal(t.Timeline)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE tasks SET status='pending',result_ref='',timeline=?,updated=?
+		WHERE agent=? AND task_id=? AND row_identity=? AND status='done'
+		AND lease_token='' AND lease_expires='' AND claimed_by='' AND thread_id=''`,
+		string(timeline), now.Format(time.RFC3339), agent, taskID, obs.rowIdentity)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, nil
+	}
+	res, err = tx.Exec(`DELETE FROM state WHERE key=? AND value=?`, obs.key, obs.value)
+	if err != nil {
+		return false, err
+	}
+	n, err = res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // ReceiptVerifier checks the network-verifiable kinds (pr, ci, tag). It returns
 // nil, ErrReceiptInvalid (wrapped) or ErrReceiptUnverifiable (wrapped).
@@ -410,6 +784,12 @@ func (s *SQLiteStore) WithdrawTaskLease(agent, taskID, token, supersededBy, acto
 }
 
 func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, reason string, fenced bool) error {
+	return s.retryWrite(func() error {
+		return s.withdrawTaskOnce(agent, taskID, token, supersededBy, actor, reason, fenced)
+	})
+}
+
+func (s *SQLiteStore) withdrawTaskOnce(agent, taskID, token, supersededBy, actor, reason string, fenced bool) error {
 	actor, reason, supersededBy = strings.TrimSpace(actor), strings.TrimSpace(reason), strings.TrimSpace(supersededBy)
 	if actor == "" || reason == "" {
 		return fmt.Errorf("%w: withdraw needs an actor and a reason", ErrReasonRequired)
@@ -505,6 +885,12 @@ func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, re
 }
 
 func (s *SQLiteStore) ownerTerminal(agent, taskID, actor, reason, status string) error {
+	return s.retryWrite(func() error {
+		return s.ownerTerminalOnce(agent, taskID, actor, reason, status)
+	})
+}
+
+func (s *SQLiteStore) ownerTerminalOnce(agent, taskID, actor, reason, status string) error {
 	actor, reason = strings.TrimSpace(actor), strings.TrimSpace(reason)
 	if actor == "" || reason == "" {
 		return fmt.Errorf("%w: owner %s needs an actor and a reason", ErrReasonRequired, status)
@@ -553,6 +939,70 @@ const receiptLockKey = "task-receipt-lock"
 // (receiptnaming.go). The scan still runs under the lock either way.
 func (s *SQLiteStore) putReceiptTx(tx *txHandle, agent, taskID string, r Receipt, reuseOK bool) error {
 	key := receiptKey(agent, taskID)
+	if err := s.checkReceiptUniqueTx(tx, agent, taskID, r, reuseOK); err != nil {
+		return err
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value;`, key, string(b)); err != nil {
+		return fmt.Errorf("routerstore: record receipt: %w", err)
+	}
+	if tx.d.name == "sqlite" {
+		// SQLite's store and database file share the same trust boundary. Bind
+		// only inside the completion transaction, after its task and exact
+		// verified receipt were written. Ordinary state writes clear binding.
+		res, err := tx.Exec(`UPDATE receipt_check_generation SET bound_identity=(
+			SELECT row_identity FROM tasks WHERE agent=? AND task_id=? AND status='done' AND result_ref=?
+		) WHERE key=? AND generation<>'' AND EXISTS (SELECT 1 FROM state WHERE key=? AND value=?)
+		AND EXISTS (SELECT 1 FROM tasks WHERE agent=? AND task_id=? AND status='done' AND result_ref=? AND row_identity<>'')`,
+			agent, taskID, r.String(), key, key, string(b), agent, taskID, r.String())
+		if err != nil {
+			return fmt.Errorf("routerstore: bind completed receipt: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("routerstore: bind completed receipt: expected one row, got %d: %v", n, err)
+		}
+	}
+	return nil
+}
+
+// ReceiptRecheck is one re-check outcome.
+type ReceiptRecheck struct {
+	Agent    string `json:"agent"`
+	TaskID   string `json:"task_id"`
+	Receipt  string `json:"receipt"`
+	Reopened bool   `json:"reopened"`
+	Error    string `json:"error,omitempty"`
+	// Checked and Remaining are set only on the trailing summary entry (empty
+	// Agent/TaskID) a call appends when its time budget stopped it early.
+	Checked   int `json:"checked,omitempty"`
+	Remaining int `json:"remaining,omitempty"`
+}
+
+const (
+	// receiptRecheckCursorKey is outside receiptStatePrefix so receipt scans
+	// never see it. It holds the last receipt key attempted.
+	receiptRecheckCursorKey = "task-receipt-recheck-cursor"
+	// receiptRecheckBudget keeps one RecheckTaskReceipts call well inside the
+	// 90 s service limit; receiptVerifyTimeout is verifyReceipt's own bound.
+	receiptRecheckBudget = 60 * time.Second
+	receiptVerifyTimeout = 20 * time.Second
+)
+
+// receiptRecheckNow is the budget clock (a variable so tests can drive it).
+var receiptRecheckNow = time.Now
+
+// RecheckTaskReceipts re-verifies pr/ci/tag receipts last verified more than
+// olderThan ago. Only a receipt now positively proven false reopens its task
+// (to pending, with a timeline note). Unverifiable answers and bare 404s — run
+// retention, token scope — are left alone: unknown is not invalid. Ma'at and
+// checkReceiptUniqueTx applies Go receipt decoding while holding the shared
+// receipt lock. The trusted PostgreSQL service must call it in the same
+// transaction as bound completion.
+func (s *SQLiteStore) checkReceiptUniqueTx(tx *txHandle, agent, taskID string, r Receipt, reuseOK bool) error {
+	key := receiptKey(agent, taskID)
 	if r.Kind != "owner" {
 		// Serialize scan+insert across service replicas. Under PostgreSQL READ
 		// COMMITTED two completions naming the same receipt would otherwise both
@@ -589,46 +1039,9 @@ func (s *SQLiteStore) putReceiptTx(tx *txHandle, agent, taskID string, r Receipt
 			return err
 		}
 	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	if _, err = tx.Exec(`INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value;`, key, string(b)); err != nil {
-		return fmt.Errorf("routerstore: record receipt: %w", err)
-	}
 	return nil
 }
 
-// ReceiptRecheck is one re-check outcome.
-type ReceiptRecheck struct {
-	Agent    string `json:"agent"`
-	TaskID   string `json:"task_id"`
-	Receipt  string `json:"receipt"`
-	Reopened bool   `json:"reopened"`
-	Error    string `json:"error,omitempty"`
-	// Checked and Remaining are set only on the trailing summary entry (empty
-	// Agent/TaskID) a call appends when its time budget stopped it early.
-	Checked   int `json:"checked,omitempty"`
-	Remaining int `json:"remaining,omitempty"`
-}
-
-const (
-	// receiptRecheckCursorKey is outside receiptStatePrefix so receipt scans
-	// never see it. It holds the last receipt key attempted.
-	receiptRecheckCursorKey = "task-receipt-recheck-cursor"
-	// receiptRecheckBudget keeps one RecheckTaskReceipts call well inside the
-	// 90 s service limit; receiptVerifyTimeout is verifyReceipt's own bound.
-	receiptRecheckBudget = 60 * time.Second
-	receiptVerifyTimeout = 20 * time.Second
-)
-
-// receiptRecheckNow is the budget clock (a variable so tests can drive it).
-var receiptRecheckNow = time.Now
-
-// RecheckTaskReceipts re-verifies pr/ci/tag receipts last verified more than
-// olderThan ago. Only a receipt now positively proven false reopens its task
-// (to pending, with a timeline note). Unverifiable answers and bare 404s — run
-// retention, token scope — are left alone: unknown is not invalid. Ma'at and
 // owner receipts are ledger facts and are never re-checked.
 func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRecheck, error) {
 	now := s.clock().UTC()
@@ -688,19 +1101,33 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 		cursor = r.key
 		agent, taskID, _ := strings.Cut(strings.TrimPrefix(r.key, receiptStatePrefix), "/")
 		res := ReceiptRecheck{Agent: agent, TaskID: taskID, Receipt: rc.String()}
+		obs, observeErr := s.observeBoundReceipt(agent, taskID)
+		if observeErr != nil || obs.value != r.value {
+			res.Error = "unverifiable (left done): receipt identity is unavailable or changed"
+			if observeErr != nil {
+				res.Error += ": " + observeErr.Error()
+			}
+			out = append(out, res)
+			continue
+		}
 		fresh, verr := s.verifyReceipt(agent, rc.String(), now)
 		switch {
 		case verr == nil:
-			b, _ := json.Marshal(fresh)
-			// Refresh only the row we read; a concurrent reopen or re-completion wins.
-			if _, err := s.exec(`UPDATE state SET value=? WHERE key=? AND value=?;`, string(b), r.key, r.value); err != nil {
-				res.Error = err.Error()
+			// Keep the observed provenance, including shared-PR reason. Only
+			// the successful verifier's timestamp may change.
+			refreshed := rc
+			refreshed.VerifiedAt = fresh.VerifiedAt
+			ok, err := s.refreshObservedReceipt(agent, taskID, obs, refreshed)
+			if err != nil {
+				res.Error = "unverifiable (left done): " + err.Error()
+			} else if !ok {
+				res.Error = "unverifiable (left done): receipt changed during verification"
 			}
 		case errors.Is(verr, errReceiptNotFound) || !errors.Is(verr, ErrReceiptInvalid):
 			res.Error = "unverifiable (left done): " + verr.Error()
 		default:
 			res.Error = verr.Error()
-			reopened, err := s.reopenForReceipt(agent, taskID, r.key, r.value, rc.String(), verr, now)
+			reopened, err := s.reopenObservedReceipt(agent, taskID, obs, verr)
 			if err != nil {
 				res.Error += "; reopen: " + err.Error()
 			}
@@ -721,38 +1148,4 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 		out = append(out, ReceiptRecheck{Checked: attempted, Remaining: remaining, Error: fmt.Sprintf("time budget reached: checked %d, %d remain for the next call", attempted, remaining)})
 	}
 	return out, nil
-}
-
-// reopenForReceipt flips done→pending only if the task still carries the exact
-// receipt that was checked, and drops only the receipt row that was read.
-func (s *SQLiteStore) reopenForReceipt(agent, taskID, key, storedValue, receipt string, why error, now time.Time) (bool, error) {
-	t, err := s.GetTask(agent, taskID)
-	if err != nil {
-		return false, err
-	}
-	if t.Status != "done" || t.ResultRef != receipt {
-		return false, nil
-	}
-	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: "router", Label: "receipt no longer valid: " + why.Error()})
-	timeline, err := json.Marshal(t.Timeline)
-	if err != nil {
-		return false, err
-	}
-	tx, err := s.beginImmediate()
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(`UPDATE tasks SET status='pending',result_ref='',timeline=?,updated=? WHERE agent=? AND task_id=? AND status='done' AND result_ref=?;`,
-		string(timeline), now.Format(time.RFC3339), agent, taskID, receipt)
-	if err != nil {
-		return false, err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return false, nil
-	}
-	if _, err = tx.Exec(`DELETE FROM state WHERE key=? AND value=?;`, key, storedValue); err != nil {
-		return false, err
-	}
-	return true, tx.Commit()
 }

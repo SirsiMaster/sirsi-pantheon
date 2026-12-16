@@ -45,6 +45,7 @@ func TestCompletedTaskWakePendingAndExpiredLeaseAreNonExecuting(t *testing.T) {
 	for _, status := range []string{"pending", "leased"} {
 		t.Run(status, func(t *testing.T) {
 			s := newTestStore(t)
+			usePostgresFixtureClock(t, s)
 			before := legacyDoneWake(t, s, status)
 			if _, err := s.ClaimWakeEventFor("lane", time.Minute); !errors.Is(err, ErrNoWork) {
 				t.Fatalf("done source selected: %v", err)
@@ -74,11 +75,10 @@ func TestCompletedTaskWakePendingAndExpiredLeaseAreNonExecuting(t *testing.T) {
 }
 func TestCompletedTaskWakeCannotBeFailedAfterCompletion(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	before := legacyDoneWake(t, s, "leased")
 	// Make lease live so the completed-source guard, not expiry, refuses failure.
-	if _, err := s.db.Exec(`UPDATE wake_events SET lease_expires=? WHERE event_id=?`, s.clock().UTC().Add(time.Minute).Format(time.RFC3339), before.EventID); err != nil {
-		t.Fatal(err)
-	}
+	fixtureSetWakeExpiry(t, s, before.EventID, s.clock().UTC().Add(time.Minute).Format(time.RFC3339))
 	before = exactOldWake(t, s)
 	if err := s.FailWakeEvent(before.EventID, "fixture-wake", "adapter error after source completed"); !errors.Is(err, ErrLeaseInvalid) {
 		t.Fatalf("completed source failed: %v", err)
@@ -89,6 +89,7 @@ func TestCompletedTaskWakeCannotBeFailedAfterCompletion(t *testing.T) {
 }
 func TestCompletedTaskWakeDoesNotSuppressRunnableContinuation(t *testing.T) {
 	s := newTestStore(t)
+	usePostgresFixtureClock(t, s)
 	before := legacyDoneWake(t, s, "pending")
 	if err := s.MarkRequirementAudit("lane", "audit://current"); err != nil {
 		t.Fatal(err)
@@ -126,6 +127,7 @@ func TestIncompleteOrWrongLaneTaskWakeIsNotExcluded(t *testing.T) {
 	for _, mode := range []string{"empty-result", "no-attempt", "reopened", "wrong-lane", "wrong-kind", "missing-task", "unmet-requirement"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newTestStore(t)
+			usePostgresFixtureClock(t, s)
 			w := legacyDoneWake(t, s, "pending")
 			var err error
 			switch mode {

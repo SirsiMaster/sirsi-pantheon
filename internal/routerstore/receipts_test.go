@@ -330,7 +330,7 @@ func TestRecheckReopensOnlyProvenFalseReceipts(t *testing.T) {
 	want := map[string]string{"merged": "pending", "ci": "done", "maat": "done", "pr404": "done", "ci404": "done"}
 	for id, st := range want {
 		if got, _ := s.GetTask("lane", id); got.Status != st {
-			t.Errorf("%s = %s, want %s", id, got.Status, st)
+			t.Fatalf("%s = %s, want %s", id, got.Status, st)
 		}
 	}
 	merged, _ := s.GetTask("lane", "merged")
@@ -348,12 +348,22 @@ func TestRecheckReopenIsGuardedOnTheCheckedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := receiptKey("lane", "t")
-	stored, _, _ := s.GetState(key)
+	// A PostgreSQL completion is not bound until the protected path is installed;
+	// this fixture explicitly establishes the binding to exercise the stale read.
+	if s.dialect().name == "postgres" {
+		if _, err := s.db.Exec(`UPDATE receipt_check_generation SET bound_identity=(SELECT row_identity FROM tasks WHERE agent='lane' AND task_id='t') WHERE key=?`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obs, err := s.observeBoundReceipt("lane", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Meanwhile the task was reopened and finished again on a different receipt.
 	if _, err := s.exec(`UPDATE tasks SET result_ref='pr:SirsiMaster/sirsi-pantheon#2' WHERE agent='lane' AND task_id='t';`); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := s.reopenForReceipt("lane", "t", key, stored, prOK, ErrReceiptInvalid, time.Now())
+	reopened, err := s.reopenObservedReceipt("lane", "t", obs, ErrReceiptInvalid)
 	if err != nil || reopened {
 		t.Fatalf("stale reopen applied: reopened=%v err=%v", reopened, err)
 	}
