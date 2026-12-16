@@ -88,3 +88,10 @@ replaced. Current macOS writers coordinate through a lock in that directory;
 older versions and other programs that write the file directly do not use that
 lock. Filesystems without clone support use the macOS metadata-preserving copy
 fallback. On other operating systems the previous in-place save remains in use.
+
+A deny-delete access-control entry can prevent replacement even when the file
+is writable in place. In that case Pantheon reports a save error and leaves the
+previous scan in place. Inspect the entries with
+`ls -le ~/.config/pantheon/findings/latest-scan.json`; adjust only the relevant
+entry using your normal macOS permissions process, then run the scan again.
+Keep any other access restrictions that are needed for the file.
