@@ -2522,7 +2522,7 @@ struct AuthBlockerCard: View {
 
     private var blockedNote: String {
         let n = health.blockedItems ?? 0
-        return n > 0 ? "blocking \(n) item\(n == 1 ? "" : "s")" : "some work can't dispatch"
+        return n > 0 ? "blocking \(n) item\(n == 1 ? "" : "s")" : "authentication needs attention"
     }
 }
 
