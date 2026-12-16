@@ -731,6 +731,11 @@ type consumerRun struct {
 	acted      bool
 	seen       map[string]string
 	seenLeased int
+
+	// ledgerBase is the lane's own ledger at dispatch. At exit, work finished in between
+	// (a task completed, a yield with evidence) is credited via ledgerWorkDone, because
+	// claim-then-complete leaves the lease count at its baseline. nil = not sampled.
+	ledgerBase *laneLedger
 }
 
 // observe compares the inbox and task load with the previous snapshot and latches acted
@@ -1458,8 +1463,21 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// #636 C1 — score the FINISHED consumer for progress before considering
 		// another. Liveness alone cannot distinguish "worked and drained" from
 		// "exited instantly having done nothing", and only the second one loops.
+		var ledgerCur *laneLedger
+		if run != nil && run.ledgerBase != nil && !run.running() && !scored && queueErr == nil {
+			// An unreadable ledger is unknown, not no-progress: hold scoring (and so
+			// dispatch) exactly as an incomplete inbox read does, and retry next tick.
+			var lgErr error
+			if ledgerCur, lgErr = readLaneLedger(routerRoot, agentID, run.ledgerBase.since); lgErr != nil {
+				log.Printf("wake-loop %s: ledger read FAILED; exit not scored: %v", agentID, lgErr)
+				queueErr = lgErr
+			}
+		}
 		if run != nil && !run.running() && !scored && queueErr == nil {
 			scored = true
+			if ledgerWorkDone(run.ledgerBase, ledgerCur) {
+				run.acted = true
+			}
 			tailText := ""
 			if run.tail != nil {
 				tailText = run.tail.String()
@@ -1573,6 +1591,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
 					agentID, run.pid, run.err, run.tail)
 			}
+			baseLedger, baseErr := readLaneLedger(routerRoot, agentID, time.Now().Add(-laneLedgerWindow))
 			next, derr := dispatchConsumer(consumer)
 			if derr != nil {
 				// A command that fails to START will fail identically next tick, so
@@ -1591,6 +1610,13 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			} else {
 				run = next
 				run.depthAtDispatch = depth
+				run.ledgerBase = baseLedger
+				if baseErr != nil {
+					// No baseline: ledger work cannot be told from none. Same rule as an
+					// unreadable inbox: unknown depth is scored as progress, never fruitless.
+					log.Printf("wake-loop %s: ledger baseline read FAILED; this run is not scored: %v", agentID, baseErr)
+					run.depthAtDispatch = -1
+				}
 				run.observe(items, tload)
 				scored = false
 				// #642: durable marker so a restarted loop adopts this child
