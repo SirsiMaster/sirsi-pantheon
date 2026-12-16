@@ -188,6 +188,49 @@ class ShellWhitespaceTests(unittest.TestCase):
             with self.subTest(command=repr(command)):
                 self.assertIsNotNone(self.denied(command))
         self.assertIsNone(self.denied("cat 'name\rwith-data'"))
+    # Decision table frozen from origin/main before the message change: the hint
+    # may only change the text, never allow/deny. True = allowed. Second field
+    # says whether the refusal text must carry the shell-syntax hint.
+    DECISIONS = [
+        ('sirsi router pull X', True, False),
+        ('sirsi router acknowledge 1', True, False),
+        ('sirsi router pull X | head -50', True, False),
+        ('sirsi router pull X 2>/dev/null | head -50', True, False),
+        ('sirsi router pull X && sirsi router show 1', True, False),
+        (front, True, False),
+        ('sirsi router pull SECRETWORD 2>&1 | head -50', False, True),
+        ('sirsi router pull X > /tmp/o', False, True),
+        ('sirsi router pull X || true', False, True),
+        ('sirsi router pull X &', False, True),
+        ('sirsi router pull X < /dev/null', False, True),
+        ('sirsi router pull $(echo X)', True, False),
+        ('sirsi router pull $(go SECRETWORD)', False, True),
+        ('sirsi router pull `date`', False, True),
+        (front + ' 2>&1 | head -40', False, True),
+        (front + ' && true', False, True),
+        (front + ' $HOME', False, True),
+        ('cat <<EOF\nx\nEOF', False, True),
+        ('go build ./...', False, False),
+        ('go build 2>&1 | head', False, False),
+        ('python3 SECRETWORD.py | cat', False, False),
+    ]
+
+    def test_syntax_hint_never_changes_a_decision_and_never_echoes_the_command(self):
+        for command, allowed, hinted in self.DECISIONS:
+            with self.subTest(command=command):
+                reason = self.denied(command)
+                self.assertEqual(reason is None, allowed)
+                if reason is None:
+                    continue
+                self.assertTrue(reason.startswith(gate.REASON))
+                self.assertEqual(gate.SYNTAX_HINT in reason, hinted)
+                self.assertNotIn('SECRETWORD', reason)
+                self.assertNotIn('/tmp/o', reason)
+        self.assertIn('single command with no pipes or redirects', gate.SYNTAX_HINT)
+        self.assertIn('Write tool', gate.SYNTAX_HINT)
+        self.assertIn('sirsi-maat-run', gate.SYNTAX_HINT)
+        # Background refusal is not a syntax problem.
+        self.assertNotIn(gate.SYNTAX_HINT, self.denied(self.front, run_in_background=True))
 
 
 if __name__ == '__main__':
