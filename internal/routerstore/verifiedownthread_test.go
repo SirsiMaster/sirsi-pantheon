@@ -2,9 +2,11 @@ package routerstore
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +19,8 @@ func TestSessionThreadObservationBoundSnapshot(t *testing.T) {
 		{"physical", "old-host", "machine-1", "machine-1", "old-host", "old-host", "machine-1", "", true},
 		{"adopted alias", "old-host", "machine-1", "old-host", "machine-1", "", "machine-1", "", true},
 		{"logical cloud", "cloud-fixture", "", "cloud-fixture", "cloud-fixture", "cloud-fixture", "", "", true},
+		{"host token without adopted id", "ordinary-host", "", "ordinary-host", "ordinary-host", "ordinary-host", "", "", true},
+		{"cloud-named adopted token still checks id", "cloud-fixture", "machine-1", "cloud-fixture", "cloud-fixture", "cloud-fixture", "machine-2", "", false},
 		{"foreign cloud", "cloud-fixture", "", "cloud-fixture", "cloud-other", "cloud-other", "", "", false},
 		{"foreign machine", "old-host", "machine-1", "old-host", "old-host", "old-host", "machine-2", "", false},
 		{"status mismatch", "old-host", "machine-1", "old-host", "old-host", "old-host", "machine-1", "status", false},
@@ -26,10 +30,8 @@ func TestSessionThreadObservationBoundSnapshot(t *testing.T) {
 		{"different token", "old-host", "machine-1", "old-host", "old-host", "old-host", "machine-1", "wrong-token", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := OpenPath(filepath.Join(t.TempDir(), "test.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			s := openBackendStore(t, filepath.Join(t.TempDir(), "test.db"))
+			var err error
 			defer func() { _ = s.Close() }()
 			_, tok, err := s.MintHostToken(tc.host, "test")
 			if err != nil {
@@ -104,7 +106,7 @@ func TestSessionThreadObservationScopedHTTP(t *testing.T) {
 	client.threadID = "own"
 	defer func() { _ = client.Close() }()
 	got, err := client.ObserveSessionThread(context.Background())
-	if err != nil || got.ThreadID != "own" || got.Binding != "cloud-named-host" || got.PID != 42 {
+	if err != nil || got.ThreadID != "own" || got.Binding != "host-token" || got.PID != 42 {
 		t.Fatalf("own call: %+v %v", got, err)
 	}
 	if _, err := f.backend.exec(`UPDATE threads SET status='closed' WHERE thread_id='own'`); err != nil {
@@ -167,5 +169,151 @@ func TestSessionThreadObservationAllowsTokenHolderSibling(t *testing.T) {
 	got, err := s.ObserveSessionThread(ctx)
 	if err != nil || got.ThreadID != "sibling" {
 		t.Fatalf("host credential boundary: %+v %v", got, err)
+	}
+}
+
+// A snapshot is stable across reads without reserving a writer. A
+// concurrent revocation can commit: the result is intentionally an
+// observation at the snapshot, not a live revocation fence.
+func TestSessionThreadSnapshotConcurrentWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.db")
+	reader := openBackendStore(t, path)
+	defer func() { _ = reader.Close() }()
+	writer := openSecondHandle(t, path)
+	defer func() { _ = writer.Close() }()
+	_, tok, err := reader.MintHostToken("fixture-host", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = reader.withSessionThreadSnapshot(ctx, func(tx taskEvidenceTx) error {
+		var before string
+		if err := tx.QueryRowContext(ctx, `SELECT revoked FROM host_tokens WHERE token_id=?`, tok.ID).Scan(&before); err != nil {
+			return err
+		}
+		if before != "" {
+			t.Fatal("fixture token already revoked")
+		}
+		if _, err := writer.db.ExecContext(ctx, `UPDATE host_tokens SET revoked='changed' WHERE token_id=?`, tok.ID); err != nil {
+			return err
+		}
+		var after string
+		if err := tx.QueryRowContext(ctx, `SELECT revoked FROM host_tokens WHERE token_id=?`, tok.ID).Scan(&after); err != nil {
+			return err
+		}
+		if after != before {
+			t.Fatalf("snapshot changed from %q to %q", before, after)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("writer blocked by reader or snapshot failed: %v", err)
+	}
+	var current string
+	if err := writer.db.QueryRow(`SELECT revoked FROM host_tokens WHERE token_id=?`, tok.ID).Scan(&current); err != nil || current != "changed" {
+		t.Fatalf("writer did not commit: %q %v", current, err)
+	}
+}
+
+// A one-shot test wrapper pauses the actual observation immediately after its
+// first read; the writer then atomically changes all three source rows.
+type sessionThreadInterleavingTx struct {
+	taskEvidenceTx
+	reads  int
+	change func()
+}
+
+func (tx *sessionThreadInterleavingTx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	tx.reads++
+	if tx.reads == 2 {
+		tx.change()
+	}
+	return tx.taskEvidenceTx.QueryRowContext(ctx, query, args...)
+}
+
+func TestSessionThreadObservationConcurrentChange(t *testing.T) {
+	for _, mode := range []string{"repeatable-snapshot", "postgres-read-committed-negative"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "postgres-read-committed-negative" && pgTestDSN() == "" {
+				t.Skip("requires isolated PostgreSQL fixture")
+			}
+			path := filepath.Join(t.TempDir(), "observation.db")
+			reader := openBackendStore(t, path)
+			defer func() { _ = reader.Close() }()
+			writer := openSecondHandle(t, path)
+			defer func() { _ = writer.Close() }()
+			_, tok, err := reader.MintHostToken("cloud-fixture", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, err := reader.mintSessionForToken(tok.ID, "cloud-fixture", "agent", "runtime", "thread")
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := []byte(`{"thread_id":"thread","agent_id":"agent","status":"active","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+			if err := reader.UpsertThreads([]ThreadRecord{{ThreadID: "thread", Agent: "agent", Status: "active", Host: "cloud-fixture", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			actor := sessionThreadActor{Session: sess, TokenID: tok.ID}
+			var writeErr error
+			mutate := func() {
+				tx, err := writer.db.BeginTx(ctx, nil)
+				if err != nil {
+					writeErr = err
+					return
+				}
+				defer func() { _ = tx.Rollback() }()
+				for _, query := range []string{`UPDATE host_tokens SET revoked='yes' WHERE token_id=?`, `UPDATE sessions SET revoked='yes' WHERE session_id=?`, `UPDATE threads SET status='closed' WHERE thread_id=?`} {
+					var id string
+					switch {
+					case strings.Contains(query, "host_tokens"):
+						id = tok.ID
+					case strings.Contains(query, "sessions"):
+						id = sess.ID
+					default:
+						id = "thread"
+					}
+					if _, err := tx.ExecContext(ctx, query, id); err != nil {
+						writeErr = err
+						return
+					}
+				}
+				writeErr = tx.Commit()
+			}
+			snapshot := func(ctx context.Context, fn func(taskEvidenceTx) error) error {
+				if mode == "repeatable-snapshot" {
+					return reader.withSessionThreadSnapshot(ctx, func(tx taskEvidenceTx) error {
+						return fn(&sessionThreadInterleavingTx{taskEvidenceTx: tx, change: mutate})
+					})
+				}
+				tx, err := reader.db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if err := fn(&sessionThreadInterleavingTx{taskEvidenceTx: tx, change: mutate}); err != nil {
+					return err
+				}
+				return tx.Commit()
+			}
+			got, observeErr := reader.observeSessionThread(ctx, actor, snapshot)
+			if writeErr != nil {
+				t.Fatalf("concurrent change: %v", writeErr)
+			}
+			if mode == "repeatable-snapshot" {
+				if observeErr != nil || got.ThreadID != "thread" || got.Status != "active" {
+					t.Fatalf("snapshot was mixed: %+v %v", got, observeErr)
+				}
+			} else if observeErr == nil {
+				t.Fatal("read-committed negative control unexpectedly saw a coherent old snapshot")
+			}
+			stamped := context.WithValue(ctx, sessionThreadActorKey{}, actor)
+			if _, err := reader.ObserveSessionThread(stamped); err == nil {
+				t.Fatal("revocation committed before new observation was ignored")
+			}
+		})
 	}
 }
