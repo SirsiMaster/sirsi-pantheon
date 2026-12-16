@@ -127,3 +127,22 @@ previous scan in place. Inspect the entries with
 `ls -le ~/.config/pantheon/findings/latest-scan.json`; adjust only the relevant
 entry using your normal macOS permissions process, then run the scan again.
 Keep any other access restrictions that are needed for the file.
+
+### Excluding paths from disk analysis
+
+Use a repeatable root-relative option to leave directories out of an inventory:
+
+```sh
+sirsi analyze ~/Documents --exclude private/archive --exclude backups
+```
+
+The analyzer skips matching entries before its own metadata lookup and does not
+descend into them. Reading a parent directory may itself obtain entry metadata.
+Excluded content is absent from the totals. JSON reports the requested paths,
+`ExcludedCount`, actual `ExcludedMatches`, and `Complete: false` when one is encountered; `ScopeComplete`
+indicates whether the remaining paths were fully read. An unmatched exclusion or an equivalent path with a different spelling is
+reported as an issue and exits nonzero. A successful scoped scan exits zero; read failures, limits, or cancellation exit nonzero. This lexical
+filter is not a security boundary against paths changing during a scan. An
+unmatched filter is detected after traversal, so an incorrect spelling can
+allow content to be inspected before the warning. Excluding a symlink does not
+exclude the same files reachable through another path.
