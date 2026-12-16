@@ -109,8 +109,17 @@ func renderLedger(s ledger.Snapshot) {
 
 var routerTaskCmd = &cobra.Command{Use: "task", Short: "Manage the durable per-agent task registry"}
 
+var taskClaimHelp = fmt.Sprintf(`Claim a task with a fenced lease.
+
+Each claim or renewal can last at most %s (default 10m). For longer work,
+run sirsi router task renew with the same agent and task ID, passing the lease
+token with --lease. Renew with time to spare before expiry; remote renewal
+also requires the authorized lease-owning session. An expired lease may be
+reclaimed if the task remains eligible; a stale token cannot complete it.`, routerstore.MaxLeaseTTL)
+
 var routerTaskClaimCmd = &cobra.Command{
 	Use: "claim <agent>", Args: cobra.ExactArgs(1), Short: "Atomically lease the next actionable task",
+	Long: taskClaimHelp,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(taskLeaseWorker) == "" || strings.TrimSpace(taskLeaseThread) == "" {
 			return fmt.Errorf("--worker and --thread are required")
@@ -130,6 +139,7 @@ var routerTaskClaimCmd = &cobra.Command{
 
 var routerTaskClaimIDCmd = &cobra.Command{
 	Use: "claim-id <agent> <task-id>", Args: cobra.ExactArgs(2), Short: "Atomically lease one exact actionable task",
+	Long: taskClaimHelp,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if strings.TrimSpace(taskLeaseWorker) == "" || strings.TrimSpace(taskLeaseThread) == "" {
 			return fmt.Errorf("--worker and --thread are required")
