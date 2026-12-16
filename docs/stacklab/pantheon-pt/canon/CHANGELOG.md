@@ -1,5 +1,16 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-16 — v0.24.186 release candidate
+
+- On macOS, save the latest scan with an atomic replacement to preserve previous results when staging fails.
+- Add a host-credential-bound session-thread observation using a consistent read snapshot without reserving the SQLite writer. A token holder can name a same-host sibling; the read neither proves process ownership nor fences later operations.
+- Explain task lease limits and renewal in the router task claim help.
+- Ma’at Submit checks wrapper thread identity and status against the store and verifies its local process anchor. Remote stores use a host-credential-bound session observation, including legacy payloads without a machine ID when the token has an adopted ID; local SQLite is a trusted operator-selected boundary. This does not attest physical identity or fence a later decision, and the server capability must be deployed before dependent clients.
+- Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.
+- On supported relay log paths, rotate at a 50 MiB threshold when rotation succeeds and periodically summarize routine forwards when there is activity. Rotation failures and a single large write can leave the file above the threshold; the relay warns when a regular stderr file uses an unsupported path and keeps forwarding if logging fails. Spool files are unchanged.
+- Give full Mac scans a longer, cancellable capture window and show an incomplete-scan warning alongside any previous results.
+- Scan completeness: preserve available findings and show incomplete or unverified coverage; see the root changelog for details.
+
 ## 2026-12-14 — v0.24.185 release candidate
 
 - Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
