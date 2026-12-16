@@ -61,6 +61,21 @@ func (j *pinnedReleaseJournal) bindAttempt(attempt ReleaseReviewAttempt, decisio
 }
 
 func (j *pinnedReleaseJournal) intentAttempt(attempt ReleaseReviewAttempt, decision *Decision, allowCreate bool) (result []byte, retErr error) {
+	return j.intentAttemptChecked(attempt, decision, allowCreate, nil)
+}
+
+// inspectRepairedAttempt reads the original v2 intent under the journal lock.
+// The caller must validate the repair transition before returning from verify;
+// this inspection does not itself create a durable reconciliation or permit
+// ordinary replay against the replacement journal.
+func (j *pinnedReleaseJournal) inspectRepairedAttempt(attempt ReleaseReviewAttempt, verify func(releaseIntent) error) ([]byte, error) {
+	if verify == nil {
+		return nil, fmt.Errorf("release review: missing repair transition verification")
+	}
+	return j.intentAttemptChecked(attempt, nil, false, verify)
+}
+
+func (j *pinnedReleaseJournal) intentAttemptChecked(attempt ReleaseReviewAttempt, decision *Decision, allowCreate bool, verifyRepair func(releaseIntent) error) (result []byte, retErr error) {
 	err := func() error {
 		if err := j.verify(); err != nil {
 			return err
@@ -189,6 +204,10 @@ func (j *pinnedReleaseJournal) intentAttempt(attempt ReleaseReviewAttempt, decis
 				_ = file.Close()
 				return fmt.Errorf("release review: unsupported attempt binding")
 			}
+			if verifyRepair != nil && stored.Schema != 2 {
+				_ = file.Close()
+				return fmt.Errorf("release review: repair inspection requires a v2 intent")
+			}
 			if stored.Schema == 2 {
 				if len(stored.DecisionBytes) == 0 || len(stored.DecisionBytes) >= 256*1024-1 {
 					_ = file.Close()
@@ -212,11 +231,24 @@ func (j *pinnedReleaseJournal) intentAttempt(attempt ReleaseReviewAttempt, decis
 				}
 				binding.Schema = 1
 			}
+			if verifyRepair != nil {
+				// Preserve all other bindings and the canonical encoding. Only the
+				// old leaf identity may differ, and the verifier must prove the
+				// transition from that exact identity to the current leaf.
+				binding.JournalDevice = stored.JournalDevice
+				binding.JournalInode = stored.JournalInode
+			}
 			expected, marshalErr := json.Marshal(binding)
 			expected = append(expected, '\n')
 			if marshalErr != nil || !bytes.Equal(got, expected) {
 				_ = file.Close()
 				return fmt.Errorf("release review: attempt binding conflicts with current journal; reconcile before retry")
+			}
+			if verifyRepair != nil {
+				if err := verifyRepair(stored); err != nil {
+					_ = file.Close()
+					return fmt.Errorf("release review: repair transition refused: %w", err)
+				}
 			}
 			result = append([]byte(nil), decisionBytes...)
 		}

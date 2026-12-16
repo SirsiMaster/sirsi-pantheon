@@ -26,6 +26,8 @@ struct MaatReleaseRecordReceipt: Codable, Equatable {
     let screenCount: Int
     let screenAmbiguous: Bool
     let replayed: Bool?
+    var repairReconciled: Bool? = nil
+    var historyContinuityUnverified: Bool? = nil
     enum CodingKeys: String, CodingKey {
         case root
         case attemptID = "attempt_id"
@@ -35,6 +37,8 @@ struct MaatReleaseRecordReceipt: Codable, Equatable {
         case screenCount = "screen_count"
         case screenAmbiguous = "screen_ambiguous"
         case replayed
+        case repairReconciled = "repair_reconciled"
+        case historyContinuityUnverified = "history_continuity_unverified"
     }
     var credentialStatusText: String {
         replayed == true ? "Original record recovered without a new identity observation; current readiness is not established." : "Matching public metadata observation recorded at the retained time; current readiness is not established."
@@ -46,7 +50,9 @@ struct MaatReleaseRecordReceipt: Codable, Equatable {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let standard = ISO8601DateFormatter()
-        return (intent.schema == 1 ? root == intent.root : root == nil && replayed != nil) && attemptID == intent.attemptID && reviewDigest == intent.reviewDigest &&
+        let validRepair = (repairReconciled == nil && historyContinuityUnverified == nil) ||
+            (repairReconciled != nil && repairReconciled == historyContinuityUnverified)
+        return validRepair && (intent.schema == 1 ? root == intent.root : root == nil && replayed != nil) && attemptID == intent.attemptID && reviewDigest == intent.reviewDigest &&
             validEvidence && screenCount > 0 && screenAmbiguous == (screenCount > 1) &&
             (fractional.date(from: recordedAt) != nil || standard.date(from: recordedAt) != nil)
     }
@@ -152,15 +158,11 @@ struct MaatReleasePendingIntentStore {
         try verifyDirectory(dir)
         let currentNames = try names(dir).sorted()
         let scanned = try entries(dir, names: currentNames)
-        var pendingCredentials = 0
-        for entry in scanned {
-            switch entry {
-            case .issue: throw Failure.changedEntry("invalid retained entry")
-            case .intent(let intent):
-                if intent.schema == 2 {
-                    if try readCompletion(dir, intent: intent, sync: true) == nil { pendingCredentials += 1 }
-                }
-            }
+        let credentialState = try credentialCompletionState(dir, listed: currentNames, scanned: scanned)
+        let partialIDs = Set(credentialState.partials.map(\.attemptID))
+        let pendingCredentials = scanned.reduce(into: 0) { count, entry in
+            if case .intent(let intent) = entry, intent.schema == 2,
+               credentialState.completions[intent.attemptID] == nil || partialIDs.contains(intent.attemptID) { count += 1 }
         }
         if reuse {
             var match: MaatReleasePendingIntent?
@@ -170,7 +172,7 @@ struct MaatReleasePendingIntentStore {
                     throw Failure.changedEntry("invalid retained entry")
                 case let .intent(intent):
                     if credential && intent.schema == 2 {
-                        if try readCompletion(dir, intent: intent, sync: true) != nil { continue }
+                        if credentialState.completions[intent.attemptID] != nil && !partialIDs.contains(intent.attemptID) { continue }
                         if intent.reviewDigest != reviewDigest { throw Failure.ambiguousIntents }
                     }
                     if intent.schema == initial.schema && intent.root == root && intent.reviewDigest == reviewDigest {
@@ -317,7 +319,9 @@ struct MaatReleasePendingIntentStore {
             guard case .intent(let current) = readEntry(dir, name: intent.attemptID + ".json"), current == intent else { throw Failure.changedEntry(intent.attemptID) }
             if let old = try readCompletion(dir, intent: intent, sync: true) {
                 guard old.decisionEvidence == receipt.decisionEvidence, old.recordedAt == receipt.recordedAt else { throw Failure.ambiguousIntents }
-                return receipt
+                if old.repairReconciled == true { return old }
+                if receipt.repairReconciled != true { return receipt }
+                // Retain a separate create-only completion carrying the repair qualification.
             }
             let existingNames = try names(dir)
             guard existingNames.count < maximumEntries else { throw Failure.tooManyEntries }
@@ -357,53 +361,76 @@ struct MaatReleasePendingIntentStore {
         }
     }
 
-    func credentialCompletions() throws -> [String: MaatReleaseRecordReceipt] {
+    struct CredentialPartialCompletion: Equatable {
+        let name: String
+        let attemptID: String
+    }
+
+    struct CredentialCompletionState {
+        let completions: [String: MaatReleaseRecordReceipt]
+        let partials: [CredentialPartialCompletion]
+    }
+
+    // Associate partials only after validating the entire filename and the
+    // corresponding inode-bound credential intent under the same store lock.
+    func credentialCompletionState() throws -> CredentialCompletionState {
         try withLocks { dir, anchorFD in
             try bind(dir, anchorFD: anchorFD, initialize: false)
-            let all = try entries(dir, names: names(dir))
-            var result: [String: MaatReleaseRecordReceipt] = [:]
-            for entry in all {
-                switch entry {
-                case .issue: throw Failure.changedEntry("invalid retained entry")
-                case .intent(let intent):
-                    if intent.schema == 2, let receipt = try readCompletion(dir, intent: intent, sync: true) { result[intent.attemptID] = receipt }
-                }
-            }
+            let listed = try names(dir).sorted()
+            let result = try credentialCompletionState(dir, listed: listed, scanned: entries(dir, names: listed))
             try bind(dir, anchorFD: anchorFD, initialize: false)
             return result
         }
     }
 
-    func credentialPartialCompletions() throws -> [String] {
-        try withLocks { dir, anchorFD in
-            try bind(dir, anchorFD: anchorFD, initialize: false)
-            let listed = try names(dir).sorted()
-            for entry in try entries(dir, names: listed) {
-                if case .issue = entry { throw Failure.changedEntry("invalid retained entry") }
+    // Caller holds the store lock; admission and the displayed state use the
+    // same validated snapshot, including unfinished completion writes.
+    private func credentialCompletionState(_ dir: Int32, listed: [String], scanned: [Entry]) throws -> CredentialCompletionState {
+        var intents: [String: MaatReleasePendingIntent] = [:]
+        for entry in scanned {
+            switch entry {
+            case .issue: throw Failure.changedEntry("invalid retained entry")
+            case .intent(let intent): if intent.schema == 2 { intents[intent.attemptID] = intent }
             }
-            var partials: [String] = []
-            for name in listed where name.hasPrefix(completionPrefix) {
-                let id = String(name.dropFirst(completionPrefix.count).prefix(36))
-                guard case .intent(let intent) = readEntry(dir, name: id + ".json") else { throw Failure.changedEntry(name) }
-                if try readCompletionFile(dir, name: name, intent: intent, sync: false) == nil { partials.append(name) }
-            }
-            try bind(dir, anchorFD: anchorFD, initialize: false)
-            return partials
         }
+        var completions: [String: MaatReleaseRecordReceipt] = [:]
+        for intent in intents.values {
+            if let receipt = try readCompletion(dir, intent: intent, sync: true) { completions[intent.attemptID] = receipt }
+        }
+        var partials: [CredentialPartialCompletion] = []
+        for name in listed where name.hasPrefix(completionPrefix) {
+            guard let id = completionAttemptID(name), let intent = intents[id] else { throw Failure.changedEntry(name) }
+            if try readCompletionFile(dir, name: name, intent: intent, sync: false) == nil {
+                partials.append(CredentialPartialCompletion(name: name, attemptID: id))
+            }
+        }
+        return CredentialCompletionState(completions: completions, partials: partials)
+    }
+
+    func credentialCompletions() throws -> [String: MaatReleaseRecordReceipt] {
+        try credentialCompletionState().completions
+    }
+
+    func credentialPartialCompletions() throws -> [String] {
+        try credentialCompletionState().partials.map(\.name)
+    }
+
+    private func completionAttemptID(_ name: String) -> String? {
+        guard name.hasPrefix(completionPrefix) else { return nil }
+        let tail = String(name.dropFirst(completionPrefix.count))
+        guard tail.hasSuffix(".json"), tail.count >= 41 else { return nil }
+        let stem = String(tail.dropLast(5)), id = String(stem.prefix(36))
+        let suffix = String(stem.dropFirst(36))
+        guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
+              suffix.isEmpty || (suffix.hasPrefix("-") && UUID(uuidString: String(suffix.dropFirst()))?.uuidString.lowercased() == String(suffix.dropFirst())) else { return nil }
+        return id
     }
 
     private func entries(_ dir: Int32, names: [String]) throws -> [Entry] {
         var result: [Entry] = []
         for name in names.sorted() {
             if name.hasPrefix(completionPrefix) {
-                let tail = String(name.dropFirst(completionPrefix.count))
-                guard tail.hasSuffix(".json"), tail.count >= 41 else {
-                    result.append(.issue(name: name, reason: "invalid completion name")); continue
-                }
-                let stem = String(tail.dropLast(5)), id = String(stem.prefix(36))
-                let suffix = String(stem.dropFirst(36))
-                guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
-                      suffix.isEmpty || (suffix.hasPrefix("-") && UUID(uuidString: String(suffix.dropFirst()))?.uuidString.lowercased() == String(suffix.dropFirst())) else {
+                guard let id = completionAttemptID(name) else {
                     result.append(.issue(name: name, reason: "invalid completion name")); continue
                 }
                 let intentName = id + ".json"
@@ -424,7 +451,7 @@ struct MaatReleasePendingIntentStore {
         for name in try names(dir).sorted() where name == prefix + ".json" || (name.hasPrefix(prefix + "-") && name.hasSuffix(".json")) {
             if let receipt = try readCompletionFile(dir, name: name, intent: intent, sync: sync) {
                 if let prior = result, (prior.decisionEvidence != receipt.decisionEvidence || prior.recordedAt != receipt.recordedAt) { throw Failure.ambiguousIntents }
-                result = result ?? receipt
+                if result == nil || receipt.repairReconciled == true { result = receipt }
             }
         }
         return result

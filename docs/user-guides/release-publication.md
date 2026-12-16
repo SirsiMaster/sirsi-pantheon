@@ -32,8 +32,38 @@ digest with `--recover-prepared --confirm` in the CLI. Ma’at verifies the
 retained record and journal binding before it can append the exact prepared
 record. This does not make a new observation. Older v1 intents retain only a
 hash and cannot use this automatic recovery without independently preserved
-original record bytes. A damaged or partially appended journal and a journal
-replaced by repair require separate evidence-bound reconciliation.
+original record bytes. A damaged or partially appended journal requires
+separate reconciliation.
+
+For one journal repair that retained its transition evidence, the CLI can
+reconcile an already recorded v2 attempt. Supply the same attempt ID and
+review digest, the original observation filename, and independently retained
+copies of the observation and manifest. `--confirm` attests that you reviewed
+those copies and their independent custody; the command cannot establish their
+provenance for you. For example, add these flags to the original preflight
+command:
+
+```text
+--confirm --repair-observation-name <original-observation-filename>
+--retained-repair-observation <retained-observation-file>
+--retained-repair-manifest <retained-manifest-file>
+```
+
+Ma’at verifies the original attempt, backup, transition, current journal and
+review screen before recording a separate create-only reconciliation observation.
+It does not rerun the observation or append a duplicate decision. Retrying the
+same action checks the evidence again; preserve the same copies and attempt ID.
+The observation can exist even if the reconciliation call later fails; it is
+not a completion receipt. The check establishes the attempt remains present,
+not that later journal history was never truncated. The repair observation
+alone also does not prove a repair call returned successfully. Missing,
+damaged, conflicting or nonindependently retained evidence, older v1 intents,
+and multiple successive repairs require separate reconciliation.
+The journal and intent anchor must use their canonical paths, with no symlinked
+ancestors; on macOS a `/var/...` spelling can require `/private/var/...`.
+If interruption leaves both a staged file and its final hard link, the command
+refuses the extra link. Preserve both names and the reviewed evidence; automatic
+recovery for that particular interrupted state is not yet available.
 
 Credential preflight also returns a `review_digest` for its public local
 observation. Its CLI supports the same retained attempt ID and reviewed-digest

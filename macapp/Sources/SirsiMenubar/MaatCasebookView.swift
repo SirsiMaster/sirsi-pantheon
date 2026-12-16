@@ -402,6 +402,7 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
     @State private var pendingCredentialDigest = ""
     @State private var retainedCredentialAttempt: MaatReleasePendingIntent?
     @State private var confirmRetainedCredentialAttempt = false
+    @State private var repairRequest: MaatRepairRequest?
     @State private var didOpenReleasePreflight = false
     let opensReleasePreflight: Bool
     let diagnosticRefresh: (() async -> Void)?
@@ -524,6 +525,16 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Reconcile uses the same attempt ID. Recover prepared record can append only the exact retained record after verifying its journal and binding; it does not inspect the current project. It does not build, sign or publish.\nProject: \(retainedReleaseAttempt?.root ?? "Unavailable")\nAttempt: \(retainedReleaseAttempt?.attemptID ?? "Unavailable")")
+        }
+        .sheet(item: $repairRequest) { request in
+            MaatRepairSelectionView(request: request) { selection in
+                repairRequest = nil
+                guard let selection else { return }
+                Task {
+                    let coordinator = request.credential ? credentialRecords : releaseRecords
+                    await coordinator.reconcileRepair(request.intent, selection: selection)
+                }
+            }
         }
         .confirmationDialog("Initialize the empty local review store?", isPresented: $confirmEmptyReleaseStore, titleVisibility: .visible) {
             Button("Initialize empty store") {
@@ -1054,10 +1065,19 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                         Text(attempt.root).sirsiFont(.caption).textSelection(.enabled)
                         Text("Attempt \(attempt.attemptID) · \(attempt.reviewDigest)").sirsiFont(.caption2).textSelection(.enabled)
                         retainedReleasePhase(attempt)
+                        Text("Repair reconciliation does not verify continuity of later journal history.").sirsiFont(.caption).foregroundStyle(.secondary)
+                        if releaseRecords.repairedAttempts.contains(attempt.attemptID) {
+                            Text("Repaired attempt reconciled. Continuity of later journal history remains unverified.").sirsiFont(.caption).foregroundStyle(.orange)
+                        }
                         SnapshotActionButton {
                             retainedReleaseAttempt = attempt
                             confirmRetainedReleaseAttempt = true
                         } label: { Text("Reconcile retained attempt") }
+                        .buttonStyle(.bordered)
+                        .disabled(releaseRecords.phases[attempt.attemptID] == .running)
+                        SnapshotActionButton {
+                            repairRequest = MaatRepairRequest(intent: attempt, credential: false)
+                        } label: { Text("Reconcile with reviewed repair files…") }
                         .buttonStyle(.bordered)
                         .disabled(releaseRecords.phases[attempt.attemptID] == .running)
                     }
@@ -1157,13 +1177,22 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                         switch credentialRecords.phases[attempt.attemptID] {
                         case .some(.recorded(let receipt)):
                             Text("\(receipt.credentialStatusText) Retained at \(receipt.recordedAt). \(receipt.screenAmbiguous ? "Screen evidence is ambiguous." : "")").sirsiFont(.caption)
+                            if receipt.repairReconciled == true && receipt.historyContinuityUnverified == true {
+                                Text("Repaired attempt reconciled. Continuity of later journal history remains unverified.").sirsiFont(.caption).foregroundStyle(.orange)
+                            }
                         case .some(.running): Text("Reconciling this attempt…").sirsiFont(.caption)
                         default: Text("Outcome unconfirmed; reconcile this same attempt.").sirsiFont(.caption)
                         }
+                        Text("Repair reconciliation does not verify continuity of later journal history.").sirsiFont(.caption).foregroundStyle(.secondary)
                         SnapshotActionButton {
                             retainedCredentialAttempt = attempt
                             confirmRetainedCredentialAttempt = true
                         } label: { Text("Reconcile retained credential attempt") }
+                        .buttonStyle(.bordered)
+                        .disabled(credentialRecords.phases[attempt.attemptID] == .running)
+                        SnapshotActionButton {
+                            repairRequest = MaatRepairRequest(intent: attempt, credential: true)
+                        } label: { Text("Reconcile with reviewed repair files…") }
                         .buttonStyle(.bordered)
                         .disabled(credentialRecords.phases[attempt.attemptID] == .running)
                     }
@@ -1507,6 +1536,64 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
 
     @MainActor private func load(cursor: String? = nil) async {
         await historyRefresh.loadOwned(scope: "system-one", cursor: cursor)
+    }
+}
+
+private struct MaatRepairRequest: Identifiable {
+    let id = UUID()
+    let intent: MaatReleasePendingIntent
+    let credential: Bool
+}
+
+// Selecting files does not read them or establish their provenance. The CLI validates them.
+private struct MaatRepairSelectionView: View {
+    let request: MaatRepairRequest
+    let finish: (MaatReleaseRecordCoordinator.RepairSelection?) -> Void
+    @State private var name = ""
+    @State private var observation: URL?
+    @State private var manifest: URL?
+    @State private var attested = false
+
+    private var selection: MaatReleaseRecordCoordinator.RepairSelection {
+        .init(observationName: name, observationPath: observation?.path ?? "",
+              manifestPath: manifest?.path ?? "", attested: attested)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Reconcile repaired attempt").font(.headline)
+            Text("Attempt: \(request.intent.attemptID)\nReview digest: \(request.intent.reviewDigest)\nProject: \(request.intent.root)")
+                .font(.caption).textSelection(.enabled)
+            Text("Select the independently retained observation and manifest you reviewed. Enter the original journal observation filename, not the selected file’s name unless they match. Selection does not verify provenance.")
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Original observation filename", text: $name)
+            HStack {
+                Button("Choose observation…") { observation = chooseFile() ?? observation; attested = false }
+                Text(observation?.path ?? "No observation selected").textSelection(.enabled)
+            }
+            HStack {
+                Button("Choose manifest…") { manifest = chooseFile() ?? manifest; attested = false }
+                Text(manifest?.path ?? "No manifest selected").textSelection(.enabled)
+            }
+            Toggle("I independently retained and reviewed these files for this attempt and original observation name.", isOn: $attested)
+            Text("The command will reconcile this exact attempt. Continuity of later journal history remains unverified. File independence is your attestation; selection does not prove origin.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { finish(nil) }
+                Button("Reconcile repaired attempt") { finish(selection) }.disabled(!selection.valid)
+            }
+        }
+        .padding(20).frame(minWidth: 520)
+        .onChange(of: name) { _ in attested = false }
+    }
+
+    private func chooseFile() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
     }
 }
 

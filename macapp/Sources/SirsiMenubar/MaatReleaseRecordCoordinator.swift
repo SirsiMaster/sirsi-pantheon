@@ -7,9 +7,28 @@ import Foundation
 final class MaatReleaseRecordCoordinator: ObservableObject {
     typealias Receipt = MaatReleaseRecordReceipt
 
+    struct RepairSelection {
+        let observationName: String
+        let observationPath: String
+        let manifestPath: String
+        let attested: Bool
+
+        var valid: Bool {
+            attested && !observationName.isEmpty && observationName != "." && observationName != ".." &&
+            !observationName.contains("/") && !observationName.contains("\0") &&
+            observationPath.hasPrefix("/") && manifestPath.hasPrefix("/") &&
+            !observationPath.contains("\0") && !manifestPath.contains("\0")
+        }
+        var arguments: [String] {
+            ["--repair-observation-name", observationName, "--retained-repair-observation", observationPath,
+             "--retained-repair-manifest", manifestPath]
+        }
+    }
+
     enum Phase: Equatable { case prepared, running, recorded(Receipt), uncertain }
     enum StartResult { case started(MaatReleasePendingIntent), existing(MaatReleasePendingIntent), unavailable }
     @Published private(set) var phases: [String: Phase] = [:]
+    @Published private(set) var repairedAttempts = Set<String>()
     @Published private(set) var issue: String?
     @Published private(set) var intents: [MaatReleasePendingIntent] = []
     @Published private(set) var retainedStateVerified = false
@@ -73,11 +92,12 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
     func refreshRetained() {
         do {
             let found = try retained()
-            let completions = credential ? (try existingStore()?.credentialCompletions() ?? [:]) : [:]
-            let partials = credential ? (try existingStore()?.credentialPartialCompletions() ?? []) : []
+            let state = credential ? try existingStore()?.credentialCompletionState() : nil
+            let completions = state?.completions ?? [:]
+            let partials = state?.partials ?? []
             guard completions.keys.allSatisfy({ key in found.contains(where: { $0.attemptID == key }) }) else { throw StoreIssue.unreadableIntent }
             intents = found
-            partialCredentialFiles = partials
+            partialCredentialFiles = partials.map(\.name)
             if credential {
                 phases = phases.filter { key, phase in
                     guard found.contains(where: { $0.attemptID == key }) else { return false }
@@ -85,6 +105,7 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
                     return true
                 }
                 for (key, receipt) in completions { phases[key] = .recorded(receipt) }
+                for partial in partials { phases[partial.attemptID] = .uncertain }
             }
             retainedStateVerified = true; emptySetupNeedsReview = false; issue = nil
         }
@@ -105,6 +126,7 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
     private func invalidateRetained(_ message: String) {
         intents = []
         phases = [:]
+        repairedAttempts = []
         partialCredentialFiles = []
         retainedStateVerified = false
         emptySetupNeedsReview = false
@@ -179,13 +201,36 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
         }
     }
 
-    private func execute(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
+    // The caller supplies reviewed selections; this method never reads or discovers repair files.
+    func reconcileRepair(_ intent: MaatReleasePendingIntent, selection: RepairSelection?) async {
+        guard let selection, selection.valid, !Task.isCancelled,
+              intent.schema == (credential ? 2 : 1) else { return }
+        let key = intent.root + "\u{0}" + intent.reviewDigest
+        guard !runningKeys.contains(key), !credential || runningKeys.isEmpty else { return }
         issue = nil
+        runningKeys.insert(key)
+        defer { runningKeys.remove(key) }
+        do {
+            let matches = try retained().filter { $0.attemptID == intent.attemptID }
+            guard matches.count == 1, matches[0] == intent else { invalidateRetained("The retained attempt changed; inspect it before reconciliation."); return }
+            guard let existing = try existingStore() else { invalidateRetained("The retained attempt store is unavailable."); return }
+            let confirmed = try existing.confirmForLaunch(intent)
+            guard !Task.isCancelled else { return }
+            await execute(confirmed, repair: selection)
+        } catch {
+            invalidateRetained("Retained attempts could not be read safely; inspect them before reconciliation.")
+        }
+    }
+
+    private func execute(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false, repair: RepairSelection? = nil) async {
+        issue = nil
+        repairedAttempts.remove(intent.attemptID)
         phases[intent.attemptID] = .running
         let command = credential ? ["maat", "preflight", "credentials"] : ["maat", "preflight", "release", "--root", intent.root]
-        let result = await run(command + ["--confirm", "--expected-review-digest", intent.reviewDigest, "--attempt-id", intent.attemptID, "--json"] + (recoverPrepared ? ["--recover-prepared"] : []))
+        let result = await run(command + ["--confirm", "--expected-review-digest", intent.reviewDigest, "--attempt-id", intent.attemptID, "--json"] + (recoverPrepared ? ["--recover-prepared"] : []) + (repair?.arguments ?? []))
         guard result.exitStatus == 0, !result.timedOut, result.launchError == nil,
-              let receipt = try? JSONDecoder().decode(Receipt.self, from: result.data), receipt.matches(intent) else {
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: result.data), receipt.matches(intent),
+              repair == nil || (receipt.repairReconciled == true && receipt.historyContinuityUnverified == true) else {
             phases[intent.attemptID] = .uncertain
             return
         }
@@ -198,9 +243,18 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
             let refreshed = try retained()
             guard refreshed.contains(intent) else { invalidateRetained("The retained attempt is missing after the response."); return }
             intents = refreshed
-            if credential { partialCredentialFiles = try existing.credentialPartialCompletions() }
+            if credential {
+                let state = try existing.credentialCompletionState()
+                partialCredentialFiles = state.partials.map(\.name)
+                if state.partials.contains(where: { $0.attemptID == intent.attemptID }) {
+                    retainedStateVerified = true
+                    phases[intent.attemptID] = .uncertain
+                    return
+                }
+            }
             retainedStateVerified = true
             phases[intent.attemptID] = .recorded(storedReceipt)
+            if repair != nil { repairedAttempts.insert(intent.attemptID) }
         } catch MaatReleasePendingIntentStore.Failure.tooManyEntries {
             invalidateRetained("The retained review store has reached its 256-entry capacity. Preserve all evidence; same-attempt recovery requires available space or a future archival protocol.")
         } catch {

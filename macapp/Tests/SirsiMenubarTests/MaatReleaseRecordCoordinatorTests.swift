@@ -157,7 +157,7 @@ final class MaatReleaseRecordCoordinatorTests: XCTestCase {
                 XCTAssertEqual(try store.credentialPartialCompletions(), [sidecar.lastPathComponent])
                 _ = try store.completeCredential(intent, receipt: receipt)
                 XCTAssertEqual(try Data(contentsOf: sidecar), partial)
-                guard case .created = try store.prepareOrReuse(root: "/", reviewDigest: newDigest, credential: true) else { return XCTFail("recovery did not settle attempt") }
+                XCTAssertThrowsError(try store.prepareOrReuse(root: "/", reviewDigest: newDigest, credential: true))
             } else {
                 var failAgain = MaatReleasePendingIntentStore.Operations()
                 failAgain.sync = { _ in errno = EIO; return -1 }
@@ -198,7 +198,8 @@ final class MaatReleaseRecordCoordinatorTests: XCTestCase {
         XCTAssertEqual(model.partialCredentialFiles, partials)
         guard case .unavailable = await model.start(root: "/", digest: "sha256=" + String(repeating: "d", count: 64)) else { return XCTFail("different attempt admitted") }
         await model.reconcile(intent)
-        XCTAssertTrue(model.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
+        XCTAssertEqual(model.phases[intent.attemptID], .uncertain)
+        XCTAssertFalse(model.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
         XCTAssertEqual(model.partialCredentialFiles, partials)
         XCTAssertEqual(try partials.map { try Data(contentsOf: directory.appendingPathComponent($0)) }, bytes)
     }
@@ -538,6 +539,204 @@ final class MaatReleaseRecordCoordinatorTests: XCTestCase {
         XCTAssertFalse(model.emptySetupNeedsReview)
         XCTAssertTrue(model.issue?.contains("incomplete") == true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: base.appendingPathComponent("maat-release-ui-intents-v1").path))
+    }
+
+    func testExplicitRepairUsesExactRetainedAttemptInBothDomains() async throws {
+        for credential in [false, true] {
+            let directory = try fixture()
+            let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+            _ = try store.enumerate()
+            let root = credential ? "/" : directory.path
+            guard case .created(let intent) = try store.prepareOrReuse(root: root, reviewDigest: digest, credential: credential) else { return XCTFail("intent") }
+            var calls: [[String]] = []
+            let model = MaatReleaseRecordCoordinator(store: store, credential: credential, run: { args in
+                calls.append(args)
+                let base = credential ? (try? self.credentialReceipt(args)) : (try? self.receipt(args))
+                var object = (try? JSONSerialization.jsonObject(with: base ?? Data())) as? [String: Any] ?? [:]
+                object["repair_reconciled"] = true
+                object["history_continuity_unverified"] = true
+                let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+                return SirsiEngine.JSONCommandRead(data: data, exitStatus: 0, timedOut: false, launchError: nil)
+            })
+            let selection = MaatReleaseRecordCoordinator.RepairSelection(observationName: "original.json", observationPath: "/retained/observation.json", manifestPath: "/retained/manifest.json", attested: true)
+            await model.reconcileRepair(intent, selection: nil)
+            await model.reconcileRepair(intent, selection: .init(observationName: "../bad", observationPath: "/a", manifestPath: "/b", attested: true))
+            await model.reconcileRepair(intent, selection: .init(observationName: "original.json", observationPath: "/a", manifestPath: "/b", attested: false))
+            XCTAssertTrue(calls.isEmpty)
+            await model.reconcileRepair(intent, selection: selection)
+            XCTAssertEqual(calls.count, 1)
+            let args = try XCTUnwrap(calls.first)
+            func value(_ flag: String) -> String? { guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }; return args[i + 1] }
+            XCTAssertEqual(value("--attempt-id"), intent.attemptID)
+            XCTAssertEqual(value("--expected-review-digest"), intent.reviewDigest)
+            XCTAssertEqual(value("--repair-observation-name"), "original.json")
+            XCTAssertEqual(value("--retained-repair-observation"), "/retained/observation.json")
+            XCTAssertEqual(value("--retained-repair-manifest"), "/retained/manifest.json")
+            XCTAssertTrue(args.contains("--confirm"))
+            XCTAssertFalse(args.contains("--recover-prepared"))
+            XCTAssertEqual(value("--root"), credential ? nil : root)
+            XCTAssertTrue(model.isConfirmed(attemptID: intent.attemptID, root: root, digest: digest))
+            XCTAssertTrue(model.repairedAttempts.contains(intent.attemptID))
+        }
+    }
+
+    func testRepairRejectsMismatchedReceiptAndCancelledTask() async throws {
+        let directory = try fixture()
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+        let intent = try store.prepare(root: directory.path, reviewDigest: digest)
+        var calls = 0
+        let model = MaatReleaseRecordCoordinator(store: store, run: { args in
+            calls += 1
+            var object = (try? JSONSerialization.jsonObject(with: self.receipt(args))) as? [String: Any] ?? [:]
+            object["attempt_id"] = "different"
+            return SirsiEngine.JSONCommandRead(data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        let selection = MaatReleaseRecordCoordinator.RepairSelection(observationName: "original.json", observationPath: "/a", manifestPath: "/b", attested: true)
+        let cancelled = Task { await model.reconcileRepair(intent, selection: selection) }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(calls, 0)
+        await model.reconcileRepair(intent, selection: selection)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(model.phases[intent.attemptID], .uncertain)
+        XCTAssertFalse(model.isConfirmed(attemptID: intent.attemptID, root: intent.root, digest: digest))
+    }
+
+    func testRepairRequiresExplicitContinuityResult() async throws {
+        let directory = try fixture()
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+        let intent = try store.prepare(root: directory.path, reviewDigest: digest)
+        let model = MaatReleaseRecordCoordinator(store: store, run: { args in
+            SirsiEngine.JSONCommandRead(data: (try? self.receipt(args)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        await model.reconcileRepair(intent, selection: .init(observationName: "original.json", observationPath: "/a", manifestPath: "/b", attested: true))
+        XCTAssertEqual(model.phases[intent.attemptID], .uncertain)
+        XCTAssertFalse(model.repairedAttempts.contains(intent.attemptID))
+    }
+
+    func testCredentialRepairQualificationSurvivesReloadWithAndWithoutOlderCompletion() async throws {
+        for oldCompletion in [false, true] {
+            let directory = try fixture()
+            let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+            _ = try store.enumerate()
+            guard case .created(let intent) = try store.prepareOrReuse(root: "/", reviewDigest: digest, credential: true) else { return XCTFail("intent") }
+            let args = ["--attempt-id", intent.attemptID, "--expected-review-digest", digest]
+            if oldCompletion {
+                let old = try JSONDecoder().decode(MaatReleaseRecordReceipt.self, from: credentialReceipt(args))
+                XCTAssertNil(old.repairReconciled)
+                _ = try store.completeCredential(intent, receipt: old)
+            }
+            var calls = 0
+            let model = MaatReleaseRecordCoordinator(store: store, credential: true, run: { args in
+                calls += 1
+                var object = (try? JSONSerialization.jsonObject(with: self.credentialReceipt(args))) as? [String: Any] ?? [:]
+                object["repair_reconciled"] = true
+                object["history_continuity_unverified"] = true
+                return SirsiEngine.JSONCommandRead(data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+            })
+            await model.reconcileRepair(intent, selection: .init(observationName: "original.json", observationPath: "/a", manifestPath: "/b", attested: true))
+            XCTAssertEqual(calls, 1)
+            let restarted = MaatReleaseRecordCoordinator(store: store, credential: true, run: { _ in
+                XCTFail("reload must not run a command")
+                return SirsiEngine.JSONCommandRead(data: Data(), exitStatus: nil, timedOut: false, launchError: nil)
+            })
+            restarted.refreshRetained()
+            guard case .recorded(let receipt) = restarted.phases[intent.attemptID] else { return XCTFail("missing persisted receipt") }
+            XCTAssertEqual(receipt.repairReconciled, true)
+            XCTAssertEqual(receipt.historyContinuityUnverified, true)
+            XCTAssertTrue(restarted.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
+            if oldCompletion { XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("credential-completion-") }.count, 2) }
+        }
+    }
+
+    func testInconsistentRepairFlagsAreRejected() async throws {
+        for flags: [String: Bool] in [["repair_reconciled": true], ["history_continuity_unverified": true], ["repair_reconciled": true, "history_continuity_unverified": false], ["repair_reconciled": false, "history_continuity_unverified": true]] {
+            let directory = try fixture()
+            let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+            _ = try store.enumerate()
+            let model = MaatReleaseRecordCoordinator(store: store, credential: true, run: { args in
+                var object = (try? JSONSerialization.jsonObject(with: self.credentialReceipt(args))) as? [String: Any] ?? [:]
+                for (key, value) in flags { object[key] = value }
+                return SirsiEngine.JSONCommandRead(data: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+            })
+            guard case .started(let intent) = await model.start(root: "/", digest: digest) else { return XCTFail("attempt") }
+            XCTAssertEqual(model.phases[intent.attemptID], .uncertain, "\(flags)")
+            XCTAssertTrue(try store.credentialCompletions().isEmpty)
+        }
+    }
+
+    func testInterruptedRepairCompletionReloadIsUncertainDespiteEarlierReceipt() async throws {
+        let directory = try fixture()
+        let anchor = directory.deletingLastPathComponent().appendingPathComponent("anchor")
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: anchor)
+        _ = try store.enumerate()
+        guard case .created(let intent) = try store.prepareOrReuse(root: "/", reviewDigest: digest, credential: true) else { return XCTFail("intent") }
+        let args = ["--attempt-id", intent.attemptID, "--expected-review-digest", digest]
+        let old = try JSONDecoder().decode(MaatReleaseRecordReceipt.self, from: credentialReceipt(args))
+        _ = try store.completeCredential(intent, receipt: old)
+        let oldPath = directory.appendingPathComponent("credential-completion-" + intent.attemptID + ".json")
+        let oldBytes = try Data(contentsOf: oldPath)
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: credentialReceipt(args)) as? [String: Any])
+        object["repair_reconciled"] = true
+        object["history_continuity_unverified"] = true
+        let repairData = try JSONSerialization.data(withJSONObject: object)
+        var ops = MaatReleasePendingIntentStore.Operations()
+        var writes = 0
+        ops.write = { fd, pointer, count in
+            writes += 1
+            if writes == 1 { return Darwin.write(fd, pointer, max(1, count / 2)) }
+            errno = EIO; return -1
+        }
+        let failing = MaatReleasePendingIntentStore(directory: directory, anchor: anchor, operations: ops)
+        let coordinator = MaatReleaseRecordCoordinator(store: failing, credential: true, run: { _ in
+            SirsiEngine.JSONCommandRead(data: repairData, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        await coordinator.reconcileRepair(intent, selection: .init(observationName: "original.json", observationPath: "/a", manifestPath: "/b", attested: true))
+        let restarted = MaatReleaseRecordCoordinator(store: store, credential: true, run: { _ in
+            XCTFail("reload must not launch a command")
+            return SirsiEngine.JSONCommandRead(data: Data(), exitStatus: nil, timedOut: false, launchError: nil)
+        })
+        restarted.refreshRetained()
+        XCTAssertTrue(restarted.retainedStateVerified)
+        XCTAssertEqual(restarted.phases[intent.attemptID], .uncertain)
+        XCTAssertFalse(restarted.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
+        XCTAssertFalse(restarted.repairedAttempts.contains(intent.attemptID))
+        XCTAssertEqual(try Data(contentsOf: oldPath), oldBytes)
+        XCTAssertEqual(try store.credentialCompletions()[intent.attemptID], old)
+        let partials = try store.credentialCompletionState().partials
+        XCTAssertEqual(partials.count, 1)
+        XCTAssertEqual(partials[0].attemptID, intent.attemptID)
+        XCTAssertEqual(restarted.partialCredentialFiles, partials.map(\.name))
+        let partialPath = directory.appendingPathComponent(partials[0].name)
+        let partialBytes = try Data(contentsOf: partialPath)
+        XCTAssertFalse(partialBytes.isEmpty)
+        let namesBefore = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        var commandCalls = 0
+        let admission = MaatReleaseRecordCoordinator(store: store, credential: true, run: { _ in
+            commandCalls += 1
+            return SirsiEngine.JSONCommandRead(data: Data(), exitStatus: nil, timedOut: true, launchError: nil)
+        })
+        guard case .unavailable = await admission.start(root: "/", digest: "sha256=" + String(repeating: "d", count: 64)) else { return XCTFail("admitted a different credential observation") }
+        XCTAssertEqual(commandCalls, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), namesBefore)
+        XCTAssertEqual(try Data(contentsOf: oldPath), oldBytes)
+        XCTAssertEqual(try Data(contentsOf: partialPath), partialBytes)
+        guard case .existing(let same) = try store.prepareOrReuse(root: "/", reviewDigest: digest, credential: true) else { return XCTFail("same attempt was not retained") }
+        XCTAssertEqual(same, intent)
+    }
+
+    func testInvalidPartialCompletionNameFailsClosedOnReload() throws {
+        let directory = try fixture()
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+        _ = try store.enumerate()
+        guard case .created(let intent) = try store.prepareOrReuse(root: "/", reviewDigest: digest, credential: true) else { return XCTFail("intent") }
+        let invalid = "credential-completion-" + intent.attemptID + "-not-a-uuid.json"
+        XCTAssertTrue(FileManager.default.createFile(atPath: directory.appendingPathComponent(invalid).path, contents: Data(), attributes: [.posixPermissions: 0o600]))
+        XCTAssertThrowsError(try store.credentialCompletionState())
+        let model = MaatReleaseRecordCoordinator(store: store, credential: true)
+        model.refreshRetained()
+        XCTAssertFalse(model.retainedStateVerified)
+        XCTAssertFalse(model.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
     }
 
     private enum FixtureError: Error { case missing }
