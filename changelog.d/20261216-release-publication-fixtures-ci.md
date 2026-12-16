@@ -1,0 +1,1 @@
+- Run the inert release-publication custody and readback suite in normal CI.
