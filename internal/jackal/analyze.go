@@ -1,56 +1,71 @@
-// Package jackal — analyze.go
-//
-// Directory size analyzer with drill-down support. Walks a directory
-// one level deep, sums sizes recursively, and returns entries sorted
-// by size descending. Children are populated lazily on drill-down.
+// Package jackal — directory discovery with explicit incomplete results.
 package jackal
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// DirEntry represents a single file or directory with its aggregate size.
+// DirEntry is a top-level entry and its observed recursive sizes.
+// Size is logical bytes; AllocatedBytes is an estimate from filesystem blocks.
 type DirEntry struct {
-	Name     string
-	Path     string
-	Size     int64
-	IsDir    bool
-	ModTime  time.Time
-	Children []DirEntry // populated on drill-down
+	Name           string
+	Path           string
+	Size           int64
+	AllocatedBytes int64
+	IsDir          bool
+	ModTime        time.Time
+	Children       []DirEntry // populated on drill-down
 }
 
-// AnalyzeResult holds the result of a directory analysis.
+// AnalyzeIssue describes a path omitted or not fully inspected.
+type AnalyzeIssue struct {
+	Path   string
+	Reason string
+}
+
+// AnalyzeResult distinguishes measured sizes from an incomplete traversal.
+// Allocated bytes count hard-linked files once; copy-on-write sharing and
+// filesystem snapshots can still make this differ from space actually freed.
 type AnalyzeResult struct {
-	Path      string
-	TotalSize int64
-	Entries   []DirEntry // sorted by size descending
-	ScanTime  time.Duration
+	Path                  string
+	TotalSize             int64 // logical bytes observed
+	AllocatedBytes        int64 // observed filesystem blocks, including root directory
+	AllocationAvailable   bool
+	DeviceBoundaryChecked bool
+	VolumeAvailableBytes  int64 // free blocks available to the current user
+	VolumeAvailableKnown  bool
+	Complete              bool
+	IssueCount            int
+	Issues                []AnalyzeIssue
+	Entries               []DirEntry
+	StartedAt             time.Time
+	FinishedAt            time.Time
+	ScanTime              time.Duration
 }
 
-// maxAnalyzeEntries is the cap per level.
-const maxAnalyzeEntries = 20
+const maxAnalyzeIssues = 50
 
-// Analyze scans a directory and returns entries sorted by size.
-// Only reads one level deep; children are populated on drill-down.
-// maxDepth controls how deep the recursive size calculation goes
-// (0 = unlimited).
+// Analyze scans a directory with a 30-second deadline. A partial scan is
+// returned with Complete=false rather than being presented as a complete total.
 func Analyze(path string, maxDepth int) (*AnalyzeResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return AnalyzeCtx(ctx, path, maxDepth)
 }
 
-// AnalyzeCtx is the context-aware version of Analyze.
+// AnalyzeCtx scans every top-level entry, including hidden files. It does not
+// follow symlinks or descend into a different filesystem. maxDepth=0 means no
+// depth limit. A depth limit, cancellation, mount boundary, or read error is
+// reported as incomplete. No files are modified.
 func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult, error) {
 	start := time.Now()
-
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("analyze: stat %s: %w", path, err)
@@ -58,161 +73,138 @@ func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult,
 	if !info.IsDir() {
 		return nil, fmt.Errorf("analyze: %s is not a directory", path)
 	}
-
-	dirEntries, err := os.ReadDir(path)
+	if maxDepth < 0 {
+		return nil, fmt.Errorf("analyze: depth must not be negative")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(path)
 	if err != nil {
 		return nil, fmt.Errorf("analyze: read %s: %w", path, err)
 	}
 
-	// Scan entries in parallel for speed
-	type entryResult struct {
-		entry DirEntry
-		err   error
+	result := &AnalyzeResult{Path: path, Complete: true, StartedAt: start.UTC()}
+	result.VolumeAvailableBytes, result.VolumeAvailableKnown = analyzeVolumeAvailable(path)
+	rootMeta, ok := analyzeFileMetadata(info)
+	result.AllocationAvailable = ok
+	result.DeviceBoundaryChecked = ok
+	if ok {
+		result.AllocatedBytes = rootMeta.allocated
+	}
+	seen := make(map[analyzeFileID]struct{})
+	addIssue := func(p, reason string) {
+		result.Complete = false
+		result.IssueCount++
+		if len(result.Issues) < maxAnalyzeIssues {
+			result.Issues = append(result.Issues, AnalyzeIssue{Path: p, Reason: reason})
+		}
+	}
+	addSize := func(dst *int64, amount int64, p string) {
+		if amount < 0 || *dst > math.MaxInt64-amount {
+			addIssue(p, "size is out of range")
+			return
+		}
+		*dst += amount
 	}
 
-	var (
-		wg      sync.WaitGroup
-		results = make([]entryResult, len(dirEntries))
-	)
-
-	// Limit concurrency to avoid fd exhaustion
-	sem := make(chan struct{}, 8)
-
-	for i, de := range dirEntries {
-		// Skip hidden dirs by default
-		name := de.Name()
-		if name[0] == '.' {
-			continue
+	for _, de := range entries {
+		if err := ctx.Err(); err != nil {
+			addIssue(path, err.Error())
+			break
 		}
-
-		wg.Add(1)
-		go func(idx int, de os.DirEntry) {
-			defer wg.Done()
-
-			// Check context before starting
-			select {
-			case <-ctx.Done():
-				results[idx] = entryResult{err: ctx.Err()}
-				return
-			default:
+		entryPath := filepath.Join(path, de.Name())
+		entry := DirEntry{Name: de.Name(), Path: entryPath, IsDir: de.IsDir()}
+		walkErr := filepath.WalkDir(entryPath, func(p string, d os.DirEntry, visitErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			entryPath := filepath.Join(path, de.Name())
-			fi, err := de.Info()
+			if visitErr != nil {
+				addIssue(p, visitErr.Error())
+				return nil
+			}
+			info, err := d.Info() // Lstat semantics: do not follow a symlink.
 			if err != nil {
-				results[idx] = entryResult{err: err}
-				return
+				addIssue(p, err.Error())
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-
-			entry := DirEntry{
-				Name:    de.Name(),
-				Path:    entryPath,
-				IsDir:   de.IsDir(),
-				ModTime: fi.ModTime(),
+			if p == entryPath {
+				entry.ModTime = info.ModTime()
 			}
-
-			if de.IsDir() {
-				entry.Size = dirSize(ctx, entryPath, maxDepth, 1)
-			} else {
-				entry.Size = fi.Size()
+			meta, haveMeta := analyzeFileMetadata(info)
+			if ok && !haveMeta {
+				result.AllocationAvailable = false
+				addIssue(p, "filesystem identity or allocation unavailable")
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-
-			results[idx] = entryResult{entry: entry}
-		}(i, de)
-	}
-
-	wg.Wait()
-
-	var entries []DirEntry
-	var totalSize int64
-	for _, r := range results {
-		if r.err != nil || r.entry.Name == "" {
-			continue
+			if ok && haveMeta && meta.id.device != rootMeta.id.device {
+				addIssue(p, "different filesystem omitted")
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if maxDepth > 0 {
+				rel, err := filepath.Rel(path, p)
+				if err != nil {
+					addIssue(p, err.Error())
+					return nil
+				}
+				depth := 1
+				for _, r := range rel {
+					if r == filepath.Separator {
+						depth++
+					}
+				}
+				// A directory at the limit is read, including its direct files;
+				// only deeper directories are omitted, as in the original API.
+				if d.IsDir() && depth > maxDepth {
+					addIssue(p, "depth limit omitted content")
+					return filepath.SkipDir
+				}
+			}
+			if !info.IsDir() {
+				addSize(&entry.Size, info.Size(), p)
+			}
+			if !haveMeta {
+				result.AllocationAvailable = false
+				return nil
+			}
+			if info.Mode().IsRegular() && meta.links > 1 {
+				if _, exists := seen[meta.id]; exists {
+					return nil
+				}
+				seen[meta.id] = struct{}{}
+			}
+			addSize(&entry.AllocatedBytes, meta.allocated, p)
+			return nil
+		})
+		result.Entries = append(result.Entries, entry)
+		addSize(&result.TotalSize, entry.Size, entryPath)
+		addSize(&result.AllocatedBytes, entry.AllocatedBytes, entryPath)
+		if walkErr != nil {
+			addIssue(entryPath, walkErr.Error())
+			if errors.Is(walkErr, context.Canceled) || errors.Is(walkErr, context.DeadlineExceeded) {
+				break
+			}
 		}
-		entries = append(entries, r.entry)
-		totalSize += r.entry.Size
 	}
-
-	// Sort by size descending
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Size > entries[j].Size
+	if err := ctx.Err(); err != nil && result.Complete {
+		addIssue(path, err.Error())
+	}
+	sort.SliceStable(result.Entries, func(i, j int) bool {
+		if result.AllocationAvailable {
+			return result.Entries[i].AllocatedBytes > result.Entries[j].AllocatedBytes
+		}
+		return result.Entries[i].Size > result.Entries[j].Size
 	})
-
-	// Cap entries
-	if len(entries) > maxAnalyzeEntries {
-		entries = entries[:maxAnalyzeEntries]
-	}
-
-	return &AnalyzeResult{
-		Path:      path,
-		TotalSize: totalSize,
-		Entries:   entries,
-		ScanTime:  time.Since(start),
-	}, nil
-}
-
-// dirSize recursively calculates the total size of a directory.
-// Uses atomic counter and goroutine-per-subdirectory for speed.
-func dirSize(ctx context.Context, path string, maxDepth, currentDepth int) int64 {
-	if maxDepth > 0 && currentDepth > maxDepth {
-		return 0
-	}
-
-	select {
-	case <-ctx.Done():
-		return 0
-	default:
-	}
-
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return 0
-	}
-
-	var total atomic.Int64
-
-	// For shallow directories, just iterate; for deep ones, parallelize
-	if len(entries) < 50 || currentDepth > 3 {
-		for _, e := range entries {
-			select {
-			case <-ctx.Done():
-				return total.Load()
-			default:
-			}
-
-			ep := filepath.Join(path, e.Name())
-			if e.IsDir() {
-				total.Add(dirSize(ctx, ep, maxDepth, currentDepth+1))
-			} else {
-				if fi, err := e.Info(); err == nil {
-					total.Add(fi.Size())
-				}
-			}
-		}
-	} else {
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 4)
-		for _, e := range entries {
-			ep := filepath.Join(path, e.Name())
-			if e.IsDir() {
-				wg.Add(1)
-				go func(p string) {
-					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
-					total.Add(dirSize(ctx, p, maxDepth, currentDepth+1))
-				}(ep)
-			} else {
-				if fi, err := e.Info(); err == nil {
-					total.Add(fi.Size())
-				}
-			}
-		}
-		wg.Wait()
-	}
-
-	return total.Load()
+	result.ScanTime = time.Since(start)
+	result.FinishedAt = time.Now().UTC()
+	return result, nil
 }

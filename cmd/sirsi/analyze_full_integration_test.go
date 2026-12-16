@@ -1,0 +1,73 @@
+package main_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestAnalyzeCLIReportsAllHiddenEntries(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 23; i++ {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf(".hidden-%02d", i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runSirsi(t, 30*time.Second, "analyze", root, "--json", "--limit", "1")
+	if err != nil {
+		t.Fatalf("analyze failed: %v: %s", err, stderr)
+	}
+	var result struct {
+		Complete  bool
+		TotalSize int64
+		Entries   []struct{ Name string }
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("invalid JSON: %v: %s", err, stdout)
+	}
+	if !result.Complete || result.TotalSize != 23 || len(result.Entries) != 23 {
+		t.Fatalf("JSON omitted entries or marked scan incomplete: %+v", result)
+	}
+}
+
+func TestAnalyzeCLIRejectsInvalidLimits(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"analyze", root, "--timeout", "0s"}, {"analyze", root, "--limit", "-1"}} {
+		_, _, err := runSirsi(t, 30*time.Second, args...)
+		if err == nil {
+			t.Fatalf("expected refusal for %v", args)
+		}
+	}
+}
+
+func TestAnalyzeCLIReportsIncompleteScan(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("current user can read mode-000 directory")
+	}
+	stdout, _, err := runSirsi(t, 30*time.Second, "analyze", root, "--json")
+	if err == nil {
+		t.Fatal("incomplete scan must exit nonzero")
+	}
+	var result struct {
+		Complete   bool
+		IssueCount int
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("invalid partial JSON: %v: %s", err, stdout)
+	}
+	if result.Complete || result.IssueCount == 0 {
+		t.Fatalf("missing incomplete indication: %+v", result)
+	}
+}

@@ -366,14 +366,36 @@ Removed items are moved to Trash.
 	},
 }
 
+func formatAnalyzeSize(size int64) string {
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	value := float64(size)
+	i := 0
+	for value >= 1024 && i < len(units)-1 {
+		value /= 1024
+		i++
+	}
+	if i == 0 {
+		return fmt.Sprintf("%d B", size)
+	}
+	return fmt.Sprintf("%.1f %s", value, units[i])
+}
+
 var analyzeCmd = &cobra.Command{
 	Use:   "analyze [path]",
 	Short: "Visual disk space explorer",
-	Long: `Analyze disk usage with proportional bar display.
+	Args:  cobra.MaximumNArgs(1),
+	Long: `Analyze disk usage, including hidden files.
 
   sirsi analyze              Analyze home directory
   sirsi analyze ~/Documents  Analyze specific path
-  sirsi analyze --json       Output as JSON`,
+  sirsi analyze --limit 0    Show every top-level entry
+  sirsi analyze --json       Output all entries and scan issues as JSON
+
+Allocated sizes are estimates from filesystem blocks, not guaranteed reclaimable
+space. Hard links are counted once; copy-on-write sharing and snapshots may
+still make actual space freed different. Descendant symlinks are not followed. Other
+filesystems are omitted and reported when filesystem identity is available.
+Incomplete scans return a nonzero exit after reporting their observed results.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		target, _ := os.UserHomeDir()
 		if len(args) > 0 {
@@ -383,8 +405,18 @@ var analyzeCmd = &cobra.Command{
 			output.Banner()
 			output.Header("Disk Analyzer")
 		}
+		timeout, err := cmd.Flags().GetDuration("timeout")
+		if err != nil || timeout <= 0 {
+			return fmt.Errorf("analyze: timeout must be positive")
+		}
+		limit, err := cmd.Flags().GetInt("limit")
+		if err != nil || limit < 0 {
+			return fmt.Errorf("analyze: limit must be nonnegative")
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+		defer cancel()
 		stopSpin := output.Spinner("Analyzing disk usage...")
-		res, err := jackal.Analyze(target, 0)
+		res, err := jackal.AnalyzeCtx(ctx, target, 0)
 		stopSpin()
 		if err != nil {
 			return err
@@ -392,27 +424,57 @@ var analyzeCmd = &cobra.Command{
 		if JsonOutput {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
-			return enc.Encode(res)
+			if err := enc.Encode(res); err != nil {
+				return err
+			}
+			if !res.Complete {
+				return fmt.Errorf("disk analysis incomplete: %d issue(s)", res.IssueCount)
+			}
+			return nil
+		}
+		summary := fmt.Sprintf("Analyzed %s", output.ShortenPath(target))
+		if !res.Complete {
+			summary = fmt.Sprintf("Partial analysis of %s", output.ShortenPath(target))
 		}
 		cr := &output.CommandResult{
 			Command:  "sirsi analyze",
-			Summary:  fmt.Sprintf("Analyzed %s — %s total", output.ShortenPath(target), jackal.FormatSize(res.TotalSize)),
+			Summary:  summary,
 			Duration: res.ScanTime,
 		}
 		cr.AddEvidence("Path", output.ShortenPath(target))
-		cr.AddEvidence("Total size", jackal.FormatSize(res.TotalSize))
+		cr.AddEvidence("Observed logical size", formatAnalyzeSize(res.TotalSize))
+		if res.AllocationAvailable {
+			cr.AddEvidence("Observed allocated estimate", formatAnalyzeSize(res.AllocatedBytes))
+		} else {
+			cr.AddEvidence("Allocated estimate", "unavailable")
+		}
+		if res.VolumeAvailableKnown {
+			cr.AddEvidence("Volume available", fmt.Sprintf("%s (%.1f GB)", formatAnalyzeSize(res.VolumeAvailableBytes), float64(res.VolumeAvailableBytes)/1e9))
+		} else {
+			cr.AddEvidence("Volume available", "unavailable")
+		}
+		if !res.DeviceBoundaryChecked {
+			cr.AddEvidence("Filesystem boundary", "not verified on this platform")
+		}
+		if !res.Complete {
+			cr.AddEvidence("Incomplete", fmt.Sprintf("%d issue(s); totals are partial", res.IssueCount))
+			for i, issue := range res.Issues {
+				if i == 3 {
+					break
+				}
+				cr.AddEvidence(output.ShortenPath(issue.Path), issue.Reason)
+			}
+		}
 		cr.AddEvidence("Entries", fmt.Sprintf("%d", len(res.Entries)))
-		// Show top 5 entries as evidence
-		limit := 5
-		if len(res.Entries) < limit {
+		if limit == 0 || len(res.Entries) < limit {
 			limit = len(res.Entries)
 		}
 		for _, e := range res.Entries[:limit] {
-			pct := float64(0)
-			if res.TotalSize > 0 {
-				pct = float64(e.Size) / float64(res.TotalSize) * 100
+			if res.AllocationAvailable {
+				cr.AddEvidence(e.Name, fmt.Sprintf("%s allocated; %s logical", formatAnalyzeSize(e.AllocatedBytes), formatAnalyzeSize(e.Size)))
+			} else {
+				cr.AddEvidence(e.Name, fmt.Sprintf("%s logical", formatAnalyzeSize(e.Size)))
 			}
-			cr.AddEvidence(e.Name, fmt.Sprintf("%s (%.1f%%)", jackal.FormatSize(e.Size), pct))
 		}
 		if len(res.Entries) > limit {
 			cr.AddEvidence("...", fmt.Sprintf("+%d more entries", len(res.Entries)-limit))
@@ -421,6 +483,9 @@ var analyzeCmd = &cobra.Command{
 		cr.AddNextAction("sirsi purge", "Remove stale build artifacts")
 		cr.AddNextAction("sirsi scan", "Full infrastructure waste scan")
 		cr.Render()
+		if !res.Complete {
+			return fmt.Errorf("disk analysis incomplete: %d issue(s)", res.IssueCount)
+		}
 		return nil
 	},
 }
@@ -781,6 +846,8 @@ func init() {
 	diagramCmd.Flags().BoolVar(&diagramHTML, "html", false, "Generate self-contained HTML")
 
 	// Core commands
+	analyzeCmd.Flags().Duration("timeout", 5*time.Minute, "scan deadline; a blocked filesystem call may delay stopping")
+	analyzeCmd.Flags().Int("limit", 20, "top-level entries to display; 0 shows all (JSON always shows all)")
 	scanCmd.Flags().BoolVar(&anubisAll, "all", false, "Scan all categories")
 	ghostsCmd.Flags().BoolVar(&anubisSudo, "sudo", false, "Include system directories (requires sudo)")
 	// Safe ghost-clean lever (Rule A1): dry-run default, trash-first, protected-aware.
