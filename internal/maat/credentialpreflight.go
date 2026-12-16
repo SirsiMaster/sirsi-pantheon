@@ -3,6 +3,7 @@ package maat
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -22,6 +23,7 @@ type ReleaseCredentialPreflight struct {
 	SchemaVersion                     int                      `json:"schema_version"`
 	TeamID                            string                   `json:"team_id"`
 	Fingerprint                       string                   `json:"fingerprint"`
+	ReviewDigest                      string                   `json:"review_digest"`
 	DeveloperIdentities               []ReleaseSigningIdentity `json:"developer_identities"`
 	ObservedNonDeveloperIdentityTypes []string                 `json:"observed_non_developer_identity_types"`
 	NotarizationObserved              bool                     `json:"notarization_observed"`
@@ -79,7 +81,7 @@ func PreflightReleaseCredentials() (ReleaseCredentialPreflight, error) {
 	}
 	findings = append(findings, credentialFinding("notarization-credential", "Notarization readiness was intentionally not inspected: Ma'at does not read secrets or contact Apple in this preflight.", "Use the protected release workflow to validate one complete notarization credential set without exposing its secrets."))
 	if runErr != nil {
-		findings = append(findings, credentialFinding("security-identity-observation", "macOS could not complete the public identity observation.", "Unlock the release keychain/session, then re-run this readiness check. No identity was inferred."))
+		findings = append(findings, credentialFinding("security-identity-observation", "macOS could not complete the public identity observation.", "Inspect the configured signing route and retry the public identity observation. No identity was inferred."))
 	}
 
 	fingerprint := credentialFingerprint(identities, observedNonDeveloperTypes, runErr)
@@ -99,7 +101,27 @@ func PreflightReleaseCredentials() (ReleaseCredentialPreflight, error) {
 	if err != nil {
 		return ReleaseCredentialPreflight{}, fmt.Errorf("maat credential preflight: construct verdict: %w", err)
 	}
-	return ReleaseCredentialPreflight{SchemaVersion: SystemOneSchemaVersion, TeamID: PantheonDeveloperTeamID, Fingerprint: "sha256=" + fingerprint, DeveloperIdentities: identities, ObservedNonDeveloperIdentityTypes: observedNonDeveloperTypes, NotarizationObserved: false, RecoveryPlan: recoveryPlan, Verdict: verdict}, nil
+	result := ReleaseCredentialPreflight{SchemaVersion: SystemOneSchemaVersion, TeamID: PantheonDeveloperTeamID, Fingerprint: "sha256=" + fingerprint, DeveloperIdentities: identities, ObservedNonDeveloperIdentityTypes: observedNonDeveloperTypes, NotarizationObserved: false, RecoveryPlan: recoveryPlan, Verdict: verdict}
+	result.ReviewDigest, err = credentialReviewDigest(result.Fingerprint, result.Verdict)
+	if err != nil {
+		return ReleaseCredentialPreflight{}, fmt.Errorf("maat credential preflight: bind review: %w", err)
+	}
+	return result, nil
+}
+
+// credentialReviewDigest binds the public observation and its exact verdict to a
+// separate review domain. It does not establish notarization or key custody.
+func credentialReviewDigest(fingerprint string, verdict MaatVerdict) (string, error) {
+	raw, err := json.Marshal(struct {
+		Domain      string      `json:"domain"`
+		Fingerprint string      `json:"fingerprint"`
+		Verdict     MaatVerdict `json:"verdict"`
+	}{"sirsi.maat.credential-review.v1", fingerprint, verdict})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256=" + hex.EncodeToString(sum[:]), nil
 }
 
 // ProtectedReleaseRecoveryPlan is the canonical non-secret recovery contract

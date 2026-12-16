@@ -23,16 +23,18 @@ import (
 // It is intentionally a fact record: consumers render it, but never infer an
 // authorization absent from its determination and evidence reference.
 type Decision struct {
-	Time          string `json:"time"`
-	Host          string `json:"host"`
-	Kind          string `json:"kind"`
-	Requester     string `json:"requester"`
-	Resource      string `json:"resource,omitempty"`
-	Assessed      string `json:"assessed"`
-	Affected      string `json:"affected,omitempty"`
-	Determination string `json:"determination"`
-	Why           string `json:"why"`
-	Evidence      string `json:"evidence,omitempty"`
+	// releaseRawJSON is used only by the pinned release reader for exact-line binding.
+	releaseRawJSON string
+	Time           string `json:"time"`
+	Host           string `json:"host"`
+	Kind           string `json:"kind"`
+	Requester      string `json:"requester"`
+	Resource       string `json:"resource,omitempty"`
+	Assessed       string `json:"assessed"`
+	Affected       string `json:"affected,omitempty"`
+	Determination  string `json:"determination"`
+	Why            string `json:"why"`
+	Evidence       string `json:"evidence,omitempty"`
 	// OriginEvidence links an evidence-bound decision to the exact observation
 	// that produced it. ResolutionFor binds an explicit owner acceptance to its
 	// review. These are factual links, not independent authorization.
@@ -41,6 +43,9 @@ type Decision struct {
 	// SystemOne is Ma'at's strict local screen. It is advisory evidence only;
 	// the recorded screen does not become mutation or release authority.
 	SystemOne *MaatVerdict `json:"system_one,omitempty"`
+	// ReleaseReview binds a local preflight recording attempt to its reviewed
+	// observation. It is evidence only and grants no release authority.
+	ReleaseReview *ReleaseReviewAttempt `json:"release_review,omitempty"`
 	// SystemOneCalibration binds one recorded local auto-pass to a distinct
 	// independent outcome. It is audit evidence only, never a local grant.
 	SystemOneCalibration           *CalibrationRecord              `json:"system_one_calibration,omitempty"`
@@ -157,6 +162,9 @@ func RecordReport(j DecisionJournal, requester string, report *Report) error {
 // state. It is a projection, not the reservation scheduler's authority.
 type FileDecisionJournal struct {
 	Path string
+	// ReleaseIntentAnchor is the stable parent of release-attempt sidecars.
+	// Empty uses the current user's Sirsi state directory.
+	ReleaseIntentAnchor string
 }
 
 // JournalIssue is a bounded, non-content-bearing description of a record the
@@ -195,12 +203,17 @@ type JournalIntegrity struct {
 // JournalRepairReceipt names the retained original and the verified active
 // projection after a confirmation-gated repair. It never claims that a
 // malformed historical record was fixed; the original bytes remain available
-// in BackupPath and only the active Casebook projection is rebuilt.
+// in BackupPath and only the active Casebook projection is rebuilt. The
+// observation records a pre-publication check only. Its presence does not
+// prove the repair returned success or passed later checks; consumers must
+// independently revalidate all evidence and current bindings.
 type JournalRepairReceipt struct {
-	BackupPath     string `json:"backup_path"`
-	OriginalDigest string `json:"original_digest"`
-	RemovedCount   int    `json:"removed_count"`
-	RetainedCount  int    `json:"retained_count"`
+	BackupPath      string `json:"backup_path"`
+	ManifestPath    string `json:"manifest_path,omitempty"`
+	ObservationPath string `json:"observation_path,omitempty"`
+	OriginalDigest  string `json:"original_digest"`
+	RemovedCount    int    `json:"removed_count"`
+	RetainedCount   int    `json:"retained_count"`
 }
 
 const maxRetainedJournalIssues = 20
@@ -724,6 +737,14 @@ func normalizeDecision(decision *Decision) error {
 }
 
 func validateDecision(decision Decision) error {
+	if decision.Kind == "release review attempt" && decision.ReleaseReview == nil {
+		return fmt.Errorf("maat decision journal: release review attempt requires its binding")
+	}
+	if decision.ReleaseReview != nil {
+		if err := decision.ReleaseReview.validate(decision); err != nil {
+			return fmt.Errorf("maat decision journal: invalid release review: %w", err)
+		}
+	}
 	if decision.BinaryDriftInactiveDisposition != nil {
 		if decision.Kind != "diagnostic owner acceptance" || decision.SystemOne != nil || decision.SystemOneCalibration != nil || decision.FailureMemoryReceipt != nil || decision.FailureMemoryIncidentKeys != nil || decision.SourceQualification != nil || decision.LifecycleAdoption != nil {
 			return fmt.Errorf("invalid binary-drift inactive disposition payload combination")

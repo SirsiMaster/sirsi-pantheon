@@ -163,6 +163,11 @@ func TestPreflightReleaseCredentialsKeepsSecurityObservationFailureActionable(t 
 	if !strings.Contains(claims, "macOS could not complete") {
 		t.Fatalf("findings = %+v", preflight.Verdict.Findings)
 	}
+	for _, finding := range preflight.Verdict.Findings {
+		if finding.ID == "security-identity-observation" && (!strings.Contains(finding.FixHint, "signing route") || strings.Contains(strings.ToLower(finding.FixHint), "unlock")) {
+			t.Fatalf("observation failure implies an unproven login remedy: %q", finding.FixHint)
+		}
+	}
 	if len(preflight.DeveloperIdentities) != 0 || len(preflight.ObservedNonDeveloperIdentityTypes) != 0 {
 		t.Fatalf("partial output was treated as an observation: %+v", preflight)
 	}

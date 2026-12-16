@@ -374,6 +374,8 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
     @Binding var section: MaatWorkspaceSection
     @Environment(\.snapshotMode) private var snapshotMode
     @StateObject private var historyRefresh: MaatHistoryRefreshStore
+    @ObservedObject private var releaseRecords: MaatReleaseRecordCoordinator
+    @ObservedObject private var credentialRecords: MaatReleaseRecordCoordinator
     private var casebook: MaatCasebookProjection? { historyRefresh.state.projection }
     private var loading: Bool { historyRefresh.state.loading }
     private var loadError: String? { historyRefresh.state.error }
@@ -384,22 +386,47 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
     @State private var releasePreflightInFlight = false
     @State private var releasePreflightError: String?
     @State private var confirmReleasePreflight = false
-    @State private var releasePreflightRecorded = false
+    @State private var displayedReleaseAttemptID: String?
+    @State private var releaseReviewBinding = MaatReleaseReviewBinding()
+    @State private var reviewedReleaseTicket: MaatReleaseReviewBinding.Ticket?
+    @State private var pendingReleaseReview: MaatReleaseReviewBinding.Ticket?
+    @State private var pendingReleaseDigest = ""
+    @State private var retainedReleaseAttempt: MaatReleasePendingIntent?
+    @State private var confirmRetainedReleaseAttempt = false
+    @State private var confirmEmptyReleaseStore = false
     @State private var credentialPreflight: MaatReleaseCredentialPreflight?
     @State private var credentialPreflightInFlight = false
     @State private var credentialPreflightError: String?
     @State private var confirmCredentialPreflight = false
-    @State private var credentialPreflightRecorded = false
+    @State private var displayedCredentialAttemptID: String?
+    @State private var pendingCredentialDigest = ""
+    @State private var retainedCredentialAttempt: MaatReleasePendingIntent?
+    @State private var confirmRetainedCredentialAttempt = false
+    @State private var repairRequest: MaatRepairRequest?
     @State private var didOpenReleasePreflight = false
     let opensReleasePreflight: Bool
     let diagnosticRefresh: (() async -> Void)?
     let primaryRootScrollPosition: Binding<CGFloat>?
+
+    private var releaseRecordConfirmed: Bool {
+        guard let id = displayedReleaseAttemptID, let preflight = releasePreflight else { return false }
+        return releaseRecords.isConfirmed(attemptID: id, root: preflight.root, digest: preflight.reviewDigest)
+    }
+
+    private var credentialReceipt: MaatReleaseRecordCoordinator.Receipt? {
+        guard let id = displayedCredentialAttemptID, let preflight = credentialPreflight,
+              credentialRecords.isConfirmed(attemptID: id, root: "/", digest: preflight.reviewDigest),
+              case .some(.recorded(let receipt)) = credentialRecords.phases[id] else { return nil }
+        return receipt
+    }
 
     init(engine: SirsiEngine, section: Binding<MaatWorkspaceSection>, preloaded: MaatCasebookProjection? = nil,
          opensReleasePreflight: Bool = false, historyStore: MaatHistoryRefreshStore? = nil,
          diagnosticRefresh: (() async -> Void)? = nil,
          primaryRootScrollPosition: Binding<CGFloat>? = nil) {
         self.engine = engine
+        _releaseRecords = ObservedObject(wrappedValue: engine.maatCaseOperations.releaseRecord)
+        _credentialRecords = ObservedObject(wrappedValue: engine.maatCaseOperations.credentialRecord)
         _section = section
         _historyRefresh = StateObject(wrappedValue: historyStore ?? MaatHistoryRefreshStore(projection: preloaded))
         self.opensReleasePreflight = opensReleasePreflight
@@ -412,18 +439,22 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             if let casebook {
                 systemOneBody(casebook)
             } else if loading {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("Searching retained history…")
-                        .sirsiFont(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Button("Cancel") { historyRefresh.cancel() }
-                        .buttonStyle(.bordered)
+                MaybeScroll {
+                    VStack(spacing: 10) {
+                        if opensReleasePreflight { releasePreflightControl }
+                        ProgressView()
+                        Text("Searching retained history…")
+                            .sirsiFont(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("Cancel") { historyRefresh.cancel() }
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let loadError {
                 MaybeScroll {
                     VStack(spacing: 12) {
+                        if opensReleasePreflight { releasePreflightControl }
                         unavailableState(loadError)
                         screenImportControl
                         MaatLifecycleControl(engine: engine)
@@ -433,7 +464,10 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                 }
             } else {
                 MaybeScroll {
-                    unavailableState("Pantheon did not receive a Ma'at Casebook projection. No System One result was inferred.")
+                    VStack(spacing: 12) {
+                        if opensReleasePreflight { releasePreflightControl }
+                        unavailableState("Pantheon did not receive a Ma'at Casebook projection. No System One result was inferred.")
+                    }
                 }
             }
         }
@@ -441,6 +475,8 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             guard casebook == nil else { return }
             await load()
         }
+        .task { if !snapshotMode { releaseRecords.refreshRetained(); credentialRecords.refreshRetained() } }
+        .onChange(of: engine.projectRoot) { _ in invalidateReleaseReview() }
         .fileImporter(isPresented: $showScreenPicker, allowedContentTypes: [.json], allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
@@ -460,13 +496,56 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             Button("Record in Ma'at Casebook") { Task { await recordReleasePreflight() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This records the exact non-executing source observation in the local Casebook. It does not build, package, sign, notarize, publish, or authorize a release.")
+            Text("Ma’at will record the reviewed non-executing observation only if the project and review digest still match. It does not build, package, sign, notarize, publish, or authorize a release.\nProject: \(pendingReleaseReview?.root ?? "No reviewed project")\nReview digest: \(pendingReleaseDigest)")
         }
         .confirmationDialog("Record this release credential readiness check?", isPresented: $confirmCredentialPreflight, titleVisibility: .visible) {
             Button("Record in Ma'at Casebook") { Task { await recordCredentialPreflight() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This retains public certificate-name and fingerprint evidence only. It does not read private keys, passwords, notarization material, or contact Apple.")
+            Text("Ma’at will record only if the public certificate observation still matches the reviewed digest. It does not read private keys, passwords, notarization material, or contact Apple.\nReview digest: \(pendingCredentialDigest)")
+        }
+        .confirmationDialog("Reconcile this retained credential review?", isPresented: $confirmRetainedCredentialAttempt, titleVisibility: .visible) {
+            Button("Reconcile retained attempt") {
+                if let attempt = retainedCredentialAttempt { Task { await reconcileCredential(attempt) } }
+            }
+            Button("Recover prepared record") {
+                if let attempt = retainedCredentialAttempt { Task { await reconcileCredential(attempt, recoverPrepared: true) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Reconcile uses the same attempt ID. Recover prepared record can append only the exact retained record after verifying its journal and binding; it does not observe current readiness. No signing or release is started.\nAttempt: \(retainedCredentialAttempt?.attemptID ?? "Unavailable")")
+        }
+        .confirmationDialog("Reconcile this retained release review?", isPresented: $confirmRetainedReleaseAttempt, titleVisibility: .visible) {
+            Button("Reconcile retained attempt") {
+                if let attempt = retainedReleaseAttempt { Task { await reconcileRetainedRelease(attempt) } }
+            }
+            Button("Recover prepared record") {
+                if let attempt = retainedReleaseAttempt { Task { await reconcileRetainedRelease(attempt, recoverPrepared: true) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Reconcile uses the same attempt ID. Recover prepared record can append only the exact retained record after verifying its journal and binding; it does not inspect the current project. It does not build, sign or publish.\nProject: \(retainedReleaseAttempt?.root ?? "Unavailable")\nAttempt: \(retainedReleaseAttempt?.attemptID ?? "Unavailable")")
+        }
+        .sheet(item: $repairRequest) { request in
+            MaatRepairSelectionView(request: request) { selection in
+                repairRequest = nil
+                guard let selection else { return }
+                Task {
+                    let coordinator = request.credential ? credentialRecords : releaseRecords
+                    await coordinator.reconcileRepair(request.intent, selection: selection)
+                }
+            }
+        }
+        .confirmationDialog("Initialize the empty local review store?", isPresented: $confirmEmptyReleaseStore, titleVisibility: .visible) {
+            Button("Initialize empty store") {
+                if releaseRecords.emptySetupNeedsReview { releaseRecords.initializeEmptyStoreAfterReview() }
+                else { credentialRecords.initializeEmptyStoreAfterReview() }
+                releaseRecords.refreshRetained()
+                credentialRecords.refreshRetained()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("An empty store can reflect missing prior evidence. Initialization will not recover it. Continue only after reconciling any earlier attempts; no existing entries will be overwritten.")
         }
         .onDisappear {
             historyRefresh.cancel()
@@ -923,9 +1002,7 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ProjectBar(engine: engine) {
-                    releasePreflight = nil
-                    releasePreflightError = nil
-                    releasePreflightRecorded = false
+                    invalidateReleaseReview()
                 }
             }
             if engine.projectRoot != nil {
@@ -952,7 +1029,7 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             credentialPreflightControl
             if let releasePreflight {
                 releasePreflightSummary(releasePreflight)
-                if releasePreflightRecorded {
+                if releaseRecordConfirmed {
                     operationState(
                         "Recorded in Ma'at Casebook",
                         detail: "This exact observation is retained. Review the decision below or start a fresh inspection after the source changes.",
@@ -961,16 +1038,62 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                     )
                 } else {
                     SnapshotActionButton {
-                        confirmReleasePreflight = true
+                        if let ticket = reviewedReleaseTicket,
+                           releaseReviewBinding.isCurrent(ticket, selectedRoot: engine.projectRoot),
+                           MaatReleaseReviewBinding.validDigest(releasePreflight.reviewDigest) {
+                            pendingReleaseReview = ticket
+                            pendingReleaseDigest = releasePreflight.reviewDigest
+                            confirmReleasePreflight = true
+                        }
                     } label: {
                         Label("Record in Ma'at Casebook", systemImage: "checkmark.shield")
                     }
+                    .disabled(releasePreflightInFlight || !releaseRecords.retainedStateVerified)
                 }
-                Text(releasePreflightRecorded
-                     ? "The Casebook was refreshed from this exact retained preflight. The delivery boundary still requires separate credentialed release proof."
+                Text(releaseRecordConfirmed
+                     ? "This reviewed preflight was recorded. Check Casebook history for the result; a separate credentialed release proof is still required."
                      : "Review the checks below, then explicitly record this exact observation so it appears in the shared Ma'at Casebook.")
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !releaseRecords.intents.isEmpty {
+                Divider()
+                Text("Retained release review attempts").sirsiFont(.subheadline)
+                ForEach(releaseRecords.intents, id: \.attemptID) { attempt in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(attempt.root).sirsiFont(.caption).textSelection(.enabled)
+                        Text("Attempt \(attempt.attemptID) · \(attempt.reviewDigest)").sirsiFont(.caption2).textSelection(.enabled)
+                        retainedReleasePhase(attempt)
+                        Text("Repair reconciliation does not verify continuity of later journal history.").sirsiFont(.caption).foregroundStyle(.secondary)
+                        if releaseRecords.repairedAttempts.contains(attempt.attemptID) {
+                            Text("Repaired attempt reconciled. Continuity of later journal history remains unverified.").sirsiFont(.caption).foregroundStyle(.orange)
+                        }
+                        SnapshotActionButton {
+                            retainedReleaseAttempt = attempt
+                            confirmRetainedReleaseAttempt = true
+                        } label: { Text("Reconcile retained attempt") }
+                        .buttonStyle(.bordered)
+                        .disabled(releaseRecords.phases[attempt.attemptID] == .running)
+                        SnapshotActionButton {
+                            repairRequest = MaatRepairRequest(intent: attempt, credential: false)
+                        } label: { Text("Reconcile with reviewed repair files…") }
+                        .buttonStyle(.bordered)
+                        .disabled(releaseRecords.phases[attempt.attemptID] == .running)
+                    }
+                }
+            }
+            if let issue = releaseRecords.issue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill").sirsiFont(.caption).foregroundStyle(.orange)
+                SnapshotActionButton { releaseRecords.refreshRetained() } label: { Text("Refresh retained attempts") }.buttonStyle(.bordered)
+            }
+            if releaseRecords.emptySetupNeedsReview {
+                SnapshotActionButton { confirmEmptyReleaseStore = true } label: { Text("Review empty store setup") }.buttonStyle(.bordered)
+            }
+            if let notice = releaseReviewBinding.visibleNotice(retainedVerified: releaseRecordConfirmed) {
+                Label(notice, systemImage: "info.circle")
+                    .sirsiFont(.caption)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let releasePreflightError {
@@ -987,6 +1110,20 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+    }
+
+    @ViewBuilder private func retainedReleasePhase(_ attempt: MaatReleasePendingIntent) -> some View {
+        switch releaseRecords.phases[attempt.attemptID] {
+        case .some(.recorded(let receipt)):
+            Text("Matching record retained at \(receipt.recordedAt). \(receipt.screenAmbiguous ? "Screen evidence is ambiguous." : "")")
+                .sirsiFont(.caption).foregroundStyle(receipt.screenAmbiguous ? .orange : .green)
+        case .some(.running):
+            Text("Reconciling this attempt…").sirsiFont(.caption)
+        case .some(.uncertain):
+            Text("Outcome unconfirmed; retain and reconcile this same attempt.").sirsiFont(.caption).foregroundStyle(.orange)
+        default:
+            Text("Retained locally; its outcome has not been checked in this session.").sirsiFont(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private var credentialPreflightControl: some View {
@@ -1015,20 +1152,64 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             }
             if let credentialPreflight {
                 credentialPreflightSummary(credentialPreflight)
-                if credentialPreflightRecorded {
+                if let receipt = credentialReceipt {
                     operationState(
                         "Readiness evidence recorded",
-                        detail: "The public metadata result is retained in Casebook. It is not a signing or notarization authorization.",
+                        detail: receipt.credentialStatusText,
                         symbol: "checkmark.seal.fill",
                         tint: .green
                     )
                 } else {
                     SnapshotActionButton {
+                        pendingCredentialDigest = credentialPreflight.reviewDigest
                         confirmCredentialPreflight = true
                     } label: {
                         Label("Record readiness evidence", systemImage: "checkmark.shield")
                     }
+                    .disabled(credentialPreflight.reviewDigest.isEmpty || !credentialRecords.retainedStateVerified || credentialPreflightInFlight)
                 }
+            }
+            if !credentialRecords.intents.isEmpty {
+                Text("Retained credential review attempts").sirsiFont(.subheadline)
+                ForEach(credentialRecords.intents, id: \.attemptID) { attempt in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Attempt \(attempt.attemptID) · \(attempt.reviewDigest)").sirsiFont(.caption2).textSelection(.enabled)
+                        switch credentialRecords.phases[attempt.attemptID] {
+                        case .some(.recorded(let receipt)):
+                            Text("\(receipt.credentialStatusText) Retained at \(receipt.recordedAt). \(receipt.screenAmbiguous ? "Screen evidence is ambiguous." : "")").sirsiFont(.caption)
+                            if receipt.repairReconciled == true && receipt.historyContinuityUnverified == true {
+                                Text("Repaired attempt reconciled. Continuity of later journal history remains unverified.").sirsiFont(.caption).foregroundStyle(.orange)
+                            }
+                        case .some(.running): Text("Reconciling this attempt…").sirsiFont(.caption)
+                        default: Text("Outcome unconfirmed; reconcile this same attempt.").sirsiFont(.caption)
+                        }
+                        Text("Repair reconciliation does not verify continuity of later journal history.").sirsiFont(.caption).foregroundStyle(.secondary)
+                        SnapshotActionButton {
+                            retainedCredentialAttempt = attempt
+                            confirmRetainedCredentialAttempt = true
+                        } label: { Text("Reconcile retained credential attempt") }
+                        .buttonStyle(.bordered)
+                        .disabled(credentialRecords.phases[attempt.attemptID] == .running)
+                        SnapshotActionButton {
+                            repairRequest = MaatRepairRequest(intent: attempt, credential: true)
+                        } label: { Text("Reconcile with reviewed repair files…") }
+                        .buttonStyle(.bordered)
+                        .disabled(credentialRecords.phases[attempt.attemptID] == .running)
+                    }
+                }
+            }
+            if let issue = credentialRecords.issue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill").sirsiFont(.caption).foregroundStyle(.orange)
+                SnapshotActionButton { credentialRecords.refreshRetained() } label: { Text("Refresh credential attempts") }.buttonStyle(.bordered)
+            }
+            if !credentialRecords.partialCredentialFiles.isEmpty {
+                Text("Retained incomplete credential completion files (kept for custody):").sirsiFont(.caption)
+                ForEach(credentialRecords.partialCredentialFiles, id: \.self) { name in
+                    Text(name).sirsiFont(.caption2).textSelection(.enabled)
+                }
+            }
+            if credentialRecords.emptySetupNeedsReview {
+                SnapshotActionButton { confirmEmptyReleaseStore = true } label: { Text("Review empty store setup") }.buttonStyle(.bordered)
             }
             if let credentialPreflightError {
                 Label(credentialPreflightError, systemImage: "exclamationmark.triangle.fill")
@@ -1230,51 +1411,95 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
         if sourceImport.error == nil && sourceImport.result != nil { await load() }
     }
 
+    @MainActor private func invalidateReleaseReview() {
+        releaseReviewBinding.invalidate()
+        reviewedReleaseTicket = nil
+        pendingReleaseReview = nil
+        pendingReleaseDigest = ""
+        confirmReleasePreflight = false
+        releasePreflight = nil
+        releasePreflightError = nil
+        displayedReleaseAttemptID = nil
+        releasePreflightInFlight = false
+    }
+
     @MainActor private func inspectReleasePreflight() async {
-        guard let root = engine.projectRoot else { return }
+        guard let root = engine.projectRoot, !releasePreflightInFlight else { return }
+        let ticket = releaseReviewBinding.begin(root: root)
         releasePreflightInFlight = true
         releasePreflightError = nil
-        releasePreflightRecorded = false
+        displayedReleaseAttemptID = nil
+        releasePreflight = nil
+        reviewedReleaseTicket = nil
         let raw = await SirsiEngine.run(args: ["maat", "preflight", "release", "--root", root, "--json"], stdin: nil)
-        guard let result = MaatReleaseContractPreflight.decode(raw) else {
+        guard releaseReviewBinding.isCurrent(ticket, selectedRoot: engine.projectRoot) else { return }
+        guard let result = MaatReleaseContractPreflight.decode(raw),
+              MaatReleaseReviewBinding.canonical(result.root) == ticket.root,
+              MaatReleaseReviewBinding.validDigest(result.reviewDigest) else {
             releasePreflight = nil
-            releasePreflightError = "Ma'at could not read a typed release-contract result. Nothing was recorded or executed. Check the selected project, then retry this exact inspection. \(SirsiEngine.firstMeaningful(raw))"
+            releasePreflightError = "Ma’at could not verify a typed result with a reviewed digest for this project. No record was requested. Update the paired CLI if needed, then inspect again."
             releasePreflightInFlight = false
             return
         }
         releasePreflight = result
+        reviewedReleaseTicket = ticket
         releasePreflightInFlight = false
     }
 
     @MainActor private func recordReleasePreflight() async {
-        guard let root = engine.projectRoot else { return }
-        releasePreflightInFlight = true
-        releasePreflightError = nil
-        let raw = await SirsiEngine.run(args: ["maat", "preflight", "release", "--root", root, "--confirm", "--json"], stdin: nil)
-        guard let result = MaatReleaseContractPreflight.decode(raw) else {
-            releasePreflightError = "Ma'at could not record this release-contract observation. The project was not changed and no release action ran. Retry the inspection, then confirm only after reviewing the typed checks. \(SirsiEngine.firstMeaningful(raw))"
-            releasePreflightInFlight = false
+        guard let ticket = pendingReleaseReview,
+              releaseReviewBinding.isCurrent(ticket, selectedRoot: engine.projectRoot),
+              MaatReleaseReviewBinding.validDigest(pendingReleaseDigest) else {
+            releasePreflightError = "The reviewed project changed. Inspect the selected project again before recording."
             return
         }
-        releasePreflight = result
-        releasePreflightRecorded = !result.decisionEvidence.isEmpty
-        if releasePreflightRecorded {
-            await load()
-        } else {
-            releasePreflightError = "Ma'at returned the observation but did not confirm a Casebook evidence record. Nothing was treated as accepted; inspect the result and retry confirmation."
-        }
+        let digest = pendingReleaseDigest
+        pendingReleaseReview = nil
+        pendingReleaseDigest = ""
+        releasePreflightInFlight = true
+        releasePreflightError = nil
+        let outcome = await releaseRecords.start(root: ticket.root, digest: digest)
+        guard releaseReviewBinding.isCurrent(ticket, selectedRoot: engine.projectRoot) else { return }
         releasePreflightInFlight = false
+        switch outcome {
+        case .started(let attempt):
+            if case .some(.recorded(let receipt)) = releaseRecords.phases[attempt.attemptID] {
+                displayedReleaseAttemptID = attempt.attemptID
+                releaseReviewBinding.setNotice("Matching review record retained at \(receipt.recordedAt). Check Casebook history separately.")
+                await historyRefresh.refresh(scope: "system-one")
+            } else {
+                releasePreflightError = "The outcome is unconfirmed. Reconcile the retained attempt before creating another."
+            }
+        case .existing:
+            releasePreflightError = "This review already has a retained attempt. Reconcile that attempt below."
+        case .unavailable:
+            releasePreflightError = "The attempt could not be prepared safely. Inspect retained attempts before retrying."
+        }
+    }
+
+    @MainActor private func reconcileRetainedRelease(_ attempt: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
+        let requestTicket = reviewedReleaseTicket
+        await releaseRecords.reconcile(attempt, recoverPrepared: recoverPrepared)
+        guard let ticket = requestTicket, reviewedReleaseTicket == ticket, let preflight = releasePreflight,
+              releaseReviewBinding.mayPresent(ticket, selectedRoot: engine.projectRoot, attemptRoot: attempt.root,
+                                              attemptDigest: attempt.reviewDigest, reviewDigest: preflight.reviewDigest),
+              releaseRecords.isConfirmed(attemptID: attempt.attemptID, root: attempt.root, digest: attempt.reviewDigest),
+              case .some(.recorded(let receipt)) = releaseRecords.phases[attempt.attemptID] else { return }
+        displayedReleaseAttemptID = attempt.attemptID
+        releasePreflightError = nil
+        releaseReviewBinding.setNotice("Matching review record retained at \(receipt.recordedAt). Check Casebook history separately.")
+        await historyRefresh.refresh(scope: "system-one")
     }
 
     @MainActor private func inspectCredentialPreflight() async {
         guard !credentialPreflightInFlight else { return }
         credentialPreflightInFlight = true
         credentialPreflightError = nil
-        credentialPreflightRecorded = false
+        displayedCredentialAttemptID = nil
         let raw = await SirsiEngine.run(args: ["maat", "preflight", "credentials", "--json"], stdin: nil)
         guard let result = MaatReleaseCredentialPreflight.decode(raw) else {
             credentialPreflight = nil
-            credentialPreflightError = "Ma'at could not read a typed local credential readiness result. Nothing was recorded, signed, or released. Unlock the release keychain/session if needed, then retry. \(SirsiEngine.firstMeaningful(raw))"
+            credentialPreflightError = "Ma'at could not read a typed local credential readiness result. Nothing was recorded, signed, or released. Check the configured signing route, then retry. \(SirsiEngine.firstMeaningful(raw))"
             credentialPreflightInFlight = false
             return
         }
@@ -1283,29 +1508,92 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
     }
 
     @MainActor private func recordCredentialPreflight() async {
-        guard !credentialPreflightInFlight else { return }
+        guard !credentialPreflightInFlight, let current = credentialPreflight, current.reviewDigest == pendingCredentialDigest else { return }
         credentialPreflightInFlight = true
         credentialPreflightError = nil
-        let raw = await SirsiEngine.run(args: ["maat", "preflight", "credentials", "--confirm", "--json"], stdin: nil)
-        guard let result = MaatReleaseCredentialPreflight.decode(raw) else {
-            credentialPreflightError = "Ma'at could not record this credential readiness evidence. No release action ran. Retry the check, then confirm only after reviewing the public metadata. \(SirsiEngine.firstMeaningful(raw))"
-            credentialPreflightInFlight = false
-            return
-        }
-        credentialPreflight = result
-        credentialPreflightRecorded = !result.decisionEvidence.isEmpty
-        if credentialPreflightRecorded {
-            await load()
-        } else {
-            credentialPreflightError = "Ma'at returned the readiness check but did not confirm a Casebook evidence record. Nothing was treated as accepted."
+        let outcome = await credentialRecords.start(root: "/", digest: pendingCredentialDigest)
+        switch outcome {
+        case .started(let intent):
+            let confirmed = credentialPreflight?.reviewDigest == intent.reviewDigest && credentialRecords.isConfirmed(attemptID: intent.attemptID, root: "/", digest: intent.reviewDigest)
+            if confirmed { displayedCredentialAttemptID = intent.attemptID; await load() }
+            else { credentialPreflightError = "Outcome unconfirmed. Reconcile the retained credential attempt; do not start a fresh attempt." }
+        case .existing:
+            credentialPreflightError = "A matching attempt is retained. Reconcile it using the same attempt ID."
+        case .unavailable:
+            credentialPreflightError = "The attempt could not be prepared safely. Inspect retained credential attempts before retrying."
         }
         credentialPreflightInFlight = false
     }
 
-    @MainActor private func load(cursor: String? = nil) async {
-        await historyRefresh.load(scope: "system-one", cursor: cursor) { args in
-            await SirsiEngine.runJSONRead(args: args)
+    @MainActor private func reconcileCredential(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
+        await credentialRecords.reconcile(intent, recoverPrepared: recoverPrepared)
+        if credentialPreflight?.reviewDigest == intent.reviewDigest && credentialRecords.isConfirmed(attemptID: intent.attemptID, root: "/", digest: intent.reviewDigest) {
+            displayedCredentialAttemptID = intent.attemptID
+            credentialPreflightError = nil
+            await load()
         }
+    }
+
+    @MainActor private func load(cursor: String? = nil) async {
+        await historyRefresh.loadOwned(scope: "system-one", cursor: cursor)
+    }
+}
+
+private struct MaatRepairRequest: Identifiable {
+    let id = UUID()
+    let intent: MaatReleasePendingIntent
+    let credential: Bool
+}
+
+// Selecting files does not read them or establish their provenance. The CLI validates them.
+private struct MaatRepairSelectionView: View {
+    let request: MaatRepairRequest
+    let finish: (MaatReleaseRecordCoordinator.RepairSelection?) -> Void
+    @State private var name = ""
+    @State private var observation: URL?
+    @State private var manifest: URL?
+    @State private var attested = false
+
+    private var selection: MaatReleaseRecordCoordinator.RepairSelection {
+        .init(observationName: name, observationPath: observation?.path ?? "",
+              manifestPath: manifest?.path ?? "", attested: attested)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Reconcile repaired attempt").sirsiFont(.headline)
+            Text("Attempt: \(request.intent.attemptID)\nReview digest: \(request.intent.reviewDigest)\nProject: \(request.intent.root)")
+                .sirsiFont(.caption).textSelection(.enabled)
+            Text("Select the independently retained observation and manifest you reviewed. Enter the original journal observation filename, not the selected file’s name unless they match. Selection does not verify provenance.")
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Original observation filename", text: $name)
+            HStack {
+                Button("Choose observation…") { observation = chooseFile() ?? observation; attested = false }
+                Text(observation?.path ?? "No observation selected").textSelection(.enabled)
+            }
+            HStack {
+                Button("Choose manifest…") { manifest = chooseFile() ?? manifest; attested = false }
+                Text(manifest?.path ?? "No manifest selected").textSelection(.enabled)
+            }
+            Toggle("I independently retained and reviewed these files for this attempt and original observation name.", isOn: $attested)
+            Text("The command will reconcile this exact attempt. Continuity of later journal history remains unverified. File independence is your attestation; selection does not prove origin.")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { finish(nil) }
+                Button("Reconcile repaired attempt") { finish(selection) }.disabled(!selection.valid)
+            }
+        }
+        .padding(20).frame(minWidth: 520)
+        .onChange(of: name) { _ in attested = false }
+    }
+
+    private func chooseFile() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        return panel.runModal() == .OK ? panel.url : nil
     }
 }
 
@@ -4983,11 +5271,13 @@ struct MaatSystemOneCalibration: Decodable {
 struct MaatReleaseContractPreflight: Decodable {
     let root: String
     let fingerprint: String
+    let reviewDigest: String
     let verdict: MaatSystemOneVerdict
     let decisionEvidence: String
 
     enum CodingKeys: String, CodingKey {
         case root, fingerprint, verdict
+        case reviewDigest = "review_digest"
         case decisionEvidence = "decision_evidence"
     }
 
@@ -4995,6 +5285,7 @@ struct MaatReleaseContractPreflight: Decodable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         root = try values.decode(String.self, forKey: .root)
         fingerprint = try values.decode(String.self, forKey: .fingerprint)
+        reviewDigest = try values.decodeIfPresent(String.self, forKey: .reviewDigest) ?? ""
         verdict = try values.decode(MaatSystemOneVerdict.self, forKey: .verdict)
         decisionEvidence = try values.decodeIfPresent(String.self, forKey: .decisionEvidence) ?? ""
     }
@@ -5018,6 +5309,7 @@ struct MaatReleaseCredentialPreflight: Decodable {
 	let recoveryPlan: [String]
     let verdict: MaatSystemOneVerdict
     let decisionEvidence: String
+    let reviewDigest: String
 
     enum CodingKeys: String, CodingKey {
         case teamID = "team_id"
@@ -5028,6 +5320,7 @@ struct MaatReleaseCredentialPreflight: Decodable {
         case recoveryPlan = "recovery_plan"
         case verdict
         case decisionEvidence = "decision_evidence"
+        case reviewDigest = "review_digest"
     }
 
     init(from decoder: Decoder) throws {
@@ -5040,6 +5333,7 @@ struct MaatReleaseCredentialPreflight: Decodable {
         recoveryPlan = try values.decodeIfPresent([String].self, forKey: .recoveryPlan) ?? []
         verdict = try values.decode(MaatSystemOneVerdict.self, forKey: .verdict)
         decisionEvidence = try values.decodeIfPresent(String.self, forKey: .decisionEvidence) ?? ""
+        reviewDigest = try values.decodeIfPresent(String.self, forKey: .reviewDigest) ?? ""
     }
 
     static func decode(_ raw: String) -> MaatReleaseCredentialPreflight? {
