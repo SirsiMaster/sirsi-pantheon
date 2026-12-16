@@ -3,6 +3,7 @@ package maat
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ type ReleaseContractPreflight struct {
 	SchemaVersion int                  `json:"schema_version"`
 	Root          string               `json:"root"`
 	Fingerprint   string               `json:"fingerprint"`
+	ReviewDigest  string               `json:"review_digest"`
 	Files         []ObservedSourceFile `json:"files"`
 	Verdict       MaatVerdict          `json:"verdict"`
 }
@@ -234,9 +236,17 @@ var releaseContractRequirements = []releaseContractRequirement{
 // A failed observation returns a block verdict with an evidence-linked repair
 // hint rather than leaving an operator with an unexplained status.
 func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
+	return preflightReleaseContract(root, observeReleaseSource)
+}
+
+func preflightReleaseContract(root string, observe func(string, string) observedReleaseSource) (ReleaseContractPreflight, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: resolve root: %w", err)
+	}
+	resolvedRoot, err = filepath.Abs(resolvedRoot)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: absolute root: %w", err)
 	}
 	info, err := os.Stat(resolvedRoot)
 	if err != nil {
@@ -247,10 +257,15 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	}
 
 	observed := make(map[string]ObservedSourceFile, len(releaseContractRequirements))
+	snapshots := make(map[string]observedReleaseSource, len(releaseContractRequirements))
 	checks := make([]FloorCheck, 0, len(releaseContractRequirements))
 	findings := make([]ScreenFinding, 0)
 	for _, requirement := range releaseContractRequirements {
-		snapshot := observeReleaseSource(resolvedRoot, requirement.Path)
+		snapshot, ok := snapshots[requirement.Path]
+		if !ok {
+			snapshot = observe(resolvedRoot, requirement.Path)
+			snapshots[requirement.Path] = snapshot
+		}
 		file := snapshot.File
 		observed[requirement.Path] = file
 		if file.Error != "" {
@@ -301,13 +316,34 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: construct verdict: %w", err)
 	}
-	return ReleaseContractPreflight{
+	result := ReleaseContractPreflight{
 		SchemaVersion: SystemOneSchemaVersion,
 		Root:          resolvedRoot,
 		Fingerprint:   "sha256=" + fingerprint,
 		Files:         files,
 		Verdict:       verdict,
-	}, nil
+	}
+	result.ReviewDigest, err = releaseReviewDigest(result)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: review digest: %w", err)
+	}
+	return result, nil
+}
+
+// releaseReviewDigest binds the resolved root, observed files and exact verdict
+// to a versioned review identity. It is not an atomic filesystem snapshot.
+func releaseReviewDigest(p ReleaseContractPreflight) (string, error) {
+	raw, err := json.Marshal(struct {
+		Domain      string      `json:"domain"`
+		Root        string      `json:"root"`
+		Fingerprint string      `json:"fingerprint"`
+		Verdict     MaatVerdict `json:"verdict"`
+	}{"sirsi.maat.release-review.v1", p.Root, p.Fingerprint, p.Verdict})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256=" + hex.EncodeToString(sum[:]), nil
 }
 
 type observedReleaseSource struct {

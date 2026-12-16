@@ -81,6 +81,10 @@ final class MaatHistoryRefreshStore: ObservableObject {
         await load(scope: scope, query: state.refreshQuery, selection: state.refreshSelection, run: reader)
     }
 
+    func loadOwned(scope: String, cursor: String? = nil) async {
+        await load(scope: scope, cursor: cursor, run: reader)
+    }
+
     func load(scope: String, query: String? = nil, cursor: String? = nil,
               selection: MaatCaseSelection? = nil,
               run: @escaping @Sendable ([String]) async -> SirsiEngine.JSONCommandRead) async {
@@ -536,6 +540,8 @@ enum MaatOperationPreflight {
 /// workspace navigation tree replaces its detail view.
 @MainActor
 final class MaatCaseOperationStore: ObservableObject {
+    let releaseRecord = MaatReleaseRecordCoordinator()
+    let credentialRecord = MaatReleaseRecordCoordinator(credential: true)
     let failureMemoryReceipts: MaatPreflightReceiptReadStore
     let preparedPreflightRecovery: MaatPreparedPreflightRecovery
     let localPreventions: MaatLocalPreventionModel

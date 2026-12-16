@@ -1,5 +1,89 @@
 # Publishing one verified release pair
 
+In the Pantheon app, **Release → Review readiness** opens Ma’at's release
+preflight. Select the intended Git project to inspect its source contract.
+The preflight entry remains available while Casebook history is loading or
+unavailable; a history error is still shown separately. An inspection is not a
+build, signature, notarization, or publication.
+
+The source preflight returns a versioned `review_digest` binding its resolved
+project root, observed file fingerprint, and verdict. To record the reviewed
+result with the CLI, pass that exact value with `--confirm` and
+`--expected-review-digest`; without an attempt ID, Ma’at re-evaluates and
+refuses to open the journal if it differs. A legacy `--confirm` without that
+option records a fresh evaluation instead. With `--attempt-id`, use a retained
+UUID and the absolute resolved root returned by inspection; Ma’at first checks
+the journal for that same attempt, then re-evaluates only if it is absent.
+For the CLI's suggested command, create and retain a UUID before setting
+`MAAT_RELEASE_ATTEMPT_ID` to that value. Keep the same ID after an uncertain
+result and use it for reconciliation; a newly generated ID is a new attempt.
+The returned screen count describes that journal observation; multiple matching
+screens are ambiguous to consumers
+that require unique evidence. The digest does not make a checkout an atomic
+snapshot or prove that files remain unchanged after the observation.
+Attempt recovery depends on retaining the account's Sirsi state and its intent
+store, including their access controls. A moved, removed, or replaced intent
+store requires separate reconciliation; it is not evidence that a previous
+append did not happen.
+
+If reconciliation reports that an attempt was prepared but not confirmed,
+select **Recover prepared record** in the app, or use the same attempt ID and
+digest with `--recover-prepared --confirm` in the CLI. Ma’at verifies the
+retained record and journal binding before it can append the exact prepared
+record. This does not make a new observation. Older v1 intents retain only a
+hash and cannot use this automatic recovery without independently preserved
+original record bytes. A damaged or partially appended journal requires
+separate reconciliation.
+
+For one journal repair that retained its transition evidence, the CLI can
+reconcile an already recorded v2 attempt. Supply the same attempt ID and
+review digest, the original observation filename, and independently retained
+copies of the observation and manifest. `--confirm` attests that you reviewed
+those copies and their independent custody; the command cannot establish their
+provenance for you. For example, add these flags to the original preflight
+command:
+
+```text
+--confirm --repair-observation-name <original-observation-filename>
+--retained-repair-observation <retained-observation-file>
+--retained-repair-manifest <retained-manifest-file>
+```
+
+Ma’at verifies the original attempt, backup, transition, current journal and
+review screen before recording a separate create-only reconciliation observation.
+It does not rerun the observation or append a duplicate decision. Retrying the
+same action checks the evidence again; preserve the same copies and attempt ID.
+The observation can exist even if the reconciliation call later fails; it is
+not a completion receipt. The check establishes the attempt remains present,
+not that later journal history was never truncated. The repair observation
+alone also does not prove a repair call returned successfully. Missing,
+damaged, conflicting or nonindependently retained evidence, older v1 intents,
+and multiple successive repairs require separate reconciliation.
+The journal and intent anchor must use their canonical paths, with no symlinked
+ancestors; on macOS a `/var/...` spelling can require `/private/var/...`.
+If interruption leaves both a staged file and its final hard link, the command
+refuses the extra link. Preserve both names and the reviewed evidence; automatic
+recovery for that particular interrupted state is not yet available.
+
+Credential preflight also returns a `review_digest` for its public local
+observation. Its CLI supports the same retained attempt ID and reviewed-digest
+flags: a new attempt checks the observation again, while reconciliation reads
+the original recorded result. A `replayed: true` receipt reports the earlier
+observation and is not a fresh check of the current host. This does not validate
+notarization or grant release authority. The app retains the credential attempt
+before recording and
+reconciles an uncertain result with that same ID and digest. A validated receipt
+is retained in a separate create-only completion record; after it is safely
+persisted, a later observation can be recorded, including after an app restart.
+An unfinished attempt blocks a different observation. Preserve the intent,
+completion record and store authority. Incomplete completion writes remain
+visible and are retained; reconcile the same attempt to create a separate
+completion record. Damaged or untrusted entries require manual reconciliation.
+The local store permits at most 256 intent and completion entries, including
+incomplete files, and reserves space before admitting a credential attempt.
+It has no automatic archival or deletion; repeated interruptions can exhaust
+it and prevent even same-attempt recovery. Preserve the existing evidence.
+
 The release workflow publishes the existing signed/notarized DMG and PKG with
 `scripts/publish-release-assets.py`. It does not build, sign or install them.
 Supply the exact version, peeled source commit, artifact directory, signed app,

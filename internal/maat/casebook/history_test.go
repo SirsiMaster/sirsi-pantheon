@@ -378,3 +378,38 @@ func TestSearchHistoryUsesCanonicalReviewAcceptanceBeforeTextStatusLimit(t *test
 		t.Fatalf("canonical acceptance row/review projection = review:%+v acceptanceRows:%d", acceptedReview, acceptanceRows)
 	}
 }
+
+func TestReleaseReviewAttemptsDoNotCreateExtraCases(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := maat.PreflightReleaseContract(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &maat.FileDecisionJournal{Path: filepath.Join(t.TempDir(), "decisions.jsonl"), ReleaseIntentAnchor: t.TempDir()}
+	first, err := journal.RecordReviewedRelease(root, p.ReviewDigest, "01234567-89ab-4cde-8fab-0123456789ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecordReviewedRelease(root, p.ReviewDigest, "01234567-89ab-4cde-8fab-0123456789ac"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := journal.Recent(20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []View{Build(rows), BuildPage(rows, nil, nil)} {
+		if len(view.Cases) != 1 || view.Cases[0].Evidence != first.Evidence || view.Cases[0].ReleaseReview == nil {
+			t.Fatalf("unexpected projection: %+v", view.Cases)
+		}
+	}
+	history, err := SearchHistory(journal, HistoryQuery{Query: Query{Limit: 20}, Scope: maat.HistoryScopeAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.View.Cases) != 1 || history.View.Cases[0].Evidence != first.Evidence {
+		t.Fatalf("unexpected history cases: %+v", history.View.Cases)
+	}
+}

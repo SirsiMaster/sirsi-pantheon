@@ -250,35 +250,79 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 	var created []string
 	rtts := map[int]time.Duration{}
 	counts := map[int]int{}
+	seenReplies := map[string]work.Item{}
+	pendingClose := map[string]bool{}
 	waiting := map[int]time.Time{}
+	var observationDeadline time.Time
 
-	defer func() { rep.Leftover = probeCleanup(bus, o, rep.RunID, created) }()
 	defer func() {
 		rep.latStats, rep.Loss, rep.Duplicates = scoreRun(rep.Sent, rtts, counts)
 		rep.Received = len(rtts)
 	}()
+	observe := func(it work.Item, now time.Time) (bool, error) {
+		if prior, seen := seenReplies[it.ID]; seen && (prior.Title != it.Title || prior.From != it.From || prior.To != it.To) {
+			return false, fmt.Errorf("probe reply item has conflicting metadata")
+		}
+		reply, run, seq, ok := parseProbeTitle(it.Title)
+		if !ok || !reply || run != rep.RunID {
+			return false, nil
+		}
+		if it.ID == "" {
+			return false, fmt.Errorf("probe reply has no item ID")
+		}
+		if _, seen := seenReplies[it.ID]; seen {
+			return false, nil
+		}
+		seenReplies[it.ID] = it
+		counts[seq]++
+		if t0, waitingNow := waiting[seq]; waitingNow && !observationDeadline.IsZero() && !now.After(observationDeadline) && (o.Burst || now.Sub(t0) <= o.Timeout) {
+			rtts[seq] = now.Sub(t0)
+			delete(waiting, seq)
+			return true, nil
+		}
+		return false, nil
+	}
+	defer func() {
+		var cleanupErr error
+		rep.Leftover, cleanupErr = probeCleanup(bus, o, rep.RunID, created, pendingClose, func(it work.Item) error {
+			_, err := observe(it, time.Now())
+			return err
+		})
+		if cleanupErr != nil {
+			if rep.Error == "" {
+				rep.Error = cleanupErr.Error()
+			} else {
+				rep.Error = errors.Join(errors.New(rep.Error), cleanupErr).Error()
+			}
+		}
+	}()
 
 	// drain reads the sender's inbox once, closes this run's replies, and records
 	// the round trip of every awaited seq. Returns true on progress.
-	drain := func() (bool, error) {
+	drain := func() (time.Time, error) {
 		items, err := bus.Inbox(o.From)
 		now := time.Now()
 		if err != nil {
-			return false, err
+			return time.Time{}, err
 		}
-		progress := false
+		var progress time.Time
 		for _, it := range items {
-			reply, run, seq, ok := parseProbeTitle(it.Title)
+			observed, observeErr := observe(it, now)
+			if observeErr != nil {
+				return time.Time{}, observeErr
+			}
+			if observed {
+				progress = now
+			}
+			reply, run, _, ok := parseProbeTitle(it.Title)
 			if !ok || !reply || run != rep.RunID {
 				continue
 			}
-			counts[seq]++
-			if t0, w := waiting[seq]; w {
-				rtts[seq] = now.Sub(t0)
-				delete(waiting, seq)
-				progress = true
+			if err := bus.Close(o.From, it.ID, "probe reply seen"); err != nil {
+				pendingClose[it.ID] = true
+			} else {
+				delete(pendingClose, it.ID)
 			}
-			_ = bus.Close(o.From, it.ID, "probe reply seen") // leftovers are re-checked at exit
 		}
 		return progress, nil
 	}
@@ -301,6 +345,7 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 	// await polls until cond is false or no progress for Timeout.
 	await := func(stillWaiting func() bool) error {
 		lastProgress := time.Now()
+		observationDeadline = lastProgress.Add(o.Timeout)
 		for stillWaiting() && time.Since(lastProgress) < o.Timeout {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -309,8 +354,12 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 			if err != nil {
 				return err
 			}
-			if p {
-				lastProgress = time.Now()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !p.IsZero() {
+				lastProgress = p
+				observationDeadline = lastProgress.Add(o.Timeout)
 			} else {
 				time.Sleep(o.Poll)
 			}
@@ -329,10 +378,21 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 		if d := time.Since(start); d > 0 {
 			rep.SendRate = float64(rep.Sent) / d.Seconds()
 		}
-		runErr = await(func() bool { return len(waiting) > 0 })
+		if err := ctx.Err(); err != nil {
+			runErr = err
+		} else {
+			runErr = await(func() bool { return len(waiting) > 0 })
+		}
 		rep.DrainMs = float64(time.Since(start)) / float64(time.Millisecond)
+		// Freeze timed delivery when the burst deadline ends. Later replies
+		// still count for duplicate detection and cleanup, not as timely RTTs.
+		clear(waiting)
 	} else {
 		for seq := 1; seq <= o.Count && runErr == nil; seq++ {
+			if err := ctx.Err(); err != nil {
+				runErr = err
+				break
+			}
 			if !send(seq) {
 				break
 			}
@@ -346,8 +406,19 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 	if runErr != nil {
 		rep.Error = runErr.Error()
 	}
-	time.Sleep(o.Settle)
+	settle := time.NewTimer(o.Settle)
+	select {
+	case <-ctx.Done():
+		if rep.Error == "" {
+			rep.Error = ctx.Err().Error()
+		}
+	case <-settle.C:
+	}
+	settle.Stop()
 	if _, err := drain(); err != nil && rep.Error == "" {
+		rep.Error = err.Error()
+	}
+	if err := ctx.Err(); err != nil && rep.Error == "" {
 		rep.Error = err.Error()
 	}
 	return rep
@@ -357,27 +428,60 @@ func runProbe(ctx context.Context, bus probeBus, o runOpts) (rep probeReport) {
 // addressed to the sender, then returns how many are still open. Requests are
 // closed as their recipient (o.To): the router lets only the recipient close an
 // item (Facade.CloseItem), and `router close --ack` goes through the same call.
-func probeCleanup(bus probeBus, o runOpts, runID string, created []string) int {
-	left := 0
+func probeCleanup(bus probeBus, o runOpts, runID string, created []string, pendingClose map[string]bool, observe func(work.Item) error) (int, error) {
+	unresolved := map[string]bool{}
+	var cleanupErr error
 	for _, id := range created {
 		it, err := bus.Get(id)
-		if err != nil || it.Status != "open" {
+		if err != nil {
+			unresolved[id] = true
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("probe cleanup could not read a request: %w", err))
+			continue
+		}
+		if it.Status == "closed" {
+			continue
+		}
+		if it.Status != "open" {
+			unresolved[id] = true
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("probe request has nonterminal status %q", it.Status))
 			continue
 		}
 		if err := bus.Close(o.To, id, "probe cleanup"); err != nil {
-			left++
+			readback, readErr := bus.Get(id)
+			if readErr != nil || readback.Status != "closed" {
+				unresolved[id] = true
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("probe request close could not be confirmed"))
+			}
 		}
 	}
 	if items, err := bus.Inbox(o.From); err == nil {
 		for _, it := range items {
+			if err := observe(it); err != nil {
+				cleanupErr = errors.Join(cleanupErr, err)
+				if it.ID != "" {
+					unresolved[it.ID] = true
+				}
+				continue
+			}
 			if reply, run, _, ok := parseProbeTitle(it.Title); ok && reply && run == runID {
 				if err := bus.Close(o.From, it.ID, "probe cleanup"); err != nil {
-					left++
+					pendingClose[it.ID] = true
+				} else {
+					delete(pendingClose, it.ID)
 				}
 			}
 		}
+	} else {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("probe cleanup could not read reply inbox: %w", err))
 	}
-	return left
+	for id := range pendingClose {
+		it, err := bus.Get(id)
+		if err != nil || it.Status != "closed" {
+			unresolved[id] = true
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("probe reply close could not be confirmed"))
+		}
+	}
+	return len(unresolved), cleanupErr
 }
 
 // ---- floor (T1) ------------------------------------------------------------

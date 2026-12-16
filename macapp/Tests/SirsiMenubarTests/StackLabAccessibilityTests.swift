@@ -29,6 +29,25 @@ final class StackLabAccessibilityTests: XCTestCase {
         XCTAssertTrue(observed.contains(entry.sourcePath))
     }
 
+    @MainActor func testReleasePreflightRemainsVisibleWhenHistoryIsUnavailable() async throws {
+        try requireIndependentAXOracle()
+        let history = MaatHistoryRefreshStore(read: { _ in
+            SirsiEngine.JSONCommandRead(data: Data(), exitStatus: 1, timedOut: false, launchError: nil)
+        })
+        await history.refresh(scope: "system-one")
+        XCTAssertNotNil(history.state.error)
+        let nav = Nav()
+        let view = MaatWorkspaceView(engine: SirsiEngine(), opensReleasePreflight: true,
+                                     systemOneHistory: history, decisionHistory: history)
+            .environmentObject(nav)
+        let window = try host(view)
+        defer { window.close() }
+        let observed = try inspect(window, nav: nil, buttons: [])
+        XCTAssertTrue(observed.contains("Preflight the release contract"),
+                      "Release preflight must remain available when history is unavailable")
+        XCTAssertTrue(observed.contains("System One evidence is unavailable"))
+    }
+
     @MainActor func testShortWingDetailStillExposesText() throws {
         try requireIndependentAXOracle()
         let data = Data(#"{"id":"stacklab.wing.fixture","kind":"wing","source_path":"contracts/stacklab/fixture-wing.json","purpose":"Local wing contract fixture","next_action":"Review the local source"}"#.utf8)

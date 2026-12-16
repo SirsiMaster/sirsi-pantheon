@@ -4,6 +4,7 @@ package maat
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -262,6 +263,193 @@ func TestFileDecisionJournalRepairRefusesNameSubstitutionBeforeInstall(t *testin
 	}
 	if _, err := os.Stat(path + ".moved-original"); err != nil {
 		t.Fatalf("original source should remain preserved after refused repair: %v", err)
+	}
+}
+
+func TestFileDecisionJournalRepairRefusesParentSwapAfterLock(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "governed")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "decisions.jsonl")
+	original := []byte("{broken\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHook := journalRepairAfterLock
+	t.Cleanup(func() { journalRepairAfterLock = oldHook })
+	journalRepairAfterLock = func() {
+		if err := os.Rename(parent, parent+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(parent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("replacement\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := (&FileDecisionJournal{Path: path}).RepairInvalidRecords()
+	if err == nil || !strings.Contains(err.Error(), "parent changed after mutation lock") {
+		t.Fatalf("parent swap accepted: %v", err)
+	}
+	for _, pair := range []struct{ name, expected string }{{path, "replacement\n"}, {filepath.Join(parent+"-moved", "decisions.jsonl"), string(original)}} {
+		got, readErr := os.ReadFile(pair.name)
+		if readErr != nil || string(got) != pair.expected {
+			t.Fatalf("journal changed at %s: %q %v", pair.name, got, readErr)
+		}
+	}
+}
+
+func TestFileDecisionJournalRepairRefusesChangedBackupReadback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions.jsonl")
+	original := []byte("{broken\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHook := journalRepairBeforeBackupReadback
+	t.Cleanup(func() { journalRepairBeforeBackupReadback = oldHook })
+	journalRepairBeforeBackupReadback = func() {
+		paths, err := filepath.Glob(path + ".invalid-backup-*")
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("backup fixture: %v %v", paths, err)
+		}
+		changed := append([]byte(nil), original...)
+		changed[0] ^= 1
+		if err := os.WriteFile(paths[0], changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := (&FileDecisionJournal{Path: path}).RepairInvalidRecords()
+	if err == nil || !strings.Contains(err.Error(), "backup readback mismatch") {
+		t.Fatalf("changed backup accepted: %v", err)
+	}
+	got, readErr := os.ReadFile(path)
+	if readErr != nil || string(got) != string(original) {
+		t.Fatalf("original journal changed: %q %v", got, readErr)
+	}
+	paths, globErr := filepath.Glob(path + ".invalid-backup-*")
+	if globErr != nil || len(paths) != 1 || !strings.Contains(err.Error(), paths[0]) {
+		t.Fatalf("backup not retained or identified: %v %v", paths, globErr)
+	}
+}
+
+func TestFileDecisionJournalRepairReportsLaterParentSwap(t *testing.T) {
+	for _, afterInstall := range []bool{false, true} {
+		t.Run(fmt.Sprint(afterInstall), func(t *testing.T) {
+			root := t.TempDir()
+			parent := filepath.Join(root, "governed")
+			if err := os.Mkdir(parent, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(parent, "decisions.jsonl")
+			original := []byte("{broken\n")
+			if err := os.WriteFile(path, original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			swap := func() {
+				if err := os.Rename(parent, parent+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(parent, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("replacement\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oldBefore, oldAfter := journalRepairBeforeInstall, journalRepairAfterInstall
+			t.Cleanup(func() { journalRepairBeforeInstall, journalRepairAfterInstall = oldBefore, oldAfter })
+			if afterInstall {
+				journalRepairAfterInstall = swap
+			} else {
+				journalRepairBeforeInstall = swap
+			}
+			_, err := (&FileDecisionJournal{Path: path}).RepairInvalidRecords()
+			want := "parent changed before install"
+			if afterInstall {
+				want = "replacement was installed but parent path changed"
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("parent swap result: %v", err)
+			}
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || string(got) != "replacement\n" {
+				t.Fatalf("replacement parent modified: %q %v", got, readErr)
+			}
+			backups, globErr := filepath.Glob(filepath.Join(parent+"-moved", "decisions.jsonl.invalid-backup-*"))
+			if globErr != nil || len(backups) != 1 {
+				t.Fatalf("retained backup: %v %v", backups, globErr)
+			}
+			preserved, readErr := os.ReadFile(backups[0])
+			if readErr != nil || string(preserved) != string(original) {
+				t.Fatalf("backup changed: %q %v", preserved, readErr)
+			}
+			moved, readErr := os.ReadFile(filepath.Join(parent+"-moved", "decisions.jsonl"))
+			expected := string(original)
+			if afterInstall {
+				expected = ""
+			}
+			if readErr != nil || string(moved) != expected {
+				t.Fatalf("moved journal: %q, want %q: %v", moved, expected, readErr)
+			}
+		})
+	}
+}
+
+func TestFileDecisionJournalRepairVerifiesInstalledBytesAndIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(string) error
+		want   string
+	}{
+		{"same-inode bytes", func(path string) error {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			b[0] ^= 1
+			return os.WriteFile(path, b, 0o600)
+		}, "installed replacement bytes differ"},
+		{"replaced name", func(path string) error {
+			if err := os.Rename(path, path+".moved"); err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte("other\n"), 0o600)
+		}, "installed replacement identity is invalid"},
+		{"removed name", func(path string) error { return os.Remove(path) }, "replacement installed but named readback failed; preserve and inspect backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "decisions.jsonl")
+			original := `{"time":"2026-09-26T10:01:00Z","host":"m5","kind":"reservation","requester":"alpha","assessed":"free","determination":"grant","why":"no overlap"}` + "\n" + `{broken` + "\n"
+			if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			oldHook := journalRepairAfterInstall
+			t.Cleanup(func() { journalRepairAfterInstall = oldHook })
+			journalRepairAfterInstall = func() {
+				if err := tc.mutate(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := (&FileDecisionJournal{Path: path}).RepairInvalidRecords()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("repair error = %v, want %q", err, tc.want)
+			}
+			errString := err.Error()
+			backups, err := filepath.Glob(path + ".invalid-backup-*")
+			if err != nil || len(backups) != 1 {
+				t.Fatalf("backup paths = %v, err %v", backups, err)
+			}
+			if !strings.Contains(errString, backups[0]) {
+				t.Fatalf("repair error omitted retained backup path: %q", errString)
+			}
+			preserved, err := os.ReadFile(backups[0])
+			if err != nil || string(preserved) != original {
+				t.Fatalf("backup lost or changed: %v", err)
+			}
+		})
 	}
 }
 
