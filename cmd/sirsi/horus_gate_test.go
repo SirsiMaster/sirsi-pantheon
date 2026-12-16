@@ -31,6 +31,31 @@ func TestSuperviseGateEmitsOnlyOnChange(t *testing.T) {
 	}
 }
 
+func TestSuperviseImportIssueIsVisibleAndDeduplicated(t *testing.T) {
+	report := &router.SuperviseReport{LegacyImport: &router.SupervisorLegacyImport{FilesSeen: 2, ErrorCount: 1}}
+	block := renderSuperviseAgents(report, false)
+	if !strings.Contains(block, "Legacy import reported 1 issue(s)") || !strings.Contains(block, "may be incomplete") {
+		t.Fatalf("missing warning: %q", block)
+	}
+	g := &superviseGate{}
+	var out bytes.Buffer
+	now := time.Now()
+	if err := g.emit(&out, block, block, now); err != nil {
+		t.Fatal(err)
+	}
+	first := out.Len()
+	if err := g.emit(&out, block, block, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != first {
+		t.Fatal("unchanged warning was repeated")
+	}
+	report.LegacyImport.ErrorCount = 0
+	if strings.Contains(renderSuperviseAgents(report, false), "Legacy import reported") {
+		t.Fatal("warning persisted after a clean pass")
+	}
+}
+
 func TestSuperviseGateIgnoresAges(t *testing.T) {
 	mk := func(age float64) *router.SuperviseReport {
 		return &router.SuperviseReport{Agents: []router.AgentSurfaceStatus{{

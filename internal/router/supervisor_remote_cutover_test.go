@@ -1,6 +1,9 @@
 package router
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,8 +60,12 @@ func TestSuperviseOnceRemoteCutoverDoesNotImportFrozenFiles(t *testing.T) {
 	oldEnumerate := enumerateProcsFn
 	enumerateProcsFn = func() ([]CensusProc, error) { return nil, nil }
 	t.Cleanup(func() { enumerateProcsFn = oldEnumerate })
-	if _, err := SuperviseOnce(SuperviseOptions{RepoRoot: root, AgentID: "horus-supervisor-test", PID: os.Getpid()}); err != nil {
+	report, err := SuperviseOnce(SuperviseOptions{RepoRoot: root, AgentID: "horus-supervisor-test", PID: os.Getpid()})
+	if err != nil {
 		t.Fatalf("remote cutover supervisor failed: %v", err)
+	}
+	if report.LegacyImport != nil {
+		t.Fatalf("post-cutover import falsely reported: %+v", report.LegacyImport)
 	}
 	if n := imports.Load(); n != 0 {
 		t.Fatalf("supervisor made %d remote legacy import calls", n)
@@ -66,6 +73,63 @@ func TestSuperviseOnceRemoteCutoverDoesNotImportFrozenFiles(t *testing.T) {
 	got, err := backend.Get(id)
 	if err != nil || got.Status != "closed" || got.Result != "retained" || got.AckedAt == "" {
 		t.Fatalf("authoritative closed item changed: %+v err=%v", got, err)
+	}
+}
+
+func TestSuperviseOnceReportsPartialLegacyImportOnBoard(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv("SIRSI_ROUTER_TOKEN", "")
+	t.Setenv("SIRSI_AGENT_ID", "")
+	t.Setenv("SIRSI_THREAD_ID", "")
+	t.Setenv("SIRSI_THREAD_QUARANTINE_DUTY", "0")
+	db := filepath.Join(t.TempDir(), "router.db")
+	t.Setenv("SIRSI_ROUTER_DB", db)
+	root := t.TempDir()
+	routerRoot := filepath.Join(root, ".agents", "idea-router")
+	if err := os.MkdirAll(routerRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeSupervisorRegistry(t, routerRoot, root)
+	good := "20261201-000002-fixture-sender-claude-pantheon"
+	bad := "20261201-000003-fixture-sender-claude-pantheon"
+	writeItem(t, routerRoot, good, "fixture-sender", "claude-pantheon", "valid", "open", time.Now().UTC(), time.Time{})
+	writeItem(t, routerRoot, bad, "fixture-sender", "claude-pantheon", "invalid", "invalid-private-sentinel", time.Now().UTC(), time.Time{})
+	oldEnumerate := enumerateProcsFn
+	enumerateProcsFn = func() ([]CensusProc, error) { return nil, nil }
+	t.Cleanup(func() { enumerateProcsFn = oldEnumerate })
+	report, err := SuperviseOnce(SuperviseOptions{RepoRoot: root, AgentID: "horus-supervisor-test", PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.LegacyImport == nil || report.LegacyImport.FilesSeen != 2 || report.LegacyImport.ErrorCount != 2 {
+		t.Fatalf("partial import omitted: %+v", report.LegacyImport)
+	}
+	data, err := os.ReadFile(filepath.Join(routerRoot, BoardFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("invalid-private-sentinel")) {
+		t.Fatal("raw import diagnostic leaked to board")
+	}
+	var board SuperviseReport
+	if err := json.Unmarshal(data, &board); err != nil {
+		t.Fatal(err)
+	}
+	if board.LegacyImport == nil || *board.LegacyImport != *report.LegacyImport {
+		t.Fatalf("board missing import: %+v", board.LegacyImport)
+	}
+	store, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.Get(good); err != nil {
+		t.Fatalf("valid item omitted: %v", err)
+	}
+	if _, err := store.Get(bad); !errors.Is(err, routerstore.ErrNotFound) {
+		t.Fatalf("invalid item lookup: %v", err)
 	}
 }
 
