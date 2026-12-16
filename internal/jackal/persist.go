@@ -108,7 +108,7 @@ func Persist(result *ScanResult, duration time.Duration) error {
 		return fmt.Errorf("marshal findings: %w", err)
 	}
 
-	return os.WriteFile(LatestScanPath(), data, 0644)
+	return saveScan(LatestScanPath(), data)
 }
 
 // LoadLatest reads the most recent persisted scan from disk.
