@@ -458,6 +458,36 @@ func TestInstallAppReleaseWithMaatHandsOffOnceAndRequiresInstalledReadback(t *te
 	}
 }
 
+func TestAppUpdateCandidateHelperUsesObservedInstalledVersion(t *testing.T) {
+	oldVersion := version
+	version = "0.24.200"
+	t.Cleanup(func() { version = oldVersion })
+	plan := appUpdatePlanFixture(t)
+	_, _, handoffs, stages := installAppUpdateFixture(t, plan, nil, true)
+	if err := installAppRelease(&updater.Release{TagName: "v0.24.200"}); err != nil {
+		t.Fatal(err)
+	}
+	if *stages != 1 || *handoffs != 1 {
+		t.Fatalf("expected one stage and handoff, got stages=%d handoffs=%d", *stages, *handoffs)
+	}
+}
+
+func TestAppUpdateRejectsInstalledOrOlderCandidateBeforeStaging(t *testing.T) {
+	for _, installed := range []string{"0.24.200", "0.24.201"} {
+		t.Run(installed, func(t *testing.T) {
+			plan := appUpdatePlanFixture(t)
+			plan.CurrentRelease = installed
+			_, _, handoffs, stages := installAppUpdateFixture(t, plan, nil, false)
+			if err := installAppRelease(&updater.Release{TagName: "v0.24.200"}); err == nil {
+				t.Fatal("expected installed or older candidate to be refused")
+			}
+			if *stages != 0 || *handoffs != 0 {
+				t.Fatalf("unexpected stage or handoff: stages=%d handoffs=%d", *stages, *handoffs)
+			}
+		})
+	}
+}
+
 func TestMaatAppAttemptRecheckWithNoPendingIsDataOnly(t *testing.T) {
 	store := newAppUpdateFixtureStore(t)
 	previous := maatAppUpdateDependencies

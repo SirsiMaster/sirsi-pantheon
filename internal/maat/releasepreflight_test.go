@@ -139,7 +139,9 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// CLI. Pin the exact workflow and preparation helper; these source checks
 	// do not themselves prove signature validation or authorize publication.
 	pinned := map[string]string{
-		"cmd/sirsi/update.go":            "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
+		// Candidate syntax/minimum is checked here; update_app_darwin.go
+		// independently checks direction against the observed installation.
+		"cmd/sirsi/update.go":            "52656a99fa32c3941c0f49c43620d8dc7bfbc45174511bbe014acd5f2a43a640",
 		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
 		// macOS 13 CLI target and final executable payload verification.
 		"scripts/build-dmg.sh":                 "a30de50b3d7a0b664c0ad54b07fc7003ec966e516730f8c70933bd8df78198e3",
