@@ -50,3 +50,10 @@ only path-and-mode evidence: it does not review note contents, prove CI or
 artifact equivalence, establish exclusive publication custody, or resume a
 release. The existing publisher must independently qualify the exact source and
 reconcile any prior attempt.
+
+The supporting `checks-notes-transition` qualifier additionally examines the
+code parent's full push workflows and the successor's documentation and secrets
+push workflows as distinct exact-SHA observations. Its JSON input must come from
+authenticated, complete GitHub responses; the qualifier cannot authenticate a
+caller-provided snapshot. The release train does not yet invoke this path, and
+it does not supply a publisher claim or a resume operation.
