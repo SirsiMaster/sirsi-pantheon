@@ -18,11 +18,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.
 
-- `sirsi router relay serve` no longer lets its launchd log grow without bound. When stderr is a regular file that is `~/.sirsi/logs/router-relay.log` (LaunchAgent) or `router-relay.log` beside the spool directory (system daemon), the relay caps it at 50 MB: it copies the file to `router-relay.log.1` (one previous generation) and truncates the live file in place, so launchd's open descriptor keeps working and the newest lines are kept. The copy is bounded: an already oversized log keeps only its newest 50 MB in `.1`, starting on a whole line. The startup line states the active cap, or warns that the log is uncapped when stderr is a regular file matching neither path. A logging failure never fails request forwarding. Routine successful forwards are no longer logged one line each; they are counted into one `relay: forwarded summary` line per minute (count and per-method counts). Errors and refusals (status 400 and up), and forwards slower than 5 s, are still logged individually. This bounds the log only; the spool request, in-flight and response files the relay writes per request are unchanged and are a separate source of disk writes (ledger task `m5-relay-disk-writes-log-rotation-20261214`).
+- On supported relay log paths, rotate at a 50 MiB threshold when rotation succeeds and summarize routine forwards once per minute. Rotation failures and a single large write can leave the file above the threshold; the relay reports unsupported paths and keeps forwarding if logging fails. Spool files are unchanged.
 
 - Give full Mac scans a longer, cancellable capture window and show an incomplete-scan warning alongside any previous results.
 
-- **Scan completeness**: Saved findings now distinguish scans with no reported stage errors, partial scans, and unverified scans. The macOS review screen warns when scanner stages failed or older findings do not record coverage, while preserving available findings for review. A failure to save findings is reported as a scan failure.
+- **Scan completeness**: Saved findings distinguish scans with no reported stage errors, partial scans, and unverified scans. The macOS review screen warns about failed or unrecorded coverage. CLI scan and Quick Start report persistence errors; the legacy menu bar shows save attention.
 
 ## [0.24.185] — 2026-12-14
 
