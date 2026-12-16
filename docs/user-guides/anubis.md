@@ -146,3 +146,22 @@ filter is not a security boundary against paths changing during a scan. An
 unmatched filter is detected after traversal, so an incorrect spelling can
 allow content to be inspected before the warning. Excluding a symlink does not
 exclude the same files reachable through another path.
+
+### Compare disk growth
+
+Save two complete `sirsi analyze --json` results from the same root at least an
+hour apart, then compare them locally:
+
+```sh
+sirsi disk-growth --before /path/to/first.json --after /path/to/second.json --json
+```
+
+The report shows the observed allocated-byte change, its rate per 24 hours,
+volume availability when known, and whether it meets the default 1 GiB/day
+threshold. Override that threshold with `--threshold` in bytes per day. The
+stable `AlertKey` identifies the root and UTC day for a future alert consumer;
+this command does not schedule scans, persist deduplication, or send alerts.
+Snapshots are supplied by the user, not authenticated by this command. A path
+may refer to a different filesystem between observations. Hard links, APFS
+clones, snapshots and concurrent writes also limit the meaning of the estimates;
+they are not a promise of reclaimable space. The command never deletes files.

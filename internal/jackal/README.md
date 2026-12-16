@@ -27,3 +27,9 @@ number encountered and actual omitted paths are included in the result.
 Unmatched filters and spelling ambiguities mark the scan incomplete. Matching is lexical and the
 walk is not an adversarial filesystem sandbox: concurrent path changes can
 alter what is observed.
+
+`CompareGrowth` accepts two complete `AnalyzeResult` snapshots from the same
+path with available allocation and device-boundary observations, separated by at
+least one hour. It reports signed growth normalized to 24 hours and a deterministic
+root/UTC-day key. It does not verify snapshot provenance or persistent volume
+identity, schedule scans, deliver alerts, or implement durable deduplication.
