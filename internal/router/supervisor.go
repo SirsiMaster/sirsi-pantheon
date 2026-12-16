@@ -79,6 +79,10 @@ type SuperviseReport struct {
 	LiveThreadCount  int                  `json:"live_thread_count"`
 	StaleThreadCount int                  `json:"stale_thread_count"`
 	Agents           []AgentSurfaceStatus `json:"agents"`
+	// LegacyImport is present when this pass imported pre-cutover files. The
+	// count includes item failures and failed sample checks, without exposing
+	// item contents or database errors in the shared board.
+	LegacyImport *SupervisorLegacyImport `json:"legacy_import,omitempty"`
 	// Duties are the folded single-backstop passes (dispatch pump, sweep,
 	// registry police) this tick ran, skipped, or failed — see supervisorduties.go.
 	Duties []DutyResult `json:"duties,omitempty"`
@@ -89,6 +93,14 @@ type SuperviseReport struct {
 	// board.json (menubar, TUI, wake-loops, CTR) sees the same board without
 	// re-aggregating. A compute error leaves it nil — the pass never fails on it.
 	WorkBoard *WorkBoard `json:"work_board,omitempty"`
+}
+
+type SupervisorLegacyImport struct {
+	FilesSeen  int `json:"files_seen"`
+	Inserted   int `json:"inserted"`
+	Updated    int `json:"updated"`
+	Unchanged  int `json:"unchanged"`
+	ErrorCount int `json:"error_count"`
 }
 
 type AgentSurfaceStatus struct {
@@ -231,10 +243,13 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		return nil, fmt.Errorf("open operational store: %w", err)
 	}
 	defer durable.Close()
+	var legacyImport *SupervisorLegacyImport
 	if !routercfg.StoreWake() {
-		if _, migrateErr := durable.Migrate(); migrateErr != nil {
+		migration, migrateErr := durable.Migrate()
+		if migrateErr != nil {
 			return nil, fmt.Errorf("migrate operational sources: %w", migrateErr)
 		}
+		legacyImport = &SupervisorLegacyImport{FilesSeen: migration.FilesSeen, Inserted: migration.Inserted, Updated: migration.Updated, Unchanged: migration.Unchanged, ErrorCount: len(migration.Errors)}
 	}
 	durableAgents, err := durable.Store().OperationalAgents()
 	if err != nil {
@@ -411,6 +426,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		LiveThreadCount:  liveCount,
 		StaleThreadCount: staleCount,
 		Agents:           agents,
+		LegacyImport:     legacyImport,
 		Duties:           duties,
 	}
 	// Broadcast the full work board on every pass (best-effort — never fail the
