@@ -54,7 +54,7 @@ case "$tag_probe" in
 esac
 git rev-parse -q --verify "origin/main" >/dev/null || die "no origin/main"
 PREP_BASE="$(git rev-parse origin/main)" || die "cannot identify release base"
-for source in scripts/release-train.sh scripts/release-train-qualify.py; do
+for source in scripts/release-train.sh scripts/release-train-qualify.py scripts/release-gh-observe.py; do
   git show "$PREP_BASE:$source" | cmp - "$ROOT/$source" >/dev/null || die "release control $source differs from the committed base"
 done
 # A pre-existing branch or worktree may carry another session's work. Preserve it.
@@ -83,6 +83,7 @@ git push -q --force-with-lease="refs/heads/$B:" -u origin "$B" || die "create-on
 REVIEWED_HEAD="$(git rev-parse HEAD)" || die "cannot identify release PR head"
 REVIEWED_TREE="$(git rev-parse "$REVIEWED_HEAD^{tree}")" || die "cannot identify reviewed tree"
 QUALIFIER="$(git show "$REVIEWED_HEAD:scripts/release-train-qualify.py")" || die "cannot load reviewed release qualifier"
+GH_OBSERVER="$(git show "$REVIEWED_HEAD:scripts/release-gh-observe.py")" || die "cannot load reviewed release observer"
 gh pr create --base main --head "$B" --title "release: prepare Pantheon v$VERSION" --body "Release prep (changelog, VERSION, canon)." >/dev/null || die "pr create failed"
 PR_NUMBER="$(gh pr view "$B" --json number -q .number)" || die "cannot identify release PR"
 sleep 15
@@ -193,27 +194,49 @@ if ! git push -q origin "v$VERSION"; then
 fi
 RELEASE_PUBLISHED=1
 RELEASE_PUBLICATION_UNKNOWN=0
-# Keep each network observation bounded as well as the number of retries.
+# The signal handler only writes a private cancellation marker; it never signals
+# a possibly recycled PID. The observer owns its child's process group.
+OBS_CANCEL=""; OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0
+cancel_release_observation() { OBS_CANCELLED=1; OBS_SIGNAL_COUNT=$((OBS_SIGNAL_COUNT + 1)); [ -z "$OBS_CANCEL" ] || : > "$OBS_CANCEL"; }
+trap cancel_release_observation INT TERM
 gh_timed() {
-  python3 -c 'import subprocess, sys
-try:
-    result = subprocess.run(["gh", *sys.argv[2:]], timeout=float(sys.argv[1]), check=False)
-except subprocess.TimeoutExpired:
-    print("GitHub CLI observation timed out", file=sys.stderr)
-    sys.exit(124)
-sys.exit(result.returncode)' "$@"
+  local obs_dir obs_pid obs_rc=0 signal_count
+  [ "$OBS_CANCELLED" = 0 ] || return 130
+  obs_dir="$(mktemp -d)" || return 126
+  OBS_CANCEL="$obs_dir/cancel"
+  if [ "$OBS_CANCELLED" != 0 ]; then : > "$OBS_CANCEL"; fi
+  python3 -B -c "$GH_OBSERVER" --cancel-file "$OBS_CANCEL" "$@" > "$obs_dir/output" &
+  obs_pid=$!
+  while :; do
+    signal_count="$OBS_SIGNAL_COUNT"; obs_rc=0
+    wait "$obs_pid" || obs_rc=$?
+    [ "$signal_count" != "$OBS_SIGNAL_COUNT" ] || break
+  done
+  [ "$OBS_CANCELLED" = 0 ] || obs_rc=130
+  if [ "$obs_rc" = 0 ] && [ "$OBS_CANCELLED" = 0 ]; then
+    OBS_RESPONSE="$(cat "$obs_dir/output")" || obs_rc=126
+  fi
+  OBS_CANCEL=""
+  rm -f "$obs_dir/output" "$obs_dir/cancel"
+  rmdir "$obs_dir" || obs_rc=126
+  [ "$OBS_CANCELLED" = 0 ] || obs_rc=130
+  return "$obs_rc"
 }
 RID=""
 observe_release_run() {
-  local response selection result=0
-  response="$(gh_timed 30 api --hostname github.com --paginate --slurp "repos/SirsiMaster/sirsi-pantheon/actions/workflows/release.yml/runs?branch=v$VERSION&per_page=100")" || return 3
-  selection="$(printf '%s\n' "$response" | python3 -c "$QUALIFIER" select-release-run "$MERGED_SHA" "v$VERSION")" || result=$?
+  local selection result=0
+  OBS_RESPONSE=""
+  gh_timed 30 api --hostname github.com --paginate --slurp "repos/SirsiMaster/sirsi-pantheon/actions/workflows/release.yml/runs?branch=v$VERSION&per_page=100" || {
+    echo "release observation failed, timed out, was interrupted, or cleanup is unverified" >&2
+    return 1
+  }
+  selection="$(printf '%s\n' "$OBS_RESPONSE" | python3 -c "$QUALIFIER" select-release-run "$MERGED_SHA" "v$VERSION")" || result=$?
   [ "$result" = 0 ] || return "$result"
-  printf '%s\n' "$selection"
+  observation="$selection"
 }
 for _ in $(seq 1 12); do
   observation=""; observation_state=0
-  observation="$(observe_release_run)" || observation_state=$?
+  observe_release_run || observation_state=$?
   [ "$observation_state" != 1 ] || die "release run identity is conflicting or invalid; reconcile the existing tag and workflow before retrying"
   if [ "$observation_state" = 0 ]; then read -r RID run_status run_conclusion <<< "$observation"; break; fi
   sleep 10
@@ -222,7 +245,7 @@ done
 release_complete=0
 for _ in $(seq 1 120); do
   observation=""; observation_state=0
-  observation="$(observe_release_run)" || observation_state=$?
+  observe_release_run || observation_state=$?
   [ "$observation_state" != 1 ] || die "release run $RID identity changed or conflicts; reconcile the existing tag and run before retrying"
   [ "$observation_state" != 2 ] || die "release run $RID is no longer uniquely observed; reconcile the existing tag and run before retrying"
   if [ "$observation_state" = 3 ]; then sleep 10; continue; fi
@@ -235,6 +258,8 @@ for _ in $(seq 1 120); do
   sleep 10
 done
 [ "$release_complete" = 1 ] || die "release run $RID did not complete within the wait limit; reconcile the existing tag and run before retrying"
+trap 'exit 130' INT TERM
+[ "$OBS_CANCELLED" = 0 ] || die "release observation interrupted; reconcile the existing tag and run before retrying"
 export PATH=/opt/homebrew/bin:$PATH
 brew update -q >/dev/null 2>&1; brew upgrade --cask sirsimaster/tools/sirsi-pantheon >/dev/null 2>&1
 sirsi version | grep -q "v$VERSION" || die "M1 not on v$VERSION"

@@ -1,1 +1,1 @@
-- Bind release-workflow polling to a unique first-attempt run for the expected repository, workflow, version name and source commit; conflicting or changed observations require reconciliation. Full tag-event provenance remains separate.
+- Bind release-workflow polling to a unique first-attempt run for the expected repository, workflow, version name and source commit; conflicting or changed observations require reconciliation. Bound the read-only GitHub subprocess and stop polling on timeout or uncertain cleanup. Full tag-event provenance remains separate.
