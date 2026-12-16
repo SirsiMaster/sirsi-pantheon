@@ -225,6 +225,32 @@ func quarantineTrialAllowed(fruitless int, quarantinedFP string, reloaded *Resol
 	return fp != "" && fp != quarantinedFP
 }
 
+// drainTrial grants a quarantined lane exactly ONE trial dispatch once its
+// dispatchable work has been OBSERVED (a successful, complete read) at zero since
+// the quarantine and new work then appears. Quarantine latched on a stuck item
+// must not outlive the item. It never fires on a timer, an unknown read, depth
+// that merely changes, or the same stuck item still being there. A no-progress
+// trial re-quarantines (fruitless is back at the threshold), and the next trial
+// then needs another full drain: observing below the threshold clears `drained`.
+type drainTrial struct{ drained bool }
+
+// observe takes one tick's complete-read depth. It reports true on the tick the
+// trial is earned; the caller then applies the same reset as the config trial.
+func (d *drainTrial) observe(fruitless, depth int, readErr error) bool {
+	switch {
+	case fruitless < wakeLoopFruitlessQuarantine:
+		d.drained = false // not quarantined: a drain only counts since quarantine
+	case readErr != nil || depth < 0:
+		// unknown is not zero: neither arms nor fires
+	case depth == 0:
+		d.drained = true
+	case d.drained:
+		d.drained = false
+		return true
+	}
+	return false
+}
+
 // madeProgress reports whether a completed consumer reduced the inbox.
 //
 // depthAtDispatch < 0 means "unknown" (the consumer predates this accounting or

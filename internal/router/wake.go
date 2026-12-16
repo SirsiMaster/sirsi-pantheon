@@ -1301,6 +1301,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
 	var quarantinedFP string // consumer fingerprint in force when the lane (re)quarantined
+	var drain drainTrial     // observed drain-to-zero since quarantine
 	{
 		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
 			run = adopted
@@ -1531,11 +1532,16 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// (the gates below still apply; a no-progress trial re-quarantines it).
 		if !run.running() && scored && queueErr == nil {
 			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
-			if quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
+			drainedAndNew := drain.observe(fruitless, depth, queueErr)
+			if drainedAndNew || quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
 				fruitless = wakeLoopFruitlessQuarantine - 1
 				nextDispatchAllowed = time.Time{}
 				gateLatch.quarantineLogged = false
-				log.Printf("wake-loop %s: consumer dispatch definition changed since quarantine; allowing ONE trial dispatch", agentID)
+				why := "consumer dispatch definition changed since quarantine"
+				if drainedAndNew {
+					why = "queue drained to zero since quarantine and new work arrived"
+				}
+				log.Printf("wake-loop %s: %s; allowing ONE trial dispatch", agentID, why)
 			}
 			capable = wakeLoopConsumerCapable(consumer, declaredAttendedLane(routerRoot, agentID))
 			if configErr != nil {
