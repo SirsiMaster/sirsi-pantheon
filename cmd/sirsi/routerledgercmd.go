@@ -195,6 +195,27 @@ var routerTaskWithdrawCmd = &cobra.Command{
 	},
 }
 
+var routerTaskCancelCmd = &cobra.Command{
+	Use:   "cancel <agent> <task-id> --reason <text>",
+	Args:  cobra.ExactArgs(2),
+	Short: "End your own task that will not be done, with no successor (terminal canceled; never counts as done)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(taskLeaseReason) == "" {
+			return fmt.Errorf("--reason is required")
+		}
+		f, err := openTaskFacade()
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		// The router service replaces this actor with the authenticated session.
+		if cmd.Flags().Changed("lease") {
+			return f.Store().LaneCancelTaskLease(args[0], args[1], taskLeaseToken, args[0]+"@local", taskLeaseReason)
+		}
+		return f.Store().LaneCancelTask(args[0], args[1], args[0]+"@local", taskLeaseReason)
+	},
+}
+
 // resolveReceipt is a convenience only: "maat:<run-dir>" naming a local
 // ~/.sirsi/evidence/maat-runs/<run-dir> becomes "maat:<its reservation id>".
 // Proof never comes from this file — the router checks the reservation in its
@@ -599,6 +620,9 @@ func init() {
 	routerTaskWithdrawCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Why this task is withdrawn (required)")
 	routerTaskWithdrawCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced task lease token")
 	routerTaskCmd.AddCommand(routerTaskWithdrawCmd)
+	routerTaskCancelCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Why this task is canceled (required)")
+	routerTaskCancelCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced task lease token")
+	routerTaskCmd.AddCommand(routerTaskCancelCmd)
 	routerTaskCmd.AddCommand(routerTaskAddCmd, routerTaskUpdateCmd, routerTaskListCmd, routerTaskClaimCmd, routerTaskClaimIDCmd, routerTaskRenewCmd, routerTaskCompleteCmd, routerTaskReleaseCmd, routerTaskReclaimExpiredCmd, routerTaskRecheckReceiptsCmd, routerTaskResetAttemptsCmd, routerTaskWhyCmd)
 	routerCmd.AddCommand(routerLedgerCmd, routerTaskCmd, routerDependCmd)
 }
