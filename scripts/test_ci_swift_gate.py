@@ -12,7 +12,7 @@ class SwiftGateContract(unittest.TestCase):
     def setUpClass(cls):
         workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text()
         swift_job = re.search(r"(?ms)^  test-swift:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow)
-        if not swift_job or "runs-on: macos-15" not in swift_job.group(1) or "persist-credentials: false" not in swift_job.group(1):
+        if not swift_job or "runs-on: macos-15-intel" not in swift_job.group(1) or "persist-credentials: false" not in swift_job.group(1):
             raise AssertionError("Swift tests must use a hosted Mac")
         if "continue-on-error" in swift_job.group(1) or not re.search(
                 r"(?m)^        run: swift test --jobs 2 .* -Xswiftc -strict-concurrency=complete$",

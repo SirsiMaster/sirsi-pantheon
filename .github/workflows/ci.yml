@@ -398,7 +398,9 @@ jobs:
     name: Test Swift (hosted macOS)
     # Some tests create AppKit panels. A hosted runner keeps those test windows
     # and child processes away from the owner's active workstation.
-    runs-on: macos-15
+    # ARM-hosted macOS capacity can be unavailable; the suite here exercises
+    # Intel macOS and does not replace qualification on Apple Silicon.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       APOLLO_CI_INFERENCE_READ_KEY: ''

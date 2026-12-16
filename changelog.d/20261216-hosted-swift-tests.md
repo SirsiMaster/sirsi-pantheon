@@ -1,1 +1,1 @@
-- Run the macOS app's Swift test suite on a hosted Mac and include its outcome in the required aggregate Test check, keeping UI test windows off active fleet workstations.
+- Run the macOS app's Swift test suite on a hosted Intel Mac and include its outcome in the required aggregate Test check, keeping UI test windows off active fleet workstations. Apple Silicon qualification remains separate.
