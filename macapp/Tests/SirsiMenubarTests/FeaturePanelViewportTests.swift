@@ -23,8 +23,44 @@ final class FeaturePanelViewportTests: XCTestCase {
         renderer.scale = 1
         let image = try XCTUnwrap(renderer.nsImage)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+        assertVisiblePreview(bitmap)
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+    }
+
+    @MainActor
+    func testHygieneSourcePreviewWhenExplicitlyRequested() throws {
+        guard let path = ProcessInfo.processInfo.environment["PANTHEON_TEST_HYGIENE_PREVIEW_PNG"] else {
+            throw XCTSkip("Opt-in synthetic hygiene view preview; no installed-app claim")
+        }
+        XCTAssertTrue(path.hasPrefix("/"))
+        _ = NSApplication.shared
+        let view = HygieneActionsView(engine: SirsiEngine())
+            .environmentObject(Nav())
+            .environment(\.snapshotMode, true)
+            .environment(\.colorScheme, .dark)
+            .frame(width: 1000, height: 650)
+            .background(.black)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.nsImage)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+        assertVisiblePreview(bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+    }
+
+    private func assertVisiblePreview(_ bitmap: NSBitmapImageRep) {
+        var visibleSamples = 0
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                   max(color.redComponent, max(color.greenComponent, color.blueComponent)) > 0.1 {
+                    visibleSamples += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(visibleSamples, 30, "Synthetic preview must contain visible control content")
     }
 
     @MainActor
