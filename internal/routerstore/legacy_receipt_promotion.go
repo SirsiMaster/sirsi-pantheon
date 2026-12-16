@@ -2,7 +2,10 @@ package routerstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -13,6 +16,7 @@ import (
 const legacyPromotionReceiptKey = importReceiptPrefix + "local-legacy-promotion-v1"
 
 type legacyPromotionHooks struct {
+	afterFingerprint func()
 	afterClear       func()
 	afterTransaction func()
 }
@@ -23,7 +27,8 @@ type legacyPromotionHooks struct {
 // pointer, clears the active pointer and promotes authority atomically. It is
 // not a complete cutover: the caller must independently verify the retained
 // snapshot, ledger lineage, old/file writers and consumer rollout. It does
-// not establish power-loss durability or deliver a result to a human.
+// not establish power-loss durability or deliver a result to a human. Callers
+// must not mutate items concurrently while the snapshot is being encoded.
 func (s *SQLiteStore) PromoteLegacyWithReceipt(id, authority string, items []Item) (resultErr error) {
 	return s.promoteLegacyWithReceipt(id, authority, items, legacyPromotionHooks{})
 }
@@ -31,6 +36,17 @@ func (s *SQLiteStore) PromoteLegacyWithReceipt(id, authority string, items []Ite
 func (s *SQLiteStore) promoteLegacyWithReceipt(id, authority string, items []Item, hooks legacyPromotionHooks) (resultErr error) {
 	if s.dialect().name != "sqlite" || ValidateImportBatchID(id) != nil || ValidateImportBatchID(authority) != nil {
 		return fmt.Errorf("%w: SQLite and valid receipt identities required", ErrLegacyAuthority)
+	}
+	// Freeze the compared identity before taking either the capture lock or a
+	// SQLite writer transaction. The transaction never re-reads caller data.
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return fmt.Errorf("legacy promotion: encode snapshot: %w", err)
+	}
+	digest := sha256.Sum256(encoded)
+	inputHash, inputCount := hex.EncodeToString(digest[:]), len(items)
+	if hooks.afterFingerprint != nil {
+		hooks.afterFingerprint()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -58,11 +74,8 @@ func (s *SQLiteStore) promoteLegacyWithReceipt(id, authority string, items []Ite
 		if err != nil {
 			return err
 		}
-		if _, err := readback.Attempt.failureIndicesFor(items); err != nil {
-			return err
-		}
-		if readback.Attempt.ErrorCount != 0 {
-			return errors.New("legacy promotion: import has failures")
+		if readback.Attempt.State != "completed" || readback.Attempt.Seen != inputCount || readback.Attempt.InputHash != inputHash || readback.Attempt.ErrorCount != 0 {
+			return errors.New("legacy promotion: matching successful import required")
 		}
 		if err := lock.Check(); err != nil {
 			return errors.Join(ErrLegacyTransactionUncertain, err)

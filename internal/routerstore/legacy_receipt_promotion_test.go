@@ -131,6 +131,25 @@ func TestLegacyReceiptPromotionIsAtomicAndDiscoverable(t *testing.T) {
 	}
 }
 
+func TestLegacyReceiptPromotionFreezesInputBeforeLock(t *testing.T) {
+	items := []Item{{ID: "one"}}
+	s, id, authority := promotionFixture(t, items)
+	err := s.promoteLegacyWithReceipt(id, authority, items, legacyPromotionHooks{afterFingerprint: func() { items[0].ID = "changed-after-fingerprint" }})
+	if err != nil {
+		t.Fatalf("promotion did not use frozen input: %v", err)
+	}
+	view, found, err := s.InspectPromotedLegacyAttempt()
+	if err != nil || !found || view.AttemptID != id {
+		t.Fatalf("receipt: %+v %v %v", view, found, err)
+	}
+	if _, err := s.Get("one"); err != nil {
+		t.Fatalf("original item missing: %v", err)
+	}
+	if _, err := s.Get("changed-after-fingerprint"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mutated input unexpectedly imported: %v", err)
+	}
+}
+
 func TestLegacyReceiptPromotionRejectsPartialImport(t *testing.T) {
 	items := []Item{{ID: "ok"}, {ID: "bad", Status: "invalid"}}
 	s, id, authority := promotionFixture(t, items)
