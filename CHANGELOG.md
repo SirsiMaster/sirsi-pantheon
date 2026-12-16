@@ -24,6 +24,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - **Scan completeness**: Saved findings distinguish scans with no reported stage errors, partial scans, and unverified scans. The macOS review screen warns about failed or unrecorded coverage. CLI scan and Quick Start report persistence errors; the legacy menu bar shows save attention.
 
+- Count distinct router probe replies, preserve timeout and cancellation failures, and report unresolved cleanup. Duplicate detection covers replies observed through the final cleanup read; it does not guarantee that no later reply exists.
+
+- Release train inspects named checks and their latest actual job attempts on the reviewed PR head and exact merge, then deploys and tags that verified merge. Existing local release branches and worktrees are preserved for reconciliation. Server-enforced check coverage remains unverified.
+
+- Release publication waits through normal workflow discovery delays, bounds individual GitHub observations, and reports the existing tag and run for reconciliation on failure or timeout; CI runs the release-binding and publication-wait fixtures.
+
+- Open Ma’at release preflight from Review readiness even when Casebook history is unavailable. Bind reviewed source and credential observations to retained attempts so an uncertain recording can be reconciled without a duplicate, and distinguish replay from a fresh observation. Local intent recovery remains bounded by retained-store capacity and does not qualify a signed release. Refs: ADR-004 and Pantheon PT certification canon.
+
+- Allow explicit recovery of an exact prepared release or credential review when its retained v2 intent and journal binding verify. Repair retains the locked parent and checks the backup and installed journal identities and bytes. These checks do not prove a signed release, installed runtime, or automatic recovery after a journal replacement.
+
+- Make both MCP router send tools report known committed or deduplicated item IDs on audit-view failure and avoid describing an unknown send outcome as a refusal. Refs: ADR-036, ADR-068.
+
+- Ma'at can reconcile an existing reviewed release or credential attempt after one verified journal repair using independently retained transition evidence, without rerunning the observation or appending a duplicate decision. The reconciliation observation is not proof that later history was never truncated or that the repair call returned successfully.
+
+- Retain a versioned repair manifest and a pre-publication transition observation after verifying the journal, backup and replacement. The observation does not prove that the repair call returned successfully or authorize recovery after a journal replacement; interrupted and legacy repairs still need separate reconciliation.
+
 ## [0.24.185] — 2026-12-14
 
 ### Changes since the v0.24.184 source

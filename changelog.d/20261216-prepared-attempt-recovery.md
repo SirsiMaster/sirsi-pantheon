@@ -1,1 +1,0 @@
-Allow explicit recovery of an exact prepared release or credential review when its retained v2 intent and journal binding verify. Repair retains the locked parent and checks the backup and installed journal identities and bytes. These checks do not prove a signed release, installed runtime, or automatic recovery after a journal replacement.
