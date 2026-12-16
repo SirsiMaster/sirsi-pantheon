@@ -3,3 +3,5 @@
 - Preserve best-effort item reporting and discard SQLite connections after uncertain transaction finalization; reconciliation across separate attempts is still unimplemented.
 - Add experimental internal attempt and receipt primitives with crash fixtures; supervisor integration, safe delivery acknowledgement, ledger lineage, and partial-failure reconstruction remain unqualified.
 - Distinguish a missing active pointer from an unverified pointer to a different attempt during receipt readback.
+- Prototype a private create-only single-file legacy snapshot envelope with crash and identity controls; supervisor integration and retained-snapshot cleanup remain unqualified.
+- Validate any different active-attempt record on readback and exercise receipt recovery after a process exits following acknowledgement.

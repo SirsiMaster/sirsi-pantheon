@@ -40,11 +40,18 @@ func TestLegacyAttemptProcessCrash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintln(os.Stdout, "committed")
+		if mode == "after-ack" {
+			if err := s.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, a.ID, a.Authority) }); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintln(os.Stdout, "acknowledged")
+		} else {
+			fmt.Fprintln(os.Stdout, "committed")
+		}
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		return
 	}
-	for _, mode := range []string{"before-commit", "after-commit"} {
+	for _, mode := range []string{"before-commit", "after-commit", "after-ack"} {
 		t.Run(mode, func(t *testing.T) {
 			db := filepath.Join(t.TempDir(), "router.db")
 			s, err := OpenPath(db)
@@ -82,6 +89,8 @@ func TestLegacyAttemptProcessCrash(t *testing.T) {
 			want := "prepared\n"
 			if mode == "after-commit" {
 				want = "committed\n"
+			} else if mode == "after-ack" {
+				want = "acknowledged\n"
 			}
 			select {
 			case line := <-lines:
@@ -105,7 +114,24 @@ func TestLegacyAttemptProcessCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer lock.Close()
-			got := readLegacyAttempt(t, fresh)
+			var got legacyAttempt
+			if mode == "after-ack" {
+				if err := fresh.withLegacyImportTx(func(tx *txHandle) error {
+					readback, err := readLegacyAttemptByIDTx(tx, attempt.ID, attempt.Authority)
+					if err != nil {
+						return err
+					}
+					if readback.ActiveID != "" {
+						return fmt.Errorf("unexpected active pointer: %s", readback.ActiveID)
+					}
+					got = readback.Attempt
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				got = readLegacyAttempt(t, fresh)
+			}
 			if got.ID != attempt.ID {
 				t.Fatalf("attempt changed: %+v", got)
 			}
@@ -119,8 +145,10 @@ func TestLegacyAttemptProcessCrash(t *testing.T) {
 			}
 			// This isolated fixture knows the killed process is gone, holds the
 			// same lock, and reopened the same unchanged temporary database.
-			if err := fresh.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, got.ID, got.Authority) }); err != nil {
-				t.Fatal(err)
+			if mode != "after-ack" {
+				if err := fresh.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, got.ID, got.Authority) }); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var raw string
 			if err := fresh.db.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAttemptPrefix+got.ID).Scan(&raw); err != nil {
@@ -131,7 +159,7 @@ func TestLegacyAttemptProcessCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantState := "aborted"
-			if mode == "after-commit" {
+			if mode != "before-commit" {
 				wantState = "completed"
 			}
 			if retained.State != wantState {

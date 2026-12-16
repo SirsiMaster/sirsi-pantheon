@@ -240,7 +240,7 @@ func loadLegacyAttemptTx(tx *txHandle) (legacyAttempt, error) {
 
 type legacyAttemptReadback struct {
 	Attempt legacyAttempt
-	// Empty means none. A different non-empty ID is an unverified other pointer.
+	// Empty means none. A different ID points to another structurally valid record.
 	// This is an observation, not a reservation for a new attempt.
 	ActiveID string
 }
@@ -299,6 +299,19 @@ func readLegacyAttemptByIDTx(tx *txHandle, id, authority string) (legacyAttemptR
 	}
 	if activeID == id && attempt.State == "aborted" {
 		return out, errors.New("legacy attempt: aborted record remains active")
+	}
+	if activeID != id {
+		var otherRaw string
+		if err := tx.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAttemptPrefix+activeID).Scan(&otherRaw); err != nil {
+			return out, fmt.Errorf("legacy attempt: other active record unavailable: %w", err)
+		}
+		other, err := decodeLegacyAttempt(otherRaw, activeID, authority)
+		if err != nil {
+			return out, fmt.Errorf("legacy attempt: other active record invalid: %w", err)
+		}
+		if other.State == "aborted" {
+			return out, errors.New("legacy attempt: other active record is aborted")
+		}
 	}
 	out.ActiveID = activeID
 	return out, nil

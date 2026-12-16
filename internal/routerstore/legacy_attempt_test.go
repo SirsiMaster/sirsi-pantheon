@@ -339,6 +339,12 @@ func TestLegacyAttemptReadbackAfterAcknowledgement(t *testing.T) {
 	if got, err := read(); err != nil || got.ActiveID != next.ID || got.Attempt.State != "aborted" {
 		t.Fatalf("after new attempt: %+v err=%v", got, err)
 	}
+	if _, err := s.db.Exec(`DELETE FROM state WHERE key=?`, legacyAttemptPrefix+next.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(); err == nil {
+		t.Fatal("missing other active record accepted")
+	}
 }
 
 func TestLegacyAttemptReservationCommitFailureReturnsIdentity(t *testing.T) {
