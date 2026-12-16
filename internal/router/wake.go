@@ -33,10 +33,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
@@ -1138,6 +1140,21 @@ func clearConsumerPIDFile(routerRoot, agentID string) {
 	_ = os.Remove(consumerPIDFilePath(routerRoot, agentID))
 }
 
+// wakeMemoryDiscipline is set only by ApplyWakeLoopMemoryDiscipline, never by RunWakeLoop itself: the
+// settings are process-wide, and RunWakeLoop also runs inside test binaries.
+var wakeMemoryDiscipline atomic.Bool
+
+// ApplyWakeLoopMemoryDiscipline (owner, 2026-11-04, step A of three): an idle waiter held ~41 MB private
+// footprint, mostly Go heap at GOGC=100. Collect harder, cap the soft heap, and have RunWakeLoop hand pages
+// back to the OS at each idle tick. Call it ONLY from a process that exists solely to run one wake loop
+// (`sirsi router wake-loop`); it changes GC for the whole process. ponytail: interim; the real fix is
+// counts-only reads + store event-wait, then one multiplexed waker.
+func ApplyWakeLoopMemoryDiscipline() {
+	debug.SetGCPercent(25)
+	debug.SetMemoryLimit(24 << 20)
+	wakeMemoryDiscipline.Store(true)
+}
+
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
 	if interval <= 0 {
 		interval = DefaultWakeLoopInterval
@@ -1592,6 +1609,12 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 
 		events.observed(depth, queueErr, byEvent, interval)
 		byEvent = false
+		// Idle boundary: return this tick's garbage to the OS before sleeping, so an idle lane's footprint is
+		// its live state, not the high-water mark of its last read. Once per tick (60s), only in a process
+		// that opted in via ApplyWakeLoopMemoryDiscipline.
+		if wakeMemoryDiscipline.Load() {
+			debug.FreeOSMemory()
+		}
 		select {
 		case <-ctx.Done():
 			return nil

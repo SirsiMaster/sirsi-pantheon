@@ -1131,6 +1131,8 @@ var routerWakeLoopCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// This process exists only to run one wake loop, so process-wide GC settings are safe here.
+		router.ApplyWakeLoopMemoryDiscipline()
 		return router.RunWakeLoop(ctx, root, args[0], router.DefaultWakeLoopInterval)
 	},
 }
