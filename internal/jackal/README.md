@@ -1,0 +1,19 @@
+# Jackal
+
+Jackal's scan rules report findings; cleanup is a separate, explicitly invoked
+operation. `AnalyzeCtx` is a read-only directory inventory used by `sirsi
+analyze`. It includes hidden entries and returns every top-level entry, logical
+file size, a filesystem-block allocation estimate when available, and separately
+reported filesystem-available bytes. It counts regular-file hard links once for
+allocation. A depth limit, different-device entry, cancellation or read error
+makes the result incomplete; the issue count may exceed the retained 50 details.
+Cancellation is also retained separately in `TerminationReason`.
+
+On Darwin and Linux, filesystem metadata supplies block counts and device IDs;
+other platforms report allocation and device-boundary checking as unavailable.
+Traversal checks its context between entries and does not intentionally follow
+descendant symlinks. It is path-based and non-atomic: filesystem calls can block,
+paths can change, same-device mounts can be traversed, and clones or snapshots
+can share physical storage. Estimates are not reclaimable-byte proofs or cleanup
+authorization. Tests should use disposable directories and cover partial results
+as well as hard-link and sparse-file accounting.

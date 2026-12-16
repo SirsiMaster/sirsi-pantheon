@@ -12,6 +12,31 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+### Discover disk usage
+
+`sirsi analyze ~/Development --limit 0` reports every top-level entry, including
+hidden names. Use `--json` for all entries and up to 50 issue details, or `--timeout 10m`
+for a larger scan; the default deadline is five minutes. A scan that encounters
+an unreadable path, another filesystem, a depth limit, or cancellation is
+reported as incomplete and exits nonzero. `IssueCount` includes issues beyond
+the first 50 retained details. Its totals cover only what was read.
+If the scan is canceled or reaches its deadline, `TerminationReason` records
+that separately even when the issue-detail limit has been reached.
+The deadline is checked between entries; a blocked filesystem call can delay
+stopping the scan. JSON includes start and finish timestamps; `ScanTime` is a
+duration in nanoseconds.
+
+The allocated-byte figure is an estimate from filesystem blocks; hard-linked
+files are counted once in a scan. Copy-on-write clones and snapshots can share
+storage, so the estimate is not a promise of reclaimable space. Descendant
+symlinks are not intentionally followed. On supported systems the scanner
+checks filesystem devices and omits different-device entries. These path-based
+checks are not a security boundary: same-device mounts and paths changing during
+a scan can still affect the result. Available volume space is reported separately from
+the observed tree size, using the filesystem's available-block count. This
+inventory never deletes files or establishes ownership, and cannot by itself
+authorize a cleanup.
+
 For repository-size recommendations, Pantheon checks untracked files even when
 Git configuration hides them by default. A failed Git status or upstream check
 is treated as unknown activity, so Pantheon suppresses that recommendation. A

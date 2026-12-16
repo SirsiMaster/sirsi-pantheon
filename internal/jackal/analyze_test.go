@@ -37,6 +37,9 @@ func TestAnalyze_BasicDirectory(t *testing.T) {
 	if result.ScanTime == 0 {
 		t.Error("ScanTime should be > 0")
 	}
+	if result.StartedAt.IsZero() || result.FinishedAt.IsZero() || !result.Complete {
+		t.Errorf("expected complete scan with observation timestamps: %+v", result)
+	}
 
 	// Entries should be sorted by size descending
 	for i := 1; i < len(result.Entries); i++ {
@@ -47,7 +50,7 @@ func TestAnalyze_BasicDirectory(t *testing.T) {
 	}
 }
 
-func TestAnalyze_SkipsHiddenDirs(t *testing.T) {
+func TestAnalyze_IncludesHiddenDirs(t *testing.T) {
 	tmp := t.TempDir()
 
 	os.MkdirAll(filepath.Join(tmp, ".hidden"), 0o755)
@@ -60,10 +63,14 @@ func TestAnalyze_SkipsHiddenDirs(t *testing.T) {
 		t.Fatalf("Analyze() error = %v", err)
 	}
 
+	found := false
 	for _, e := range result.Entries {
 		if e.Name == ".hidden" {
-			t.Error("hidden directory should be skipped")
+			found = true
 		}
+	}
+	if !found {
+		t.Error("hidden directory should be included")
 	}
 }
 
@@ -150,11 +157,11 @@ func TestAnalyze_MaxDepth(t *testing.T) {
 	}
 }
 
-func TestAnalyze_CapsEntries(t *testing.T) {
+func TestAnalyze_ReportsAllEntries(t *testing.T) {
 	tmp := t.TempDir()
 
 	// Create more than maxAnalyzeEntries visible dirs
-	for i := 0; i < maxAnalyzeEntries+5; i++ {
+	for i := 0; i < 25; i++ {
 		name := filepath.Join(tmp, string(rune('A'+i/26))+string(rune('a'+i%26)))
 		os.MkdirAll(name, 0o755)
 		os.WriteFile(filepath.Join(name, "f"), make([]byte, 100), 0o644)
@@ -165,8 +172,8 @@ func TestAnalyze_CapsEntries(t *testing.T) {
 		t.Fatalf("Analyze() error = %v", err)
 	}
 
-	if len(result.Entries) > maxAnalyzeEntries {
-		t.Errorf("entries = %d, should be capped at %d", len(result.Entries), maxAnalyzeEntries)
+	if len(result.Entries) != 25 {
+		t.Errorf("entries = %d, want all 25", len(result.Entries))
 	}
 }
 
