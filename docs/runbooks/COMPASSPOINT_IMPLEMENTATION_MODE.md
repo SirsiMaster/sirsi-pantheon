@@ -1,0 +1,13 @@
+# Existing CompassPoint builder implementation mode
+
+Classification: internal-tool / bounded operator correction.
+
+Owner directed an implementation-mode repair on2026-12-16 and authorized a finite10USD cap for this lane. `consumer.command` is the existing supported per-lane argv, not a new global budget API. This changes only claude-m5-compasspoint's finite invocation limit and prompt. Other housekeeping backstops remain unchanged. The7200second supervisor timeout is an upper bound subject to normal admission and lower limits, not a resource reservation.
+
+The canonical pin77ca70a previously instructed at most three durable steps and discouraged full task-body reads. Observed wakes acknowledged old items or claimed an unknown oldest task then released it; those are not implementation evidence. Installed `task list <agent> --json` returns full records. Installed `task claim-id` claims the selected actionable task. Do not use nonexistent `task show`, assume STOPs from names, or treat old interactive registry records as live sessions. No active local Claude interactive session was observed during this audit.
+
+Keep the one-shot task-binding exception from the existing bootstrap runbook: its router session is bound to the controller thread for task custody only. `sirsi-maat-run --register-executor` discovers its own real payload runtime; never pass the controller thread to it. Existing guards allow standalone task-list/claim control calls. Retain dispatch12/hour, backoff,30minute no-progress stall policy, permissions, robot routing, owner STOPs, quiet windows and worker-answer gates. Do not reset histories or start a second consumer.
+
+Rollout: independently review this source; normal required source CI and merge; use installed `sirsi router registry sync --help` and the supported normal registry sync. The existing watcher adopts at its child-free idle boundary. Do not modify the immutable pin or dirty shared checkout, unpin, kill an active child or force a ceiling bypass. Confirm the pin's source commit/hash changed normally; then observe the same lane's next allowed normal dispatch. Verify actual exact task claim, real source work/check process and durable result before calling execution repaired. Source CI or a heartbeat alone is insufficient. If admission/budget limits refuse, retain actual evidence and route that precise limit to Ra while continuing independent safe work.
+
+Rollback: normal reviewed registry-source revert and normal idle-boundary sync to the prior exact prompt/argv. Preserve every task/evidence/dispatch record. No secrets, permissions, lease fences, classifications or service/worker definitions change.
