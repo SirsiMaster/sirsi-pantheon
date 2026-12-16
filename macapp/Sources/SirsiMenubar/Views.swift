@@ -2827,32 +2827,36 @@ struct AnubisView: View {
                     // with visible progress → review every item → clean the ones
                     // you pick. ScanCleanView owns the whole workflow.
                     NavLink { ScanCleanView(engine: engine) } label: {
-                        ActionCard(
-                            glyph: "🧹",
-                            title: engine.safe.isEmpty
+                        Label(engine.safe.isEmpty
                                 ? "Scan & Clean Waste"
                                 : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
-                            sub: engine.safe.isEmpty
-                                ? "Find waste, review every item, move what you choose to Trash"
-                                : "Pantheon can move the regenerable items to Trash here; choose review-required items individually."
-                        )
-                    }.buttonStyle(.plain)
+                              systemImage: "sparkles")
+                    }.buttonStyle(.bordered)
+                    Text(engine.safe.isEmpty
+                         ? "Find waste, review every item, move what you choose to Trash"
+                         : "Pantheon can move the regenerable items to Trash here; choose review-required items individually.")
+                        .sirsiFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     // A real structured screen — the list of leftover apps and what
                     // to do — not a terminal transcript dumped into the popover.
                     NavLink { GhostsView(engine: engine) } label: {
-                        ActionCard(glyph: "👻", title: "Find Leftover Apps",
-                                   sub: "Remnants of apps you've uninstalled (Ka)")
-                    }.buttonStyle(.plain)
+                        Label("Find Leftover Apps", systemImage: "magnifyingglass")
+                    }.buttonStyle(.bordered)
+                    Text("Remnants of apps you've uninstalled (Ka)")
+                        .sirsiFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     // The Trash is where every OTHER clean path leaves things —
                     // recoverable by design. This is the one screen that can make
                     // that permanent, so it is its own drill-down with its own
                     // confirmation, never folded into the one-click clean.
                     NavLink { EmptyTrashView(engine: engine) } label: {
-                        ActionCard(glyph: "🗑", title: "Empty Trash",
-                                   sub: "Permanently delete what Sirsi (and you) moved to Trash — no undo")
-                    }.buttonStyle(.plain)
+                        Label("Empty Trash", systemImage: "trash")
+                    }.buttonStyle(.bordered)
+                    Text("Permanently delete what Sirsi (and you) moved to Trash — no undo")
+                        .sirsiFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     // Legible, plain-English note about what's held back (was tiny).
                     if engine.cautionBytes > 0 {

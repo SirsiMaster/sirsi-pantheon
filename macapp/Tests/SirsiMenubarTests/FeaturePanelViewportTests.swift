@@ -7,6 +7,29 @@ final class FeaturePanelViewportTests: XCTestCase {
     private let panelSize = NSSize(width: 560, height: 460)
 
     @MainActor
+    func testHygieneNavigationUsesAccessibleButtons() throws {
+        let oracle = independentAccessibilityOracle()
+        guard oracle.available else {
+            throw XCTSkip("Independent native accessibility oracle unavailable; hygiene navigation UNVERIFIED. \(oracle.diagnostics)")
+        }
+        let nav = Nav()
+        let window = try host(AnubisView(engine: SirsiEngine()).environmentObject(nav))
+        defer { window.close() }
+        let labels = ["Scan & Clean Waste", "Find Leftover Apps", "Empty Trash"]
+        let snapshot = try waitForAccessibilityTree(window) { state in
+            labels.allSatisfy { label in state.buttons.contains { $0.labels.contains(label) } }
+        }
+        XCTAssertTrue(snapshot.strings.contains { $0.contains("no undo") }, "The irreversible Trash warning must remain visible to accessibility")
+        for (index, label) in labels.enumerated() {
+            let button = try XCTUnwrap(snapshot.buttons.first { $0.labels.contains(label) }, snapshot.diagnostics)
+            let control = try XCTUnwrap(button.element as? NSAccessibilityProtocol)
+            XCTAssertTrue(control.accessibilityPerformPress(), "\(label) must accept native accessibility activation")
+            for _ in 0..<40 where nav.stack.count < index + 1 { settle(window) }
+            XCTAssertEqual(nav.stack.count, index + 1, "\(label) must navigate once")
+        }
+    }
+
+    @MainActor
     func testScanSelectionNativeCheckboxAccessibilityPress() throws {
         let oracle = independentCheckboxOracle()
         guard oracle.available else { throw XCTSkip("Independent native accessibility oracle unavailable; scan checkbox interaction UNVERIFIED. \(oracle.diagnostics)") }

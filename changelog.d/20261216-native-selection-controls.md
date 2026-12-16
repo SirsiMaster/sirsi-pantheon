@@ -1,1 +1,1 @@
-- Use native macOS checkboxes for scan-finding and Trash-entry selection, and bordered controls for Ma'at search, history refresh and audit actions and Stack Lab navigation. Existing review and confirmation boundaries remain in place.
+- Use native macOS checkboxes for scan-finding and Trash-entry selection, and bordered controls for hygiene, Ma'at and Stack Lab navigation and actions. Existing review and confirmation boundaries remain in place.
