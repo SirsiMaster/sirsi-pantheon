@@ -3,7 +3,65 @@
 
 import json
 import re
+import subprocess
 import sys
+
+sys.dont_write_bytecode = True
+
+OID = re.compile(r"[0-9a-f]{40}\Z")
+FRAGMENT = re.compile(rb"changelog\.d/[A-Za-z0-9][A-Za-z0-9._-]*\.md\Z")
+ROOT = b"CHANGELOG.md"
+CANON = b"docs/stacklab/pantheon-pt/canon/CHANGELOG.md"
+
+
+def git(*args):
+    result = subprocess.run(["git", "--no-replace-objects", *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, timeout=30, check=False)
+    if result.returncode:
+        raise ValueError("git read failed")
+    return result.stdout
+
+
+def classify(parent, candidate):
+    if not OID.fullmatch(parent) or not OID.fullmatch(candidate) or parent == candidate:
+        raise ValueError("distinct full commit IDs required")
+    # Reject tags, abbreviations and merge commits; the relationship must be
+    # an exact one-parent successor, not an arbitrary pair of trees.
+    for oid in (parent, candidate):
+        if git("cat-file", "-t", oid).strip() != b"commit":
+            raise ValueError("commit object required")
+    commit = git("cat-file", "commit", candidate)
+    headers, separator, _ = commit.partition(b"\n\n")
+    parents = [line[7:] for line in headers.splitlines() if line.startswith(b"parent ")]
+    if not separator or parents != [parent.encode("ascii")]:
+        raise ValueError("candidate is not a direct single-parent successor")
+    raw = git("diff-tree", "--no-commit-id", "-r", "--raw", "-z", "--no-renames",
+              "--no-ext-diff", parent, candidate, "--")
+    fields = raw.split(b"\0")
+    if not fields or fields[-1] != b"" or (len(fields) - 1) % 2:
+        raise ValueError("invalid diff output")
+    changes = {}
+    for index in range(0, len(fields) - 1, 2):
+        header, path = fields[index:index + 2]
+        match = re.fullmatch(rb":([0-7]{6}) ([0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} ([A-Z])", header)
+        if not match or path in changes:
+            raise ValueError("invalid or duplicate change")
+        old_mode, new_mode, status = match.groups()
+        if path in (ROOT, CANON):
+            if (old_mode, new_mode, status) != (b"100644", b"100644", b"M"):
+                raise ValueError("changelog must remain a regular file")
+        elif FRAGMENT.fullmatch(path) and path != b"changelog.d/README.md":
+            if (old_mode, new_mode, status) != (b"100644", b"000000", b"D"):
+                raise ValueError("fragment change is not a regular-file removal")
+        else:
+            raise ValueError("non-release-note path changed")
+        changes[path] = status
+    if ROOT not in changes or CANON not in changes or len(changes) < 3:
+        raise ValueError("both changelogs and at least one removed fragment required")
+    return {"parent": parent, "candidate": candidate,
+            "removed_fragments": sorted(p.decode("ascii") for p in changes if p not in (ROOT, CANON)),
+            "scope": "git-path-and-mode-only"}
+
 
 WORKFLOWS = {
     ".github/workflows/ci.yml": {"Test", "Lint", "Build (self-hosted, macOS, ARM64, 1.25)",
@@ -13,6 +71,8 @@ WORKFLOWS = {
     ".github/workflows/binding-hold.yml": {"binding-hold"},
 }
 PUSH_WORKFLOWS = {path: names for path, names in WORKFLOWS.items() if path != ".github/workflows/binding-hold.yml"}
+NOTES_PUSH_WORKFLOWS = {path: names for path, names in PUSH_WORKFLOWS.items()
+                        if path != ".github/workflows/ci.yml"}
 
 
 def valid_oid(value):
@@ -126,6 +186,8 @@ def select_workflows(workflows, head, number, base, event, required_workflows):
             return 1, None
         seen_runs.add(run["id"])
         path = run.get("path")
+        if not isinstance(path, str):
+            return 1, None
         if path not in required_workflows:
             continue
         if run.get("head_sha") != head or run.get("event") != event:
@@ -171,9 +233,11 @@ def select(head, number, base, event="pull_request"):
     return code
 
 
-def qualify(head, number, base, event="pull_request"):
-    required_workflows = WORKFLOWS if event == "pull_request" else PUSH_WORKFLOWS
-    documents = decode_documents(3 + len(required_workflows))
+def qualify(head, number, base, event="pull_request", documents=None, required_workflows=None):
+    if required_workflows is None:
+        required_workflows = WORKFLOWS if event == "pull_request" else PUSH_WORKFLOWS
+    if documents is None:
+        documents = decode_documents(3 + len(required_workflows))
     if documents is None:
         return 1
     check_pages, status_pages, workflow_pages, *job_pages = documents
@@ -229,6 +293,8 @@ def qualify(head, number, base, event="pull_request"):
                 if job.get("run_id") != selected[path]["id"] or job.get("run_attempt") != attempt or job.get("head_sha") != head:
                     return 1
                 name = job.get("name")
+                if not isinstance(name, str) or not name:
+                    return 1
                 if name in required_workflows[path]:
                     if name in names_in_attempt:
                         return 1
@@ -275,7 +341,29 @@ def qualify(head, number, base, event="pull_request"):
     return 2 if pending or not required.issubset(passed) else 0
 
 
+def qualify_notes_transition(parent, candidate):
+    """Check a narrow Git transition plus its two distinct push-check sets.
+
+    This is evidence only: it does not authorize, claim or start publication.
+    The caller must separately bind repository, PR, note review and custody.
+    """
+    try:
+        classify(parent, candidate)
+    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        return 1
+    parent_count = 3 + len(PUSH_WORKFLOWS)
+    candidate_count = 3 + len(NOTES_PUSH_WORKFLOWS)
+    documents = decode_documents(parent_count + candidate_count)
+    if documents is None:
+        return 1
+    old = qualify(parent, None, None, "push", documents[:parent_count], PUSH_WORKFLOWS)
+    new = qualify(candidate, None, None, "push", documents[parent_count:], NOTES_PUSH_WORKFLOWS)
+    return 1 if 1 in (old, new) else (2 if 2 in (old, new) else 0)
+
+
 def main(args):
+    if len(args) == 3 and args[0] == "checks-notes-transition" and all(map(valid_oid, args[1:])):
+        return qualify_notes_transition(args[1], args[2])
     if len(args) == 3 and args[0] == "verify-version-json":
         try:
             return 0 if verify_version_json(args[1], args[2], sys.stdin.read()) else 1

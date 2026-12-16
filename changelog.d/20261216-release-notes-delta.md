@@ -1,0 +1,1 @@
+- Classify a direct release-notes-only Git successor and observe the code parent's full CI separately from the successor's documentation and secrets checks. Optionally bind the observation to an existing merged release preparation, its current PR-head tree, version and first-parent history. This evidence does not authorize publication or establish artifact equivalence.
