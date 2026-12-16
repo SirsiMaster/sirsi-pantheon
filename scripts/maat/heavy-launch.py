@@ -15,6 +15,11 @@ REASON = ("Ma'at: execution requires the supervised foreground front door. "
           "--work <exact-work> --timeout 300 -- <program> <args>; it registers this job's actual local runtime, not a dispatcher thread. "
           "Use standalone canonical CLI calls for registration and router coordination. "
           "Do not change permissions or retry in another session. Registration, router coordination and source reads remain available.")
+# Appended only when a shell operator stopped the line; never changes the decision.
+SYNTAX_HINT = (" Shell syntax (pipe, redirect, ;, &&, ||, &, command substitution, heredoc) stopped this line, not the program: "
+               "run the same command again as a single command with no pipes or redirects; "
+               "for several steps, write a script file with the Write tool and run that through sirsi-maat-run.")
+OP_REASON = REASON + SYNTAX_HINT
 OPERATORS = {";", "&", "&&", "|", "||", "<", ">", ">>", "<<", "(", ")"}
 
 def unsafe_expansion(command):
@@ -158,7 +163,7 @@ def denial(payload, depth=0):
     command = command.strip(" \t\n")
     normalized = normalize_control_substitutions(command, depth)
     if normalized is None:
-        return REASON
+        return OP_REASON
     try:
         argv = words(normalized)
     except ValueError:
@@ -169,15 +174,18 @@ def denial(payload, depth=0):
     if front:
         if tool.get('run_in_background') or payload.get('run_in_background'):
             return REASON
-        return None if not unsafe_expansion(command) and not any(x in OPERATORS or (x and set(x) <= set(";&|<>()")) for x in argv[1:]) else REASON
+        return None if not unsafe_expansion(command) and not any(x in OPERATORS or (x and set(x) <= set(";&|<>()")) for x in argv[1:]) else OP_REASON
     read_normalized = normalize_control_substitutions(read_null_stderr(raw_command).strip(" \t\n"), depth)
     if read_normalized is None:
-        return REASON
+        return OP_REASON
     argv = words(read_normalized)
     segment = []
     for word in argv + [";"]:
         if word in OPERATORS or (word and set(word) <= set(";&|<>()")):
-            if word not in {";", "&&", "|"} or not read_command(segment):
+            if word not in {";", "&&", "|"}:
+                # Only blame the syntax when the command before it was allowed.
+                return OP_REASON if read_command(segment) else REASON
+            if not read_command(segment):
                 return REASON
             segment = []
         else:
