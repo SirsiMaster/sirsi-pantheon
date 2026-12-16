@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/ledger"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // TestRenderLedgerHeaderSplitsItemsAndTasks is the regression guard for the
@@ -64,6 +65,26 @@ func TestRenderLedgerHeaderZeroTasksStillLabelsScope(t *testing.T) {
 	out := captureStdout(t, func() { renderLedger(snapshot) })
 	if !strings.Contains(out, "tasks: 0 open · 0 blocked") {
 		t.Fatalf("zero-task lane must still print the labeled tasks: scope, got: %q", out)
+	}
+}
+
+// The MCP router_ledger bound (changelog 20261216-mcp-ledger-bound) must never
+// reach the CLI: scripts parse this output, finished tasks included, byte for byte.
+func TestRenderLedgerOutputIsByteStable(t *testing.T) {
+	snapshot := ledger.Snapshot{Agents: []ledger.Agent{{
+		AgentID:   "a",
+		OpenTasks: 1,
+		Tasks: []routerstore.Task{
+			{TaskID: "T1", Status: "done", ResponsibleParty: "self", Phase: "Old", Subject: "finished work"},
+			{TaskID: "T2", Status: "pending", ResponsibleParty: "self", BlockedBy: "T1", Subject: "open work"},
+		},
+	}}}
+	want := "\na — items: 0 open · oldest <1m · blocked 0 · unblocked/unpicked 0 — tasks: 1 open · 0 blocked\n" +
+		"  TASK REGISTRY\n" +
+		"    • T1  done  responsible=self phase=Old  finished work\n" +
+		"    • T2  pending  responsible=self blocked_by=T1  open work\n"
+	if got := captureStdout(t, func() { renderLedger(snapshot) }); got != want {
+		t.Fatalf("CLI ledger output changed:\n got %q\nwant %q", got, want)
 	}
 }
 

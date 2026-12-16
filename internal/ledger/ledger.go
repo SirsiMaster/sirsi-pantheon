@@ -306,6 +306,11 @@ type BoardSummary struct {
 	// Blockers — items waiting on owner/user or an explicit dep.
 	Blockers []BoardBlocker `json:"blockers,omitempty"`
 
+	// Set only by WithoutFinishedPhases: phase groups left out of Phases because
+	// every task in them is done. Zero (and absent from JSON) everywhere else.
+	OmittedPhases     int `json:"omitted_finished_phases,omitempty"`
+	OmittedPhaseTasks int `json:"omitted_finished_phase_tasks,omitempty"`
+
 	GeneratedAt string `json:"generated_at"`
 }
 
@@ -322,6 +327,25 @@ func Summarize(s Snapshot) BoardSummary {
 	return fabricFacts(s).Ledger
 }
 
+// WithoutFinishedPhases drops phase groups with no open task (Active == 0, i.e.
+// every task done; any non-done status, known or not, counts as Active and is
+// kept). Task counts stay whole-ledger. A lane's phases are free text, so
+// finished work can mean one group per task (~1,000 groups, 326k chars on
+// claude-finalwishes-m5); only the unfinished groups are what a worker needs.
+func (bs BoardSummary) WithoutFinishedPhases() BoardSummary {
+	kept := make([]PhaseGroup, 0, len(bs.Phases))
+	for _, p := range bs.Phases {
+		if p.Active == 0 {
+			bs.OmittedPhases++
+			bs.OmittedPhaseTasks += p.Total
+			continue
+		}
+		kept = append(kept, p)
+	}
+	bs.Phases = kept
+	return bs
+}
+
 // TextBoard renders a compact multi-line ASCII board for CLI/MCP text output.
 func (bs BoardSummary) TextBoard() string {
 	var sb strings.Builder
@@ -331,12 +355,16 @@ func (bs BoardSummary) TextBoard() string {
 		fmt.Fprintf(&sb, "  Tasks     %s  %d%%\n", bar, bs.PctDone)
 		fmt.Fprintf(&sb, "  Done %-4d  Active %-4d  Blocked  %d\n", bs.DoneTasks, bs.ActiveTasks, bs.BlockedTasks)
 		fmt.Fprintln(&sb, "  Active includes blocked tasks; blocked is a subset.")
-		if len(bs.Phases) > 1 {
+		if len(bs.Phases) > 1 || bs.OmittedPhases > 0 {
 			fmt.Fprintf(&sb, "\n  By phase:\n")
 			for _, pg := range bs.Phases {
 				bar := progressBar(pg.PctDone, 12)
 				fmt.Fprintf(&sb, "    %-18s %s  %d/%d\n",
 					truncateLedger(pg.Name, 18), bar, pg.Done, pg.Total)
+			}
+			if bs.OmittedPhases > 0 {
+				fmt.Fprintf(&sb, "    (%d finished phases, %d done tasks, left out; pass include_done=true to list them)\n",
+					bs.OmittedPhases, bs.OmittedPhaseTasks)
 			}
 		}
 	}
