@@ -19,6 +19,37 @@ def valid_oid(value):
     return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value))
 
 
+def verify_version_json(requested, expected_commit, raw):
+    """Check one complete sirsi version JSON document, without probing a binary."""
+    if (not isinstance(requested, str) or
+            not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", requested) or
+            not isinstance(expected_commit, str) or not valid_oid(expected_commit) or
+            not isinstance(raw, str)):
+        return False
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("non-JSON numeric constant")
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        return False
+    required = {"binary", "version", "commit", "dirty", "product"}
+    if not isinstance(data, dict) or not required.issubset(data):
+        return False
+    return (data["binary"] == "sirsi" and data["product"] == "Sirsi Pantheon" and
+            data["version"] == requested and data["commit"] == expected_commit and
+            data["dirty"] is False)
+
+
 def decode_documents(count):
     try:
         text = sys.stdin.read()
@@ -50,6 +81,42 @@ def flatten(data, key):
         total = n
         rows.extend(page[key])
     return rows if len(rows) == total else "moving"
+
+
+def select_release_run(head, tag):
+    documents = decode_documents(1)
+    if documents is None:
+        return 1
+    runs = flatten(documents[0], "workflow_runs")
+    if runs == "moving":
+        return 2
+    if runs is None:
+        return 1
+    if not runs:
+        return 2
+    if len(runs) != 1:
+        return 1
+    run = runs[0]
+    if (not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0 or
+            run.get("event") != "push" or run.get("head_branch") != tag or
+            run.get("head_sha") != head or run.get("path") != ".github/workflows/release.yml" or
+            type(run.get("run_attempt")) is not int or run["run_attempt"] != 1 or
+            not isinstance(run.get("repository"), dict) or
+            run["repository"].get("full_name") != "SirsiMaster/sirsi-pantheon" or
+            not isinstance(run.get("head_repository"), dict) or
+            run["head_repository"].get("full_name") != "SirsiMaster/sirsi-pantheon"):
+        return 1
+    status = run.get("status")
+    conclusion = run.get("conclusion")
+    if status not in ("queued", "in_progress", "waiting", "pending", "requested", "completed"):
+        return 1
+    if status == "completed":
+        if not isinstance(conclusion, str) or not re.fullmatch(r"[a-z_]+", conclusion):
+            return 1
+    elif conclusion is not None:
+        return 1
+    print(run["id"], status, conclusion or "-")
+    return 0
 
 
 def select_workflows(workflows, head, number, base, event, required_workflows):
@@ -209,6 +276,13 @@ def qualify(head, number, base, event="pull_request"):
 
 
 def main(args):
+    if len(args) == 3 and args[0] == "verify-version-json":
+        try:
+            return 0 if verify_version_json(args[1], args[2], sys.stdin.read()) else 1
+        except (OSError, UnicodeError):
+            return 1
+    if len(args) == 3 and args[0] == "select-release-run" and valid_oid(args[1]) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args[2]):
+        return select_release_run(args[1], args[2])
     if len(args) == 4 and args[0] in ("checks", "select") and valid_oid(args[1]) and args[2].isdigit() and int(args[2]) > 0 and valid_oid(args[3]):
         return (qualify if args[0] == "checks" else select)(args[1], int(args[2]), args[3])
     if len(args) == 2 and args[0] in ("checks-push", "select-push") and valid_oid(args[1]):

@@ -7,8 +7,8 @@ verify() {
     echo 'release train must not force controller retirement or override a measurement window' >&2
     return 1
   fi
-  grep -q 'installation alone is not rollout completion' "$1" || return 1
-  grep -q 'loaded-image adoption remains unverified' "$1" || return 1
+  grep -q 'consumer continuity and loaded-controller adoption require independent verification' "$1" || return 1
+  grep -q 'cask CLI self-reported' "$1" || return 1
   grep -q 'sirsi router send --from sirsi-software-admin --to claude-home' "$1" || return 1
   grep -q 'REQUIRE_PREVIOUS=1 bash scripts/router-service/stage.sh' "$1" || return 1
   grep -q 'automatic rollback is suppressed' "$1" || return 1

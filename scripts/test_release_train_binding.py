@@ -83,6 +83,72 @@ def run_helper(*args, stdin=""):
                           text=True, capture_output=True, check=False)
 
 
+class VersionJSONTests(unittest.TestCase):
+    version = "v0.24.186"
+
+    def fixture(self):
+        return {"binary": "sirsi", "product": "Sirsi Pantheon", "version": self.version,
+                "commit": HEAD, "dirty": False, "date": "2026-12-16T00:00:00Z",
+                "path": "/fixture/sirsi", "go": "go1.26.2", "router_schema_max": 30,
+                "modules": {name: "v1.0.0" for name in
+                            ("ra", "net", "thoth", "maat", "isis", "seshat", "anubis", "seba", "osiris")}}
+
+    def check(self, raw, expected=1, version=None, commit=HEAD):
+        result = run_helper("verify-version-json", self.version if version is None else version,
+                            commit, stdin=raw)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_exact_full_contract_and_darwin_extension(self):
+        obj = self.fixture()
+        self.check(json.dumps(obj), 0)
+        obj["local_admission_schema"] = "sirsi.maat.local-execution.v1"
+        self.check(json.dumps(obj) + "\n", 0)
+        obj["commit"] = "c" * 64
+        self.check(json.dumps(obj), 0, commit="c" * 64)
+
+    def test_wrong_identity_and_incomplete_fields_fail(self):
+        for key, value in (("version", "v0.24.186-extra"), ("version", "0.24.186"),
+                           ("commit", HEAD[:7]), ("commit", HEAD + "0"), ("commit", "b" * 40),
+                           ("dirty", True), ("dirty", 0), ("binary", "sirsi-agent"),
+                           ("product", "Sirsi")):
+            with self.subTest(key=key, value=value):
+                obj = self.fixture()
+                obj[key] = value
+                self.check(json.dumps(obj))
+        for key in ("binary", "product", "version", "commit", "dirty"):
+            with self.subTest(missing=key):
+                obj = self.fixture()
+                del obj[key]
+                self.check(json.dumps(obj))
+        obj = self.fixture()
+        obj["extra"] = "unexpected"
+        self.check(json.dumps(obj), 0)
+        obj = self.fixture()
+        obj["modules"]["other"] = "v1"
+        self.check(json.dumps(obj), 0)
+        self.check(json.dumps({k: obj[k] for k in ("binary", "product", "version", "commit", "dirty")}), 0)
+
+    def test_malformed_duplicate_extra_documents_and_invalid_requests_fail(self):
+        raw = json.dumps(self.fixture())
+        for value in ("", "{}", "[]", raw[:-1], raw + " {}", raw + "x",
+                      raw[:-1] + ', "dirty": false}', raw[:-1] + ', "extra": NaN}',
+                      raw.replace('"ra": "v1.0.0"', '"ra": "v1.0.0", "ra": "v1.0.0"')):
+            with self.subTest(raw=value):
+                self.check(value)
+        for requested in ("0.24.186", "v0.24.186.1", "v00.24.186", "v0.24.186\n"):
+            self.check(raw, version=requested)
+        for commit in (HEAD[:7], HEAD.upper(), HEAD + "0", ""):
+            self.check(raw, commit=commit)
+
+    def test_in_memory_python_c_entrypoint(self):
+        result = subprocess.run([sys.executable, "-B", "-c", HELPER.read_text(),
+                                 "verify-version-json", self.version, HEAD],
+                                input=json.dumps(self.fixture()), text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
 class ChecksTests(unittest.TestCase):
     def check_payload(self, checks, expected, *, statuses=None, workflows=None):
         result = run_helper("checks", HEAD, PR, BASE, stdin=payload(checks, statuses, workflows))
@@ -556,8 +622,8 @@ git() {
     def test_source_loads_qualifier_from_reviewed_commit(self):
         source = HELPER.with_name("release-train.sh").read_text()
         self.assertIn('git show "$REVIEWED_HEAD:scripts/release-train-qualify.py"', source)
-        self.assertIn('python3 -c "$QUALIFIER" checks "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE"', source)
-        self.assertIn('python3 -c "$QUALIFIER" binding "$REVIEWED_TREE" "$MERGED_TREE" "$MERGED_SHA"', source)
+        self.assertIn('/usr/bin/python3 -I -B -c "$QUALIFIER" checks "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE"', source)
+        self.assertIn('/usr/bin/python3 -I -B -c "$QUALIFIER" binding "$REVIEWED_TREE" "$MERGED_TREE" "$MERGED_SHA"', source)
         self.assertIn('gh pr view "$B" --json mergeStateStatus -q .mergeStateStatus', source)
         self.assertIn('gh pr merge "$B" --squash --match-head-commit "$REVIEWED_HEAD"', source)
         self.assertIn('git show "$PREP_BASE:$source" | cmp - "$ROOT/$source"', source)
