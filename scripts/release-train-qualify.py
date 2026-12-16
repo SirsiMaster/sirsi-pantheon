@@ -19,6 +19,37 @@ def valid_oid(value):
     return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value))
 
 
+def verify_version_json(requested, expected_commit, raw):
+    """Check one complete sirsi version JSON document, without probing a binary."""
+    if (not isinstance(requested, str) or
+            not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", requested) or
+            not isinstance(expected_commit, str) or not valid_oid(expected_commit) or
+            not isinstance(raw, str)):
+        return False
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("non-JSON numeric constant")
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        return False
+    required = {"binary", "version", "commit", "dirty", "product"}
+    if not isinstance(data, dict) or not required.issubset(data):
+        return False
+    return (data["binary"] == "sirsi" and data["product"] == "Sirsi Pantheon" and
+            data["version"] == requested and data["commit"] == expected_commit and
+            data["dirty"] is False)
+
+
 def decode_documents(count):
     try:
         text = sys.stdin.read()
@@ -245,6 +276,11 @@ def qualify(head, number, base, event="pull_request"):
 
 
 def main(args):
+    if len(args) == 3 and args[0] == "verify-version-json":
+        try:
+            return 0 if verify_version_json(args[1], args[2], sys.stdin.read()) else 1
+        except (OSError, UnicodeError):
+            return 1
     if len(args) == 3 and args[0] == "select-release-run" and valid_oid(args[1]) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args[2]):
         return select_release_run(args[1], args[2])
     if len(args) == 4 and args[0] in ("checks", "select") and valid_oid(args[1]) and args[2].isdigit() and int(args[2]) > 0 and valid_oid(args[3]):

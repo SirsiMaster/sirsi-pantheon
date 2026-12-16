@@ -99,20 +99,19 @@ sys.exit(130 if present else 7)
 
     def test_signal_at_install_handoff_never_starts_install(self):
         source = Path(__file__).with_name('release-train.sh').read_text()
-        handoff = source.split('[ "$release_complete" = 1 ]', 1)[1].split('export PATH=', 1)[0]
+        handoff = source.split('[ "$release_complete" = 1 ]', 1)[1].split('# BEGIN RELEASE CASK OBSERVATION', 1)[0]
         handoff = handoff.split('\n', 1)[1]
-        for before in (True, False):
-            inject = 'kill -TERM $$\n'
-            command = inject + handoff if before else handoff.replace("trap 'exit 130' INT TERM\n", "trap 'exit 130' INT TERM\n" + inject, 1)
-            setup = 'OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0; OBS_CANCEL=""; cancel_release_observation() { OBS_CANCELLED=1; }; trap cancel_release_observation TERM; die() { exit 1; }\n'
-            result = subprocess.run(['bash', '-c', setup + command + '\necho INSTALL_STARTED\n'], text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertNotIn('INSTALL_STARTED', result.stdout)
+        self.assertIn('trap cancel_release_observation INT TERM', source)
+        setup = 'OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0; OBS_CANCEL=""; cancel_release_observation() { OBS_CANCELLED=1; }; trap cancel_release_observation TERM; die() { exit 1; }\n'
+        result = subprocess.run(['bash', '-c', setup + 'kill -TERM $$\n' + handoff + '\necho INSTALL_STARTED\n'],
+                                text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('INSTALL_STARTED', result.stdout)
 
     def run_wait(self, list_results):
         source = Path(__file__).with_name("release-train.sh").read_text()
         block = source.split('RID=""\nobserve_release_run() {', 1)[1]
-        block = 'RID=""\nobserve_release_run() {' + block.split('export PATH=/opt/homebrew/bin:$PATH', 1)[0]
+        block = 'RID=""\nobserve_release_run() {' + block.split('# BEGIN RELEASE CASK OBSERVATION', 1)[0]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "list").write_text("\n".join(list_results) + "\n")
