@@ -1369,7 +1369,7 @@ var routerMigrateCmd = &cobra.Command{
 		}
 		fmt.Printf("  Files seen:   %d\n", rep.FilesSeen)
 		fmt.Printf("  Imported:     %d new, %d refreshed, %d unchanged (count-out %d)\n", rep.Inserted, rep.Updated, rep.Unchanged, rep.CountOut())
-		fmt.Printf("  Spot-checked: %d item(s) byte-compared file↔store\n", rep.SpotChecked)
+		fmt.Printf("  Spot-checked: %d item(s), selected fields compared\n", rep.SpotChecked)
 		if len(rep.Errors) > 0 {
 			for _, e := range rep.Errors {
 				fmt.Printf("  ✗ %s\n", e)
