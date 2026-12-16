@@ -107,8 +107,9 @@ private struct StackLabLocalFrame: View {
                 }
                 ForEach(catalog.unknown ?? [], id: \.self) { Text($0).sirsiFont(.caption).foregroundStyle(.orange) }
             }
-            NavLink { StackLabDoctorView(engine: engine) } label: { Label("Developer check: are Stack Lab's shared component records complete? (needs a project folder)", systemImage: "network") }.buttonStyle(.plain)
-            NavLink { PantheonReleaseWorkspaceView(engine: engine) } label: { Label("Pantheon releases", systemImage: "shippingbox") }.buttonStyle(.plain)
+            NavLink { StackLabDoctorView(engine: engine) } label: { Label("Check Stack Lab records", systemImage: "network") }.buttonStyle(.bordered)
+            Text("Requires a project folder").sirsiFont(.caption).foregroundStyle(.secondary)
+            NavLink { PantheonReleaseWorkspaceView(engine: engine) } label: { Label("Pantheon releases", systemImage: "shippingbox") }.buttonStyle(.bordered)
               }
               .padding(.top, 8)
             } label: {
