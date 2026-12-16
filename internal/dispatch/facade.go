@@ -157,6 +157,18 @@ type SendResult struct {
 	Warning string
 }
 
+// SendFailure describes whether a failed send returned a known committed item.
+// An empty ID may be a refusal or a transport failure with an unknown outcome.
+func SendFailure(result SendResult, err error) string {
+	if result.ID == "" {
+		return fmt.Sprintf("send failed; outcome may be unknown: %v", err)
+	}
+	if result.Deduped {
+		return fmt.Sprintf("send returned existing item %s; reconcile by ID and do not retry: %v", result.ID, err)
+	}
+	return fmt.Sprintf("send committed item %s; reconcile by ID and do not retry: %v", result.ID, err)
+}
+
 // Send is THE write path (§2b axiom 4). Guards run before dispatch:
 // idempotency (a retried/rephrased duplicate returns the existing id),
 // per-sender quotas (ErrOverQuota — throttle singleton updated, nothing
