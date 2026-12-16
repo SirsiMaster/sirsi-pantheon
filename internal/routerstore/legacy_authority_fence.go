@@ -113,7 +113,7 @@ func (s *SQLiteStore) PromoteLegacyStoreAuthority() error {
 				return err
 			}
 			if active != 0 {
-				return errLegacyAttemptActive
+				return ErrLegacyAttemptActive
 			}
 			_, err := tx.Exec(`UPDATE state SET value=? WHERE key=?`, legacyStore, legacyAuthorityKey)
 			return err
@@ -175,7 +175,7 @@ func (s *SQLiteStore) backfillLegacyWithAttemptHook(items []Item, attempt *legac
 				return err
 			}
 			if active != 0 {
-				return errLegacyAttemptActive
+				return ErrLegacyAttemptActive
 			}
 		} else {
 			active, err := loadLegacyAttemptTx(tx)

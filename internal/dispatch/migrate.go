@@ -4,7 +4,9 @@ package dispatch
 // overwrite existing rows and require a coordinated file-authority boundary.
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
@@ -85,6 +87,40 @@ func (f *Facade) Migrate() (MigrateReport, error) {
 		return MigrateReport{BatchID: bf.BatchID}, fmt.Errorf("dispatch: migrate: backfill: %w", err)
 	}
 	return f.migrationReport("", items, bf), nil
+}
+
+// MigrateWithLocalReceipt is an experimental local path; callers must retain
+// the returned batch ID and establish supported receipt delivery and recovery
+// before acknowledging it. It is not the supervisor's default migration path.
+func (f *Facade) MigrateWithLocalReceipt(home string) (MigrateReport, error) {
+	if routercfg.StoreWake() {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: local legacy import refused after store cutover")
+	}
+	importer, ok := f.store.(interface {
+		BackfillLegacyWithReceipt(func() ([]routerstore.Item, error), routerstore.LegacySnapshotRetainer) (routerstore.BackfillReport, []routerstore.Item, error)
+	})
+	if !ok {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: store does not support local import receipts")
+	}
+	retain := func(id, authority string, items []routerstore.Item) (string, error) {
+		path, err := RetainAtomicLegacyBatch(home, id, authority, items)
+		if err != nil {
+			return path, err
+		}
+		retainedAuthority, retainedItems, err := LoadAtomicLegacyBatch(home, id)
+		if err != nil {
+			return path, err
+		}
+		if retainedAuthority != authority || !reflect.DeepEqual(retainedItems, items) {
+			return path, errors.New("retained snapshot does not match import")
+		}
+		return path, nil
+	}
+	bf, items, err := importer.BackfillLegacyWithReceipt(f.PrepareMigration, retain)
+	if err != nil {
+		return MigrateReport{BatchID: bf.BatchID}, fmt.Errorf("dispatch: receipted migrate: %w", err)
+	}
+	return f.migrationReport(bf.BatchID, items, bf), nil
 }
 
 // MigrateWithBatch imports the caller-retained snapshot under its retained ID.

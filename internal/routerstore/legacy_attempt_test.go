@@ -34,7 +34,7 @@ func TestLegacyAttemptReservationAndAtomicReceipt(t *testing.T) {
 	if err != nil || a.State != "pending" {
 		t.Fatalf("reserve: %+v %v", a, err)
 	}
-	if blocked, err := s.reserveLegacyAttempt(); !errors.Is(err, errLegacyAttemptActive) || blocked.ID != "" {
+	if blocked, err := s.reserveLegacyAttempt(); !errors.Is(err, ErrLegacyAttemptActive) || blocked.ID != "" {
 		t.Fatalf("second reserve: %+v %v", blocked, err)
 	}
 	if err := s.SetState(legacyAttemptActiveKey, "forged"); err == nil {
@@ -80,7 +80,7 @@ func TestLegacyAttemptReservationAndAtomicReceipt(t *testing.T) {
 	if got.State != "completed" || got.InputHash == "" || got.Seen != 1 || got.Inserted != 1 || got.ID != a.ID {
 		t.Fatalf("receipt: %+v", got)
 	}
-	if _, err := s.reserveLegacyAttempt(); !errors.Is(err, errLegacyAttemptActive) {
+	if _, err := s.reserveLegacyAttempt(); !errors.Is(err, ErrLegacyAttemptActive) {
 		t.Fatalf("unacknowledged completion: %v", err)
 	}
 }
@@ -103,7 +103,7 @@ func TestLegacyAttemptRejectsMismatchAndPromotion(t *testing.T) {
 	if got := readLegacyAttempt(t, s); got.State != "pending" {
 		t.Fatalf("changed on mismatch: %+v", got)
 	}
-	if err := s.PromoteLegacyStoreAuthority(); !errors.Is(err, errLegacyAttemptActive) {
+	if err := s.PromoteLegacyStoreAuthority(); !errors.Is(err, ErrLegacyAttemptActive) {
 		t.Fatalf("promotion with active attempt: %v", err)
 	}
 	if got := readLegacyAttempt(t, s); got.State != "pending" {
@@ -195,7 +195,7 @@ func TestLegacyAttemptRejectsCorruptActiveState(t *testing.T) {
 			if err == nil {
 				t.Fatal("corrupt state accepted")
 			}
-			if _, err := s.reserveLegacyAttempt(); !errors.Is(err, errLegacyAttemptActive) {
+			if _, err := s.reserveLegacyAttempt(); !errors.Is(err, ErrLegacyAttemptActive) {
 				t.Fatalf("new reservation despite corruption: %v", err)
 			}
 		})
@@ -214,7 +214,7 @@ func TestLegacyAttemptRaceWithPromotion(t *testing.T) {
 		go func() { <-start; promoted <- b.PromoteLegacyStoreAuthority() }()
 		close(start)
 		r, p := <-reserved, <-promoted
-		if !((r == nil && errors.Is(p, errLegacyAttemptActive)) || (p == nil && errors.Is(r, ErrLegacyAuthority))) {
+		if !((r == nil && errors.Is(p, ErrLegacyAttemptActive)) || (p == nil && errors.Is(r, ErrLegacyAuthority))) {
 			t.Fatalf("attempt %d: reserve=%v promote=%v", i, r, p)
 		}
 	}
@@ -230,7 +230,7 @@ func TestLegacyAttemptActualImporterReceiptAtomicity(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := []Item{{ID: "good", From: "a", To: "b", Status: StatusOpen}, {ID: "bad", Status: "invalid"}}
-	if _, err := s.backfillLegacyGuarded(items); !errors.Is(err, errLegacyAttemptActive) {
+	if _, err := s.backfillLegacyGuarded(items); !errors.Is(err, ErrLegacyAttemptActive) {
 		t.Fatalf("nil attempt with active record: %v", err)
 	}
 	if _, err := s.Get("good"); !errors.Is(err, ErrNotFound) {
@@ -326,6 +326,9 @@ func TestLegacyAttemptReadbackAfterAcknowledgement(t *testing.T) {
 	if got, err := read(); err != nil || got.ActiveID != a.ID || got.Attempt.State != "pending" {
 		t.Fatalf("before ack: %+v err=%v", got, err)
 	}
+	if view, err := s.InspectLegacyAttempt(a.ID); err != nil || view.ActiveAttemptID != a.ID || view.State != "pending" {
+		t.Fatalf("inspection: %+v %v", view, err)
+	}
 	if err := s.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, a.ID, a.Authority) }); err != nil {
 		t.Fatal(err)
 	}
@@ -339,11 +342,61 @@ func TestLegacyAttemptReadbackAfterAcknowledgement(t *testing.T) {
 	if got, err := read(); err != nil || got.ActiveID != next.ID || got.Attempt.State != "aborted" {
 		t.Fatalf("after new attempt: %+v err=%v", got, err)
 	}
+	if view, err := s.InspectLegacyAttempt(a.ID); err != nil || view.ActiveAttemptID != next.ID || view.State != "aborted" {
+		t.Fatalf("inspection with other active: %+v %v", view, err)
+	}
 	if _, err := s.db.Exec(`DELETE FROM state WHERE key=?`, legacyAttemptPrefix+next.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := read(); err == nil {
 		t.Fatal("missing other active record accepted")
+	}
+}
+
+func TestLegacyAttemptActiveInspection(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if _, _, err := s.InspectActiveLegacyAttempt(); err == nil {
+		t.Fatal("unclassified ledger accepted")
+	}
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.InspectActiveLegacyAttempt(); err != nil || found {
+		t.Fatalf("empty: found=%v err=%v", found, err)
+	}
+	a, err := s.reserveLegacyAttempt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, found, err := s.InspectActiveLegacyAttempt()
+	if err != nil || !found || view.AttemptID != a.ID || view.ActiveAttemptID != a.ID || view.State != "pending" {
+		t.Fatalf("pending: %+v found=%v err=%v", view, found, err)
+	}
+	if err := s.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, a.ID, a.Authority) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.InspectActiveLegacyAttempt(); err != nil || found {
+		t.Fatalf("after ack: found=%v err=%v", found, err)
+	}
+}
+
+func TestLegacyAttemptActiveInspectionDoesNotRuleOutOrphans(t *testing.T) {
+	s, _ := legacyFencePair(t)
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.reserveLegacyAttempt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM state WHERE key=?`, legacyAttemptActiveKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.InspectActiveLegacyAttempt(); err != nil || found {
+		t.Fatalf("pointer observation: found=%v err=%v", found, err)
+	}
+	if _, err := s.InspectLegacyAttempt(a.ID); err == nil {
+		t.Fatal("orphaned pending record accepted by ID")
 	}
 }
 
@@ -419,7 +472,7 @@ func TestLegacyAttemptOutstandingRefusesApplyAfterSourceRead(t *testing.T) {
 	}
 	called := false
 	_, _, err := s.BackfillLegacyFromSource(func() ([]Item, error) { called = true; return nil, nil })
-	if !errors.Is(err, errLegacyAttemptActive) || !called {
+	if !errors.Is(err, ErrLegacyAttemptActive) || !called {
 		t.Fatalf("outstanding attempt: called=%v err=%v", called, err)
 	}
 }

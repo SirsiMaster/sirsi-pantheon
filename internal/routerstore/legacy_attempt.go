@@ -17,7 +17,9 @@ import (
 const legacyAttemptActiveKey = importReceiptPrefix + "local-legacy-active-v1"
 const legacyAttemptPrefix = importReceiptPrefix + "local-legacy-attempt-v1:"
 
-var errLegacyAttemptActive = errors.New("routerstore: previous local legacy import requires reconciliation")
+// ErrLegacyAttemptActive means a previous attempt must be reconciled before a
+// new import can start; it does not by itself identify that attempt's outcome.
+var ErrLegacyAttemptActive = errors.New("routerstore: previous local legacy import requires reconciliation")
 var errLegacyReceiptTruncated = errors.New("routerstore: legacy receipt omitted failure positions")
 
 type legacyAttempt struct {
@@ -173,7 +175,7 @@ func (s *SQLiteStore) reserveLegacyAttempt() (legacyAttempt, error) {
 		var active string
 		err := tx.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAttemptActiveKey).Scan(&active)
 		if err == nil {
-			return errLegacyAttemptActive
+			return ErrLegacyAttemptActive
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err

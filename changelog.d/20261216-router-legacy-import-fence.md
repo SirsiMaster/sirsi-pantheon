@@ -5,3 +5,4 @@
 - Distinguish a missing active pointer from an unverified pointer to a different attempt during receipt readback.
 - Prototype a private create-only single-file legacy snapshot envelope with crash and identity controls; supervisor integration and retained-snapshot cleanup remain unqualified.
 - Validate any different active-attempt record on readback and exercise receipt recovery after a process exits following acknowledgement.
+- Add an opt-in experimental local path joining snapshot retention, import receipts and active-attempt inspection; supervisor wiring, delivery acknowledgement and ledger-lineage recovery remain unqualified.
