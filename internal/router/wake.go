@@ -1278,6 +1278,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	scored := true
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
+	var quarantinedFP string // consumer fingerprint in force when the lane (re)quarantined
 	{
 		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
 			run = adopted
@@ -1478,6 +1479,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					log.Printf("wake-loop %s: %s", agentID, lane.LastDetail)
 				}
 				fruitless++
+				if fruitless >= wakeLoopFruitlessQuarantine {
+					quarantinedFP = consumerFingerprint(consumer, thr.ThreadID)
+				}
 				wait := wakeLoopBackoff(fruitless, interval)
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
@@ -1486,9 +1490,18 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		}
 
 		// The exit above must be joined and scored under its old configuration.
-		// Refreshing does not clear fruitless/backoff/quota or spawn-ceiling holds.
+		// Refreshing does not clear backoff, quota or spawn-ceiling holds. The one
+		// exception is a quarantined lane whose consumer dispatch definition
+		// changed since it was quarantined: it gets exactly ONE trial dispatch
+		// (the gates below still apply; a no-progress trial re-quarantines it).
 		if !run.running() && scored && queueErr == nil {
 			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
+			if quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
+				fruitless = wakeLoopFruitlessQuarantine - 1
+				nextDispatchAllowed = time.Time{}
+				gateLatch.quarantineLogged = false
+				log.Printf("wake-loop %s: consumer dispatch definition changed since quarantine; allowing ONE trial dispatch", agentID)
+			}
 			capable = wakeLoopConsumerCapable(consumer, declaredAttendedLane(routerRoot, agentID))
 			if configErr != nil {
 				lastError = "consumer configuration unavailable: " + configErr.Error()
