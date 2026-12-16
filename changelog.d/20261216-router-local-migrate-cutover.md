@@ -1,1 +1,0 @@
-- Refuse local legacy item migration when the invoking process observes store cutover, so a routine import cannot overwrite newer store-only closures with old files. Pre-cutover file refresh and receipt-backed remote import remain available; cross-process cutover fencing remains separate.
