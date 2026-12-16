@@ -531,12 +531,65 @@ func readTaskFile(value string) (string, error) {
 	return string(body), nil
 }
 
+var taskListOpen, taskListClaimable bool
+
+// filterTasks applies --open (non-terminal rows) and --claimable (rows the lane
+// itself could lease now: TaskEligibility.Dispatchable, the same row predicate
+// the wake-loop count and claim use). eligible is only called for open rows.
+func filterTasks(tasks []routerstore.Task, open, claimable bool, eligible func(agent, id string) (bool, error)) ([]routerstore.Task, error) {
+	out := []routerstore.Task{}
+	for _, t := range tasks {
+		if routerstore.IsTerminalTaskStatus(t.Status) {
+			continue
+		}
+		if claimable {
+			ok, err := eligible(t.Agent, t.TaskID)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// writeTaskLines is the short form used when a filter is active: id, status,
+// blocked_by (or "claimable" under --claimable, "-" if none), subject cut to 120.
+func writeTaskLines(out io.Writer, tasks []routerstore.Task, claimable bool) {
+	for _, t := range tasks {
+		third := t.BlockedBy
+		if claimable {
+			third = "claimable"
+		} else if third == "" {
+			third = "-"
+		}
+		subj := []rune(strings.Join(strings.Fields(t.Subject), " "))
+		if len(subj) > 120 {
+			subj = append(subj[:119], '…')
+		}
+		fmt.Fprintf(out, "%s\t%s\t%s\t%s\n", t.TaskID, t.Status, third, string(subj))
+	}
+}
+
 var routerTaskListCmd = &cobra.Command{
 	Use: "list [agent]", Args: cobra.MaximumNArgs(1), Short: "List tasks",
+	Long: `List tasks. Without flags every row is printed (unchanged).
+
+  --open       only non-terminal rows (not done/canceled/withdrawn)
+  --claimable  only rows the lane itself could lease now (needs <agent>)
+
+With either flag each task is one line: id, status, blocked_by ("-" if none;
+"claimable" under --claimable), subject cut to 120 characters.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		agent := ""
 		if len(args) == 1 {
 			agent = args[0]
+		}
+		if taskListClaimable && agent == "" {
+			return fmt.Errorf("--claimable needs an <agent>")
 		}
 		f, err := openTaskFacade()
 		if err != nil {
@@ -547,8 +600,22 @@ var routerTaskListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		filtered := taskListOpen || taskListClaimable
+		if filtered {
+			tasks, err = filterTasks(tasks, taskListOpen, taskListClaimable, func(a, id string) (bool, error) {
+				e, eerr := f.Store().TaskEligibility(a, id)
+				return e.Dispatchable, eerr
+			})
+			if err != nil {
+				return err
+			}
+		}
 		if ledgerJSON {
 			return json.NewEncoder(os.Stdout).Encode(tasks)
+		}
+		if filtered {
+			writeTaskLines(os.Stdout, tasks, taskListClaimable)
+			return nil
 		}
 		for _, t := range tasks {
 			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t.Agent, t.TaskID, t.Subject, t.Status, t.Phase, t.ResponsibleParty, t.BlockedBy, t.Created, t.Updated)
@@ -608,6 +675,8 @@ func init() {
 	routerTaskUpdateCmd.Flags().Int64Var(&taskUpdateAddTokens, "add-tokens", 0, "Add output tokens to the task cost center")
 	routerTaskUpdateCmd.Flags().Int64Var(&taskUpdateAddSeconds, "add-seconds", 0, "Add active-work seconds to the task cost center")
 	routerTaskListCmd.Flags().BoolVar(&ledgerJSON, "json", false, "Emit JSON")
+	routerTaskListCmd.Flags().BoolVar(&taskListOpen, "open", false, "Only non-terminal tasks, one short line each")
+	routerTaskListCmd.Flags().BoolVar(&taskListClaimable, "claimable", false, "Only tasks the lane itself could lease now (needs <agent>)")
 	routerTaskClaimCmd.Flags().StringVar(&taskLeaseWorker, "worker", "", "Concrete worker identity (required)")
 	routerTaskClaimCmd.Flags().StringVar(&taskLeaseThread, "thread", "", "Durable thread/task identity (required)")
 	routerTaskClaimCmd.Flags().DurationVar(&taskLeaseTTL, "ttl", 10*time.Minute, "Lease duration")

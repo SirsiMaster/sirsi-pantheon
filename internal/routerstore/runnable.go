@@ -35,8 +35,19 @@ func actionableTaskPredicate(alias string) string {
 // claimableTaskPredicate is the single definition used by claim and wake
 // backfill. A live/expired lease is not another worker's invitation; per-agent
 // reconciliation clears expired leases before this predicate is evaluated.
+//
+// attempts < MaxRetriesPerItem lives here so the count, the wake backfill and the
+// claim select agree: a task at the retry ceiling is refused by claim, so it must
+// never read as claimable/dispatchable (it would wake a worker that can only
+// report "claim-refused-no-claimable-task"). It stays actionable (visible to
+// RunnableFor/ClassifyLane/doctor/task why) and is counted in ExhaustedLedgerTasks.
 func claimableTaskPredicate(alias string) string {
-	return fmt.Sprintf(`%s AND %s.lease_token=''`, actionableTaskPredicate(alias), alias)
+	return fmt.Sprintf(`%s AND %s.lease_token='' AND %s.attempts<%d`, actionableTaskPredicate(alias), alias, alias, MaxRetriesPerItem)
+}
+
+// exhaustedTaskPredicate: actionable, unleased, and at the retry ceiling.
+func exhaustedTaskPredicate(alias string) string {
+	return fmt.Sprintf(`%s AND %s.lease_token='' AND %s.attempts>=%d`, actionableTaskPredicate(alias), alias, alias, MaxRetriesPerItem)
 }
 
 // dispatchableTaskPredicate is what a wake loop may START A WORKER for: a task
@@ -100,11 +111,15 @@ type RunnableState struct {
 	// can work (see dispatchableTaskPredicate): the wake loop's task trigger.
 	// Added 2026-10-01; an older service returns 0 here, which reads as "no task
 	// trigger" (the previous behavior), never as spurious work.
-	DispatchableLedgerTasks int  `json:"dispatchable_ledger_tasks"`
-	LeasedLedgerTasks       int  `json:"leased_ledger_tasks"`
-	UnmetRequirements       int  `json:"unmet_requirements"`
-	RequirementAuditNeeded  bool `json:"requirement_audit_needed"`
-	Runnable                bool `json:"runnable"`
+	DispatchableLedgerTasks int `json:"dispatchable_ledger_tasks"`
+	LeasedLedgerTasks       int `json:"leased_ledger_tasks"`
+	// ExhaustedLedgerTasks are actionable, unleased tasks at the retry ceiling:
+	// not claimable, not dispatchable, still counted in ActionableLedgerTasks so
+	// the lane never reads COMPLETE while one waits for an operator.
+	ExhaustedLedgerTasks   int  `json:"exhausted_ledger_tasks"`
+	UnmetRequirements      int  `json:"unmet_requirements"`
+	RequirementAuditNeeded bool `json:"requirement_audit_needed"`
+	Runnable               bool `json:"runnable"`
 }
 
 // MarkRequirementAudit records that canon was enumerated for agent. The audit
@@ -168,7 +183,11 @@ func (s *SQLiteStore) RunnableFor(agent string) (RunnableState, error) {
 		Scan(&state.ClaimableLedgerTasks); err != nil {
 		return RunnableState{}, fmt.Errorf("routerstore: runnable claimable ledger tasks: %w", err)
 	}
-	state.LeasedLedgerTasks = state.ActionableLedgerTasks - state.ClaimableLedgerTasks
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM tasks t WHERE t.agent=? AND `+exhaustedTaskPredicate("t")+`;`, agent).
+		Scan(&state.ExhaustedLedgerTasks); err != nil {
+		return RunnableState{}, fmt.Errorf("routerstore: runnable exhausted ledger tasks: %w", err)
+	}
+	state.LeasedLedgerTasks = state.ActionableLedgerTasks - state.ClaimableLedgerTasks - state.ExhaustedLedgerTasks
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM tasks t WHERE t.agent=? AND `+dispatchableTaskPredicate("t")+`;`, agent).
 		Scan(&state.DispatchableLedgerTasks); err != nil {
 		return RunnableState{}, fmt.Errorf("routerstore: runnable dispatchable ledger tasks: %w", err)
