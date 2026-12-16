@@ -35,6 +35,17 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 			if !strings.Contains(cfg.Consumer.Prompt, "{{thread}}") || !strings.Contains(cfg.Consumer.Prompt, "sirsi router pull {{agent}}") {
 				t.Fatal("missing correlated own-thread/queue protocol")
 			}
+			if id == "claude-m5-compasspoint" {
+				// The Ma'at guard refuses legacy `router ack`; the worker must be told the allowed verbs.
+				for _, want := range []string{"acknowledge <id>", "close <id> --ack --result", "task claim-id", "task yield"} {
+					if !strings.Contains(cfg.Consumer.Prompt, want) {
+						t.Fatalf("builder prompt omits the verb %q", want)
+					}
+				}
+				if strings.Contains(cfg.Consumer.Prompt, "router ack ") {
+					t.Fatal("builder prompt names the guard-refused legacy `router ack`")
+				}
+			}
 			if cfg.Type == "codex" {
 				for _, arg := range cfg.Consumer.Command {
 					if strings.Contains(arg, "permissions.") && strings.IndexByte(arg, 92) >= 0 {
