@@ -331,6 +331,25 @@ printf '[{"ok":true}]'
         finally:
             done.set()
             worker.join(timeout=3)
+
+    def test_worker_thread_cannot_launch_observation(self):
+        errors = []
+
+        def invoke():
+            try:
+                observer.api('repos/example')
+            except Exception as error:
+                errors.append(error)
+
+        with mock.patch.object(observer.subprocess, 'Popen') as spawn:
+            worker = threading.Thread(target=invoke)
+            worker.start()
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], ValueError)
+            self.assertIn('single-threaded', str(errors[0]))
+            spawn.assert_not_called()
         self.assertFalse(worker.is_alive())
 
     def test_both_cleanup_signals_denied_returns_without_unbounded_wait(self):
