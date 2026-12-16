@@ -82,7 +82,7 @@ func (f *Facade) Migrate() (MigrateReport, error) {
 	}
 	bf, items, err := importer.BackfillLegacyFromSource(f.PrepareMigration)
 	if err != nil {
-		return MigrateReport{}, fmt.Errorf("dispatch: migrate: backfill: %w", err)
+		return MigrateReport{BatchID: bf.BatchID}, fmt.Errorf("dispatch: migrate: backfill: %w", err)
 	}
 	return f.migrationReport("", items, bf), nil
 }

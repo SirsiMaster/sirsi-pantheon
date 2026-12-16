@@ -108,6 +108,13 @@ func (s *SQLiteStore) PromoteLegacyStoreAuthority() error {
 		case legacyStore:
 			return nil
 		case legacyFiles:
+			var active int
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM state WHERE key=?)`, legacyAttemptActiveKey).Scan(&active); err != nil {
+				return err
+			}
+			if active != 0 {
+				return errLegacyAttemptActive
+			}
 			_, err := tx.Exec(`UPDATE state SET value=? WHERE key=?`, legacyStore, legacyAuthorityKey)
 			return err
 		default:
@@ -140,6 +147,16 @@ func requireLegacyAuthority(tx *txHandle, want string) error {
 // This does not coordinate file snapshot creation or protect against old code
 // and direct Put calls that do not use this fence.
 func (s *SQLiteStore) backfillLegacyGuarded(items []Item) (BackfillReport, error) {
+	return s.backfillLegacyWithAttempt(items, nil)
+}
+
+// backfillLegacyWithAttempt commits the optional receipt with the item writes.
+// A caller must reserve the attempt under the separately qualified capture lock.
+func (s *SQLiteStore) backfillLegacyWithAttempt(items []Item, attempt *legacyAttempt) (BackfillReport, error) {
+	return s.backfillLegacyWithAttemptHook(items, attempt, nil)
+}
+
+func (s *SQLiteStore) backfillLegacyWithAttemptHook(items []Item, attempt *legacyAttempt, beforeCommit func() error) (BackfillReport, error) {
 	report := BackfillReport{Seen: len(items)}
 	if s.dialect().name != "sqlite" {
 		return report, fmt.Errorf("%w: SQLite required", ErrLegacyAuthority)
@@ -152,9 +169,28 @@ func (s *SQLiteStore) backfillLegacyGuarded(items []Item) (BackfillReport, error
 		if err := requireLegacyAuthority(tx, legacyFiles); err != nil {
 			return err
 		}
-		for _, it := range items {
+		if attempt == nil {
+			var active int
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM state WHERE key=?)`, legacyAttemptActiveKey).Scan(&active); err != nil {
+				return err
+			}
+			if active != 0 {
+				return errLegacyAttemptActive
+			}
+		} else {
+			active, err := loadLegacyAttemptTx(tx)
+			if err != nil {
+				return err
+			}
+			if active.ID != attempt.ID || active.Authority != attempt.Authority || active.State != "pending" {
+				return errors.New("legacy attempt: active attempt mismatch")
+			}
+		}
+		failureIndices := make([]int, 0)
+		for index, it := range items {
 			if strings.TrimSpace(it.ID) == "" {
 				report.Errors = append(report.Errors, fmt.Sprintf("%s: id is required", it.ID))
+				failureIndices = append(failureIndices, index)
 				continue
 			}
 			if it.Status == "" {
@@ -162,6 +198,7 @@ func (s *SQLiteStore) backfillLegacyGuarded(items []Item) (BackfillReport, error
 			}
 			if !validStatus(it.Status) {
 				report.Errors = append(report.Errors, fmt.Sprintf("%s: invalid status %q", it.ID, it.Status))
+				failureIndices = append(failureIndices, index)
 				continue
 			}
 			if _, err := tx.Exec(`SAVEPOINT legacy_item`); err != nil {
@@ -178,6 +215,7 @@ func (s *SQLiteStore) backfillLegacyGuarded(items []Item) (BackfillReport, error
 					return cause
 				}
 				report.Errors = append(report.Errors, fmt.Sprintf("%s: %v", it.ID, cause))
+				failureIndices = append(failureIndices, index)
 				return nil
 			}
 			var exists int
@@ -211,6 +249,14 @@ blocked_by=excluded.blocked_by, acked_at=excluded.acked_at`
 				report.Updated++
 			}
 		}
+		if attempt != nil {
+			if err := completeLegacyAttemptTx(tx, attempt.ID, attempt.Authority, items, report, failureIndices); err != nil {
+				return err
+			}
+		}
+		if beforeCommit != nil {
+			return beforeCommit()
+		}
 		return nil
 	})
 	if err != nil {
@@ -220,8 +266,9 @@ blocked_by=excluded.blocked_by, acked_at=excluded.acked_at`
 }
 
 // BackfillLegacyFromSource serializes cooperating local importers without
-// holding SQLite's writer transaction across filesystem reads. Other writers,
-// old binaries, and database replacement do not participate in this lock.
+// holding SQLite's writer transaction across filesystem reads. The source must
+// be read-only. Other writers, old binaries, and database replacement do not
+// participate in this lock. An outstanding attempt requires reconciliation.
 func (s *SQLiteStore) BackfillLegacyFromSource(source func() ([]Item, error)) (BackfillReport, []Item, error) {
 	if s.dialect().name != "sqlite" || source == nil {
 		return BackfillReport{}, nil, fmt.Errorf("%w: SQLite and source required", ErrLegacyAuthority)
