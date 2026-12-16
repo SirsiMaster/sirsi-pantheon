@@ -2823,36 +2823,7 @@ struct AnubisView: View {
                     }
                     .padding(.top, 6)
 
-                    // ONE unified flow (was two split, confusing buttons): scan
-                    // with visible progress → review every item → clean the ones
-                    // you pick. ScanCleanView owns the whole workflow.
-                    NavLink { ScanCleanView(engine: engine) } label: {
-                        ActionCard(
-                            glyph: "🧹",
-                            title: engine.safe.isEmpty
-                                ? "Scan & Clean Waste"
-                                : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
-                            sub: engine.safe.isEmpty
-                                ? "Find waste, review every item, move what you choose to Trash"
-                                : "Pantheon can move the regenerable items to Trash here; choose review-required items individually."
-                        )
-                    }.buttonStyle(.plain)
-
-                    // A real structured screen — the list of leftover apps and what
-                    // to do — not a terminal transcript dumped into the popover.
-                    NavLink { GhostsView(engine: engine) } label: {
-                        ActionCard(glyph: "👻", title: "Find Leftover Apps",
-                                   sub: "Remnants of apps you've uninstalled (Ka)")
-                    }.buttonStyle(.plain)
-
-                    // The Trash is where every OTHER clean path leaves things —
-                    // recoverable by design. This is the one screen that can make
-                    // that permanent, so it is its own drill-down with its own
-                    // confirmation, never folded into the one-click clean.
-                    NavLink { EmptyTrashView(engine: engine) } label: {
-                        ActionCard(glyph: "🗑", title: "Empty Trash",
-                                   sub: "Permanently delete what Sirsi (and you) moved to Trash — no undo")
-                    }.buttonStyle(.plain)
+                    HygieneActionsView(engine: engine)
 
                     // Legible, plain-English note about what's held back (was tiny).
                     if engine.cautionBytes > 0 {
@@ -2863,6 +2834,42 @@ struct AnubisView: View {
             }
         }
         .navigationTitle("Anubis")
+    }
+}
+
+// The landing-page controls stay separate from the scroll container so their
+// labels and warning can also be rendered with an inert synthetic engine.
+struct HygieneActionsView: View {
+    @ObservedObject var engine: SirsiEngine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            NavLink { ScanCleanView(engine: engine) } label: {
+                Label(engine.safe.isEmpty
+                      ? "Scan & Clean Waste"
+                      : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
+                      systemImage: "sparkles")
+            }.buttonStyle(.bordered)
+            Text(engine.safe.isEmpty
+                 ? "Find waste, review every item, move what you choose to Trash"
+                 : "Pantheon can move the regenerable items to Trash here; choose review-required items individually.")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            NavLink { GhostsView(engine: engine) } label: {
+                Label("Find Leftover Apps", systemImage: "magnifyingglass")
+            }.buttonStyle(.bordered)
+            Text("Remnants of apps you've uninstalled (Ka)")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            NavLink { EmptyTrashView(engine: engine) } label: {
+                Label("Empty Trash", systemImage: "trash")
+            }.buttonStyle(.bordered)
+            Text("Permanently delete what Sirsi (and you) moved to Trash — no undo")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -2884,10 +2891,13 @@ struct AnubisView: View {
     // return must preserve the explicit-retry fence, never create new intent.
     @ObservedObject var workflow: TrashWorkflow
     @State private var historyExpanded = false
+    private let initialBrowse: @MainActor () async -> CommandExecution
 
-    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil) {
+    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil, initialBrowse: (@MainActor () async -> CommandExecution)? = nil) {
         self.engine = engine
-        self.workflow = workflow ?? TrashWorkflow()
+        let resolved = workflow ?? TrashWorkflow()
+        self.workflow = resolved
+        self.initialBrowse = initialBrowse ?? { await engine.trashList(browser: resolved.browser) }
     }
 
     var body: some View {
@@ -2938,10 +2948,13 @@ struct AnubisView: View {
                         if page.directory != "." { Button("Browse parent folder") { browseParent(page) } }
                         ForEach(page.entries, id: \.path) { member in
                             HStack(alignment: .top) {
-                                Button { workflow.toggle(member) } label: {
-                                    Label(member.path, systemImage: workflow.selected.contains(member.path) ? "checkmark.square" : "square")
-                                        .sirsiFont(12).fixedSize(horizontal: false, vertical: true)
-                                }.buttonStyle(.plain)
+                                Toggle(isOn: Binding(
+                                    get: { workflow.selected.contains(member.path) },
+                                    set: { workflow.setSelected(member, selected: $0) }
+                                )) {
+                                    Text(member.path).sirsiFont(12).fixedSize(horizontal: false, vertical: true)
+                                }
+                                .toggleStyle(.checkbox)
                                 if member.identity.type == "directory" {
                                     Button("Open folder") {
                                         let request = TrashBrowseRequest(directory: member.path, root: page.root)
@@ -3136,7 +3149,7 @@ struct AnubisView: View {
             }
         }
         .task {
-            await workflow.loadInitial { await engine.trashList(browser: workflow.browser) }
+            await workflow.loadInitial(capture: initialBrowse)
         }
         .onAppear { workflow.activateBrowse() }
         .onDisappear { workflow.cancelBrowse(); workflow.cancelHistoryRead() }
@@ -3340,6 +3353,9 @@ struct ExclusionNote: View {
 // exactly what you picked (Go `--only`, intersection-only).
 struct ScanCleanView: View {
     @ObservedObject var engine: SirsiEngine
+    // Tests can supply an inert scan operation while exercising the real button
+    // and the engine's single-flight state. Production uses the normal scan.
+    var scanOperation: (@MainActor () async -> Void)? = nil
     @EnvironmentObject private var nav: Nav
     @State private var selected: Set<String> = []
     @State private var resultLine: String?
@@ -3487,16 +3503,17 @@ struct ScanCleanView: View {
     private func itemRow(_ f: Finding, toggleable: Bool) -> some View {
         HStack(spacing: 8) {
             if toggleable {
-                Button { toggle(f.path) } label: {
-                    // 15pt glyph in a padded region — a bare icon toggle was a
-                    // ~15pt target you had to poke at (same class as BackBar).
-                    Image(systemName: selected.contains(f.path) ? "checkmark.circle.fill" : "circle")
-                        .sirsiFont(15)
-                        .foregroundStyle(selected.contains(f.path) ? gold : Color.secondary)
-                        .sirsiFrame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Toggle("Select \(f.description): \(f.path)", isOn: Binding(
+                    get: { selected.contains(f.path) },
+                    set: { shouldSelect in
+                        if shouldSelect { selected.insert(f.path) } else { selected.remove(f.path) }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .accessibilityLabel("Select \(f.description): \(f.path)")
+                .sirsiFrame(width: 34, height: 34)
+                .contentShape(Rectangle())
             }
             NavLink { ItemDetailView(engine: engine, finding: f) } label: {
                 HStack(spacing: 8) {
@@ -3549,12 +3566,8 @@ struct ScanCleanView: View {
         }
     }
 
-    private func toggle(_ path: String) {
-        if selected.contains(path) { selected.remove(path) } else { selected.insert(path) }
-    }
-
     private func startScan() {
-        engine.startScan()
+        engine.startScan(operation: scanOperation)
     }
 
     private func cleanSelection(includeCaution: Bool = false) async {

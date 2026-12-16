@@ -1,0 +1,1 @@
+- Use native macOS checkboxes for scan-finding and Trash-entry selection, and bordered controls for hygiene, Ma'at and Stack Lab navigation and actions. Existing review and confirmation boundaries remain in place.

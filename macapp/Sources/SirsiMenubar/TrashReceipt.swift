@@ -515,7 +515,7 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
 
     var confirmedSuccess: Bool { operation?.status == "completed" && execution?.complete == true && execution?.exitCode == 0 }
 
-    func loadInitial(capture: () async -> CommandExecution) async {
+    func loadInitial(capture: @MainActor () async -> CommandExecution) async {
         guard browseActive, !explicitBrowseRequired, !Task.isCancelled, !initialReadStarted else { return }
         initialReadStarted = true
         await loadPage(capture: capture)
@@ -536,7 +536,7 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
         browseActive = true; initialReadStarted = false
     }
 
-    func loadPage(capture: () async -> CommandExecution) async {
+    func loadPage(capture: @MainActor () async -> CommandExecution) async {
         guard browseActive, phase != .applying else { return }
         let token = UUID(); generation = token
         approval = nil; preview = nil; selected = []; page = nil
@@ -556,8 +556,12 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
     }
 
     func toggle(_ member: TrashMember) {
+        setSelected(member, selected: !selected.contains(member.path))
+    }
+
+    func setSelected(_ member: TrashMember, selected shouldSelect: Bool) {
         guard phase == .browsing, page?.entries.contains(member) == true else { return }
-        if selected.contains(member.path) { selected.remove(member.path) } else { selected.insert(member.path) }
+        if shouldSelect { selected.insert(member.path) } else { selected.remove(member.path) }
     }
 
     func showPage() {

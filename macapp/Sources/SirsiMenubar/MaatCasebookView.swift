@@ -645,13 +645,13 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                     Button { Task { await load() } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.bordered)
                     .disabled(loading)
                     if let history = casebook.history, let cursor = history.nextCursor {
                         Button { Task { await load(cursor: cursor) } } label: {
                             Label(history.coverage == "partial" ? "Continue history search" : "Load older", systemImage: "clock.arrow.circlepath")
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
                         .disabled(loading || historyRefresh.state.restartRequired)
                     }
                 }
@@ -1978,11 +1978,8 @@ struct MaatKnownFailureProposalsView: View {
             MaatLifecycleControl(engine: engine)
             NavLink { ResultView(engine: engine, title: "Ma'at — Quality", args: ["maat", "audit"]) } label: {
                 Label("Run Ma'at audit", systemImage: "checkmark.seal")
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.16)))
-            }.buttonStyle(.plain)
-            .foregroundStyle(.primary)
+            }
+            .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(20)
@@ -2177,7 +2174,7 @@ struct MaatKnownFailureProposalsView: View {
                 .accessibilityLabel("Filter Ma'at decisions")
                 .onSubmit { Task { await load(query: query) } }
             Button("Search") { Task { await load(query: query) } }
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
                 .accessibilityHint("Searches retained history before applying the page limit.")
             if !query.isEmpty {
                 Button {
@@ -2407,7 +2404,7 @@ struct MaatKnowledgeView: View {
                 Button { Task { await load() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
                 .disabled(loading)
             }
             .padding(.horizontal, 16)

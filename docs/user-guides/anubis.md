@@ -12,7 +12,7 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
-In the Pantheon app, choose **Anubis → Scan & Clean → Scan now**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
+In the Pantheon app, choose **Anubis → Scan & Clean → Scan**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
 
 If a scan stage fails, Pantheon keeps the findings it did collect and marks them as incomplete. Older saved scans and scans that did not run the full set of stages are marked as unverified.
 
@@ -25,6 +25,8 @@ sirsi clean --confirm         # Actually move artifacts to Trash
 ```
 
 Always runs in `--dry-run` mode unless you explicitly confirm. Safe by design.
+
+In the app, use the checkboxes to choose scan findings or Trash entries. Selecting an entry does not move or delete it: review and confirm the scoped operation separately. Changing a Trash browse page clears that page's selection.
 
 ### Review Empty Trash operation history (macOS app)
 
