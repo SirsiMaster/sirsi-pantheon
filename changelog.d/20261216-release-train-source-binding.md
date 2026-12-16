@@ -1,1 +1,2 @@
 - Release train inspects named checks and their latest actual job attempts on the reviewed PR head and exact merge, then deploys and tags that verified merge. Existing local release branches and worktrees are preserved for reconciliation. Server-enforced check coverage remains unverified.
+- Release publication waits through normal workflow discovery delays and reports the existing tag and run for reconciliation on failure or timeout; CI runs the release-binding and publication-wait fixtures.

@@ -193,9 +193,23 @@ if ! git push -q origin "v$VERSION"; then
 fi
 RELEASE_PUBLISHED=1
 RELEASE_PUBLICATION_UNKNOWN=0
-sleep 20; RID="$(gh run list --workflow 'Release — Build & Publish' --branch "v$VERSION" --limit 1 --json databaseId -q '.[0].databaseId')"
-[ -n "$RID" ] || die "no release run found"
-while :; do s="$(gh run view "$RID" --json status,conclusion -q '.status+" "+.conclusion')"; case "$s" in "completed success") break;; completed*) die "release run: $s";; esac; sleep 10; done
+RID=""
+for _ in $(seq 1 90); do
+  RID="$(gh run list --workflow 'Release — Build & Publish' --branch "v$VERSION" --limit 1 --json databaseId -q '.[0].databaseId')" || RID=""
+  [ -n "$RID" ] && break
+  sleep 10
+done
+[ -n "$RID" ] || die "tag v$VERSION was pushed but its release run was not observed; reconcile the existing tag and workflow before retrying"
+release_complete=0
+for _ in $(seq 1 360); do
+  s="$(gh run view "$RID" --json status,conclusion -q '.status+" "+.conclusion')" || s=""
+  case "$s" in
+    "completed success") release_complete=1; break ;;
+    completed*) die "release run $RID: $s; reconcile the existing tag and run before retrying" ;;
+  esac
+  sleep 10
+done
+[ "$release_complete" = 1 ] || die "release run $RID did not complete within the wait limit; reconcile the existing tag and run before retrying"
 export PATH=/opt/homebrew/bin:$PATH
 brew update -q >/dev/null 2>&1; brew upgrade --cask sirsimaster/tools/sirsi-pantheon >/dev/null 2>&1
 sirsi version | grep -q "v$VERSION" || die "M1 not on v$VERSION"
