@@ -17,3 +17,13 @@ paths can change, same-device mounts can be traversed, and clones or snapshots
 can share physical storage. Estimates are not reclaimable-byte proofs or cleanup
 authorization. Tests should use disposable directories and cover partial results
 as well as hard-link and sparse-file accounting.
+
+`AnalyzeExcluding` accepts exact paths relative to the scan root. It skips each
+matching entry before its own metadata lookup or descent. Enumerating the
+parent may itself require entry metadata on some filesystems. Results mark
+`Complete` false when exclusions are encountered; `ScopeComplete` reports
+whether the remaining scope was fully observed. Requested exclusions and the
+number encountered and actual omitted paths are included in the result.
+Unmatched filters and spelling ambiguities mark the scan incomplete. Matching is lexical and the
+walk is not an adversarial filesystem sandbox: concurrent path changes can
+alter what is observed.

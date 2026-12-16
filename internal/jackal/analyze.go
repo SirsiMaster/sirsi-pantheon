@@ -5,11 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // DirEntry is a top-level entry and its observed recursive sizes.
@@ -41,7 +46,11 @@ type AnalyzeResult struct {
 	DeviceBoundaryChecked bool
 	VolumeAvailableBytes  int64 // free blocks available to the current user
 	VolumeAvailableKnown  bool
-	Complete              bool
+	Complete              bool     // all of the root was observed
+	ScopeComplete         bool     // all non-excluded paths were observed
+	ExcludedPaths         []string // requested root-relative exclusions
+	ExcludedCount         int      // exclusions actually encountered
+	ExcludedMatches       []string // actual root-relative paths omitted
 	TerminationReason     string
 	IssueCount            int
 	Issues                []AnalyzeIssue
@@ -69,7 +78,50 @@ func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult,
 	return analyzeCtx(ctx, path, maxDepth, os.ReadDir)
 }
 
+// AnalyzeExcluding scans the root while omitting exact root-relative paths.
+// Exclusions are lexical and are not a security boundary against concurrent
+// filesystem changes. Descendant symlinks are not intentionally followed.
+func AnalyzeExcluding(ctx context.Context, path string, maxDepth int, exclude []string) (*AnalyzeResult, error) {
+	return analyzeWithExclusions(ctx, path, maxDepth, exclude, os.ReadDir, filepath.WalkDir)
+}
+
 func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(string) ([]os.DirEntry, error)) (*AnalyzeResult, error) {
+	return analyzeWithExclusions(ctx, path, maxDepth, nil, readRoot, filepath.WalkDir)
+}
+
+func analyzeWithExclusions(ctx context.Context, path string, maxDepth int, exclude []string, readRoot func(string) ([]os.DirEntry, error), walk func(string, fs.WalkDirFunc) error) (*AnalyzeResult, error) {
+	// Validate before inspecting even the root.
+	exclusions := make([]string, 0, len(exclude))
+	seenExclusions := make(map[string]bool)
+	for _, name := range exclude {
+		if name == "" || strings.ContainsRune(name, 0) || !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+			return nil, fmt.Errorf("analyze: exclusion must be a nonempty path below the root: %q", name)
+		}
+		clean := filepath.Clean(name)
+		if !seenExclusions[clean] {
+			seenExclusions[clean] = true
+			exclusions = append(exclusions, clean)
+		}
+	}
+	matches := func(relative string) (int, bool) {
+		for i, name := range exclusions {
+			if relative == name {
+				return i, true
+			}
+		}
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			for i, name := range exclusions {
+				a, b := relative, name
+				if runtime.GOOS == "darwin" {
+					a, b = norm.NFD.String(a), norm.NFD.String(b)
+				}
+				if strings.EqualFold(a, b) {
+					return i, true
+				}
+			}
+		}
+		return 0, false
+	}
 	start := time.Now()
 	info, err := os.Stat(path)
 	if err != nil {
@@ -86,7 +138,7 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 	}
 	entries, rootReadErr := readRoot(path)
 
-	result := &AnalyzeResult{Path: path, Complete: true, StartedAt: start.UTC()}
+	result := &AnalyzeResult{Path: path, Complete: true, ScopeComplete: true, ExcludedPaths: exclusions, StartedAt: start.UTC()}
 	result.VolumeAvailableBytes, result.VolumeAvailableKnown = analyzeVolumeAvailable(path)
 	rootMeta, ok := analyzeFileMetadata(info)
 	result.AllocationAvailable = ok
@@ -97,10 +149,32 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 	seen := make(map[analyzeFileID]struct{})
 	addIssue := func(p, reason string) {
 		result.Complete = false
+		result.ScopeComplete = false
 		result.IssueCount++
 		if len(result.Issues) < maxAnalyzeIssues {
 			result.Issues = append(result.Issues, AnalyzeIssue{Path: p, Reason: reason})
 		}
+	}
+	matched := make([]bool, len(exclusions))
+	skip := func(relative string, isDir bool) bool {
+		i, found := matches(relative)
+		if !found {
+			return false
+		}
+		matched[i] = true
+		// A skipped parent also covers explicitly named descendants.
+		for j, name := range exclusions {
+			if isDir && strings.HasPrefix(name, relative+string(filepath.Separator)) {
+				matched[j] = true
+			}
+		}
+		result.Complete = false
+		result.ExcludedCount++
+		result.ExcludedMatches = append(result.ExcludedMatches, relative)
+		if relative != exclusions[i] {
+			addIssue(relative, "excluded spelling differs from requested path; verify scope")
+		}
+		return true
 	}
 	addSize := func(dst *int64, amount int64, p string) {
 		if amount < 0 || *dst > math.MaxInt64-amount {
@@ -125,10 +199,23 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 			break
 		}
 		entryPath := filepath.Join(path, de.Name())
+		if skip(de.Name(), de.IsDir()) {
+			continue // Do not stat the excluded top-level entry.
+		}
 		entry := DirEntry{Name: de.Name(), Path: entryPath, IsDir: de.IsDir()}
-		walkErr := filepath.WalkDir(entryPath, func(p string, d os.DirEntry, visitErr error) error {
+		walkErr := walk(entryPath, func(p string, d os.DirEntry, visitErr error) error {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			relative, relErr := filepath.Rel(path, p)
+			if relErr != nil {
+				return relErr
+			}
+			if skip(relative, d != nil && d.IsDir()) {
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if visitErr != nil {
 				addIssue(p, visitErr.Error())
@@ -205,6 +292,11 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 				break
 			}
 			addIssue(entryPath, walkErr.Error())
+		}
+	}
+	for i, name := range exclusions {
+		if !matched[i] {
+			addIssue(name, "requested exclusion not encountered; verify scope")
 		}
 	}
 	if err := ctx.Err(); err != nil && !cancellationReported {

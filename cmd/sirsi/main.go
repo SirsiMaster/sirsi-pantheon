@@ -388,6 +388,7 @@ var analyzeCmd = &cobra.Command{
 
   sirsi analyze              Analyze home directory
   sirsi analyze ~/Documents  Analyze specific path
+  sirsi analyze --exclude private/archive  Omit a path below the root
   sirsi analyze --limit 0    Show every top-level entry
   sirsi analyze --json       Output all entries and scan issues as JSON
 
@@ -395,7 +396,8 @@ Allocated sizes are estimates from filesystem blocks, not guaranteed reclaimable
 space. Hard links are counted once; copy-on-write sharing and snapshots may
 still make actual space freed different. Descendant symlinks are not followed. Other
 filesystems are omitted and reported when filesystem identity is available.
-Incomplete scans return a nonzero exit after reporting their observed results.`,
+Exclusions are lexical, root-relative, and are not a security boundary against
+concurrent filesystem changes. Errors return a nonzero exit after reporting results.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		target, _ := os.UserHomeDir()
 		if len(args) > 0 {
@@ -413,10 +415,14 @@ Incomplete scans return a nonzero exit after reporting their observed results.`,
 		if err != nil || limit < 0 {
 			return fmt.Errorf("analyze: limit must be nonnegative")
 		}
+		exclude, err := cmd.Flags().GetStringArray("exclude")
+		if err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
 		stopSpin := output.Spinner("Analyzing disk usage...")
-		res, err := jackal.AnalyzeCtx(ctx, target, 0)
+		res, err := jackal.AnalyzeExcluding(ctx, target, 0, exclude)
 		stopSpin()
 		if err != nil {
 			return err
@@ -427,14 +433,16 @@ Incomplete scans return a nonzero exit after reporting their observed results.`,
 			if err := enc.Encode(res); err != nil {
 				return err
 			}
-			if !res.Complete {
+			if !res.ScopeComplete {
 				return fmt.Errorf("disk analysis incomplete: %d issue(s)", res.IssueCount)
 			}
 			return nil
 		}
 		summary := fmt.Sprintf("Analyzed %s", output.ShortenPath(target))
-		if !res.Complete {
+		if !res.ScopeComplete {
 			summary = fmt.Sprintf("Partial analysis of %s", output.ShortenPath(target))
+		} else if res.ExcludedCount > 0 {
+			summary = fmt.Sprintf("Scoped analysis of %s", output.ShortenPath(target))
 		}
 		cr := &output.CommandResult{
 			Command:  "sirsi analyze",
@@ -456,7 +464,10 @@ Incomplete scans return a nonzero exit after reporting their observed results.`,
 		if !res.DeviceBoundaryChecked {
 			cr.AddEvidence("Filesystem boundary", "not verified on this platform")
 		}
-		if !res.Complete {
+		if res.ExcludedCount > 0 {
+			cr.AddEvidence("Excluded", fmt.Sprintf("%d path(s); totals omit excluded content", res.ExcludedCount))
+		}
+		if !res.ScopeComplete {
 			cr.AddEvidence("Incomplete", fmt.Sprintf("%d issue(s); totals are partial", res.IssueCount))
 			if res.TerminationReason != "" {
 				cr.AddEvidence("Scan stopped", res.TerminationReason)
@@ -486,7 +497,7 @@ Incomplete scans return a nonzero exit after reporting their observed results.`,
 		cr.AddNextAction("sirsi purge", "Remove stale build artifacts")
 		cr.AddNextAction("sirsi scan", "Full infrastructure waste scan")
 		cr.Render()
-		if !res.Complete {
+		if !res.ScopeComplete {
 			return fmt.Errorf("disk analysis incomplete: %d issue(s)", res.IssueCount)
 		}
 		return nil
@@ -850,6 +861,7 @@ func init() {
 
 	// Core commands
 	analyzeCmd.Flags().Duration("timeout", 5*time.Minute, "scan deadline; a blocked filesystem call may delay stopping")
+	analyzeCmd.Flags().StringArray("exclude", nil, "omit an exact root-relative path (repeatable)")
 	analyzeCmd.Flags().Int("limit", 20, "top-level entries to display; 0 shows all (JSON always shows all)")
 	scanCmd.Flags().BoolVar(&anubisAll, "all", false, "Scan all categories")
 	ghostsCmd.Flags().BoolVar(&anubisSudo, "sudo", false, "Include system directories (requires sudo)")

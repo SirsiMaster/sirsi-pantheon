@@ -96,3 +96,49 @@ func TestAnalyzeCLIReportsUnreadableRoot(t *testing.T) {
 		t.Fatalf("missing root read issue: %+v", result)
 	}
 }
+
+func TestAnalyzeCLIExclusions(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"private,one", "visible"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "file"), []byte("hello"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runSirsi(t, 30*time.Second, "analyze", root, "--json", "--exclude", "private,one")
+	if err != nil {
+		t.Fatalf("scoped analysis failed: %v: %s", err, stderr)
+	}
+	var result struct {
+		Complete, ScopeComplete bool
+		ExcludedCount           int
+		TotalSize               int64
+		Entries                 []struct{ Name string }
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Complete || !result.ScopeComplete || result.ExcludedCount != 1 || result.TotalSize != 5 || len(result.Entries) != 1 || result.Entries[0].Name != "visible" {
+		t.Fatalf("incorrect scoped result: %+v", result)
+	}
+}
+
+func TestAnalyzeCLIUnmatchedExclusionFails(t *testing.T) {
+	root := t.TempDir()
+	stdout, _, err := runSirsi(t, 30*time.Second, "analyze", root, "--json", "--exclude", "not-present")
+	if err == nil {
+		t.Fatal("unmatched exclusion must fail")
+	}
+	var result struct {
+		Complete, ScopeComplete bool
+		IssueCount              int
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("invalid partial JSON: %v", err)
+	}
+	if result.Complete || result.ScopeComplete || result.IssueCount != 1 {
+		t.Fatalf("unmatched exclusion not reported: %+v", result)
+	}
+}
