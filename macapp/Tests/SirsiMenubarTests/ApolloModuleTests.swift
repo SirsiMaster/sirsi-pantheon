@@ -4,6 +4,18 @@ import Network
 import Combine
 @testable import SirsiMenubar
 
+private final class FixtureRequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}
+
 final class ApolloModuleTests: XCTestCase {
     private func allows(_ s: String) -> Bool { ApolloOrigin.allows(URL(string: s)) }
 
@@ -89,12 +101,11 @@ final class ApolloModuleTests: XCTestCase {
         listener.stateUpdateHandler = { state in
             if case .ready = state { listening.fulfill() }
         }
-        var requests = 0 // Accessed only on the listener's serial queue.
+        let requests = FixtureRequestCounter()
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
-                requests += 1
-                let status = requests == 1 ? "500 Internal Server Error" : "200 OK"
+                let status = requests.next() == 1 ? "500 Internal Server Error" : "200 OK"
                 let body = "<html><body>Apollo fixture</body></html>"
                 let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
@@ -125,6 +136,56 @@ final class ApolloModuleTests: XCTestCase {
         await fulfillment(of: [recovered], timeout: 10)
         XCTAssertEqual(controller.state, .ready)
         observation.cancel()
+    }
+
+    @MainActor func testWebKitRejectsRedirectToAnotherLocalOrigin() async throws {
+        let sourceParameters = NWParameters.tcp
+        sourceParameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let targetParameters = NWParameters.tcp
+        targetParameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let source = try NWListener(using: sourceParameters)
+        let target = try NWListener(using: targetParameters)
+        defer { source.cancel(); target.cancel() }
+        let queue = DispatchQueue(label: "apollo-webkit-redirect-fixture")
+        let sourceReady = expectation(description: "source listening")
+        let targetReady = expectation(description: "target listening")
+        source.stateUpdateHandler = { if case .ready = $0 { sourceReady.fulfill() } }
+        target.stateUpdateHandler = { if case .ready = $0 { targetReady.fulfill() } }
+        let targetRequest = expectation(description: "other origin receives no request")
+        targetRequest.isInverted = true
+        target.newConnectionHandler = { connection in
+            targetRequest.fulfill()
+            connection.cancel()
+        }
+        target.start(queue: queue)
+        await fulfillment(of: [targetReady], timeout: 5)
+        let targetPort = try XCTUnwrap(target.port?.rawValue)
+        source.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let response = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(targetPort)/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        source.start(queue: queue)
+        await fulfillment(of: [sourceReady], timeout: 5)
+        let sourcePort = try XCTUnwrap(source.port?.rawValue)
+        let rejected = expectation(description: "redirect target reaches the navigation policy")
+        rejected.assertForOverFulfill = false
+        let external = expectation(description: "automatic redirect is not opened externally")
+        external.isInverted = true
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(sourcePort)/"))
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() },
+                                              openExternal: { _ in external.fulfill() },
+                                              readOverview: { nil }, pageURL: url, allowsURL: { candidate in
+            guard let candidate else { return false }
+            if candidate.port == Int(targetPort) { rejected.fulfill() }
+            return candidate.scheme == "http" && candidate.host == "127.0.0.1" && candidate.port == Int(sourcePort)
+        })
+        controller.loadPage()
+        await fulfillment(of: [rejected], timeout: 10)
+        await fulfillment(of: [targetRequest, external], timeout: 1)
+        withExtendedLifetime(controller) {}
     }
 
     @MainActor func testPageSurvivesModuleSwitchesBecauseTheSessionOwnsIt() {
