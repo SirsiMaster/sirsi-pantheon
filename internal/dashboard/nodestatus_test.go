@@ -10,6 +10,21 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 )
 
+func TestSummaryReportsUnverifiedAuthenticationWithoutInventingFailure(t *testing.T) {
+	ns := &router.NodeStatus{AgentHealth: []router.AgentHealthCheck{
+		{AgentType: "codex", CLIFound: true, Degraded: true},
+	}}
+	summary := Summarize(ns, DefaultOpsSummaryMax)
+	if !summary.AuthUnverified || summary.HasDriftOrAuthIssue {
+		t.Fatalf("unverified authentication must remain informational: %+v", summary)
+	}
+	ns.AgentHealth = append([]router.AgentHealthCheck{{AgentType: "claude", CLIFound: true, NeedsLogin: true}}, ns.AgentHealth...)
+	summary = Summarize(ns, DefaultOpsSummaryMax)
+	if !summary.AuthUnverified || !summary.HasDriftOrAuthIssue {
+		t.Fatalf("a failure must not hide another unverified agent: %+v", summary)
+	}
+}
+
 // sampleNodeStatus returns a deterministic NodeStatus for testing.
 // No real router state is read; this is a pure fixture (A16).
 func sampleNodeStatus() *router.NodeStatus {

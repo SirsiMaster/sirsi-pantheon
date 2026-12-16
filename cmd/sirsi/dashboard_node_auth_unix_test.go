@@ -112,24 +112,18 @@ func TestCollectDashboardNodeStatusDoesNotExecuteAgentAuthCommands(t *testing.T)
 		}
 	}
 
-	// Existing explicit diagnostics retain the real default probe. Here its
-	// only possible executables are the inert sentinels installed above.
+	// Explicit node status shares the metadata-only default and must not run
+	// either inert sentinel or infer authentication from executable presence.
 	diagnostic, err := router.CollectNodeStatus(repo, func(...string) error { return os.ErrNotExist })
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"claude --print respond with OK", "codex --version"} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("explicit default probe did not reach fake %q: %s", want, data)
-		}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("explicit node status executed an agent command (stat error %v)", err)
 	}
 	for _, check := range diagnostic.AgentHealth {
-		if !check.AuthOK {
-			t.Errorf("explicit diagnostic probe changed: %+v", check)
+		if check.AuthOK || check.NeedsLogin || !check.Degraded || !strings.Contains(check.AuthError, "not checked") {
+			t.Errorf("explicit node status must report unverified authentication: %+v", check)
 		}
 	}
 }
