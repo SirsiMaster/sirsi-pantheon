@@ -87,6 +87,20 @@ These changes were present in the v0.24.184 tagged source but absent from its as
 
 A polling interval is not an end-to-end delivery guarantee; spool host qualification remains separate.
 
+- Correct router migration reporting to describe its limited field sampling accurately.
+
+- A wake-loop lane quarantined for consecutive no-progress dispatches now gets exactly one trial dispatch when its consumer command or prompt in `agents.json` changes (the thread id substituted into the prompt is ignored). A trial that makes no progress re-quarantines the lane, and the same unchanged config never earns a second trial. A config load error, or a missing or resident consumer, never counts as a change. Quota holds, the hourly spawn ceiling, fabric quarantine and the attended and measurement-window gates still apply. The informer keeps its startup consumer and does not reload config, so it is unchanged.
+
+- **fix(maat): `sirsi maat submit` accepts a wrapper-registered thread after ancestry verification.** When no provider session marker resolves (a native Codex lane under `sirsi-maat-run`), submit falls back to `SIRSI_AGENT_ID`/`SIRSI_THREAD_ID` only if the router's registration row is active/idle for that agent and thread and its anchor pid is this process or an ancestor (64 hops, cycle-safe) with an unchanged start time, the same checks `sirsi-maat-run` applies. Every failure refuses. The ancestry helpers move from `gemma_shared.go` to `anchorverify.go`. Refs: PANTHEON_RULES.md A35, router item 20261215-003940
+
+- `sirsi router task cancel <agent> <task-id> --reason "<text>"` ends a lane's own task that will simply not be done, with no successor. It sets the terminal status `canceled` (never counts as done, never claimable, not counted open), requires a non-empty reason, and follows the same own-lane, lease and fencing rules and audit entry as `withdraw` (`--lease` takes the fence token). Served over the router API and the remote client as `LaneCancelTask` and `LaneCancelTaskLease`; the owner-only board `CancelTask` is unchanged.
+
+- The CompassPoint builder lane (`claude-m5-compasspoint`) dispatch prompt now bounds one wake to at most three durable steps (ack/close an item, or claim one task and record progress). The $1 headless session previously spent its whole budget reading the ~95-item queue and ~345-task ledger before any durable step, so the wake loop scored it as no progress and quarantined the lane.
+
+- Preserve the correct request identity when cede-ledger retention removes old terminal rows.
+
+- Compare an app update with the verified installed app version, so a signed updater started from the candidate image can update an older installation while same-version installs and downgrades remain refused.
+
 ## [0.24.184] — 2026-12-07
 
 - Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.

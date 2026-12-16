@@ -4,6 +4,13 @@
 
 - Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
 - Qualification, signing, notarization, publication, and installed-runtime verification remain separate from this source preparation.
+- Correct router migration reporting to describe its limited field sampling accurately.
+- A wake-loop lane quarantined for consecutive no-progress dispatches now gets exactly one trial dispatch when its consumer command or prompt in `agents.json` changes (the thread id substituted into the prompt is ignored). A trial that makes no progress re-quarantines the lane, and the same unchanged config never earns a second trial. A config load error, or a missing or resident consumer, never counts as a change. Quota holds, the hourly spawn ceiling, fabric quarantine and the attended and measurement-window gates still apply. The informer keeps its startup consumer and does not reload config, so it is unchanged.
+- fix(maat): `sirsi maat submit` accepts a wrapper-registered thread after ancestry verification.
+- `sirsi router task cancel <agent> <task-id> --reason "<text>"` ends a lane's own task that will simply not be done, with no successor. It sets the terminal status `canceled` (never counts as done, never claimable, not counted open), requires a non-empty reason, and follows the same own-lane, lease and fencing rules and audit entry as `withdraw` (`--lease` takes the fence token). Served over the router API and the remote client as `LaneCancelTask` and `LaneCancelTaskLease`; the owner-only board `CancelTask` is unchanged.
+- The CompassPoint builder lane (`claude-m5-compasspoint`) dispatch prompt now bounds one wake to at most three durable steps (ack/close an item, or claim one task and record progress). The $1 headless session previously spent its whole budget reading the ~95-item queue and ~345-task ledger before any durable step, so the wake loop scored it as no progress and quarantined the lane.
+- Preserve the correct request identity when cede-ledger retention removes old terminal rows.
+- Compare an app update with the verified installed app version, so a signed updater started from the candidate image can update an older installation while same-version installs and downgrades remain refused.
 
 ## 2026-12-07 — v0.24.184 release candidate
 
