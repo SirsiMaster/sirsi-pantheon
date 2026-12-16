@@ -165,7 +165,13 @@ func verifyRepairParent(path string, lockedFD int) error {
 	return nil
 }
 
-func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (JournalRepairReceipt, error) {
+func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (result JournalRepairReceipt, resultErr error) {
+	installedForOutcome := false
+	defer func() {
+		if installedForOutcome && resultErr != nil {
+			resultErr = fmt.Errorf("maat decision journal: post-install outcome uncertain: %w", resultErr)
+		}
+	}()
 	sourceFD, err := unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if err == unix.ENOENT {
@@ -279,6 +285,28 @@ func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (JournalR
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync replacement directory: %w", err)
 	}
 
+	parentIdentity, err := fstatJournal(parentFD)
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	manifest := repairTransitionManifest{
+		Version: 1, ParentPath: parentPath, JournalName: base,
+		Parent:       repairIdentity(parentIdentity),
+		Source:       repairArtifact{Identity: repairIdentity(beforeStat), SHA256: repairDigest(raw)},
+		Backup:       repairArtifact{Name: backupName, Identity: repairIdentity(backupIdentity), SHA256: repairDigest(raw)},
+		Replacement:  repairArtifact{Name: base, Identity: repairIdentity(replacementIdentity), SHA256: repairDigest(valid)},
+		RemovedCount: invalid, RetainedCount: retained,
+	}
+	manifestName := base + ".repair-manifest-v1-" + strings.TrimPrefix(backupName, base+".invalid-backup-")
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	var manifestIdentity journalObjectIdentity
+	if err = publishRepairEvidence(parentFD, manifestName, manifestBytes, &manifestIdentity); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: prepare repair manifest; backup %s preserved: %w", filepath.Join(parentPath, backupName), err)
+	}
+
 	// Re-read through the retained source descriptor. This catches same-inode,
 	// same-size content edits after the first read, while the mutation lock
 	// serializes current Pantheon appenders through the final rename.
@@ -310,6 +338,7 @@ func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (JournalR
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: install replacement: %w", err)
 	}
 	replacementInstalled = true
+	installedForOutcome = true
 	journalRepairAfterInstall()
 	if err := unix.Fsync(parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but parent sync failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
@@ -346,9 +375,24 @@ func repairInvalidRecordsLocked(parentFD int, parentPath, base string) (JournalR
 	if err := verifyRepairParent(filepath.Join(parentPath, base), parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement was installed but parent path changed; backup name %s was created under the formerly locked parent", backupName)
 	}
+	journalRepairBeforeObservation()
+	if err := verifyRepairTransition(parentFD, parentPath, base, source, backup, replacement, beforeStat, backupIdentity, replacementIdentity, raw, valid, backupName, manifestName, manifestIdentity, manifestBytes); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed; provenance uncertain; preserve backup %s and manifest %s: %w", filepath.Join(parentPath, backupName), filepath.Join(parentPath, manifestName), err)
+	}
+	observationName := base + ".repair-observation-v1-" + strings.TrimPrefix(backupName, base+".invalid-backup-")
+	observationBytes, err := json.Marshal(repairTransitionObservation{Kind: "pre_publication_transition_observation", Version: 1, ManifestName: manifestName, ManifestSHA256: repairDigest(manifestBytes)})
+	if err != nil {
+		return JournalRepairReceipt{}, err
+	}
+	if err := publishRepairEvidence(parentFD, observationName, observationBytes, nil); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed; provenance observation publication uncertain; preserve backup %s, manifest %s and any observation %s: %w", filepath.Join(parentPath, backupName), filepath.Join(parentPath, manifestName), filepath.Join(parentPath, observationName), err)
+	}
+	if err := verifyRepairTransition(parentFD, parentPath, base, source, backup, replacement, beforeStat, backupIdentity, replacementIdentity, raw, valid, backupName, manifestName, manifestIdentity, manifestBytes); err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: observation published but transition changed; provenance uncertain; preserve backup %s, manifest %s and observation %s: %w", backupName, manifestName, observationName, err)
+	}
 	digest := sha256.Sum256(raw)
 	return JournalRepairReceipt{
-		BackupPath: filepath.Join(parentPath, backupName), OriginalDigest: fmt.Sprintf("sha256:%x", digest), RemovedCount: invalid, RetainedCount: retained,
+		BackupPath: filepath.Join(parentPath, backupName), ManifestPath: filepath.Join(parentPath, manifestName), ObservationPath: filepath.Join(parentPath, observationName), OriginalDigest: fmt.Sprintf("sha256:%x", digest), RemovedCount: invalid, RetainedCount: retained,
 	}, nil
 }
 

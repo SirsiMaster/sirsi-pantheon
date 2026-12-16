@@ -203,12 +203,17 @@ type JournalIntegrity struct {
 // JournalRepairReceipt names the retained original and the verified active
 // projection after a confirmation-gated repair. It never claims that a
 // malformed historical record was fixed; the original bytes remain available
-// in BackupPath and only the active Casebook projection is rebuilt.
+// in BackupPath and only the active Casebook projection is rebuilt. The
+// observation records a pre-publication check only. Its presence does not
+// prove the repair returned success or passed later checks; consumers must
+// independently revalidate all evidence and current bindings.
 type JournalRepairReceipt struct {
-	BackupPath     string `json:"backup_path"`
-	OriginalDigest string `json:"original_digest"`
-	RemovedCount   int    `json:"removed_count"`
-	RetainedCount  int    `json:"retained_count"`
+	BackupPath      string `json:"backup_path"`
+	ManifestPath    string `json:"manifest_path,omitempty"`
+	ObservationPath string `json:"observation_path,omitempty"`
+	OriginalDigest  string `json:"original_digest"`
+	RemovedCount    int    `json:"removed_count"`
+	RetainedCount   int    `json:"retained_count"`
 }
 
 const maxRetainedJournalIssues = 20

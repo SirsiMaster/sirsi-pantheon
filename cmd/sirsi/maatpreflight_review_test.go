@@ -55,6 +55,42 @@ func TestReleasePreflightPreparedRecoveryIsExplicit(t *testing.T) {
 	}
 }
 
+func TestReleasePreflightPreparedRecoveryUsesRealJournal(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := maat.PreflightReleaseContract(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRoot, oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory := maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal
+	t.Cleanup(func() {
+		maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal = oldRoot, oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory
+	})
+	journal := &maat.FileDecisionJournal{Path: filepath.Join(t.TempDir(), "journal.jsonl"), ReleaseIntentAnchor: t.TempDir()}
+	newMaatDecisionJournal = func() (maat.DecisionJournal, error) { return journal, nil }
+	maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared = root, true, preflight.ReviewDigest, "01234567-89ab-4cde-8fab-0123456789ab", true, false
+	var runErr error
+	first, _ := captureStdStreams(t, func() { runErr = maatPreflightReleaseCmd.RunE(maatPreflightReleaseCmd, nil) })
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	maatPreflightRecoverPrepared = true
+	recovered, _ := captureStdStreams(t, func() { runErr = maatPreflightReleaseCmd.RunE(maatPreflightReleaseCmd, nil) })
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	var original, replay map[string]any
+	if json.Unmarshal([]byte(first), &original) != nil || json.Unmarshal([]byte(recovered), &replay) != nil || original["decision_evidence"] != replay["decision_evidence"] || original["attempt_id"] != replay["attempt_id"] || replay["replayed"] != true {
+		t.Fatalf("recovery receipt mismatch: %s / %s", first, recovered)
+	}
+	rows, err := journal.Recent(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("recovery added a decision: rows=%d err=%v", len(rows), err)
+	}
+}
+
 func (j *credentialReviewJournal) RecordReviewedCredentials(expected, attempt string) (maat.ReviewedReleaseReceipt, error) {
 	j.expected, j.attempt = expected, attempt
 	return maat.ReviewedReleaseReceipt{Decision: maat.Decision{Evidence: "fixture-evidence", Time: "2026-01-01T00:00:00Z"}, ScreenCount: 1}, nil
