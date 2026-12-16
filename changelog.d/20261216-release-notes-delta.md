@@ -1,0 +1,1 @@
+- Classify a direct release-notes-only Git successor for review without treating it as a CI, signing, or publication receipt.

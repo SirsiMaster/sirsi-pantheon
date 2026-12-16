@@ -41,3 +41,12 @@ flowchart LR
 - Version-bound router rollback is attempted before publication when appropriate; unknown or published tag outcomes suppress automatic rollback. Client rollback remains a separate operation.
 - Existing release branches and worktrees are preserved. A timeout, missing or failed gate, changed head, or mismatched merge tree stops the train before it signs or publishes.
 - A workflow can be rerun after client-side qualification and before merge, deployment, or tagging. GitHub's server-side required-check policy must cover the PR gates to close the merge race; the robot's protection read returned HTTP 403, so that coverage is not yet verified. The post-merge check is also a point-in-time observation and is not atomic with deployment or tagging. For a partial rerun, the candidate checks each required job's most recent actual attempt and its matching check-run identity.
+
+`python3 scripts/release-notes-delta.py <parent-sha> <candidate-sha>` classifies a
+direct, single-parent Git successor whose only changes are modifications to the
+two release changelogs and removal of regular changelog fragments. It refuses
+other paths, file-type changes, incomplete updates and merge commits. This is
+only path-and-mode evidence: it does not review note contents, prove CI or
+artifact equivalence, establish exclusive publication custody, or resume a
+release. The existing publisher must independently qualify the exact source and
+reconcile any prior attempt.
