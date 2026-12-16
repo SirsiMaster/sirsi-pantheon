@@ -1,1 +1,0 @@
-- On macOS, save the latest scan with an atomic replacement to preserve previous results when staging fails.

@@ -1,5 +1,16 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-16 — v0.24.186 release candidate
+
+- On macOS, save the latest scan with an atomic replacement to preserve previous results when staging fails.
+- Add a host-credential-bound session-thread observation using a consistent read snapshot without reserving the SQLite writer. A token holder can name a same-host sibling; the read neither proves process ownership nor fences later operations.
+- Explain task lease limits and renewal in the router task claim help.
+- Ma’at Submit checks wrapper thread identity and status against the store and verifies its local process anchor. Remote stores use a host-credential-bound session observation, including legacy payloads without a machine ID when the token has an adopted ID; local SQLite is a trusted operator-selected boundary. This does not attest physical identity or fence a later decision, and the server capability must be deployed before dependent clients.
+- Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.
+- `sirsi router relay serve` no longer lets its launchd log grow without bound. When stderr is a regular file that is `~/.sirsi/logs/router-relay.log` (LaunchAgent) or `router-relay.log` beside the spool directory (system daemon), the relay caps it at 50 MB: it copies the file to `router-relay.log.1` (one previous generation) and truncates the live file in place, so launchd's open descriptor keeps working and the newest lines are kept. The copy is bounded: an already oversized log keeps only its newest 50 MB in `.1`, starting on a whole line. The startup line states the active cap, or warns that the log is uncapped when stderr is a regular file matching neither path. A logging failure never fails request forwarding. Routine successful forwards are no longer logged one line each; they are counted into one `relay: forwarded summary` line per minute (count and per-method counts). Errors and refusals (status 400 and up), and forwards slower than 5 s, are still logged individually. This bounds the log only; the spool request, in-flight and response files the relay writes per request are unchanged and are a separate source of disk writes (ledger task `m5-relay-disk-writes-log-rotation-20261214`).
+- Give full Mac scans a longer, cancellable capture window and show an incomplete-scan warning alongside any previous results.
+- Scan completeness
+
 ## 2026-12-14 — v0.24.185 release candidate
 
 - Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
