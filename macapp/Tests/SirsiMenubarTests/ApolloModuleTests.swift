@@ -63,6 +63,22 @@ final class ApolloModuleTests: XCTestCase {
         }
     }
 
+    @MainActor func testWebKitPolicyAndPermissionDelegatesAreExposed() {
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() })
+        let selectors = [
+            "webView:decidePolicyForNavigationAction:decisionHandler:",
+            "webView:decidePolicyForNavigationResponse:decisionHandler:",
+            "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:",
+            "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:",
+            "webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:",
+            "webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:",
+            "download:willPerformHTTPRedirection:newRequest:decisionHandler:"
+        ]
+        for name in selectors {
+            XCTAssertTrue(controller.responds(to: NSSelectorFromString(name)), "Missing WebKit delegate: \(name)")
+        }
+    }
+
     @MainActor func testWebKitRejectsHTTPErrorAndRecovers() async throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
