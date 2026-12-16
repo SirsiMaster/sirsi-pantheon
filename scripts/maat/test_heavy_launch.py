@@ -90,7 +90,8 @@ class ShellWhitespaceTests(unittest.TestCase):
             with self.subTest(agent=agent):
                 self.assertIn(dispatcher, prompt)
                 self.assertIn(source_read, prompt)
-                self.assertIn(payload, prompt)
+                expected_payload = payload.replace("--timeout 300", "--timeout 7200") if agent == "claude-m5-compasspoint" else payload
+                self.assertIn(expected_payload, prompt)
                 self.assertNotIn('your worker thread is {{thread}}', prompt)
                 self.assertIn('No account/security changes', prompt)
         # codex-compasspoint-contract: the old rule, unchanged.
@@ -108,9 +109,11 @@ class ShellWhitespaceTests(unittest.TestCase):
         self.assertIn('Never pass the dispatcher binding to sirsi-maat-run; payload jobs use --register-executor.', claude)
         self.assertIn('Router task claims are the one exception', claude)
         self.assertIn('so claim with --thread {{thread}}.', claude)
-        self.assertIn('task claim {{agent}} --worker {{agent}} --thread {{thread}}', claude)
+        self.assertIn('task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}', claude)
         self.assertEqual(claude.count('--thread {{thread}}'), 2)
-        self.assertNotIn('claim-id', claude)
+        self.assertNotIn('task claim {{agent}} --worker {{agent}} --thread {{thread}}', claude)
+        self.assertIn('task list {{agent}} --json', claude)
+        self.assertIn('task why {{agent}} <exact-task-id> --json', claude)
         import re
         for sentence in re.split(r'(?<=[.;])\s', claude):
             if 'sirsi-maat-run' in sentence:
@@ -126,6 +129,19 @@ class ShellWhitespaceTests(unittest.TestCase):
         ):
             self.assertIn(native_fact, codex_prompt)
         self.assertIn('already-authorized', prompts['claude-m5-compasspoint'])
+
+    def test_selected_task_control_calls_are_not_payload_identity_grants(self):
+        # Classify inert command strings only; actual service authorization/fences remain separate.
+        for call in (
+            ' router task list claude-m5-compasspoint --json',
+            ' router task why claude-m5-compasspoint synthetic-task --json',
+            ' router task claim-id claude-m5-compasspoint synthetic-task --worker claude-m5-compasspoint --thread thr-synthetic-controller',
+        ):
+            with self.subTest(call=call):
+                self.assertIsNone(self.denied(str(gate.CLI) + call))
+        # A coordination verb does not admit an appended workload or background payload.
+        self.assertIsNotNone(self.denied(str(gate.CLI) + ' router task list claude-m5-compasspoint --json; python3 workload.py'))
+        self.assertIsNotNone(self.denied(self.front, run_in_background=True))
 
     def test_exact_compasspoint_null_stderr_source_read(self):
         command = 'cat /Users/thekryptodragon/Development/compasspoint/.thoth/memory.yaml 2>/dev/null | head -150'

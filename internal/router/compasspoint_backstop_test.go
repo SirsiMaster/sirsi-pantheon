@@ -37,43 +37,22 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 			}
 			if id == "claude-m5-compasspoint" {
 				// The Ma'at guard refuses legacy `router ack`; the worker must be told the allowed verbs.
-				for _, want := range []string{"acknowledge <id>", "close <id> --ack --result", "task claim {{agent}} --worker {{agent}} --thread {{thread}}", "task yield", "task release", "task complete", "Never close an item just to show progress"} {
+				for _, want := range []string{"acknowledge <id>", "close <id> --ack --result", "task yield", "task release", "task complete", "Never close an item just to show progress"} {
 					if !strings.Contains(cfg.Consumer.Prompt, want) {
 						t.Fatalf("builder prompt omits the verb %q", want)
 					}
 				}
-				// Unacknowledged-first start, works on a CLI without --unacked, no ledger dump.
-				for _, want := range []string{"oldest addressed item you have not yet acknowledged", "`router show <id>` prints acked_at", "skip ahead about ten places in the listing", "step back only to find the first one without acked_at", "pull {{agent}} --unacked", "Do not reopen an item you already acknowledged", "Never run `router ledger {{agent}}`"} {
+				// The owner-directed builder reads exact task bodies and claims the selected task;
+				// coordination no longer consumes the entire implementation invocation.
+				for _, want := range []string{"OWNER-DIRECTED IMPLEMENTATION MODE", "Read project Thoth/canon first", "Use one standalone installed CLI command per control call", "task list {{agent}} --json", "task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}", "--timeout 7200", "Never pass the dispatcher binding to sirsi-maat-run", "Never run `router ledger {{agent}}`", "Contract independently decides per-ID acceptance"} {
 					if !strings.Contains(cfg.Consumer.Prompt, want) {
-						t.Fatalf("builder prompt omits the unacknowledged-first rule %q", want)
+						t.Fatalf("implementation contract missing %q", want)
 					}
 				}
-				// A --print consumer cannot register a thread (ephemeralWorkerSkip); its session
-				// is bound to {{thread}} by bindConsumerThread, so the one-shot claim uses it and
-				// the dispatcher binding is never given to sirsi-maat-run.
-				p := cfg.Consumer.Prompt
-				if strings.Contains(p, "Never pass the dispatcher binding as --thread") || !strings.Contains(p, "Never pass the dispatcher binding to sirsi-maat-run") {
-					t.Fatal("prompt must carry the narrowed dispatcher-binding rule")
-				}
-				i, j := strings.Index(p, "BOUNDED UNIT"), strings.Index(p, "Stop before your budget runs low")
-				if i < 0 || j < i {
-					t.Fatal("bounded section not found")
-				}
-				bounded := p[i:j]
-				if !strings.Contains(bounded, "task claim {{agent}} --worker {{agent}} --thread {{thread}}") || strings.Contains(bounded, "claim-id") {
-					t.Fatal("bounded section must use the short `task claim` with the bound thread, never the ledger dump or claim-id")
-				}
-				if strings.Contains(bounded, "--thread <") || strings.Contains(bounded, "Never run `router ledger {{agent}}`") == false {
-					t.Fatal("bounded section names a foreign thread or lost the no-ledger-dump rule")
-				}
-				if !strings.Contains(bounded, "acknowledge it, leave it open, and move on to the next item") || strings.Contains(bounded, "checking at most five") {
-					t.Fatal("bounded section lacks the leave-open rule or keeps the five-item cap")
-				}
-				if strings.Contains(cfg.Consumer.Prompt, "acknowledge <id>; ledger {{agent}}") {
-					t.Fatal("builder prompt still offers the full ledger dump as a step")
-				}
-				if strings.Contains(cfg.Consumer.Prompt, "router ack ") {
-					t.Fatal("builder prompt names the guard-refused legacy `router ack`")
+				for _, stale := range []string{"do at most three durable steps", "inspect your own task ledger only through a task id", "--timeout 300"} {
+					if strings.Contains(cfg.Consumer.Prompt, stale) {
+						t.Fatalf("stale housekeeping constraint %q", stale)
+					}
 				}
 			}
 			if cfg.Type == "codex" {
@@ -85,8 +64,14 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 				if !strings.Contains(joined, "permissions.sirsi-router.network.enabled=true") || !strings.Contains(joined, "features.network_proxy.enabled=true") || !strings.Contains(joined, "permissions.sirsi-router.network.allow_local_binding=false") {
 					t.Fatal("Codex backstop must use the closed enrolled-host proxy, never unrestricted networking")
 				}
-			} else if !strings.Contains(joined, "--max-budget-usd\n1") {
-				t.Fatal("Claude backstop must retain its bounded invocation budget")
+			} else {
+				wantBudget := "1"
+				if id == "claude-m5-compasspoint" {
+					wantBudget = "10"
+				} // owner-directed implementation, not global backstop relaxation
+				if !strings.Contains(joined, "--max-budget-usd\n"+wantBudget) {
+					t.Fatal("Claude consumer lost its exact finite per-lane budget")
+				}
 			}
 			// Resolve without starting a model, using a real isolated cwd.
 			// The router root carries the checked-in machine registry its allowlist renders from.
@@ -111,5 +96,70 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 				t.Fatal("old attended-only declaration must not pass as a consumer")
 			}
 		})
+	}
+}
+
+// Exercise the actual resolver, not only prompt wording. No model is spawned.
+func TestCompassPointImplementationConsumerResolution(t *testing.T) {
+	b, err := os.ReadFile("../../.agents/idea-router/agents.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg Registry
+	if err = json.Unmarshal(b, &reg); err != nil {
+		t.Fatal(err)
+	}
+	cfg := reg.Agents["claude-m5-compasspoint"]
+	cfg.Cwd = t.TempDir()
+	root := t.TempDir()
+	c, reason := ResolveConsumer(cfg, root)
+	if c == nil {
+		t.Fatal(reason)
+	}
+	budgetCount := 0
+	for i, arg := range c.Argv {
+		if arg == "--max-budget-usd" {
+			budgetCount++
+			if i+1 >= len(c.Argv) || c.Argv[i+1] != "10" {
+				t.Fatal("resolved builder budget must be finite10")
+			}
+		}
+		if strings.Contains(arg, "--dangerously") || strings.HasPrefix(arg, "SIRSI_ROUTER_TOKEN=") {
+			t.Fatal("unsafe resolved argv")
+		}
+	}
+	if budgetCount != 1 || c.Resident || c.Cwd != cfg.Cwd {
+		t.Fatal("changed normal single-consumer contract")
+	}
+	if c.Argv[0] != "env" || c.Argv[len(c.Argv)-1] == "" || strings.Contains(c.Argv[len(c.Argv)-1], "{{agent}}") {
+		t.Fatal("resolution did not bind implementation lane")
+	}
+	if !strings.Contains(c.Argv[len(c.Argv)-1], "task list claude-m5-compasspoint --json") {
+		t.Fatal("actual resolved own-task read missing")
+	}
+	if !strings.Contains(c.Argv[len(c.Argv)-1], "--thread {{thread}}") {
+		t.Fatal("resolver must retain dispatcher placeholder for existing bindConsumerThread")
+	}
+	bindConsumerThread(c, "thr-test-synthetic-controller")
+	if strings.Contains(strings.Join(c.Argv, "\n"), "{{thread}}") || !strings.Contains(c.Argv[len(c.Argv)-1], "--thread thr-test-synthetic-controller") {
+		t.Fatal("dispatcher did not bind the exact supported task-call controller")
+	}
+	bound := false
+	for _, value := range c.Env {
+		if value == "SIRSI_THREAD_ID=thr-test-synthetic-controller" {
+			bound = true
+		}
+	}
+	if !bound {
+		t.Fatal("router session binding missing from resolved environment")
+	}
+	cfg.Consumer.Interactive = true
+	if v, _ := ResolveConsumer(cfg, root); v != nil {
+		t.Fatal("implementation budget must not permit an interactive duplicate")
+	}
+	cfg.Consumer.Interactive = false
+	cfg.Consumer.Command = nil
+	if v, _ := ResolveConsumer(cfg, root); v != nil {
+		t.Fatal("missing consumer command still must fail closed")
 	}
 }
