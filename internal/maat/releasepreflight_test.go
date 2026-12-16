@@ -9,6 +9,65 @@ import (
 	"testing"
 )
 
+func TestReleaseReviewDigestBindsRootFilesAndVerdict(t *testing.T) {
+	firstRoot := makeReleaseContractFixture(t, false)
+	secondRoot := makeReleaseContractFixture(t, false)
+	first, err := PreflightReleaseContract(firstRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := PreflightReleaseContract(firstRoot)
+	if err != nil || again.ReviewDigest != first.ReviewDigest {
+		t.Fatalf("unstable digest: %v", err)
+	}
+	other, err := PreflightReleaseContract(secondRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint != other.Fingerprint || first.ReviewDigest == other.ReviewDigest {
+		t.Fatal("identical files at different roots must not share review authority")
+	}
+	changedVerdict := first
+	changedVerdict.Verdict.FeatherWeight--
+	changedDigest, err := releaseReviewDigest(changedVerdict)
+	if err != nil || changedDigest == first.ReviewDigest {
+		t.Fatal("verdict change did not change review digest")
+	}
+	path := filepath.Join(firstRoot, "scripts", "build-dmg.sh")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n# changed fixture\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := PreflightReleaseContract(firstRoot)
+	if err != nil || changed.ReviewDigest == first.ReviewDigest {
+		t.Fatal("file change did not change review digest")
+	}
+}
+
+func TestReleasePreflightReadsEachRequiredPathOnce(t *testing.T) {
+	root := makeReleaseContractFixture(t, false)
+	calls := map[string]int{}
+	_, err := preflightReleaseContract(root, func(root, path string) observedReleaseSource {
+		calls[path]++
+		return observeReleaseSource(root, path)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, requirement := range releaseContractRequirements {
+		if calls[requirement.Path] != 1 {
+			t.Fatalf("%s read %d times", requirement.Path, calls[requirement.Path])
+		}
+	}
+}
+
 func TestPreflightReleaseContractConstructsAStableDeliveryVerdict(t *testing.T) {
 	root := makeReleaseContractFixture(t, false)
 	first, err := PreflightReleaseContract(root)

@@ -82,6 +82,10 @@ func flockWithin(fd int, wait time.Duration) error {
 }
 
 func withJournalMutationLock(path string, fn func() error) error {
+	return withJournalMutationLockAt(path, func(_ int, _ string) error { return fn() })
+}
+
+func withJournalMutationLockAt(path string, fn func(parentFD int, base string) error) error {
 	parentFD, _, base, err := openJournalParent(path)
 	if err != nil {
 		return err
@@ -103,7 +107,7 @@ func withJournalMutationLock(path string, fn func() error) error {
 		return fmt.Errorf("maat decision journal: another local write or repair is in progress; retry after it finishes")
 	}
 	defer func() { _ = unix.Flock(lockFD, unix.LOCK_UN) }()
-	return fn()
+	return fn(parentFD, base)
 }
 
 // openJournalMutationLockAt avoids Darwin's concurrent openat(O_CREAT) without

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/hex"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,8 +13,10 @@ import (
 )
 
 var (
-	maatPreflightRoot    string
-	maatPreflightConfirm bool
+	maatPreflightRoot                 string
+	maatPreflightConfirm              bool
+	maatPreflightExpectedReviewDigest string
+	maatPreflightAttemptID            string
 )
 
 // maatPreflightCmd owns non-executing Ma'at observations. Each child must
@@ -31,13 +35,77 @@ var maatPreflightReleaseCmd = &cobra.Command{
 package, signing, notarization, network, or release command.
 
 The result is a delivery-bound System One verdict: a green deterministic floor
-still requires the separate credentialed release proof. Use --confirm only
-after reviewing the evidence to retain the same result in Ma'at's Casebook.`,
+still requires the separate credentialed release proof. --confirm records a
+fresh evaluation. Pass the reviewed --expected-review-digest to refuse a
+different root, observation or verdict before recording it in Casebook.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		expected := maatPreflightExpectedReviewDigest
+		if cmd.Flags().Changed("expected-review-digest") || expected != "" {
+			if !maatPreflightConfirm {
+				return fmt.Errorf("maat release preflight: --expected-review-digest requires --confirm")
+			}
+			if !strings.HasPrefix(expected, "sha256=") || len(expected) != len("sha256=")+64 {
+				return fmt.Errorf("maat release preflight: invalid expected review digest")
+			}
+			if _, err := hex.DecodeString(strings.TrimPrefix(expected, "sha256=")); err != nil || expected != strings.ToLower(expected) {
+				return fmt.Errorf("maat release preflight: invalid expected review digest")
+			}
+		}
+		if cmd.Flags().Changed("attempt-id") || maatPreflightAttemptID != "" {
+			if !maatPreflightConfirm || expected == "" || maatPreflightAttemptID == "" {
+				return fmt.Errorf("maat release preflight: --attempt-id requires --confirm and a reviewed digest")
+			}
+			journal, err := newMaatDecisionJournal()
+			if err != nil {
+				return fmt.Errorf("open Ma'at decision journal: %w", err)
+			}
+			recorder, ok := journal.(interface {
+				RecordReviewedRelease(string, string, string) (maat.ReviewedReleaseReceipt, error)
+			})
+			if !ok {
+				return fmt.Errorf("maat release preflight: journal does not support idempotent recording")
+			}
+			decision, err := recorder.RecordReviewedRelease(maatPreflightRoot, expected, maatPreflightAttemptID)
+			if err != nil {
+				return err
+			}
+			evidence := decision.Evidence
+			if decision.Kind == "release review attempt" {
+				evidence = decision.OriginEvidence
+			}
+			receipt := struct {
+				Root             string `json:"root"`
+				AttemptID        string `json:"attempt_id"`
+				ReviewDigest     string `json:"review_digest"`
+				DecisionEvidence string `json:"decision_evidence"`
+				RecordedAt       string `json:"recorded_at"`
+				ScreenCount      int    `json:"screen_count"`
+				ScreenAmbiguous  bool   `json:"screen_ambiguous"`
+				Replayed         bool   `json:"replayed"`
+			}{maatPreflightRoot, maatPreflightAttemptID, expected, evidence, decision.Time, decision.ScreenCount, decision.ScreenCount > 1, decision.Replayed}
+			if JsonOutput || maatJSON {
+				if err := emitJSON(receipt); err != nil {
+					return fmt.Errorf("maat release preflight: record succeeded but receipt output failed; retain and reconcile the same attempt ID: %w", err)
+				}
+				return nil
+			}
+			ambiguity := "unique at observation"
+			if receipt.ScreenAmbiguous {
+				ambiguity = "ambiguous: multiple matching screens"
+			}
+			_, err = fmt.Fprintf(os.Stdout, "Ma'at matching review record retained (%s; matching screens: %d; replayed: %t).\nRecorded at: %s\nAttempt: %s\nReview digest: %s\nCasebook evidence: %s\n", ambiguity, receipt.ScreenCount, receipt.Replayed, receipt.RecordedAt, receipt.AttemptID, receipt.ReviewDigest, receipt.DecisionEvidence)
+			if err != nil {
+				return fmt.Errorf("maat release preflight: record succeeded but receipt output failed; retain and reconcile the same attempt ID: %w", err)
+			}
+			return nil
+		}
 		preflight, err := maat.PreflightReleaseContract(maatPreflightRoot)
 		if err != nil {
 			return err
+		}
+		if expected != "" && expected != preflight.ReviewDigest {
+			return fmt.Errorf("maat release preflight: reviewed observation changed; inspect again before recording")
 		}
 		decisionEvidence := ""
 		if maatPreflightConfirm {
@@ -63,14 +131,15 @@ after reviewing the evidence to retain the same result in Ma'at's Casebook.`,
 			Status: string(preflight.Verdict.Gate), Summary: systemOneSummary(preflight.Verdict),
 			Evidence: []output.Evidence{
 				{Label: "Source fingerprint", Value: preflight.Fingerprint},
+				{Label: "Review digest", Value: preflight.ReviewDigest},
 				{Label: "Deterministic floor", Value: floorLabel(preflight.Verdict.Floor.Passed)},
 				{Label: "Observed files", Value: fmt.Sprintf("%d", len(preflight.Files))},
 			},
 		}
 		if decisionEvidence == "" {
 			result.NextActions = append(result.NextActions, output.NextAction{
-				Label: "Record in Ma'at Casebook", Command: "sirsi maat preflight release --root " + shellQuote(maatPreflightRoot) + " --confirm",
-				Description: "After inspecting the typed source evidence, explicitly retain this preflight in the shared Casebook.",
+				Label: "Record in Ma'at Casebook", Command: releaseReviewRecordCommand(preflight.Root, preflight.ReviewDigest),
+				Description: "After reviewing the evidence, set MAAT_RELEASE_ATTEMPT_ID to a retained UUID. Reuse that same ID to reconcile an uncertain result.",
 			})
 		} else {
 			result.Evidence = append(result.Evidence, output.Evidence{Label: "Casebook evidence", Value: decisionEvidence})
@@ -87,6 +156,10 @@ after reviewing the evidence to retain the same result in Ma'at's Casebook.`,
 	},
 }
 
+func releaseReviewRecordCommand(root, digest string) string {
+	return "sirsi maat preflight release --root " + shellQuote(root) + " --confirm --expected-review-digest " + shellQuote(digest) + ` --attempt-id "$MAAT_RELEASE_ATTEMPT_ID"`
+}
+
 var maatPreflightCredentialsCmd = &cobra.Command{
 	Use:   "credentials",
 	Short: "Check local Developer ID readiness without reading secrets",
@@ -98,6 +171,53 @@ notarizes, publishes, or authorizes a release. Notarization readiness remains a
 separate protected-workflow proof.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("attempt-id") || cmd.Flags().Changed("expected-review-digest") || maatPreflightAttemptID != "" || maatPreflightExpectedReviewDigest != "" {
+			expected := maatPreflightExpectedReviewDigest
+			if !maatPreflightConfirm || maatPreflightAttemptID == "" || !strings.HasPrefix(expected, "sha256=") || len(expected) != 71 || expected != strings.ToLower(expected) {
+				return fmt.Errorf("maat credential preflight: --attempt-id and reviewed digest require --confirm")
+			}
+			if _, err := hex.DecodeString(strings.TrimPrefix(expected, "sha256=")); err != nil {
+				return fmt.Errorf("maat credential preflight: invalid expected review digest")
+			}
+			journal, err := newMaatDecisionJournal()
+			if err != nil {
+				return fmt.Errorf("open Ma'at decision journal: %w", err)
+			}
+			recorder, ok := journal.(interface {
+				RecordReviewedCredentials(string, string) (maat.ReviewedReleaseReceipt, error)
+			})
+			if !ok {
+				return fmt.Errorf("maat credential preflight: journal does not support idempotent recording")
+			}
+			decision, err := recorder.RecordReviewedCredentials(expected, maatPreflightAttemptID)
+			if err != nil {
+				return err
+			}
+			evidence := decision.Evidence
+			if decision.Kind == "release review attempt" {
+				evidence = decision.OriginEvidence
+			}
+			receipt := struct {
+				AttemptID        string `json:"attempt_id"`
+				ReviewDigest     string `json:"review_digest"`
+				DecisionEvidence string `json:"decision_evidence"`
+				RecordedAt       string `json:"recorded_at"`
+				ScreenCount      int    `json:"screen_count"`
+				ScreenAmbiguous  bool   `json:"screen_ambiguous"`
+				Replayed         bool   `json:"replayed"`
+			}{maatPreflightAttemptID, expected, evidence, decision.Time, decision.ScreenCount, decision.ScreenCount > 1, decision.Replayed}
+			if JsonOutput || maatJSON {
+				if err := emitJSON(receipt); err != nil {
+					return fmt.Errorf("maat credential preflight: record succeeded but receipt output failed; retain and reconcile the same attempt ID: %w", err)
+				}
+				return nil
+			}
+			_, err = fmt.Fprintf(os.Stdout, "Ma'at credential review retained; matching screens: %d; ambiguous: %t; replayed: %t\nRecorded at: %s\nAttempt: %s\nReview digest: %s\nCasebook evidence: %s\n", receipt.ScreenCount, receipt.ScreenAmbiguous, receipt.Replayed, receipt.RecordedAt, receipt.AttemptID, receipt.ReviewDigest, receipt.DecisionEvidence)
+			if err != nil {
+				return fmt.Errorf("maat credential preflight: record succeeded but receipt output failed; retain and reconcile the same attempt ID: %w", err)
+			}
+			return nil
+		}
 		preflight, err := maat.PreflightReleaseCredentials()
 		if err != nil {
 			return err
@@ -133,8 +253,8 @@ separate protected-workflow proof.`,
 		}
 		if decisionEvidence == "" {
 			result.NextActions = append(result.NextActions, output.NextAction{
-				Label: "Record in Ma'at Casebook", Command: "sirsi maat preflight credentials --confirm",
-				Description: "After reviewing the public local identity evidence, explicitly retain this readiness result in Ma'at's Casebook.",
+				Label: "Record in Ma'at Casebook", Command: "sirsi maat preflight credentials --confirm --expected-review-digest " + shellQuote(preflight.ReviewDigest) + ` --attempt-id "$MAAT_RELEASE_ATTEMPT_ID"`,
+				Description: "After reviewing the public evidence, set MAAT_RELEASE_ATTEMPT_ID to a retained UUID. Reuse the same ID to reconcile an uncertain result.",
 			})
 		} else {
 			result.Evidence = append(result.Evidence, output.Evidence{Label: "Casebook evidence", Value: decisionEvidence})
@@ -167,8 +287,12 @@ func shellQuote(value string) string {
 func init() {
 	maatPreflightReleaseCmd.Flags().StringVar(&maatPreflightRoot, "root", ".", "Pantheon checkout root to inspect")
 	maatPreflightReleaseCmd.Flags().BoolVar(&maatPreflightConfirm, "confirm", false, "confirm recording this typed preflight in Ma'at's Casebook")
+	maatPreflightReleaseCmd.Flags().StringVar(&maatPreflightExpectedReviewDigest, "expected-review-digest", "", "require the reviewed sha256= digest when recording")
+	maatPreflightReleaseCmd.Flags().StringVar(&maatPreflightAttemptID, "attempt-id", "", "retain a UUID for reviewed recording and recovery; --root must be the absolute resolved root returned by inspection")
 	maatPreflightReleaseCmd.Flags().BoolVar(&maatJSON, "json", false, "JSON output")
 	maatPreflightCredentialsCmd.Flags().BoolVar(&maatPreflightConfirm, "confirm", false, "confirm recording this typed readiness result in Ma'at's Casebook")
+	maatPreflightCredentialsCmd.Flags().StringVar(&maatPreflightExpectedReviewDigest, "expected-review-digest", "", "require the reviewed credential observation digest")
+	maatPreflightCredentialsCmd.Flags().StringVar(&maatPreflightAttemptID, "attempt-id", "", "retain a UUID for reviewed recording and recovery")
 	maatPreflightCredentialsCmd.Flags().BoolVar(&maatJSON, "json", false, "JSON output")
 	maatPreflightCmd.AddCommand(maatPreflightReleaseCmd, maatPreflightCredentialsCmd)
 	maatCmd.AddCommand(maatPreflightCmd)
