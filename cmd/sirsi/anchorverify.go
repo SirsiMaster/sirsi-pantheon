@@ -64,8 +64,9 @@ func anchorIsSelfOrAncestor(pid, maxHops int, parent func(int) (int, error)) boo
 	return false
 }
 
-// verifyThreadAnchor fails closed unless the row's anchor pid is this process
-// or an ancestor and that pid's current start time equals the row's start_time.
+// verifyThreadAnchor checks that the row's anchor is this process or an
+// ancestor with the recorded start signature. The Darwin signature is only
+// second-resolution, so a match reduces but does not eliminate PID-reuse risk.
 func verifyThreadAnchor(t router.Thread, maxHops int) error {
 	if t.PID <= 1 || t.StartTime == "" {
 		return fmt.Errorf("registration lacks a concrete process anchor")

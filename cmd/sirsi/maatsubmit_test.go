@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/machineid"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // A linked worktree deliberately resolves the production router at its shared
@@ -77,6 +80,47 @@ func TestCanonicalRepo(t *testing.T) {
 			}
 			if got != c.want {
 				t.Errorf("canonicalRepo(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestSubmitThreadUsesAuthoritativeStoreEnvelope(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mutate  func(*routerstore.ThreadRecord)
+		wantErr bool
+	}{
+		{"consistent", func(*routerstore.ThreadRecord) {}, false},
+		{"closed envelope", func(r *routerstore.ThreadRecord) { r.Status = "closed" }, true},
+		{"foreign agent", func(r *routerstore.ThreadRecord) { r.Agent = "other" }, true},
+		{"different id", func(r *routerstore.ThreadRecord) { r.ThreadID = "thr-other" }, true},
+		{"blank host", func(r *routerstore.ThreadRecord) { r.Host = "" }, true},
+		{"foreign host", func(r *routerstore.ThreadRecord) { r.Host = "other-host" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "fixture.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			payload, err := json.Marshal(router.Thread{ThreadID: "thr-a", AgentID: "codex-apollo", Status: router.ThreadStatusActive, Host: "fixture-host", MachineID: "fixture-machine", PID: 42, StartTime: "gen-A"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := routerstore.ThreadRecord{ThreadID: "thr-a", Agent: "codex-apollo", Status: "active", Host: "fixture-host", LastSeenAt: "2026-12-16T00:00:00Z", Payload: payload, CreateOnly: true}
+			tc.mutate(&rec)
+			ok, err := store.UpsertThreadCAS(rec)
+			if err != nil || !ok {
+				t.Fatalf("fixture insert: ok=%v err=%v", ok, err)
+			}
+			got, err := store.GetThreadRecord(rec.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = decodeSubmitThreadRecord(got)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("decode err=%v, wantErr=%v", err, tc.wantErr)
 			}
 		})
 	}
@@ -262,10 +306,17 @@ func TestResolveSubmitRequester(t *testing.T) {
 			anchor = 4242
 		)
 		self := os.Getpid()
+		host, err := os.Hostname()
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldMachineProbe := machineid.GetProbe()
+		machineid.SetProbe(func() string { return "fixture-machine" })
+		t.Cleanup(func() { machineid.SetProbe(oldMachineProbe) })
 		// self -> 9000 -> anchor -> 1
 		parents := map[int]int{self: 9000, 9000: anchor, anchor: 1}
 		row := func(mut func(*router.Thread)) router.Thread {
-			r := router.Thread{ThreadID: thread, AgentID: agent, Status: router.ThreadStatusActive, PID: anchor, StartTime: "gen-A"}
+			r := router.Thread{ThreadID: thread, AgentID: agent, Status: router.ThreadStatusActive, PID: anchor, StartTime: "gen-A", Host: host, MachineID: "fixture-machine"}
 			if mut != nil {
 				mut(&r)
 			}
@@ -289,6 +340,10 @@ func TestResolveSubmitRequester(t *testing.T) {
 			{"anchor not an ancestor refused", agent, thread, row(func(r *router.Thread) { r.PID = 777 }), nil, parents, "gen-A", "ancestry"},
 			{"start time changed refused", agent, thread, row(nil), nil, parents, "gen-B", "start identity changed"},
 			{"row without start time refused", agent, thread, row(func(r *router.Thread) { r.StartTime = "" }), nil, parents, "", "process anchor"},
+			{"foreign machine refused", agent, thread, row(func(r *router.Thread) { r.MachineID = "foreign-machine" }), nil, parents, "gen-A", "machine"},
+			{"blank machine refused", agent, thread, row(func(r *router.Thread) { r.MachineID = "" }), nil, parents, "gen-A", "machine"},
+			{"foreign host refused", agent, thread, row(func(r *router.Thread) { r.Host = "foreign-host" }), nil, parents, "gen-A", "machine"},
+			{"blank host refused", agent, thread, row(func(r *router.Thread) { r.Host = "" }), nil, parents, "gen-A", "machine"},
 			{"ancestry cycle refused", agent, thread, row(func(r *router.Thread) { r.PID = 777 }), nil, map[int]int{self: 9000, 9000: self}, "gen-A", "ancestry"},
 			{"only thread id set refused", "", thread, row(nil), nil, parents, "gen-A", "no wrapper thread"},
 			{"only agent id set refused", agent, "", row(nil), nil, parents, "gen-A", "no wrapper thread"},
@@ -335,6 +390,51 @@ func TestResolveSubmitRequester(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("registration closes during ancestry check", func(t *testing.T) {
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			t.Setenv("CODEX_SESSION_ID", "")
+			t.Setenv("CODEX_THREAD_ID", "")
+			t.Setenv("SIRSI_AGENT_ID", agent)
+			t.Setenv("SIRSI_THREAD_ID", thread)
+			oldRow, oldProbe := getSubmitThreadRow(), getAnchorProbe()
+			calls := 0
+			setSubmitThreadRow(func(_ *dispatch.Facade, _ string) (router.Thread, error) {
+				calls++
+				if calls == 1 {
+					return row(nil), nil
+				}
+				return row(func(r *router.Thread) { r.Status = router.ThreadStatusClosed }), nil
+			})
+			setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
+				p, ok := parents[pid]
+				if !ok {
+					return 0, errors.New("no such process")
+				}
+				return p, nil
+			}, start: func(int) string { return "gen-A" }})
+			t.Cleanup(func() { setSubmitThreadRow(oldRow); setAnchorProbe(oldProbe) })
+			if _, err := resolveSubmitRequester(); err == nil {
+				t.Fatal("accepted a registration closed during verification")
+			}
+		})
+
+		t.Run("machine probe failure refuses", func(t *testing.T) {
+			prior := machineid.GetProbe()
+			machineid.SetProbe(func() string { return "" })
+			t.Cleanup(func() { machineid.SetProbe(prior) })
+			if err := verifySubmitMachine(row(nil)); err == nil {
+				t.Fatal("accepted an unavailable local machine identity")
+			}
+		})
+
+		t.Run("environment cloud host does not establish local identity", func(t *testing.T) {
+			t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "foreign-host")
+			foreign := row(func(r *router.Thread) { r.Host = "foreign-host" })
+			if err := verifySubmitMachine(foreign); err == nil {
+				t.Fatal("accepted an environment-selected host")
+			}
+		})
 
 		t.Run("provider marker wins over wrapper env", func(t *testing.T) {
 			const sid = "sid-marker-first"

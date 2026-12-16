@@ -33,6 +33,7 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/decision"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/spf13/cobra"
 )
 
@@ -81,9 +82,9 @@ func canonicalRepo(repo string) (string, error) {
 // the sirsi-maat-run wrapper exports (SIRSI_AGENT_ID + SIRSI_THREAD_ID), and
 // never on env alone: the router's registration row for that thread must be
 // active/idle and name that agent and thread, and the row's anchor pid must be
-// this process or an ancestor with an unchanged start time — the same checks
-// sirsi-maat-run's verify_runtime applies. Every failure refuses; a flag, a
-// bare env var or a guessed PID is never accepted.
+// this process or an ancestor with the recorded start signature. On macOS that
+// signature has one-second resolution, so it reduces PID-reuse risk rather
+// than uniquely proving a process generation. A bare env var is not enough.
 func resolveSubmitRequester() (string, error) {
 	sid := router.CurrentSessionID()
 	agent := ""
@@ -117,17 +118,36 @@ func resolveSubmitRequester() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("verify wrapper thread %s: %w", envThread, err)
 	}
-	if row.ThreadID != envThread || row.AgentID != envAgent ||
-		(row.Status != router.ThreadStatusActive && row.Status != router.ThreadStatusIdle) {
-		return "", fmt.Errorf("wrapper thread %s is not an active registration for agent %q", envThread, envAgent)
-	}
-	if err := verifyThreadAnchor(row, submitAnchorMaxHops); err != nil {
+	if err := verifySubmitThread(row, envThread, envAgent); err != nil {
 		return "", fmt.Errorf("wrapper thread %s: %w", envThread, err)
 	}
 	if err := f.ValidateAgent("requester", envAgent); err != nil {
 		return "", fmt.Errorf("wrapper thread %s names %q, which is not a declared agent: %w", envThread, envAgent, err)
 	}
+	// Registration may change while the local process ancestry is inspected.
+	// Re-read before deciding; this reduces the window but is not a transactional
+	// fence across the later decision-ledger append.
+	latest, err := getSubmitThreadRow()(f, envThread)
+	if err != nil {
+		return "", fmt.Errorf("recheck wrapper thread %s: %w", envThread, err)
+	}
+	if latest.PID != row.PID || latest.StartTime != row.StartTime || latest.MachineID != row.MachineID || latest.Host != row.Host {
+		return "", fmt.Errorf("wrapper thread %s registration changed during verification", envThread)
+	}
+	if err := verifySubmitThread(latest, envThread, envAgent); err != nil {
+		return "", fmt.Errorf("recheck wrapper thread %s: %w", envThread, err)
+	}
 	return envAgent, nil
+}
+
+func verifySubmitThread(row router.Thread, thread, agent string) error {
+	if row.ThreadID != thread || row.AgentID != agent || (row.Status != router.ThreadStatusActive && row.Status != router.ThreadStatusIdle) {
+		return fmt.Errorf("not an active registration for agent %q", agent)
+	}
+	if err := verifySubmitMachine(row); err != nil {
+		return err
+	}
+	return verifyThreadAnchor(row, submitAnchorMaxHops)
 }
 
 // submitThreadRowFunc fetches one thread's registration row from the router
@@ -141,13 +161,35 @@ var (
 		if err != nil {
 			return router.Thread{}, err
 		}
-		var t router.Thread
-		if err := json.Unmarshal(rec.Payload, &t); err != nil {
-			return router.Thread{}, fmt.Errorf("malformed thread row: %w", err)
-		}
-		return t, nil
+		return decodeSubmitThreadRecord(rec)
 	}
 )
+
+// The store envelope is authoritative for lifecycle and owner fields. Do not
+// accept a more permissive payload if it differs from that envelope.
+func decodeSubmitThreadRecord(rec routerstore.ThreadRecord) (router.Thread, error) {
+	var t router.Thread
+	if err := json.Unmarshal(rec.Payload, &t); err != nil {
+		return t, fmt.Errorf("malformed thread row: %w", err)
+	}
+	if rec.ThreadID == "" || rec.Agent == "" || rec.Host == "" || t.Host == "" ||
+		rec.ThreadID != t.ThreadID || rec.Agent != t.AgentID || rec.Status != string(t.Status) || rec.Host != t.Host {
+		return router.Thread{}, fmt.Errorf("thread envelope and payload disagree or lack host identity")
+	}
+	return t, nil
+}
+
+// MachineID is a local identifier, not a cryptographic attestation. Blank or
+// foreign identities cannot support this fallback. Host aliases and logical
+// cloud identities need a separately authenticated server-side binding.
+func verifySubmitMachine(t router.Thread) error {
+	machine := router.MachineID()
+	host, err := os.Hostname()
+	if err != nil || machine == "" || t.MachineID == "" || t.MachineID != machine || host == "" || (t.Host != host && t.Host != machine) {
+		return fmt.Errorf("registration does not match this machine's identity and OS host")
+	}
+	return nil
+}
 
 func getSubmitThreadRow() submitThreadRowFunc {
 	submitThreadRowMu.RLock()
