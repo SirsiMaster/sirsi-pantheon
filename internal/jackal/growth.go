@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +18,12 @@ var growthRootID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // GrowthReport compares observed allocated blocks, not guaranteed reclaimable
 // space. AlertKey is a deduplication hint, not an alert or durable receipt.
+// ReportOnly describes the comparison, not whether a caller separately records
+// an advisory. ThresholdExceeded means the rate meets or exceeds the threshold.
 type GrowthReport struct {
+	Schema                                        string
+	RootIdentity                                  string
+	BeforeStartedAt, AfterStartedAt               time.Time
 	ReportOnly                                    bool
 	Comparability                                 string
 	MaxDepth                                      int
@@ -78,6 +84,7 @@ func CompareGrowth(before, after *AnalyzeResult, threshold int64) (*GrowthReport
 	}
 	digest := sha256.Sum256(keyMaterial)
 	return &GrowthReport{
+		Schema: "sirsi.disk-growth.report.v1", RootIdentity: before.RootIdentity, BeforeStartedAt: before.StartedAt, AfterStartedAt: after.StartedAt,
 		ReportOnly: true, Comparability: "fingerprint is a hint; snapshots are not authenticated",
 		Path: before.Path, BeforeAt: before.FinishedAt, AfterAt: after.FinishedAt,
 		BeforeAllocatedBytes: before.AllocatedBytes, AfterAllocatedBytes: after.AllocatedBytes,
@@ -129,4 +136,24 @@ func validGrowthSnapshot(s *AnalyzeResult) bool {
 		}
 	}
 	return true
+}
+
+// ValidateGrowthReport rechecks the arithmetic, scope and key in a retained
+// report. It does not authenticate the user-supplied source snapshots.
+func ValidateGrowthReport(report *GrowthReport) error {
+	if report == nil || report.Schema != "sirsi.disk-growth.report.v1" {
+		return fmt.Errorf("growth: unsupported report schema")
+	}
+	base := AnalyzeResult{Path: report.Path, SnapshotVersion: 1, RootIdentity: report.RootIdentity, MaxDepth: report.MaxDepth,
+		Complete: len(report.ExcludedMatches) == 0, ScopeComplete: true, AllocationAvailable: true, DeviceBoundaryChecked: true,
+		ExcludedPaths: slices.Clone(report.ExcludedPaths), ExcludedMatches: slices.Clone(report.ExcludedMatches), ExcludedCount: len(report.ExcludedMatches),
+		StartedAt: report.BeforeStartedAt, FinishedAt: report.BeforeAt, AllocatedBytes: report.BeforeAllocatedBytes}
+	after := base
+	after.StartedAt, after.FinishedAt, after.AllocatedBytes = report.AfterStartedAt, report.AfterAt, report.AfterAllocatedBytes
+	after.VolumeAvailableKnown, after.VolumeAvailableBytes = report.VolumeAvailableKnown, report.VolumeAvailableBytes
+	expected, err := CompareGrowth(&base, &after, report.ThresholdBytesPerDay)
+	if err != nil || !reflect.DeepEqual(expected, report) {
+		return fmt.Errorf("growth: retained report does not match its observation fields")
+	}
+	return nil
 }

@@ -35,4 +35,5 @@ must have no issues and matching requested and observed exclusions. It reports s
 root/UTC-day key. The hashed machine-and-root fingerprint can correlate reports and is only a
 comparability hint: it does not authenticate snapshots or guarantee persistent
 volume identity. It does not schedule scans, deliver alerts, or implement durable
-deduplication.
+deduplication. The separate Ma’at journal adapter can retain one advisory per
+day; see `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`.
