@@ -1561,9 +1561,9 @@ private struct MaatRepairSelectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Reconcile repaired attempt").font(.headline)
+            Text("Reconcile repaired attempt").sirsiFont(.headline)
             Text("Attempt: \(request.intent.attemptID)\nReview digest: \(request.intent.reviewDigest)\nProject: \(request.intent.root)")
-                .font(.caption).textSelection(.enabled)
+                .sirsiFont(.caption).textSelection(.enabled)
             Text("Select the independently retained observation and manifest you reviewed. Enter the original journal observation filename, not the selected file’s name unless they match. Selection does not verify provenance.")
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Original observation filename", text: $name)
@@ -1577,7 +1577,7 @@ private struct MaatRepairSelectionView: View {
             }
             Toggle("I independently retained and reviewed these files for this attempt and original observation name.", isOn: $attested)
             Text("The command will reconcile this exact attempt. Continuity of later journal history remains unverified. File independence is your attestation; selection does not prove origin.")
-                .font(.caption).foregroundStyle(.secondary)
+                .sirsiFont(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { finish(nil) }
