@@ -1,9 +1,7 @@
 package dispatch
 
-// Router v2 Phase 4 — the one-shot migration importer (PRD /goal #4: every
-// existing items/*.md lands in the store with zero data loss, count-in ==
-// count-out, spot-checked bodies). Idempotent: the store upserts by id, so
-// re-running after new sends just refreshes rows.
+// Router v2 Phase 4 — import legacy items into the store. Local re-imports
+// overwrite existing rows and require a coordinated file-authority boundary.
 
 import (
 	"fmt"
@@ -13,8 +11,8 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
-// MigrateReport is the importer's verification evidence (Rule A14: the
-// zero-data-loss claim ships with the numbers that prove it).
+// MigrateReport records counts and limited sample checks, not proof that every
+// source field was preserved or that the source snapshot was exclusive.
 type MigrateReport struct {
 	BatchID     string
 	FilesSeen   int

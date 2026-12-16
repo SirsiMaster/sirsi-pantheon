@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-14 — v0.24.185 release candidate
+
+- Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
+- Qualification, signing, notarization, publication, and installed-runtime verification remain separate from this source preparation.
+
 ## 2026-12-07 — v0.24.184 release candidate
 
 - Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.
