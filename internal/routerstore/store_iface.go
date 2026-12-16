@@ -82,6 +82,10 @@ type Store interface {
 	WithdrawTask(agent, taskID, supersededBy, actor, reason string) error
 	// WithdrawTaskLease uses the authenticated holder's unexpired task fence.
 	WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error
+	// LaneCancelTask ends the lane's own task with no successor (terminal canceled, reason required; never done).
+	LaneCancelTask(agent, taskID, actor, reason string) error
+	// LaneCancelTaskLease cancels under the authenticated holder's unexpired task fence.
+	LaneCancelTaskLease(agent, taskID, token, actor, reason string) error
 	Counters() (DispatchCounters, error)
 	// DeleteThreadCAS retires the exact ordinary row to a retained pruned key
 	// with empty user payload. Existing fences remain unchanged. True means

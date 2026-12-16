@@ -24,9 +24,11 @@ package main
 // their own independent review (router item 20260930-225059).
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/decision"
@@ -73,17 +75,28 @@ func canonicalRepo(repo string) (string, error) {
 // resolveSubmitRequester derives the caller's identity from its registered
 // provider session marker, then confirms that identity is a declared agent in
 // the repo's agent registry (dispatch.ValidateAgent, ADR-054) — the same
-// eligibility boundary used everywhere else in this codebase. It never
-// falls back to a flag, an env var, or a guessed PID; an unregistered
-// session or an unregistered agent id is a refusal, not a guess.
+// eligibility boundary used everywhere else in this codebase.
+//
+// Only when the marker path yields no agent does it fall back to the identity
+// the sirsi-maat-run wrapper exports (SIRSI_AGENT_ID + SIRSI_THREAD_ID), and
+// never on env alone: the router's registration row for that thread must be
+// active/idle and name that agent and thread, and the row's anchor pid must be
+// this process or an ancestor with an unchanged start time — the same checks
+// sirsi-maat-run's verify_runtime applies. Every failure refuses; a flag, a
+// bare env var or a guessed PID is never accepted.
 func resolveSubmitRequester() (string, error) {
 	sid := router.CurrentSessionID()
-	if sid == "" {
-		return "", fmt.Errorf("no active provider session key (%s, CODEX_THREAD_ID or legacy CODEX_SESSION_ID); refusing to guess requester identity", router.SessionIDEnv)
+	agent := ""
+	if sid != "" {
+		agent = router.ReadSessionAgentMarker(sid)
 	}
-	agent := router.ReadSessionAgentMarker(sid)
-	if agent == "" {
-		return "", fmt.Errorf("session %s has no registered agent marker (sirsi thread register); refusing to guess requester identity", sid)
+	envAgent := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID"))
+	envThread := strings.TrimSpace(os.Getenv("SIRSI_THREAD_ID"))
+	if agent == "" && (envAgent == "" || envThread == "") {
+		if sid == "" {
+			return "", fmt.Errorf("no active provider session key (%s, CODEX_THREAD_ID or legacy CODEX_SESSION_ID) and no wrapper thread (SIRSI_AGENT_ID and SIRSI_THREAD_ID); refusing to guess requester identity", router.SessionIDEnv)
+		}
+		return "", fmt.Errorf("session %s has no registered local agent marker (sirsi thread register); refusing to guess requester identity", sid)
 	}
 	repoRoot, err := router.FindRepoRoot()
 	if err != nil {
@@ -94,10 +107,58 @@ func resolveSubmitRequester() (string, error) {
 		return "", fmt.Errorf("open router facade: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := f.ValidateAgent("requester", agent); err != nil {
-		return "", fmt.Errorf("session %s marker names %q, which is not a declared agent: %w", sid, agent, err)
+	if agent != "" {
+		if err := f.ValidateAgent("requester", agent); err != nil {
+			return "", fmt.Errorf("session %s marker names %q, which is not a declared agent: %w", sid, agent, err)
+		}
+		return agent, nil
 	}
-	return agent, nil
+	row, err := getSubmitThreadRow()(f, envThread)
+	if err != nil {
+		return "", fmt.Errorf("verify wrapper thread %s: %w", envThread, err)
+	}
+	if row.ThreadID != envThread || row.AgentID != envAgent ||
+		(row.Status != router.ThreadStatusActive && row.Status != router.ThreadStatusIdle) {
+		return "", fmt.Errorf("wrapper thread %s is not an active registration for agent %q", envThread, envAgent)
+	}
+	if err := verifyThreadAnchor(row, submitAnchorMaxHops); err != nil {
+		return "", fmt.Errorf("wrapper thread %s: %w", envThread, err)
+	}
+	if err := f.ValidateAgent("requester", envAgent); err != nil {
+		return "", fmt.Errorf("wrapper thread %s names %q, which is not a declared agent: %w", envThread, envAgent, err)
+	}
+	return envAgent, nil
+}
+
+// submitThreadRowFunc fetches one thread's registration row from the router
+// the facade already opened. Injectable for tests (Rule A16/A21).
+type submitThreadRowFunc func(f *dispatch.Facade, threadID string) (router.Thread, error)
+
+var (
+	submitThreadRowMu sync.RWMutex
+	submitThreadRowFn submitThreadRowFunc = func(f *dispatch.Facade, id string) (router.Thread, error) {
+		rec, err := f.Store().GetThreadRecord(id)
+		if err != nil {
+			return router.Thread{}, err
+		}
+		var t router.Thread
+		if err := json.Unmarshal(rec.Payload, &t); err != nil {
+			return router.Thread{}, fmt.Errorf("malformed thread row: %w", err)
+		}
+		return t, nil
+	}
+)
+
+func getSubmitThreadRow() submitThreadRowFunc {
+	submitThreadRowMu.RLock()
+	defer submitThreadRowMu.RUnlock()
+	return submitThreadRowFn
+}
+
+func setSubmitThreadRow(fn submitThreadRowFunc) {
+	submitThreadRowMu.Lock()
+	defer submitThreadRowMu.Unlock()
+	submitThreadRowFn = fn
 }
 
 // checkSubmitPolicy evaluates submitRepoPolicy for repo/requester. repo must

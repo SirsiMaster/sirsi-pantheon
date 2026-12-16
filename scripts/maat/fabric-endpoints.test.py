@@ -189,8 +189,14 @@ class EndpointPolicy(unittest.TestCase):
 
     def test_secondary_direct_tb_precedes_lan(self):
         result = policy.select_endpoint("m5", "studio", None, resolve=lambda _: [],
-                                        probe=lambda a, _: a == "10.96.195.2")
-        self.assertEqual(result, ("thunderbolt", "10.96.195.2", None))
+                                        probe=lambda a, _: a == "10.96.154.2")
+        self.assertEqual(result, ("thunderbolt", "10.96.154.2", None))
+
+    def test_static_m5_studio_fallback_is_the_live_cable_triple(self):
+        self.assertEqual(policy.THUNDERBOLT[("m5", "studio")], ("10.96.161.2", "10.96.154.2", "10.96.142.2"))
+        self.assertEqual(policy.THUNDERBOLT[("studio", "m5")], ("10.96.161.1", "10.96.154.1", "10.96.142.1"))
+        for addr in policy.THUNDERBOLT[("m5", "studio")] + policy.THUNDERBOLT[("studio", "m5")]:
+            self.assertFalse(addr.startswith(("10.96.127.", "10.96.195.")), addr)
 
     def test_lan_fallback_all_six_pairs_and_mixed_mdns_classification(self):
         answers = ["10.96.127.2", "169.254.2.3", "127.0.0.1", "100.87.95.88",

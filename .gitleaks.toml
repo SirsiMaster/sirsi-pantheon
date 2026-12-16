@@ -21,6 +21,24 @@ useDefault = true
 # .gitleaksignore: an immutable UserDefaults preference-name literal, verified
 # against its read/write call sites. No path or rule exclusion is added here.
 
+# Two generic-api-key false positives, each pinned to one file AND one rule
+# (triaged 2026-12-14, values never printed):
+#   - MaatDiagnosticCorrelationTests.swift:7  `private let key = "<UUID>"` — a UUID used
+#     as a record id in a unit test; not a credential.
+#   - LegacyRelayOperationState.swift         `let key="<preference name>"` passed to
+#     UserDefaults.standard.data(forKey:) — a defaults key NAME, not a credential
+#     (same literal .gitleaksignore fingerprints for history). Seen only by
+#     `gitleaks detect --no-git` (working-tree scan), not by history scans.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Verified false positives: test-fixture UUID and a value-less property name"
+condition = "OR"
+paths = [
+  '''^macapp/Tests/SirsiMenubarTests/MaatDiagnosticCorrelationTests\.swift$''',
+  '''^macapp/Sources/SirsiMenubar/LegacyRelayOperationState\.swift$''',
+]
+
 [allowlist]
 description = "Verified-benign secret-SHAPED fixtures/examples — full-tree scan is 0 findings (2026-07-02)"
 

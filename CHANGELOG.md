@@ -6,6 +6,87 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.185] — 2026-12-14
+
+### Changes since the v0.24.184 source
+
+- Distinguish lane-specific and fabric-wide quarantine in router status.
+
+#### Fixed
+
+- Wake observers report blocked with unknown queue depth when the task ledger cannot be read. Dispatch, consumer stall detection, and exit scoring wait for a complete queue observation.
+
+#### Fixed
+
+- The `claude-apollo-m5-rail` worker prompt in the agent registry no longer tells the lane to start from the retired v59/c392 Plain baseline. It now says to start from the current MLX-first direction, with the runtime tuple UNBOUND until Rail supplies its MLX-first binding (router items 20261214-010454, 20261214-010645).
+
+- **fix(ci): pre-push gitleaks range for a new remote ref is based on the pushed commit, not the checkout's HEAD.** `git merge-base "$PUSH_LOCAL_SHA" origin/main` replaces `HEAD`, so pushing `branch:refs/heads/x` from a checkout on old main no longer scans ~1000 main commits. Two verified generic-api-key false positives (a test UUID, a value-less property name) are allowlisted by path + rule in `.gitleaks.toml`. Refs: PANTHEON_RULES.md A28
+
+#### Fixed
+
+- Router admission now treats any task with a named blocker (`blocked_by` set) as waiting, whatever its status, not only `blocked` ones. sirsi-software-admin had 105 claimed `pending` tasks with a blocker counted as abandoned (102 stalled, all sends refused).
+- The worker "BINDING (router-owned)" prompt no longer tells workers to pass `--thread` to `task complete`, which rejects it ("unknown flag: --thread"). `--thread` is passed to `task claim`/`task claim-id`; `task complete` needs `--lease` and `--receipt`.
+
+Accept `flash-max` for installed Apollo Qwen while preserving `flash` as an
+alias. Report the served tier and consistent guarantee metadata without changing
+the plain-text answer on stdout.
+
+#### Fixed
+
+- After router store cutover, keep supervisor passes on the authoritative store instead of reimporting frozen legacy files or issuing an unreceipted remote migration.
+- Timestamp synthetic diagnostic observations after request setup in the pagination fixture, without changing the production freshness limit.
+
+#### Fixed
+
+- Router admission no longer counts a blocked task that carries a named blocker (`blocked_by` set) as abandoned work. Such tasks are waiting, not abandoned (owner decision 2026-11-11, "count only abandoned work"); roughly 127 of them had made every send to sirsi-hardware-admin read as saturated and get refused. Blocked tasks with no blocker reason still count.
+
+#### Fixed
+
+- Retry recording a consumer's provider quota refusal when the informer's first persistence attempt fails, before considering another dispatch.
+
+> Historical source note: the source change dated 2026-12-13 described these as live addresses; current cable state was not verified in this preparation.
+
+- **fix(fabric): static M5↔Studio Thunderbolt fallback uses the live cable addresses.** The fallback table offered retired 10.96.127.x/10.96.195.x links, so sandboxed probes hit "Network access blocked". It now lists the three live cables (10.96.161.x, .154.x, .142.x). M1↔Studio unchanged. Refs: PANTHEON_RULES.md A7
+
+- **Docker cleanup scope**: Dangling-image cleanup no longer asks Docker to prune unused tagged images, an empty, unconfirmed or dry-run selection does not invoke Docker, and Trash-based cleanup refuses Docker images because Docker cannot move them to Trash. Dangling-image reclaimable size is shown as unknown instead of using an unrelated total or a fabricated per-image estimate.
+
+#### Fixed
+
+- Prevent remote router imports from overwriting existing messages, acknowledgments, results, or leases with stale snapshots. Existing differing items are reported as conflicts; identical replays are counted as unchanged. Remote imports require the operator bootstrap credential and record each item outcome atomically; older servers reject the guarded import protocol before mutation. Local legacy-file migration retains its existing update behavior and requires an appropriate offline or exclusive authority boundary.
+- Refuse ambiguous legacy send identifier collisions instead of overwriting or duplicating a message; callers must reconcile the prior send before retrying.
+
+Correct the Ma'at failure-memory contract's Desktop pointer and record the existing native Google Doc after a dated text-identity check. Contract content, sharing permissions, runtime enforcement and release qualification are unchanged.
+
+### Present in v0.24.184 source, documented here
+
+These changes were present in the v0.24.184 tagged source but absent from its assembled release notes. Installed-runtime and host-performance qualification are separate.
+
+- **fix(router): a dispatched worker's claims follow its registered actual executor thread.** A wake consumer inherits the controller's `SIRSI_THREAD_ID` (the dispatcher binding, `bindConsumerThread`), and `newRemoteStore` let that env thread beat the child's own session marker, so a child that ran `sirsi thread register --surface codex` and claimed with its actual thread was refused ("--thread ... is not this session's bound thread <dispatcher>"). When this process's own session marker names a thread of the SAME agent, it now beats the inherited env thread; a marker naming another agent never overrides, and the service still verifies at mint that the thread is registered to that agent on that host and `taskClaimBindingRefusal` is unchanged, so a thread the child did not register is still refused. Workers that never register keep the dispatcher env binding and `--thread {{thread}}` claims unchanged. Session markers are also mirrored under `~/.sirsi/run/` (read newest-wins) because `~/.claude/run` is outside a Codex sandbox's writable roots and the child's marker write failed EPERM. Negative control: on origin/main the new tests fail with the exact production refusal. Refs: PANTHEON_RULES.md A27, A35; PRs #1234, #1246
+
+#### Fixed
+
+> Historical source note: the figures and claimed resulting log rate below have not been independently qualified for this release.
+
+- `sirsi horus supervise` prints its lane table and inbox listing only when they change (one "unchanged" line at most hourly), cutting the supervisor log from ~570 MB/day to a trickle.
+
+- **fix(fabric): a timed-out Studio relay probe no longer aborts endpoint selection.** `relay_reachable` treats a pre-command probe timeout as "relay unreachable", so later LAN/Tailscale candidates (each with its own strict host-key checks) are still tried. OSError and any ssh exit other than 0/1 (e.g. 255 identity/auth rejection) still fail closed with no fallback. Refs: PANTHEON_RULES.md A7
+
+- **fix(router): a session mint can no longer outlive `DiscardMintedToken` of its token.** `mintSessionForToken` inserted a session carrying `token_id` without checking the token was still live, so a mint authenticated before a discard and inserted after it produced a live session for a revoked token (session validation checks only the session's own flag). Token-attributed mints now insert `WHERE EXISTS` a live `host_tokens` row in the same statement and return `ErrTokenRevoked` (no row) otherwise; unattributed (`token_id=''`) mints are unchanged. SQLite is serialized by its single writer; on Postgres the mint takes `FOR SHARE` on the token row and the discard takes `FOR UPDATE` first, so READ COMMITTED cannot interleave them. Discard still revokes only its own token's sessions. Postgres variants of the tests run when `SIRSI_TEST_PG_DSN` is set; not run against a live Postgres here.
+
+- **test(guard): Spotlight marker tests no longer touch real host paths.** `PlanIndexMarkers` includes fixed system paths such as `/private/tmp`, so `ApplyIndexMarkers`/`RemoveIndexMarkers` in the tests created and deleted the real `/private/tmp/.metadata_never_index` on whatever machine ran them (a `permission denied` failure on non-admin CI runners, a silent mutation of the host's Spotlight config on admin ones). Tests now plan through `hermeticPlan`, which keeps only entries inside the test's temp `home`/`dev` and fails if the result is empty. Test-only; production behaviour unchanged. Negative control: the old tests deleted the real marker (inode 271335052 gone); the new tests leave its inode and mtime unchanged. Refs: PANTHEON_RULES.md A16, A35
+
+- **ci(ci): CI no longer needs brew to run as a non-admin user.** The PostgreSQL step uses the preinstalled `/opt/homebrew/opt/postgresql@16` keg and only falls back to `brew install` when it is absent; `ios.yml` installs xcodegen only if it is not already on PATH. Runners are moving to a non-admin account that cannot run any brew command. Refs: PANTHEON_RULES.md A35
+
+> Qualification: the 150 ms polling fallback is an interval, not a proven maximum recovery or end-to-end delivery latency. Host-level verification remains separate.
+
+- **perf(router): wake the spool relay and client on directory arrival.** M0 found the 150 ms poll was the one wall in the spool carrier (relay p50 306 ms, T1 failed by 263 ms). The relay's discovery wait and the client's response wait now end as soon as the watched directory changes (darwin kqueue `EVFILT_VNODE` on the spool root, each lane and its `req/`, and the call's `res/`); the 150 ms poll stays as the backstop, so a missed event costs at most today's latency. `SIRSI_SPOOL_WAKE=0` restores pure polling; non-darwin builds are unchanged. W1-W3 host runs pending a release. Refs: docs/ROUTER_M1_SPOOL_WAKE.md, docs/ROUTER_M0_BASELINE.md, ADR-063.
+
+- **test(router): widen the publication window in `TestSpoolAdmissionAndResponseShareOneCallBudget`.** The test removed the maintenance marker at +180 ms and required publication by +350 ms, but admission re-checks every `spoolPoll` (150 ms), so publication lands near +300 ms — about 50 ms of slack on a loaded runner. The window is now the whole call budget. The elapsed-time assertion that catches a reset budget is unchanged; negative control (re-creating the call context after admission) still fails 3/3. Refs: PANTHEON_RULES.md A35, A21.
+
+- **fix(guard): bind Hapi consent and every signal to process incarnation, not the bare PID.** The governed registry stored `<pid> <name>` and liveness was `kill(pid,0)`, so a governed process that exited without unregistering and whose PID was reused by an unrelated same-user process was still treated as consented — Hapi could SIGSTOP, SIGCONT or SIGTERM the stranger, and a stopped process killed externally left a later SIGCONT aimed at whoever inherited the PID. Registry lines are now `<pid> start=<token> <name>` (kernel start time: `kern.proc.pid` on darwin, `/proc/<pid>/stat` field 22 on linux); registration refuses when the token is unreadable, the governed set keeps only entries whose current token still matches, and suspend/resume/kill re-check the token immediately before `kill(2)`, refusing on mismatch or unknown. The governor remembers the token captured at suspend, so recovery and shutdown resumes drop a vanished incarnation instead of signalling its replacement. **Legacy `<pid> <name>` entries no longer consent** (ambiguous identity) and are pruned on the next registry write, so a broker registered before this release must be re-registered. Residual ceiling: a microsecond window remains between the re-check and `kill(2)` and macOS has no pidfd; on Linux a pidfd would close it. Negative control (re-check forced to pass) fails the reuse tests. Refs: PANTHEON_RULES.md A1, A16, A21, A32; SHA finding HAPI175-PID-IDENTITY
+
+A polling interval is not an end-to-end delivery guarantee; spool host qualification remains separate.
+
 ## [0.24.184] — 2026-12-07
 
 - Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.

@@ -301,3 +301,22 @@ func TestReserve_FloorGrantListsEveryOpenID(t *testing.T) {
 		t.Fatalf("floor grant must list every open id, want %s and %s, got %+v", c1.ID, c2.ID, capped.PendingCedes)
 	}
 }
+
+func TestWithdrawCedeReturnsWithdrawnIdentityWhenCompacted(t *testing.T) {
+	l := fixedLedger("2026-09-26T10:00:00Z")
+	fixture := `{"cedes":[{"id":"old-request","requester":"requester","holder":"holder","status":"pending","created":"2026-09-20T10:00:00Z"},{"id":"other-request","requester":"other","holder":"holder","status":"pending","created":"2026-09-26T09:00:00Z"}]}`
+	if err := l.store.SetState(cedeStateKey, fixture); err != nil {
+		t.Fatal(err)
+	}
+	got, err := l.WithdrawCede("old-request", "requester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != "old-request" || got.Status != CedeStatusWithdrawn || got.Requester != "requester" {
+		t.Fatalf("withdraw returned a different request: %+v", got)
+	}
+	remaining, err := l.loadCedes()
+	if err != nil || len(remaining) != 1 || remaining[0].ID != "other-request" || remaining[0].Status != CedeStatusPending {
+		t.Fatalf("unexpected remaining requests: %+v, err=%v", remaining, err)
+	}
+}

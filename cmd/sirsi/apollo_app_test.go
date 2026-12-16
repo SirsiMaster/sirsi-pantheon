@@ -22,11 +22,13 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name, mode, precision, request string
-		homeErr, chatErr               bool
-		wantErr                        string
+		homeErr, chatErr, humanOutput  bool
+		wantErr, guarantee             string
 	}{
 		{name: "plain", mode: "plain", precision: apollo.InstalledAppPrecision},
 		{name: "flash", mode: "flash", precision: apollo.InstalledAppPrecision},
+		{name: "flash-max", mode: "flash-max", precision: apollo.InstalledAppPrecision, humanOutput: true, guarantee: "deterministic"},
+		{name: "legacy response", mode: "plain", precision: apollo.InstalledAppPrecision, humanOutput: true},
 		{name: "certified", mode: "mlx-certified", precision: apollo.InstalledAppPrecision},
 		{name: "no mode", precision: apollo.InstalledAppPrecision, wantErr: "explicit"},
 		{name: "no precision", mode: "plain", wantErr: "explicit"},
@@ -36,8 +38,9 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := &cobra.Command{}
-			var out bytes.Buffer
+			var out, stderr bytes.Buffer
 			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
 			cmd.Flags().String("mode", "plain", "")
 			cmd.Flags().String("precision", "Q8", "")
 			if tc.mode != "" {
@@ -51,7 +54,7 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				}
 			}
 			apolloModelID, apolloMode, apolloPrecision, apolloPrompt = "qwen3.5-9b", tc.mode, tc.precision, "fixture prompt"
-			apolloMaxOutput, apolloReadStdin, JsonOutput = 64, false, true
+			apolloMaxOutput, apolloReadStdin, JsonOutput = 64, false, !tc.humanOutput
 			apolloRequestID, apolloSessionID = tc.request, ""
 			homeFn := func() (string, error) {
 				if tc.homeErr {
@@ -71,7 +74,7 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				if tc.chatErr {
 					return apollo.InstalledAppResult{}, errors.New("fixture app")
 				}
-				return apollo.InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Text: "fixture answer"}, nil
+				return apollo.InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Text: "fixture answer", Tier: tc.mode, Guarantee: tc.guarantee}, nil
 			}
 			setApolloAppDependencies(apolloAppDependencies{home: homeFn, chat: chatFn})
 			err := apolloChatCmd.RunE(cmd, nil)
@@ -83,6 +86,17 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 			}
 			if err != nil || calls != 1 || !strings.Contains(out.String(), "fixture answer") {
 				t.Fatalf("err=%v calls=%d output=%s", err, calls, &out)
+			}
+			if tc.humanOutput {
+				want := tc.guarantee
+				if want == "" {
+					want = "guarantee unavailable"
+				}
+				if out.String() != "fixture answer\n" || stderr.String() != "[Apollo tier: "+tc.mode+"; "+want+"]\n" {
+					t.Fatalf("stdout=%q stderr=%q", out.String(), stderr.String())
+				}
+			} else if stderr.Len() != 0 {
+				t.Fatalf("JSON mode wrote a status line: %q", stderr.String())
 			}
 			if strings.Contains(out.String(), "fences released") {
 				t.Fatal("app path claimed native-fence cleanup")

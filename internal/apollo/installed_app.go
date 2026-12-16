@@ -60,7 +60,7 @@ func installedAppProfile(version string) InstalledAppProfile {
 	return InstalledAppProfile{
 		Version: version, Model: InstalledAppModel, Route: InstalledAppModel + "@apollo:" + version,
 		Precision: InstalledAppPrecision, Endpoint: installedAppEndpoint,
-		Modes:              []string{"plain", "flash", "mlx-certified"},
+		Modes:              []string{"plain", "flash-max", "mlx-certified", "flash"},
 		CheckpointRevision: installedAppRevision,
 		TokenizerSHA256:    qwenVocabularySHA256,
 		TemplateSHA256:     "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
@@ -142,6 +142,8 @@ type InstalledAppResult struct {
 	Precision      string `json:"precision"`
 	Mode           string `json:"mode"`
 	Tier           string `json:"tier"`
+	Guarantee      string `json:"guarantee,omitempty"`
+	Exact          *bool  `json:"exact,omitempty"`
 	Text           string `json:"text"`
 	FinishReason   string `json:"finish_reason"`
 	AdmissionOwner string `json:"admission_owner"`
@@ -156,8 +158,8 @@ func appWireRequest(in InstalledAppRequest, route string) (installedAppWireReque
 	if tier == "flash" {
 		tier = "flash-max"
 	}
-	if in.Mode != "plain" && in.Mode != "flash" && in.Mode != "mlx-certified" {
-		return out, fmt.Errorf("Apollo app mode must be plain, flash or mlx-certified (no tier fallback)")
+	if tier != "plain" && tier != "flash-max" && tier != "mlx-certified" {
+		return out, fmt.Errorf("Apollo app mode must be plain, flash-max (alias flash), or mlx-certified (no tier fallback)")
 	}
 	if len(in.Messages) != 1 || in.Messages[0].Role != "user" || len(in.Messages[0].Content) == 0 || len(in.Messages[0].Content) > 32768 || !utf8.ValidString(in.Messages[0].Content) {
 		return out, fmt.Errorf("Apollo app requires one UTF-8 user message of 1..32768 bytes")
@@ -228,10 +230,12 @@ func chatInstalledApp(ctx context.Context, client *http.Client, route string, in
 	var body struct {
 		Model  string `json:"model"`
 		Apollo struct {
-			Engine  string          `json:"engine"`
-			Model   string          `json:"model"`
-			Tier    string          `json:"tier"`
-			Drafter json.RawMessage `json:"drafter"`
+			Engine    string          `json:"engine"`
+			Model     string          `json:"model"`
+			Tier      string          `json:"tier"`
+			Drafter   json.RawMessage `json:"drafter"`
+			Guarantee string          `json:"guarantee"`
+			Exact     *bool           `json:"exact"`
 		} `json:"apollo"`
 		Choices []struct {
 			Index   int `json:"index"`
@@ -261,5 +265,12 @@ func chatInstalledApp(ctx context.Context, client *http.Client, route string, in
 	if c.Message.Role != "assistant" || c.Message.Content == nil || (len(c.Message.ToolCalls) != 0 && string(c.Message.ToolCalls) != "null" && string(c.Message.ToolCalls) != "[]") || (c.Finish != "stop" && c.Finish != "length") {
 		return result, fmt.Errorf("Apollo app returned an incomplete or unsupported text completion")
 	}
-	return InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Route: wire.Model, Model: body.Model, Precision: in.Precision, Mode: in.Mode, Tier: body.Apollo.Tier, Text: *c.Message.Content, FinishReason: c.Finish, AdmissionOwner: "installed Apollo service"}, nil
+	// Older Apollo builds can label Flash-Max as exact. A guarantee is
+	// reportable only when the server's fields agree and fit the served tier.
+	guarantee, exact := body.Apollo.Guarantee, body.Apollo.Exact
+	if exact == nil || !((*exact && guarantee == "exact" && body.Apollo.Tier != "flash-max") ||
+		(!*exact && guarantee == "deterministic")) {
+		guarantee, exact = "", nil
+	}
+	return InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Route: wire.Model, Model: body.Model, Precision: in.Precision, Mode: in.Mode, Tier: body.Apollo.Tier, Guarantee: guarantee, Exact: exact, Text: *c.Message.Content, FinishReason: c.Finish, AdmissionOwner: "installed Apollo service"}, nil
 }
