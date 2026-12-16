@@ -201,3 +201,34 @@ func TestAnalyzeKeepsIssueCountBeyondDetailLimit(t *testing.T) {
 		t.Fatalf("issues count=%d details=%d complete=%v", got.IssueCount, len(got.Issues), got.Complete)
 	}
 }
+
+func TestAnalyzeRetainsCancellationBeyondIssueDetailLimit(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < maxAnalyzeIssues; i++ {
+		dir := filepath.Join(root, fmt.Sprintf("private-%02d", i))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	}
+	if _, err := os.ReadDir(filepath.Join(root, "private-00")); err == nil {
+		t.Skip("current user can read mode-000 directory")
+	}
+	if err := os.Mkdir(filepath.Join(root, "z-empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Initial check, three per unreadable directory, then two for z-empty.
+	ctx := &cancelDuringAnalysis{Context: base, cancel: cancel, cancelAt: 1 + 3*maxAnalyzeIssues + 2}
+	got, err := AnalyzeCtx(ctx, root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Complete || got.IssueCount != maxAnalyzeIssues+1 || len(got.Issues) != maxAnalyzeIssues || got.TerminationReason != context.Canceled.Error() {
+		t.Fatalf("termination must survive the issue cap: complete=%v issues=%d details=%d reason=%q", got.Complete, got.IssueCount, len(got.Issues), got.TerminationReason)
+	}
+}

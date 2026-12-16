@@ -458,6 +458,9 @@ Incomplete scans return a nonzero exit after reporting their observed results.`,
 		}
 		if !res.Complete {
 			cr.AddEvidence("Incomplete", fmt.Sprintf("%d issue(s); totals are partial", res.IssueCount))
+			if res.TerminationReason != "" {
+				cr.AddEvidence("Scan stopped", res.TerminationReason)
+			}
 			for i, issue := range res.Issues {
 				if i == 3 {
 					break

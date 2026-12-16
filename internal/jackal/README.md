@@ -7,6 +7,7 @@ file size, a filesystem-block allocation estimate when available, and separately
 reported filesystem-available bytes. It counts regular-file hard links once for
 allocation. A depth limit, different-device entry, cancellation or read error
 makes the result incomplete; the issue count may exceed the retained 50 details.
+Cancellation is also retained separately in `TerminationReason`.
 
 On Darwin and Linux, filesystem metadata supplies block counts and device IDs;
 other platforms report allocation and device-boundary checking as unavailable.

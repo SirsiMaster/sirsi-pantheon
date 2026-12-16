@@ -20,6 +20,8 @@ for a larger scan; the default deadline is five minutes. A scan that encounters
 an unreadable path, another filesystem, a depth limit, or cancellation is
 reported as incomplete and exits nonzero. `IssueCount` includes issues beyond
 the first 50 retained details. Its totals cover only what was read.
+If the scan is canceled or reaches its deadline, `TerminationReason` records
+that separately even when the issue-detail limit has been reached.
 The deadline is checked between entries; a blocked filesystem call can delay
 stopping the scan. JSON includes start and finish timestamps; `ScanTime` is a
 duration in nanoseconds.

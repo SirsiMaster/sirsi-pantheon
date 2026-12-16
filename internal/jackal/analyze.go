@@ -42,6 +42,7 @@ type AnalyzeResult struct {
 	VolumeAvailableBytes  int64 // free blocks available to the current user
 	VolumeAvailableKnown  bool
 	Complete              bool
+	TerminationReason     string
 	IssueCount            int
 	Issues                []AnalyzeIssue
 	Entries               []DirEntry
@@ -112,11 +113,15 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 		addIssue(path, rootReadErr.Error())
 	}
 	cancellationReported := false
+	reportCancellation := func(p string, err error) {
+		result.TerminationReason = err.Error()
+		addIssue(p, err.Error())
+		cancellationReported = true
+	}
 
 	for _, de := range entries {
 		if err := ctx.Err(); err != nil {
-			addIssue(path, err.Error())
-			cancellationReported = true
+			reportCancellation(path, err)
 			break
 		}
 		entryPath := filepath.Join(path, de.Name())
@@ -195,15 +200,15 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 		addSize(&result.TotalSize, entry.Size, entryPath)
 		addSize(&result.AllocatedBytes, entry.AllocatedBytes, entryPath)
 		if walkErr != nil {
-			addIssue(entryPath, walkErr.Error())
 			if errors.Is(walkErr, context.Canceled) || errors.Is(walkErr, context.DeadlineExceeded) {
-				cancellationReported = true
+				reportCancellation(entryPath, walkErr)
 				break
 			}
+			addIssue(entryPath, walkErr.Error())
 		}
 	}
 	if err := ctx.Err(); err != nil && !cancellationReported {
-		addIssue(path, err.Error())
+		reportCancellation(path, err)
 	}
 	sort.SliceStable(result.Entries, func(i, j int) bool {
 		if result.AllocationAvailable {
