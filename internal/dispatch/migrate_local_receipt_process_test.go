@@ -26,10 +26,19 @@ func TestLocalReceiptedMigrationProcessCrash(t *testing.T) {
 		}
 		defer s.Close()
 		f := New(os.Getenv("PANTHEON_LOCAL_RECEIPT_ROOT"), s)
-		if mode == "after-apply" {
+		if mode == "after-apply" || mode == "after-promotion" {
 			rep, err := f.MigrateWithLocalReceipt(os.Getenv("PANTHEON_LOCAL_RECEIPT_HOME"))
 			if err != nil || rep.BatchID == "" {
 				t.Fatalf("migration: %+v %v", rep, err)
+			}
+			if mode == "after-promotion" {
+				before, found, err := f.InspectLocalLegacyRecovery(os.Getenv("PANTHEON_LOCAL_RECEIPT_HOME"))
+				if err != nil || !found {
+					t.Fatalf("active receipt: %+v %v %v", before, found, err)
+				}
+				if _, err := f.PromoteLocalLegacyRecovery(os.Getenv("PANTHEON_LOCAL_RECEIPT_HOME"), before.Receipt); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fmt.Fprintln(os.Stdout, "boundary")
 			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
@@ -54,7 +63,7 @@ func TestLocalReceiptedMigrationProcessCrash(t *testing.T) {
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		return
 	}
-	for _, mode := range []string{"before-apply", "after-apply"} {
+	for _, mode := range []string{"before-apply", "after-apply", "after-promotion"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv(routercfg.StoreWakeEnv, "0")
 			t.Setenv("SIRSI_ROUTER_URL", "")
@@ -115,6 +124,16 @@ func TestLocalReceiptedMigrationProcessCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer fresh.Close()
+			if mode == "after-promotion" {
+				recovery, found, err := New(root, fresh).InspectPromotedLocalLegacyRecovery(home)
+				if err != nil || !found || recovery.Receipt.State != "completed" || len(recovery.Failures) != 0 {
+					t.Fatalf("promoted recovery: %+v %v %v", recovery, found, err)
+				}
+				if _, err := fresh.Get(id); err != nil {
+					t.Fatalf("promoted item: %v", err)
+				}
+				return
+			}
 			view, found, err := fresh.InspectActiveLegacyAttempt()
 			wantState := "pending"
 			if mode == "after-apply" {
