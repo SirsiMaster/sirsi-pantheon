@@ -3350,6 +3350,9 @@ struct ExclusionNote: View {
 // exactly what you picked (Go `--only`, intersection-only).
 struct ScanCleanView: View {
     @ObservedObject var engine: SirsiEngine
+    // Tests can supply an inert scan operation while exercising the real button
+    // and the engine's single-flight state. Production uses the normal scan.
+    var scanOperation: (@MainActor () async -> Void)? = nil
     @EnvironmentObject private var nav: Nav
     @State private var selected: Set<String> = []
     @State private var resultLine: String?
@@ -3561,7 +3564,7 @@ struct ScanCleanView: View {
     }
 
     private func startScan() {
-        engine.startScan()
+        engine.startScan(operation: scanOperation)
     }
 
     private func cleanSelection(includeCaution: Bool = false) async {

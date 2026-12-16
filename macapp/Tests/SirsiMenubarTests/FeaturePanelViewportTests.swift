@@ -7,6 +7,26 @@ final class FeaturePanelViewportTests: XCTestCase {
     private let panelSize = NSSize(width: 560, height: 460)
 
     @MainActor
+    func testScanNowNativeButtonStartsInertScan() async throws {
+        let oracle = independentAccessibilityOracle()
+        guard oracle.available else {
+            throw XCTSkip("Independent native accessibility oracle unavailable; Scan now interaction UNVERIFIED. \(oracle.diagnostics)")
+        }
+        var calls = 0
+        let engine = SirsiEngine()
+        let window = try host(ScanCleanView(engine: engine, scanOperation: { calls += 1 }).environmentObject(Nav()))
+        defer { window.close() }
+        let snapshot = try waitForAccessibilityTree(window) { state in
+            state.buttons.contains { $0.labels.contains("Scan now") }
+        }
+        let button = try XCTUnwrap(snapshot.buttons.first { $0.labels.contains("Scan now") }, snapshot.diagnostics)
+        let control = try XCTUnwrap(button.element as? NSAccessibilityProtocol)
+        XCTAssertTrue(control.accessibilityPerformPress())
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 1, "Scan now must invoke exactly one inert scan")
+    }
+
+    @MainActor
     func testHygieneNavigationUsesAccessibleButtons() throws {
         let oracle = independentAccessibilityOracle()
         guard oracle.available else {
