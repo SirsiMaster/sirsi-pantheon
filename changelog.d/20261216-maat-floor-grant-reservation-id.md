@@ -1,0 +1,1 @@
+- Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.

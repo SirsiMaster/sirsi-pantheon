@@ -94,7 +94,7 @@ func reserveMulti(l *schedule.Ledger, resources []string, base schedule.Reservat
 	}
 	for _, m := range res.Reservations {
 		if m.Share == schedule.ShareFloor {
-			printFloorGrant(&schedule.Reservation{Resource: m.Resource, Cores: m.Cores, Reason: m.Reason, PendingCedes: m.PendingCedes})
+			printFloorGrant(&schedule.Reservation{ID: m.ID, Resource: m.Resource, Cores: m.Cores, Reason: m.Reason, PendingCedes: m.PendingCedes})
 			continue
 		}
 		fmt.Printf("𓆄 reserved %s for %s until %s  (id %s)\n", m.Resource, base.Holder, orNow(base.EstEnd), m.ID)

@@ -65,6 +65,10 @@ know whom to ask; this is co-presence, not a finding that they caused the load.
 
 ### Waiting for a resource
 
+A floor-share grant is an active reservation. Its text output includes the
+reservation ID, which you can use with `sirsi maat release <id>` when the work
+is finished. JSON output continues to include the reservation object.
+
 ```bash
 sirsi maat reserve m5 --holder me --work cells --regime loaded --queue --wait 1800 --json
 ```
