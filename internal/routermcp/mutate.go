@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/completionproof"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/mcp"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
@@ -195,7 +196,7 @@ func (s *Server) handleSend(args map[string]interface{}) (*mcp.ToolResult, error
 	defer closeF()
 	res, err := f.Send(agent, to, title, stringArg(args, "type"), body)
 	if err != nil {
-		return errResult(fmt.Sprintf("send: %v", err)), nil
+		return errResult(dispatch.SendFailure(res, err)), nil
 	}
 	msg := fmt.Sprintf("Sent %s → %s: %s", agent, to, res.ID)
 	if res.Deduped {
