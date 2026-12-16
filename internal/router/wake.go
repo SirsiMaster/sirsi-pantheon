@@ -1283,6 +1283,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		agentID, thr.ThreadID, os.Getpid(), interval, consumer != nil, events != nil)
 	lastDepth := -1
 	lastTasks := 0
+	lastParked := ""
 	taskReadLogged := false
 	lastBeat := time.Now()
 	// The in-flight consumer, or nil. Completion — not elapsed time — is what
@@ -1328,7 +1329,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// routed through the cutover-aware entry point.
 		items, lerr := OpenItems(routerRoot, agentID)
 		// A dispatch and its progress accounting require a complete queue read.
-		tload, terr := LaneTaskLoad(routerRoot, agentID)
+		tload, terr := laneLoad(routerRoot, agentID, items)
 		var queueErr error
 		if lerr != nil {
 			queueErr = fmt.Errorf("inbox read failed: %w", lerr)
@@ -1344,7 +1345,19 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			lastTasks = tload.Dispatchable
 		}
 		taskReadLogged = terr != nil
-		status, depth, lastError := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
+		if terr == nil && tload.ParkedWhy != lastParked {
+			msg := tload.ParkedWhy
+			if msg == "" {
+				msg = "no acknowledged item is parked now"
+			}
+			log.Printf("wake-loop %s: %s (inbox depth shown stays %d; dispatch depth %d)",
+				agentID, msg, shownDepth(len(items), tload), dispatchDepth(len(items), tload))
+			lastParked = tload.ParkedWhy
+		}
+		// shown is what logs, the heartbeat status and boards report: parked items
+		// stay in it. depth is what dispatch, progress scoring and the drain rule use.
+		status, shown, lastError := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)
+		_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
 		if lerr != nil {
 			log.Printf("wake-loop %s: inbox read FAILED: %v", agentID, lerr)
 		}
@@ -1411,14 +1424,14 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// silence means "nothing changed" rather than "nothing is running".
 		now := time.Now()
 		switch {
-		case depth != lastDepth:
+		case shown != lastDepth:
 			log.Printf("wake-loop %s: inbox depth %d -> %d (status=%s)",
-				agentID, lastDepth, depth, status)
-			lastDepth = depth
+				agentID, lastDepth, shown, status)
+			lastDepth = shown
 			lastBeat = now
 		case now.Sub(lastBeat) >= wakeLoopHeartbeatLog:
 			log.Printf("wake-loop %s: alive, inbox depth %d unchanged (status=%s)",
-				agentID, depth, status)
+				agentID, shown, status)
 			lastBeat = now
 		}
 
@@ -1453,7 +1466,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			case !run.stalled && now.Sub(run.progressAt) >= wakeLoopConsumerStall:
 				run.stalled = true
 				lastError = fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
-					"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
+					"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), shown)
 				log.Printf("wake-loop %s: %s — last output: %s", agentID, lastError, run.tail)
 				if err := terminateConsumer(run.pid); err != nil {
 					log.Printf("wake-loop %s: terminate stale consumer pid %d: %v", agentID, run.pid, err)
@@ -1532,7 +1545,11 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// (the gates below still apply; a no-progress trial re-quarantines it).
 		if !run.running() && scored && queueErr == nil {
 			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
-			drainedAndNew := drain.observe(fruitless, depth, queueErr)
+			// The drain rule watches DISPATCHABLE work (depth), not the shown depth:
+			// a lane quarantined on a stuck item that is now parked must be able to
+			// observe zero and earn a trial for new work. A parked-row read that
+			// failed makes that tick unknown (see drainReadErr).
+			drainedAndNew := drain.observe(fruitless, depth, drainReadErr(queueErr, tload))
 			if drainedAndNew || quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
 				fruitless = wakeLoopFruitlessQuarantine - 1
 				nextDispatchAllowed = time.Time{}
@@ -1639,7 +1656,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 		}
 
-		events.observed(depth, queueErr, byEvent, interval)
+		events.observed(shown, queueErr, byEvent, interval)
 		byEvent = false
 		// Idle boundary: return this tick's garbage to the OS before sleeping, so an idle lane's footprint is
 		// its live state, not the high-water mark of its last read. Once per tick (60s), only in a process

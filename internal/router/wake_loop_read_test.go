@@ -100,7 +100,8 @@ func TestWakeLoopTaskReadFailureHoldsDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, guard := range []string{
-		"depth, lastError := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)",
+		"shown, lastError := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)",
+		"_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)",
 		"InboxErr: queueErr",
 		"!run.running() && !scored && queueErr == nil",
 		"run.running() && queueErr != nil",
