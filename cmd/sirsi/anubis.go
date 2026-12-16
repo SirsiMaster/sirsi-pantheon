@@ -353,6 +353,11 @@ func runWeigh(ctx context.Context) error {
 func selectCleanTargets(findings []jackal.Finding, includeCaution bool) []jackal.Finding {
 	var safe, caution []jackal.Finding
 	for _, f := range findings {
+		// Docker cannot move images to Trash. Exclude even old saved findings
+		// from both the Trash preview and apply path.
+		if f.RuleName == "docker_dangling_images" {
+			continue
+		}
 		switch f.Severity {
 		case jackal.SeveritySafe:
 			safe = append(safe, f)

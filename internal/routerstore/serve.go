@@ -89,7 +89,7 @@ var itemOwnership = map[string]int{
 
 // taskOwnership: method → indexes of (agent, taskID).
 var taskOwnership = map[string][2]int{
-	"YieldTaskLease": {0, 1}, "CompleteTaskLease": {0, 1}, "ReleaseTaskLease": {0, 1}, "RenewTaskLease": {0, 1}, "WithdrawTaskLease": {0, 1},
+	"YieldTaskLease": {0, 1}, "CompleteTaskLease": {0, 1}, "ReleaseTaskLease": {0, 1}, "RenewTaskLease": {0, 1}, "WithdrawTaskLease": {0, 1}, "LaneCancelTaskLease": {0, 1},
 }
 
 const nonceWindow = 60 * time.Second
@@ -712,7 +712,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		in[2] = reflect.ValueOf(sess.Agent + "@" + sess.Host)
 	}
 	// A lane withdraws only its own task, and the audit names the authenticated session.
-	if name == "WithdrawTask" || name == "WithdrawTaskLease" {
+	if name == "WithdrawTask" || name == "WithdrawTaskLease" || name == "LaneCancelTask" || name == "LaneCancelTaskLease" {
 		if sess.Agent == "" || in[0].String() != sess.Agent {
 			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": WithdrawTask is for the task's own lane session")
 			return
@@ -720,6 +720,12 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		actor := 3
 		if name == "WithdrawTaskLease" {
 			actor = 4
+		}
+		if name == "LaneCancelTaskLease" {
+			actor = 3
+		}
+		if name == "LaneCancelTask" {
+			actor = 2
 		}
 		in[actor] = reflect.ValueOf(sess.Agent + "@" + sess.Host)
 	}

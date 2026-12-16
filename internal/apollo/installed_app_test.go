@@ -30,7 +30,7 @@ func appResponseFixture(tier string) string {
 }
 
 func TestInstalledAppModesWireAndResponse(t *testing.T) {
-	for _, tc := range []struct{ mode, tier string }{{"plain", "plain"}, {"flash", "flash-max"}, {"mlx-certified", "mlx-certified"}} {
+	for _, tc := range []struct{ mode, tier string }{{"plain", "plain"}, {"flash", "flash-max"}, {"flash-max", "flash-max"}, {"mlx-certified", "mlx-certified"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			in := appRequestFixture()
 			in.Mode = tc.mode
@@ -53,7 +53,7 @@ func TestInstalledAppModesWireAndResponse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if calls != 1 || got.Route != fixtureRoute || got.Tier != tc.tier || got.Mode != tc.mode || got.Precision != InstalledAppPrecision || got.Text != "fixture answer" || got.AdmissionOwner != "installed Apollo service" {
+			if calls != 1 || got.Route != fixtureRoute || got.Tier != tc.tier || got.Mode != tc.mode || got.Precision != InstalledAppPrecision || got.Text != "fixture answer" || got.AdmissionOwner != "installed Apollo service" || got.Guarantee != "" || got.Exact != nil {
 				t.Fatalf("calls=%d result=%+v", calls, got)
 			}
 		})
@@ -70,7 +70,6 @@ func TestInstalledAppRequestRefusalsBeforeHTTP(t *testing.T) {
 		{"wrong precision", func(r *InstalledAppRequest) { r.Precision = "Q8" }},
 		{"empty precision", func(r *InstalledAppRequest) { r.Precision = "" }},
 		{"omitted mode", func(r *InstalledAppRequest) { r.Mode = "" }},
-		{"wire tier not CLI mode", func(r *InstalledAppRequest) { r.Mode = "flash-max" }},
 		{"unsupported mode", func(r *InstalledAppRequest) { r.Mode = "auto" }},
 		{"zero output", func(r *InstalledAppRequest) { r.MaxOutputTokens = 0 }},
 		{"excess output", func(r *InstalledAppRequest) { r.MaxOutputTokens = 4097 }},
@@ -236,5 +235,33 @@ func TestInstalledAppModelIDs(t *testing.T) {
 		if IsInstalledAppModel(id) {
 			t.Fatalf("accepted %s", id)
 		}
+	}
+}
+
+func TestInstalledAppReportsConsistentGuarantee(t *testing.T) {
+	for _, tc := range []struct {
+		tier, guarantee, exact, want string
+	}{
+		{"flash-max", "deterministic", "false", "deterministic"},
+		{"flash-max", "exact", "true", ""},
+		{"mlx-certified", "exact", "true", "exact"},
+		{"plain", "exact", "false", ""},
+	} {
+		t.Run(tc.tier+"/"+tc.guarantee, func(t *testing.T) {
+			in := appRequestFixture()
+			in.Mode = tc.tier
+			fixture := strings.Replace(appResponseFixture(tc.tier), `"drafter":`,
+				`"guarantee":"`+tc.guarantee+`","exact":`+tc.exact+`,"drafter":`, 1)
+			client := &http.Client{Transport: appRoundTrip(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fixture))}, nil
+			})}
+			got, err := chatInstalledApp(context.Background(), client, fixtureRoute, in)
+			if err != nil || got.Guarantee != tc.want || (got.Exact == nil) != (tc.want == "") {
+				t.Fatalf("result=%+v error=%v", got, err)
+			}
+			if got.Exact != nil && *got.Exact != (tc.exact == "true") {
+				t.Fatalf("exact=%t, expected %s", *got.Exact, tc.exact)
+			}
+		})
 	}
 }

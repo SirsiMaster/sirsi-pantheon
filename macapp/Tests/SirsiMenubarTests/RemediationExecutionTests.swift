@@ -40,6 +40,15 @@ final class RemediationExecutionTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    @MainActor func testLegacyDockerFindingIsNotOfferedForTrash() throws {
+        let engine = SirsiEngine()
+        let json = "{\"path\":\"/var/run/docker.sock\",\"size_bytes\":100,\"severity\":\"safe\",\"description\":\"Docker\",\"rule\":\"docker_dangling_images\"}"
+        let finding = try JSONDecoder().decode(Finding.self, from: Data(json.utf8))
+        engine.findings = [finding]
+        XCTAssertTrue(engine.safe.isEmpty)
+        XCTAssertTrue(engine.caution.isEmpty)
+    }
+
     private func finding(_ message: String = "original", fix: String = "sirsi scan") throws -> DiagFinding {
         let object: [String: Any] = ["check": "fixture", "severity": 2, "message": message,
                                      "detail": "owned evidence", "fix": fix, "fixKind": "instant"]

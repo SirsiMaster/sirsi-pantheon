@@ -16,6 +16,8 @@ In the Pantheon app, choose **Anubis → Scan & Clean → Scan now**. A full sca
 
 If a scan stage fails, Pantheon keeps the findings it did collect and marks them as incomplete. Older saved scans and scans that did not run the full set of stages are marked as unverified.
 
+Docker cannot move images to Trash, so Pantheon’s Trash-based clean refuses to remove them. When using Docker’s own image management, review its current dangling images first; that set can change after a scan. Pantheon reports their reclaimable size as unknown because Docker’s overall image total also includes other images.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned

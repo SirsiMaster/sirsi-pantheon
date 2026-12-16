@@ -1278,6 +1278,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	scored := true
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
+	var quarantinedFP string // consumer fingerprint in force when the lane (re)quarantined
 	{
 		if adopted := adoptRunningConsumer(routerRoot, agentID); adopted != nil {
 			run = adopted
@@ -1303,31 +1304,31 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// This was a call site #315 missed while claiming every observer had been
 		// routed through the cutover-aware entry point.
 		items, lerr := OpenItems(routerRoot, agentID)
-		// Ledger tasks count toward the dispatch trigger as well as inbox items:
-		// the router places work on the lane's queue, and a loop that counts only
-		// the inbox starts nobody for it. A failed task read is logged once and
-		// treated as no tasks (the previous behavior), never as a blocked lane.
+		// A dispatch and its progress accounting require a complete queue read.
 		tload, terr := LaneTaskLoad(routerRoot, agentID)
-		if terr != nil {
-			if !taskReadLogged {
-				taskReadLogged = true
-				log.Printf("wake-loop %s: ledger task read failed (counting inbox only): %v", agentID, terr)
-			}
-			tload = TaskLoad{}
-		} else {
-			taskReadLogged = false
+		var queueErr error
+		if lerr != nil {
+			queueErr = fmt.Errorf("inbox read failed: %w", lerr)
 		}
-		if tload.Dispatchable != lastTasks {
+		if terr != nil {
+			queueErr = errors.Join(queueErr, fmt.Errorf("ledger task read failed: %w", terr))
+			if !taskReadLogged {
+				log.Printf("wake-loop %s: ledger task read FAILED: %v", agentID, terr)
+			}
+		} else if tload.Dispatchable != lastTasks {
 			log.Printf("wake-loop %s: %d dispatchable ledger task(s) now count toward dispatch (was %d; %d leased, %d actionable)",
 				agentID, tload.Dispatchable, lastTasks, tload.Leased, tload.Actionable)
 			lastTasks = tload.Dispatchable
 		}
-		status, depth, lastError := wakeLoopInboxState(dispatchDepth(len(items), tload), lerr)
+		taskReadLogged = terr != nil
+		status, depth, lastError := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
 		if lerr != nil {
-			// An unreadable inbox is a technical blocker, not an empty inbox. Publish
-			// that truth into the durable thread record: logs alone are not supervision
-			// evidence and depth zero would create the exact false-green ADR-061 forbids.
 			log.Printf("wake-loop %s: inbox read FAILED: %v", agentID, lerr)
+		}
+
+		if run != nil && run.running() && queueErr != nil {
+			// Time without a complete observation cannot count toward a stall.
+			run.progressAt = time.Time{}
 		}
 
 		// Prove this observer still owns a live registration BEFORE dispatching.
@@ -1344,7 +1345,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		} else if lane.LastOutcome == OutcomeProviderQuota {
 			lane.LastOutcome = OutcomeNoneYet
 		}
-		lane.Hold, lane.HoldUntil = currentHold(routerRoot, agentID, fruitless, nextDispatchAllowed)
+		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWithScope(routerRoot, agentID, fruitless, nextDispatchAllowed)
 		if _, herr := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,
@@ -1412,8 +1413,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// long as it genuinely needs, and a dead one frees it the instant it exits —
 		// neither of which a 10-minute timer could distinguish (review finding 3).
 		//
-		// A read error is NOT a drain: lerr leaves depth 0, and dispatching on it
-		// would treat an unreadable inbox as an empty one.
+		// A queue read error leaves depth unknown and holds dispatch.
 		// Stall gate for the RUNNING consumer: a live process that produces no
 		// durable router action within wakeLoopConsumerStall is terminated ONCE
 		// (its whole Setsid group), the exact reason is written to the thread
@@ -1421,7 +1421,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// exactly one replacement is dispatched after the backoff, against the
 		// same durable queue. The queue is the truth; the replacement re-pulls it
 		// and assumes nothing about what the stale consumer did.
-		if run != nil && lerr == nil && run.running() {
+		if run != nil && queueErr == nil && run.running() {
 			run.observe(items, tload)
 			mark := inboxMark(items) + taskMark(tload)
 			switch {
@@ -1441,15 +1441,13 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// #636 C1 — score the FINISHED consumer for progress before considering
 		// another. Liveness alone cannot distinguish "worked and drained" from
 		// "exited instantly having done nothing", and only the second one loops.
-		if run != nil && !run.running() && !scored {
+		if run != nil && !run.running() && !scored && queueErr == nil {
 			scored = true
 			tailText := ""
 			if run.tail != nil {
 				tailText = run.tail.String()
 			}
-			if lerr == nil {
-				run.observe(items, tload) // an action landed between the last tick and exit
-			}
+			run.observe(items, tload) // an action may have landed between the last tick and exit
 			providerBlocked, providerErr := observeProviderQuotaExit(agentID, tailText, run.err)
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
@@ -1481,6 +1479,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					log.Printf("wake-loop %s: %s", agentID, lane.LastDetail)
 				}
 				fruitless++
+				if fruitless >= wakeLoopFruitlessQuarantine {
+					quarantinedFP = consumerFingerprint(consumer, thr.ThreadID)
+				}
 				wait := wakeLoopBackoff(fruitless, interval)
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
@@ -1489,9 +1490,18 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		}
 
 		// The exit above must be joined and scored under its old configuration.
-		// Refreshing does not clear fruitless/backoff/quota or spawn-ceiling holds.
-		if !run.running() && scored {
+		// Refreshing does not clear backoff, quota or spawn-ceiling holds. The one
+		// exception is a quarantined lane whose consumer dispatch definition
+		// changed since it was quarantined: it gets exactly ONE trial dispatch
+		// (the gates below still apply; a no-progress trial re-quarantines it).
+		if !run.running() && scored && queueErr == nil {
 			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
+			if quarantineTrialAllowed(fruitless, quarantinedFP, consumer, configErr, thr.ThreadID) {
+				fruitless = wakeLoopFruitlessQuarantine - 1
+				nextDispatchAllowed = time.Time{}
+				gateLatch.quarantineLogged = false
+				log.Printf("wake-loop %s: consumer dispatch definition changed since quarantine; allowing ONE trial dispatch", agentID)
+			}
 			capable = wakeLoopConsumerCapable(consumer, declaredAttendedLane(routerRoot, agentID))
 			if configErr != nil {
 				lastError = "consumer configuration unavailable: " + configErr.Error()
@@ -1536,7 +1546,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// THERE, never inline here, so the informer shares them.
 		if gate := dispatchGatesOpen(dispatchGateInput{
 			RouterRoot: routerRoot, AgentID: agentID, ThreadID: thr.ThreadID,
-			Depth: depth, InboxErr: lerr, QuotaBlocked: quotaBlocked,
+			Depth: depth, InboxErr: queueErr, QuotaBlocked: quotaBlocked,
 			Consumer: consumer, Run: run, Scored: scored,
 			Fruitless: fruitless, NextDispatchAllowed: nextDispatchAllowed,
 		}, &gateLatch); gate.Open {
@@ -1580,7 +1590,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 		}
 
-		events.observed(depth, lerr, byEvent, interval)
+		events.observed(depth, queueErr, byEvent, interval)
 		byEvent = false
 		select {
 		case <-ctx.Done():
@@ -1592,12 +1602,12 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	}
 }
 
-// wakeLoopInboxState converts an inbox observation into durable supervisory
+// wakeLoopInboxState converts a queue observation into durable supervisory
 // state. Read failures deliberately use unknown depth (-1): zero means a proven
-// empty inbox and must never be inferred from an unavailable source.
+// empty queue and must never be inferred from an unavailable source.
 func wakeLoopInboxState(depth int, readErr error) (ThreadStatus, int, string) {
 	if readErr != nil {
-		return ThreadStatusBlocked, -1, fmt.Sprintf("wake-loop inbox read failed: %v", readErr)
+		return ThreadStatusBlocked, -1, fmt.Sprintf("wake-loop queue read failed: %v", readErr)
 	}
 	if depth > 0 {
 		return ThreadStatusActive, depth, ""
