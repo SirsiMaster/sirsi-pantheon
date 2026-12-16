@@ -103,14 +103,18 @@ struct MercuryHardwareScene: View {
         }.frame(width: scene.width * scale, height: scene.height * scale)
     }
     private func cableLabel(_ cable: MercurySceneGeometry.Cable, scale: Double) -> some View {
-        Text(cable.letter).sirsiFont(14, weight: .semibold).foregroundStyle(gold)
+        let label = Text(cable.letter).sirsiFont(14, weight: .semibold).foregroundStyle(gold)
             .padding(5).background(.black).clipShape(RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(gold.opacity(0.8)))
+        let x = (cable.x1 + cable.x2) / 2 * scale
+        let y = cable.lane * scale
+        let accessibility = "Cable " + cable.letter + ", " + cable.state + (cable.state == "missing" ? ", " + cable.iface : "")
+        return label
             .overlay(alignment: .bottom) {
                 if cable.state == "missing" { Text(cable.iface).sirsiFont(10).foregroundStyle(.secondary).offset(y: 16) }
             }
-            .position(x: (cable.x1 + cable.x2) / 2 * scale, y: cable.lane * scale)
-            .accessibilityLabel("Cable " + cable.letter + ", " + cable.state + (cable.state == "missing" ? ", " + cable.iface : ""))
+            .position(x: x, y: y)
+            .accessibilityLabel(accessibility)
     }
     private func hardware(_ node: MercuryMonitorNode, card: MercurySceneGeometry.Card) -> some View {
         let ghost = node.state == "unreachable" || node.state == "expired"

@@ -166,6 +166,9 @@ jobs:
           bash scripts/maat-gate-advise.test.sh
           ! bash scripts/release-train.sh bad >/dev/null 2>&1
 
+      - name: Swift test gate contract
+        run: python3 -B scripts/test_ci_swift_gate.py
+
       - name: bind A34 guards (GitHub + router rejection)
         run: |
           # Hermetic guards; the normal binder fixture doubles gh/sirsi/openssl (no keys/network).
@@ -391,9 +394,28 @@ jobs:
   # The required status check. Green only when all four Go shards and the
   # extras job succeeded; it also merges shard coverage into the single
   # `coverage` artifact the unsharded job used to publish.
+  test-swift:
+    name: Test Swift (hosted macOS)
+    # Some tests create AppKit panels. A hosted runner keeps those test windows
+    # and child processes away from the owner's active workstation.
+    # ARM-hosted macOS capacity can be unavailable; the suite here exercises
+    # Intel macOS and does not replace qualification on Apple Silicon.
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    env:
+      APOLLO_CI_INFERENCE_READ_KEY: ''
+      APOLLO_CI_MERCURY_READ_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test the macOS app
+        working-directory: macapp
+        run: swift test --jobs 2 --scratch-path "$RUNNER_TEMP/pantheon-swift-tests" -Xswiftc -strict-concurrency=complete
+
   test:
     name: Test
-    needs: [test-go, test-extras]
+    needs: [test-go, test-extras, test-swift]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -401,10 +423,11 @@ jobs:
         env:
           GO_RESULT: ${{ needs.test-go.result }}
           EXTRAS_RESULT: ${{ needs.test-extras.result }}
+          SWIFT_RESULT: ${{ needs.test-swift.result }}
         run: |
-          echo "go shards: $GO_RESULT; extras: $EXTRAS_RESULT"
-          [ "$GO_RESULT" = success ] && [ "$EXTRAS_RESULT" = success ] \
-            || { echo "::error::Test failed: go shards=$GO_RESULT extras=$EXTRAS_RESULT"; exit 1; }
+          echo "go shards: $GO_RESULT; extras: $EXTRAS_RESULT; Swift: $SWIFT_RESULT"
+          [ "$GO_RESULT" = success ] && [ "$EXTRAS_RESULT" = success ] && [ "$SWIFT_RESULT" = success ] \
+            || { echo "::error::Test failed: go shards=$GO_RESULT extras=$EXTRAS_RESULT Swift=$SWIFT_RESULT"; exit 1; }
 
       - uses: actions/download-artifact@v4
         with:

@@ -1,0 +1,3 @@
+- Run the macOS app's Swift test suite on a hosted Intel Mac and include its outcome in the required aggregate Test check, keeping UI test windows off active fleet workstations. Apple Silicon qualification remains separate.
+- Simplify Mercury's cable-label view expression to support the hosted Swift compiler while retaining its layout and accessibility label.
+- Match Apollo's WebKit delegate callbacks to current SDK concurrency signatures, restoring the declared navigation, response and permission delegate methods.
