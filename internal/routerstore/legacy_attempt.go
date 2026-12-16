@@ -238,61 +238,70 @@ func loadLegacyAttemptTx(tx *txHandle) (legacyAttempt, error) {
 	return decodeLegacyAttempt(raw, id, authority)
 }
 
+type legacyAttemptReadback struct {
+	Attempt legacyAttempt
+	// Empty means none. A different non-empty ID is an unverified other pointer.
+	// This is an observation, not a reservation for a new attempt.
+	ActiveID string
+}
+
 // readLegacyAttemptByIDTx supports uncertain acknowledgement readback after the
 // active pointer was removed. The caller still must establish ledger lineage.
-func readLegacyAttemptByIDTx(tx *txHandle, id, authority string) (legacyAttempt, bool, error) {
-	var out legacyAttempt
+func readLegacyAttemptByIDTx(tx *txHandle, id, authority string) (legacyAttemptReadback, error) {
+	var out legacyAttemptReadback
 	if ValidateImportBatchID(id) != nil || ValidateImportBatchID(authority) != nil {
-		return out, false, errors.New("legacy attempt: invalid readback identity")
+		return out, errors.New("legacy attempt: invalid readback identity")
 	}
 	if _, err := tx.Exec(`UPDATE state SET value=value WHERE key=?`, legacyAuthorityKey); err != nil {
-		return out, false, err
+		return out, err
 	}
 	var mode string
 	if err := tx.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAuthorityKey).Scan(&mode); err != nil {
-		return out, false, err
+		return out, err
 	}
 	if mode != legacyFiles && mode != legacyStore {
-		return out, false, errors.New("legacy attempt: invalid authority mode")
+		return out, errors.New("legacy attempt: invalid authority mode")
 	}
 	var actualAuthority, raw string
 	if err := tx.QueryRow(`SELECT value FROM state WHERE key=?`, importAuthorityKey).Scan(&actualAuthority); err != nil {
-		return out, false, err
+		return out, err
 	}
 	if actualAuthority != authority {
-		return out, false, errors.New("legacy attempt: readback authority mismatch")
+		return out, errors.New("legacy attempt: readback authority mismatch")
 	}
 	if err := tx.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAttemptPrefix+id).Scan(&raw); err != nil {
-		return out, false, err
+		return out, err
 	}
-	out, err := decodeLegacyAttempt(raw, id, authority)
+	attempt, err := decodeLegacyAttempt(raw, id, authority)
 	if err != nil {
-		return out, false, err
+		return out, err
 	}
+	out.Attempt = attempt
 	var activeID string
 	err = tx.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAttemptActiveKey).Scan(&activeID)
 	if errors.Is(err, sql.ErrNoRows) {
-		if out.State == "pending" {
-			return out, false, errors.New("legacy attempt: pending record lacks active pointer")
+		if attempt.State == "pending" {
+			return out, errors.New("legacy attempt: pending record lacks active pointer")
 		}
-		return out, false, nil
+		return out, nil
 	}
 	if err != nil {
-		return out, false, err
+		return out, err
 	}
 	if err := ValidateImportBatchID(activeID); err != nil {
-		return out, false, fmt.Errorf("legacy attempt: invalid active pointer: %w", err)
+		return out, fmt.Errorf("legacy attempt: invalid active pointer: %w", err)
 	}
 	if mode == legacyStore {
-		return out, false, errors.New("legacy attempt: active pointer conflicts with store authority")
+		return out, errors.New("legacy attempt: active pointer conflicts with store authority")
 	}
-	if activeID != id && out.State == "pending" {
-		return out, false, errors.New("legacy attempt: pending record is not active")
+	if activeID != id && attempt.State == "pending" {
+		return out, errors.New("legacy attempt: pending record is not active")
 	}
-	if activeID == id && out.State == "aborted" {
-		return out, false, errors.New("legacy attempt: aborted record remains active")
+	if activeID == id && attempt.State == "aborted" {
+		return out, errors.New("legacy attempt: aborted record remains active")
 	}
-	return out, activeID == id, nil
+	out.ActiveID = activeID
+	return out, nil
 }
 
 // completeLegacyAttemptTx must run in the transaction that wrote the items.

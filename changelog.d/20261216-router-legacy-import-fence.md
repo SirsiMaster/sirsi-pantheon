@@ -2,3 +2,4 @@
 - Experiment with a separate, bounded-wait importer lock so cooperating local snapshot captures do not hold SQLite's writer lock during file reads. Database replacement, older writers, file consistency, and supported deployment remain unqualified.
 - Preserve best-effort item reporting and discard SQLite connections after uncertain transaction finalization; reconciliation across separate attempts is still unimplemented.
 - Add experimental internal attempt and receipt primitives with crash fixtures; supervisor integration, safe delivery acknowledgement, ledger lineage, and partial-failure reconstruction remain unqualified.
+- Distinguish a missing active pointer from an unverified pointer to a different attempt during receipt readback.

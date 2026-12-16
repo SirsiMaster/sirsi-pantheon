@@ -314,30 +314,30 @@ func TestLegacyAttemptReadbackAfterAcknowledgement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func() (legacyAttempt, bool, error) {
-		var result legacyAttempt
-		var active bool
+	read := func() (legacyAttemptReadback, error) {
+		var result legacyAttemptReadback
 		err := s.withLegacyImportTx(func(tx *txHandle) error {
 			var err error
-			result, active, err = readLegacyAttemptByIDTx(tx, a.ID, a.Authority)
+			result, err = readLegacyAttemptByIDTx(tx, a.ID, a.Authority)
 			return err
 		})
-		return result, active, err
+		return result, err
 	}
-	if got, active, err := read(); err != nil || !active || got.State != "pending" {
-		t.Fatalf("before ack: %+v active=%v err=%v", got, active, err)
+	if got, err := read(); err != nil || got.ActiveID != a.ID || got.Attempt.State != "pending" {
+		t.Fatalf("before ack: %+v err=%v", got, err)
 	}
 	if err := s.withLegacyImportTx(func(tx *txHandle) error { return acknowledgeLegacyAttemptTx(tx, a.ID, a.Authority) }); err != nil {
 		t.Fatal(err)
 	}
-	if got, active, err := read(); err != nil || active || got.State != "aborted" {
-		t.Fatalf("after ack: %+v active=%v err=%v", got, active, err)
+	if got, err := read(); err != nil || got.ActiveID != "" || got.Attempt.State != "aborted" {
+		t.Fatalf("after ack: %+v err=%v", got, err)
 	}
-	if _, err := s.reserveLegacyAttempt(); err != nil {
+	next, err := s.reserveLegacyAttempt()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, active, err := read(); err != nil || active || got.State != "aborted" {
-		t.Fatalf("after new attempt: %+v active=%v err=%v", got, active, err)
+	if got, err := read(); err != nil || got.ActiveID != next.ID || got.Attempt.State != "aborted" {
+		t.Fatalf("after new attempt: %+v err=%v", got, err)
 	}
 }
 
@@ -378,7 +378,7 @@ func TestLegacyAttemptReadbackRejectsOrphanedPending(t *testing.T) {
 	if _, err := s.db.Exec(`DELETE FROM state WHERE key=?`, legacyAttemptActiveKey); err != nil {
 		t.Fatal(err)
 	}
-	err = s.withLegacyImportTx(func(tx *txHandle) error { _, _, err := readLegacyAttemptByIDTx(tx, a.ID, a.Authority); return err })
+	err = s.withLegacyImportTx(func(tx *txHandle) error { _, err := readLegacyAttemptByIDTx(tx, a.ID, a.Authority); return err })
 	if err == nil {
 		t.Fatal("orphaned pending record treated as acknowledged")
 	}
@@ -397,7 +397,7 @@ func TestLegacyAttemptReadbackRejectsActiveAfterStorePromotion(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE state SET value=? WHERE key=?`, legacyStore, legacyAuthorityKey); err != nil {
 		t.Fatal(err)
 	}
-	err = s.withLegacyImportTx(func(tx *txHandle) error { _, _, err := readLegacyAttemptByIDTx(tx, a.ID, a.Authority); return err })
+	err = s.withLegacyImportTx(func(tx *txHandle) error { _, err := readLegacyAttemptByIDTx(tx, a.ID, a.Authority); return err })
 	if err == nil {
 		t.Fatal("active attempt under store authority accepted")
 	}
