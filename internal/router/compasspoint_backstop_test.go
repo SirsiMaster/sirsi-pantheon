@@ -42,6 +42,15 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 						t.Fatalf("builder prompt omits the verb %q", want)
 					}
 				}
+				// Unacknowledged-first start, works on a CLI without --unacked, no ledger dump.
+				for _, want := range []string{"oldest addressed item you have not yet acknowledged", "`router show <id>` prints acked_at", "checking at most five", "pull {{agent}} --unacked", "Do not reopen an item you already acknowledged", "Never run `router ledger {{agent}}`"} {
+					if !strings.Contains(cfg.Consumer.Prompt, want) {
+						t.Fatalf("builder prompt omits the unacknowledged-first rule %q", want)
+					}
+				}
+				if strings.Contains(cfg.Consumer.Prompt, "acknowledge <id>; ledger {{agent}}") {
+					t.Fatal("builder prompt still offers the full ledger dump as a step")
+				}
 				if strings.Contains(cfg.Consumer.Prompt, "router ack ") {
 					t.Fatal("builder prompt names the guard-refused legacy `router ack`")
 				}
