@@ -136,7 +136,7 @@ var ruleOfRaExempt = map[string]bool{
 	"MaatRead":    true,
 	"MintSession": true, "MintSessionForThread": true, "ThreadBinding": true,
 	"UpsertThreads": true, "UpsertThreadCAS": true, "ResumeThreadCAS": true, "DeleteThreadCAS": true, "ImportThreadsIfEmpty": true,
-	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "GetThreadRecord": true, "AdoptTokenMachineID": true,
+	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "GetThreadRecord": true, "ObserveSessionThread": true, "AdoptTokenMachineID": true,
 	"Get": true, "Inbox": true, "ListAll": true, "ListPage": true, "ListTasks": true, "GetTask": true, "GetAgent": true, "ListAgents": true,
 	"GetState": true, "Counters": true, "Breakers": true, "Render": true, "ListWakeEvents": true, "ListIdentifiers": true,
 	"ListRequirements": true, "UnmetRequirements": true, "RunnableFor": true, "ClassifyLane": true, "ClassifyLanes": true, "RecipientLoad": true, "OperationalAgents": true, "LedgerSchemaVersion": true,
@@ -570,6 +570,13 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ctx = context.WithValue(ctx, laneClaimBarrierActorKey{}, laneClaimBarrierActor{sess.Agent, sess.Host, sess.ThreadID})
+	}
+	if name == "ObserveSessionThread" {
+		if isMint || tokenHost == bootstrapHost || tokenID == "" {
+			writeErr(w, http.StatusForbidden, "", "verified own thread requires a host-token session")
+			return
+		}
+		ctx = context.WithValue(ctx, sessionThreadActorKey{}, sessionThreadActor{Session: sess, TokenID: tokenID, FreshFor: s.opts.RuleOfRaStale})
 	}
 	if name == "RelocateTaskEvidence" || name == "ResumeTaskClaim" {
 		// Required even when the general audience gate is log/off. Owner comes

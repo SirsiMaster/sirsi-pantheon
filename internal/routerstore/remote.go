@@ -867,6 +867,12 @@ func (rs *RemoteStore) ThreadBinding(threadID string) (ThreadBinding, error) {
 	return out, err
 }
 
+func (rs *RemoteStore) ObserveSessionThread(ctx context.Context) (SessionThreadObservation, error) {
+	var out SessionThreadObservation
+	err := rs.callCtx(ctx, "ObserveSessionThread", nil, &out)
+	return out, err
+}
+
 // GetThreadRecord over the wire: the bounded own-thread read.
 func (rs *RemoteStore) GetThreadRecord(threadID string) (ThreadRecord, error) {
 	var out ThreadRecord
