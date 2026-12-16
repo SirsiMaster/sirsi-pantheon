@@ -52,6 +52,42 @@ def flatten(data, key):
     return rows if len(rows) == total else "moving"
 
 
+def select_release_run(head, tag):
+    documents = decode_documents(1)
+    if documents is None:
+        return 1
+    runs = flatten(documents[0], "workflow_runs")
+    if runs == "moving":
+        return 2
+    if runs is None:
+        return 1
+    if not runs:
+        return 2
+    if len(runs) != 1:
+        return 1
+    run = runs[0]
+    if (not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] <= 0 or
+            run.get("event") != "push" or run.get("head_branch") != tag or
+            run.get("head_sha") != head or run.get("path") != ".github/workflows/release.yml" or
+            type(run.get("run_attempt")) is not int or run["run_attempt"] != 1 or
+            not isinstance(run.get("repository"), dict) or
+            run["repository"].get("full_name") != "SirsiMaster/sirsi-pantheon" or
+            not isinstance(run.get("head_repository"), dict) or
+            run["head_repository"].get("full_name") != "SirsiMaster/sirsi-pantheon"):
+        return 1
+    status = run.get("status")
+    conclusion = run.get("conclusion")
+    if status not in ("queued", "in_progress", "waiting", "pending", "requested", "completed"):
+        return 1
+    if status == "completed":
+        if not isinstance(conclusion, str) or not re.fullmatch(r"[a-z_]+", conclusion):
+            return 1
+    elif conclusion is not None:
+        return 1
+    print(run["id"], status, conclusion or "-")
+    return 0
+
+
 def select_workflows(workflows, head, number, base, event, required_workflows):
     selected, seen_runs = {}, set()
     for run in workflows:
@@ -209,6 +245,8 @@ def qualify(head, number, base, event="pull_request"):
 
 
 def main(args):
+    if len(args) == 3 and args[0] == "select-release-run" and valid_oid(args[1]) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args[2]):
+        return select_release_run(args[1], args[2])
     if len(args) == 4 and args[0] in ("checks", "select") and valid_oid(args[1]) and args[2].isdigit() and int(args[2]) > 0 and valid_oid(args[3]):
         return (qualify if args[0] == "checks" else select)(args[1], int(args[2]), args[3])
     if len(args) == 2 and args[0] in ("checks-push", "select-push") and valid_oid(args[1]):

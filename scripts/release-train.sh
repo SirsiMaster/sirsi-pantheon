@@ -204,18 +204,33 @@ except subprocess.TimeoutExpired:
 sys.exit(result.returncode)' "$@"
 }
 RID=""
+observe_release_run() {
+  local response selection result=0
+  response="$(gh_timed 30 api --hostname github.com --paginate --slurp "repos/SirsiMaster/sirsi-pantheon/actions/workflows/release.yml/runs?branch=v$VERSION&per_page=100")" || return 3
+  selection="$(printf '%s\n' "$response" | python3 -c "$QUALIFIER" select-release-run "$MERGED_SHA" "v$VERSION")" || result=$?
+  [ "$result" = 0 ] || return "$result"
+  printf '%s\n' "$selection"
+}
 for _ in $(seq 1 12); do
-  RID="$(gh_timed 30 run list --workflow 'Release — Build & Publish' --branch "v$VERSION" --limit 1 --json databaseId -q '.[0].databaseId')" || RID=""
-  [ -n "$RID" ] && break
+  observation=""; observation_state=0
+  observation="$(observe_release_run)" || observation_state=$?
+  [ "$observation_state" != 1 ] || die "release run identity is conflicting or invalid; reconcile the existing tag and workflow before retrying"
+  if [ "$observation_state" = 0 ]; then read -r RID run_status run_conclusion <<< "$observation"; break; fi
   sleep 10
 done
 [ -n "$RID" ] || die "tag v$VERSION was pushed but its release run was not observed; reconcile the existing tag and workflow before retrying"
 release_complete=0
 for _ in $(seq 1 120); do
-  s="$(gh_timed 30 run view "$RID" --json status,conclusion -q '.status+" "+.conclusion')" || s=""
-  case "$s" in
+  observation=""; observation_state=0
+  observation="$(observe_release_run)" || observation_state=$?
+  [ "$observation_state" != 1 ] || die "release run $RID identity changed or conflicts; reconcile the existing tag and run before retrying"
+  [ "$observation_state" != 2 ] || die "release run $RID is no longer uniquely observed; reconcile the existing tag and run before retrying"
+  if [ "$observation_state" = 3 ]; then sleep 10; continue; fi
+  read -r observed_id run_status run_conclusion <<< "$observation"
+  [ "$observed_id" = "$RID" ] || die "release run $RID changed to $observed_id; reconcile the existing tag and run before retrying"
+  case "$run_status $run_conclusion" in
     "completed success") release_complete=1; break ;;
-    completed*) die "release run $RID: $s; reconcile the existing tag and run before retrying" ;;
+    completed*) die "release run $RID: $run_status $run_conclusion; reconcile the existing tag and run before retrying" ;;
   esac
   sleep 10
 done

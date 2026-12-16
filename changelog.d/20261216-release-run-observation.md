@@ -1,0 +1,1 @@
+- Bind release-workflow polling to a unique first-attempt run for the expected repository, workflow, version name and source commit; conflicting or changed observations require reconciliation. Full tag-event provenance remains separate.
