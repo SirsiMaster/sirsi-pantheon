@@ -527,7 +527,9 @@ WHERE state.value IN (?,?) AND state.value <> excluded.value`, legacyAuthorityKe
 							return rep, fmt.Errorf("%w: migration refused; source fidelity not established", ErrLegacyAuthority)
 						}
 					}
-					rep.Wrote[td.Table] += int(n)
+					if n > 0 {
+						rep.Wrote[td.Table] += int(n)
+					}
 					continue
 				}
 				var cur string

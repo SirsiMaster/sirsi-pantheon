@@ -1,1 +1,1 @@
-- Prototype a transactional local legacy-import authority fence with cross-process regression controls. Cutover integration, old-writer exclusion, snapshot coordination and deployment remain unqualified; this is not a production-ready change.
+- Prototype a transactional local legacy-import authority fence with cross-process regression controls. Cutover integration, old-writer exclusion, snapshot coordination and deployment remain unqualified; this is not a production-ready change. No-op authority imports retain an empty write report.

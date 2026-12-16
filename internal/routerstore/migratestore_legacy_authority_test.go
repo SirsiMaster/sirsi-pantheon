@@ -85,6 +85,25 @@ func TestMigrateStoreLegacyAuthorityMatrix(t *testing.T) {
 	}
 }
 
+func TestMigrateStoreLegacyAuthoritySecondImportHasNoWrites(t *testing.T) {
+	src := authorityMigrationStore(t, "src")
+	dst := authorityMigrationStore(t, "dst")
+	setMigrationAuthority(t, src, legacyStore)
+	if _, err := MigrateStore(src, dst, MigrateOptions{}); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	rep, err := MigrateStore(src, dst, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if len(rep.Wrote) != 0 {
+		t.Fatalf("second import must report no writes, got %+v", rep.Wrote)
+	}
+	if rep.Destination.SHA256 != rep.Source.SHA256 {
+		t.Fatal("second import did not prove destination matches source")
+	}
+}
+
 func TestMigrateStoreLegacyAuthorityFailureRollsBackPriorRows(t *testing.T) {
 	src := authorityMigrationStore(t, "src")
 	dst := authorityMigrationStore(t, "dst")
