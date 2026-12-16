@@ -102,8 +102,11 @@ func (s *SQLiteStore) observeSessionThread(ctx context.Context, a sessionThreadA
 			return errors.New("session thread observation: stale registration")
 		}
 		// A hostname's spelling does not prove a cloud or hardware identity.
-		// If the token has an adopted ID, a different payload ID is a conflict.
-		if machine != "" && payload.MachineID != machine {
+		// A legacy payload may have no machine ID. If both IDs are present,
+		// a disagreement is a conflict. Submit separately verifies the token's
+		// adopted ID against its local machine and checks its process anchor;
+		// this observation alone cannot enforce another consumer's checks.
+		if machine != "" && payload.MachineID != "" && payload.MachineID != machine {
 			return errors.New("session thread observation: token-bound machine identity mismatch")
 		}
 		out = SessionThreadObservation{ThreadID: row.ThreadID, Agent: row.Agent, Status: row.Status, PID: payload.PID, StartTime: payload.StartTime, MachineID: machine, Binding: "host-token"}

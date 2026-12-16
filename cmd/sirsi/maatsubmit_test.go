@@ -910,3 +910,154 @@ func TestObserveSubmitThreadLocalRenamedHost(t *testing.T) {
 		t.Fatalf("renamed local host: %v", err)
 	}
 }
+
+// A legacy payload without a machine ID can use the adopted token's identity;
+// the local machine and process anchor are still independently checked.
+func TestObserveSubmitThreadAdoptedLegacy(t *testing.T) {
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+	t.Setenv("SIRSI_THREAD_ID", "thr-legacy")
+	t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "cloud-fixture")
+	t.Setenv("SIRSI_ROUTER_USE_MACHINE_ID", "")
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	payload := []byte(`{"thread_id":"thr-legacy","agent_id":"codex-apollo","status":"active","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+	row := routerstore.ThreadRecord{ThreadID: "thr-legacy", Agent: "codex-apollo", Host: "cloud-fixture", Status: "active", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}
+	if err := store.UpsertThreads([]routerstore.ThreadRecord{row}); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.MintScopedHostToken("cloud-fixture", "fixture", []string{"codex-apollo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AdoptTokenMachineID("cloud-fixture", "fixture-machine"); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := routerstore.Handler(store, routerstore.ServerOptions{Token: "bootstrap", RuleOfRa: "enforce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	client := routerstore.NewMemoryOnlyRemoteStore(server.URL, token)
+	defer func() { _ = client.Close() }()
+	observed, err := observeSubmitThread(context.Background(), client, "thr-legacy")
+	if err != nil || observed.TokenMachineID != "fixture-machine" {
+		t.Fatalf("legacy observation: %+v %v", observed, err)
+	}
+	oldMachine := machineid.GetProbe()
+	defer machineid.SetProbe(oldMachine)
+	oldAnchor := getAnchorProbe()
+	defer setAnchorProbe(oldAnchor)
+	setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
+		if pid == os.Getpid() {
+			return 42, nil
+		}
+		return 1, nil
+	}, start: func(int) string { return "fixture" }})
+	machineid.SetProbe(func() string { return "fixture-machine" })
+	if err := verifySubmitThread(observed, "thr-legacy", "codex-apollo"); err != nil {
+		t.Fatalf("valid adopted legacy: %v", err)
+	}
+	for _, id := range []string{"", "foreign-machine"} {
+		machineid.SetProbe(func() string { return id })
+		if err := verifySubmitThread(observed, "thr-legacy", "codex-apollo"); err == nil {
+			t.Fatalf("accepted local machine %q", id)
+		}
+	}
+	machineid.SetProbe(func() string { return "fixture-machine" })
+	setAnchorProbe(anchorProbe{parent: func(int) (int, error) { return 1, nil }, start: func(int) string { return "fixture" }})
+	if err := verifySubmitThread(observed, "thr-legacy", "codex-apollo"); err == nil {
+		t.Fatal("accepted non-ancestor anchor")
+	}
+	row.Status = "closed"
+	row.Payload = []byte(`{"thread_id":"thr-legacy","agent_id":"codex-apollo","status":"closed","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+	row.LastSeenAt = time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+	if err := store.UpsertThreads([]routerstore.ThreadRecord{row}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observeSubmitThread(context.Background(), client, "thr-legacy"); err == nil {
+		t.Fatal("second observation accepted closed thread")
+	}
+}
+
+// Closing the real service row after the first authenticated read must make
+// the resolver refuse when it performs its second observation.
+func TestResolveSubmitRequesterLegacyClosedBetweenReads(t *testing.T) {
+	root := submitRegistryFixture(t)
+	t.Chdir(root)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("SIRSI_AGENT_ID", "codex-apollo")
+	t.Setenv("SIRSI_THREAD_ID", "thr-legacy")
+	t.Setenv("SIRSI_ROUTER_CLOUD_HOST", "cloud-fixture")
+	t.Setenv("SIRSI_ROUTER_USE_MACHINE_ID", "")
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	row := routerstore.ThreadRecord{ThreadID: "thr-legacy", Agent: "codex-apollo", Host: "cloud-fixture", Status: "active", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: []byte(`{"thread_id":"thr-legacy","agent_id":"codex-apollo","status":"active","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)}
+	if err := store.UpsertThreads([]routerstore.ThreadRecord{row}); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := store.MintScopedHostToken("cloud-fixture", "fixture", []string{"codex-apollo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AdoptTokenMachineID("cloud-fixture", "fixture-machine"); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := routerstore.Handler(store, routerstore.ServerOptions{Token: "bootstrap", RuleOfRa: "enforce"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	t.Setenv("SIRSI_ROUTER_URL", server.URL)
+	t.Setenv("SIRSI_ROUTER_TOKEN", token)
+	oldMachine := machineid.GetProbe()
+	machineid.SetProbe(func() string { return "fixture-machine" })
+	defer machineid.SetProbe(oldMachine)
+	oldAnchor := getAnchorProbe()
+	setAnchorProbe(anchorProbe{parent: func(pid int) (int, error) {
+		if pid == os.Getpid() {
+			return 42, nil
+		}
+		return 1, nil
+	}, start: func(int) string { return "fixture" }})
+	defer setAnchorProbe(oldAnchor)
+	oldRead := getSubmitThreadRow()
+	calls := 0
+	setSubmitThreadRow(func(ctx context.Context, f *dispatch.Facade, id string) (submitThreadObservation, error) {
+		observed, err := oldRead(ctx, f, id)
+		calls++
+		if calls == 1 && err == nil {
+			row.Status = "closed"
+			row.Payload = []byte(`{"thread_id":"thr-legacy","agent_id":"codex-apollo","status":"closed","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+			row.LastSeenAt = time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)
+			if e := store.UpsertThreads([]routerstore.ThreadRecord{row}); e != nil {
+				t.Fatal(e)
+			}
+			actual, e := store.GetThreadRecord("thr-legacy")
+			if e != nil || actual.Status != "closed" {
+				t.Fatalf("fixture did not close: %+v %v", actual, e)
+			}
+		}
+		return observed, err
+	})
+	defer setSubmitThreadRow(oldRead)
+	if _, err := resolveSubmitRequesterContext(context.Background()); err == nil || !strings.Contains(err.Error(), "recheck wrapper thread") || !strings.Contains(err.Error(), "registration identity or status mismatch") {
+		t.Fatalf("closed thread was not refused on recheck: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("resolver made %d observations, want 2", calls)
+	}
+}

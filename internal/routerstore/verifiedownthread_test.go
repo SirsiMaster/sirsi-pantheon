@@ -19,6 +19,7 @@ func TestSessionThreadObservationBoundSnapshot(t *testing.T) {
 	}{
 		{"physical", "old-host", "machine-1", "machine-1", "old-host", "old-host", "machine-1", "", true},
 		{"adopted alias", "old-host", "machine-1", "old-host", "machine-1", "", "machine-1", "", true},
+		{"adopted legacy blank payload id", "old-host", "machine-1", "old-host", "old-host", "", "", "", true},
 		{"logical cloud", "cloud-fixture", "", "cloud-fixture", "cloud-fixture", "cloud-fixture", "", "", true},
 		{"host token without adopted id", "ordinary-host", "", "ordinary-host", "ordinary-host", "ordinary-host", "", "", true},
 		{"cloud-named adopted token still checks id", "cloud-fixture", "machine-1", "cloud-fixture", "cloud-fixture", "cloud-fixture", "machine-2", "", false},
