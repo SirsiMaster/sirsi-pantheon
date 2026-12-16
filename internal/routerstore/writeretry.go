@@ -94,6 +94,9 @@ func (s *SQLiteStore) retryWrite(op func() error) error {
 	for {
 		err := op()
 		attempts++
+		if errors.Is(err, errLegacySavepointCleanup) || errors.Is(err, ErrLegacyTransactionUncertain) {
+			return err
+		}
 		if !s.dialect().retryable(err) {
 			return err
 		}

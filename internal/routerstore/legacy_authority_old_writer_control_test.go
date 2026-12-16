@@ -11,7 +11,7 @@ func TestLegacyFenceOldWriterBypassNegativeControl(t *testing.T) {
 	if err := store.InitLegacyFileAuthority(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.BackfillLegacyGuarded([]Item{item}); err != nil {
+	if _, err := store.backfillLegacyGuarded([]Item{item}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PromoteLegacyStoreAuthority(); err != nil {

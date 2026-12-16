@@ -41,7 +41,7 @@ func TestLegacyImportAcrossProcessesPreservesStoreClosure(t *testing.T) {
 		if err != nil || line != "continue\n" {
 			t.Fatalf("barrier: %q %v", line, err)
 		}
-		if _, err := f.migrate("", "", items); errors.Is(err, routerstore.ErrLegacyAuthority) {
+		if _, _, err := s.BackfillLegacyFromSource(func() ([]routerstore.Item, error) { return items, nil }); errors.Is(err, routerstore.ErrLegacyAuthority) {
 			fmt.Fprintln(os.Stdout, "import-refused-authority")
 		} else if err != nil {
 			t.Fatalf("unexpected import failure: %v", err)
@@ -150,10 +150,10 @@ func TestLegacyImportReorderedSnapshotsNegativeControl(t *testing.T) {
 	if err != nil || len(newer) != 1 {
 		t.Fatalf("newer snapshot: count=%d err=%v", len(newer), err)
 	}
-	if _, err := f.migrate("", "", newer); err != nil {
+	if _, err := f.Store().Backfill(newer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.migrate("", "", older); err != nil {
+	if _, err := f.Store().Backfill(older); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.Store().Get(id)
@@ -182,6 +182,11 @@ func TestLegacyImportSerializesSnapshotCapture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close()
+	c, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
 	if err := a.InitLegacyFileAuthority(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +214,20 @@ func TestLegacyImportSerializesSnapshotCapture(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		close(resume)
 		t.Fatal("capture did not start")
+	}
+	// A slow file scan must not monopolize SQLite's writer lock. This uses
+	// another connection while the first importer is paused inside capture.
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- c.SetState("fixture-unrelated-writer", "progress") }()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			close(resume)
+			t.Fatalf("independent writer: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(resume)
+		t.Fatal("file capture blocked an unrelated database writer")
 	}
 	if err := work.Close(root, id, "newer file result"); err != nil {
 		close(resume)
