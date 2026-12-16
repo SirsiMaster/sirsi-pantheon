@@ -1,0 +1,1 @@
+- Add a server-derived own-thread observation for a live host-token session, checking the token, session and thread together; this is an observation and does not fence later operations. Ma'at Submit does not yet consume the observation.

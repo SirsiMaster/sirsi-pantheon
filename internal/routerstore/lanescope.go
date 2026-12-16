@@ -31,7 +31,8 @@ var noItem = -1
 
 // laneAPI is the complete set of methods a scoped token may call. Everything else is refused.
 var laneAPI = map[string]laneRule{
-	"LaneClaimBarrier": {item: noItem},
+	"GetVerifiedOwnThread": {item: noItem},
+	"LaneClaimBarrier":     {item: noItem},
 	// Exact finite role/session/token binding is additionally mandatory inside
 	// DesktopSleep. This entry grants no role and exposes no management method.
 	"DesktopSleep": {item: noItem},

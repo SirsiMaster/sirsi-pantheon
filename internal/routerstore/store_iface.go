@@ -16,6 +16,7 @@ import (
 // backend and an HTTP client behind the same interface. No production code
 // may depend on the concrete type.
 type Store interface {
+	GetVerifiedOwnThread(context.Context) (VerifiedOwnThread, error)
 	LaneClaimBarrier(context.Context, LaneClaimBarrierRequest) (LaneClaimBarrierResult, error)
 	TaskYieldCapabilities(agent string) (TaskYieldProtocol, error)
 	YieldTaskLease(agent, taskID, token, disposition, evidenceRef, dependency string) error
