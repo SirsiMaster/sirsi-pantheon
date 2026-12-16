@@ -1,12 +1,16 @@
 package machineid
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A thread record is scoped to the machine that wrote it: the reaper may only
@@ -114,10 +118,31 @@ func cachedMachineID(probe func() string) string {
 }
 
 func probeMachineID() string {
+	if runtime.GOOS == "linux" {
+		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+			if b, err := os.ReadFile(p); err == nil {
+				if id := strings.TrimSpace(string(b)); id != "" {
+					return id
+				}
+			}
+		}
+		return ""
+	}
+	return ProbeContext(context.Background())
+}
+
+// ProbeContext reads the canonical machine identity without taking the shared
+// cache lock. A canceled or timed-out macOS probe terminates its child process.
+func ProbeContext(ctx context.Context) string {
+	if ctx.Err() != nil {
+		return ""
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		// IOPlatformUUID — stable across renames, reinstalls, and networks.
-		out, err := exec.Command("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
+		cmd := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
+		cmd.WaitDelay = 250 * time.Millisecond
+		out, err := cmd.Output()
 		if err != nil {
 			return ""
 		}
@@ -128,18 +153,46 @@ func probeMachineID() string {
 		}
 		return ""
 	case "linux":
-		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
-			if b, err := os.ReadFile(p); err == nil {
-				if id := strings.TrimSpace(string(b)); id != "" {
-					return id
-				}
-			}
-		}
-		return ""
+		return probeLinuxPathsContext(ctx, []string{"/etc/machine-id", "/var/lib/dbus/machine-id"})
 	default:
 		return "" // unknown platform → hostname-independent scoping falls back to "local"
 	}
 }
+
+// probeLinuxPathsContext confines potentially blocking file reads to a child
+// that is canceled with ctx. The cap prevents an unexpected file from filling
+// memory; failures yield an unavailable identity rather than a guessed value.
+func probeLinuxPathsContext(ctx context.Context, paths []string) string {
+	for _, path := range paths {
+		if ctx.Err() != nil {
+			return ""
+		}
+		cmd := exec.CommandContext(ctx, "/bin/cat", path)
+		cmd.WaitDelay = 250 * time.Millisecond
+		out := &cappedMachineIDBuffer{}
+		cmd.Stdout = out
+		if err := cmd.Run(); err == nil {
+			id := strings.ToLower(strings.TrimSpace(out.String()))
+			if linuxMachineIDRe.MatchString(id) && id != "00000000000000000000000000000000" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+var linuxMachineIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+type cappedMachineIDBuffer struct{ buffer bytes.Buffer }
+
+func (b *cappedMachineIDBuffer) Write(p []byte) (int, error) {
+	if len(p) > 4096-b.buffer.Len() {
+		return 0, fmt.Errorf("machine identity exceeds size limit")
+	}
+	return b.buffer.Write(p)
+}
+
+func (b *cappedMachineIDBuffer) String() string { return b.buffer.String() }
 
 // GetProbe and SetProbe are the exported test-injection pair (A21: guarded by
 // the same mutex as the package-private machineIDFn). internal/router re-wraps
