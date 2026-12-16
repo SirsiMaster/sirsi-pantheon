@@ -124,3 +124,21 @@ func TestAnalyzeCLIExclusions(t *testing.T) {
 		t.Fatalf("incorrect scoped result: %+v", result)
 	}
 }
+
+func TestAnalyzeCLIUnmatchedExclusionFails(t *testing.T) {
+	root := t.TempDir()
+	stdout, _, err := runSirsi(t, 30*time.Second, "analyze", root, "--json", "--exclude", "not-present")
+	if err == nil {
+		t.Fatal("unmatched exclusion must fail")
+	}
+	var result struct {
+		Complete, ScopeComplete bool
+		IssueCount              int
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("invalid partial JSON: %v", err)
+	}
+	if result.Complete || result.ScopeComplete || result.IssueCount != 1 {
+		t.Fatalf("unmatched exclusion not reported: %+v", result)
+	}
+}
