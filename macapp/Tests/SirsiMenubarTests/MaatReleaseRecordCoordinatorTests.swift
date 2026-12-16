@@ -28,6 +28,23 @@ final class MaatReleaseRecordCoordinatorTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: object)
     }
 
+    func testPreparedCredentialRecoveryUsesRetainedBinding() async throws {
+        let directory = try fixture()
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+        _ = try store.enumerate()
+        guard case .created(let intent) = try store.prepareOrReuse(root: "/", reviewDigest: digest, credential: true) else { return XCTFail("intent") }
+        var received: [String] = []
+        let model = MaatReleaseRecordCoordinator(store: store, credential: true, run: { args in
+            received = args
+            return SirsiEngine.JSONCommandRead(data: (try? self.credentialReceipt(args)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        await model.reconcile(intent, recoverPrepared: true)
+        XCTAssertTrue(received.contains("--recover-prepared"))
+        XCTAssertTrue(received.contains(intent.attemptID))
+        XCTAssertTrue(received.contains(intent.reviewDigest))
+        XCTAssertTrue(model.isConfirmed(attemptID: intent.attemptID, root: "/", digest: digest))
+    }
+
     func testCredentialUncertaintyRestartAndDomainIsolation() async throws {
         let directory = try fixture()
         let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))

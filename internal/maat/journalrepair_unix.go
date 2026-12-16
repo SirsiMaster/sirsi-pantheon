@@ -25,6 +25,9 @@ import (
 // descriptor-relative rename.
 var journalRepairBeforeInstall = func() {}
 
+// Adversarial tests may replace or mutate the installed name before readback.
+var journalRepairAfterInstall = func() {}
+
 // journalRepairBeforeSourceRevalidation lets the adversarial tests mutate the
 // same open inode after the first read. The subsequent retained-descriptor
 // reread must refuse that case even when size and pathname are unchanged.
@@ -230,6 +233,10 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 	if err := replacement.Sync(); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync replacement: %w", err)
 	}
+	replacementIdentity, err := fstatJournal(replacementFD)
+	if err != nil || !isPrivateRegular(replacementIdentity) || replacementIdentity.uid != uint32(os.Geteuid()) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement identity is invalid")
+	}
 	if err := unix.Fsync(parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: sync replacement directory: %w", err)
 	}
@@ -262,17 +269,37 @@ func repairInvalidRecordsLocked(j *FileDecisionJournal) (JournalRepairReceipt, e
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: install replacement: %w", err)
 	}
 	replacementInstalled = true
+	journalRepairAfterInstall()
 	if err := unix.Fsync(parentFD); err != nil {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but parent sync failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
 	}
 	installed, err := fstatatJournal(parentFD, base)
 	if err != nil {
-		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: stat installed replacement: %w", err)
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but named readback failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
 	}
-	if !isPrivateRegular(installed) {
+	if !replacementIdentity.same(installed) || !isPrivateRegular(installed) || installed.uid != uint32(os.Geteuid()) {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement identity is invalid; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
 	}
-	if invalidAfter, retainedAfter := strictJournalBytes(valid); invalidAfter != 0 || retainedAfter != retained {
+	installedFD, err := unix.Openat(parentFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement installed but readback failed; preserve and inspect backup %s: %w", filepath.Join(parentPath, backupName), err)
+	}
+	installedFile := os.NewFile(uintptr(installedFD), base)
+	defer installedFile.Close()
+	opened, err := fstatJournal(installedFD)
+	if err != nil || !replacementIdentity.same(opened) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement changed before readback; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	installedBytes, err := io.ReadAll(io.LimitReader(installedFile, int64(len(valid))+1))
+	if err != nil || !bytes.Equal(installedBytes, valid) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement bytes differ; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	afterRead, readErr := fstatJournal(installedFD)
+	namedAfterRead, nameErr := fstatatJournal(parentFD, base)
+	if readErr != nil || nameErr != nil || !replacementIdentity.same(afterRead) || !replacementIdentity.same(namedAfterRead) {
+		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: installed replacement changed during readback; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
+	}
+	if invalidAfter, retainedAfter := strictJournalBytes(installedBytes); invalidAfter != 0 || retainedAfter != retained {
 		return JournalRepairReceipt{}, fmt.Errorf("maat decision journal: replacement did not pass strict verification; preserve and inspect backup %s", filepath.Join(parentPath, backupName))
 	}
 	digest := sha256.Sum256(raw)

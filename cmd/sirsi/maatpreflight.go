@@ -17,6 +17,7 @@ var (
 	maatPreflightConfirm              bool
 	maatPreflightExpectedReviewDigest string
 	maatPreflightAttemptID            string
+	maatPreflightRecoverPrepared      bool
 )
 
 // maatPreflightCmd owns non-executing Ma'at observations. Each child must
@@ -41,6 +42,9 @@ different root, observation or verdict before recording it in Casebook.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		expected := maatPreflightExpectedReviewDigest
+		if maatPreflightRecoverPrepared && (!maatPreflightConfirm || maatPreflightAttemptID == "") {
+			return fmt.Errorf("maat release preflight: --recover-prepared requires --confirm, --attempt-id and the reviewed digest")
+		}
 		if cmd.Flags().Changed("expected-review-digest") || expected != "" {
 			if !maatPreflightConfirm {
 				return fmt.Errorf("maat release preflight: --expected-review-digest requires --confirm")
@@ -66,7 +70,18 @@ different root, observation or verdict before recording it in Casebook.`,
 			if !ok {
 				return fmt.Errorf("maat release preflight: journal does not support idempotent recording")
 			}
-			decision, err := recorder.RecordReviewedRelease(maatPreflightRoot, expected, maatPreflightAttemptID)
+			var decision maat.ReviewedReleaseReceipt
+			if maatPreflightRecoverPrepared {
+				recovery, ok := journal.(interface {
+					RecoverPreparedReleaseIntent(string, string, string) (maat.ReviewedReleaseReceipt, error)
+				})
+				if !ok {
+					return fmt.Errorf("maat release preflight: journal does not support prepared-attempt recovery")
+				}
+				decision, err = recovery.RecoverPreparedReleaseIntent(maatPreflightRoot, expected, maatPreflightAttemptID)
+			} else {
+				decision, err = recorder.RecordReviewedRelease(maatPreflightRoot, expected, maatPreflightAttemptID)
+			}
 			if err != nil {
 				return err
 			}
@@ -171,6 +186,9 @@ notarizes, publishes, or authorizes a release. Notarization readiness remains a
 separate protected-workflow proof.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if maatPreflightRecoverPrepared && (!maatPreflightConfirm || maatPreflightAttemptID == "") {
+			return fmt.Errorf("maat credential preflight: --recover-prepared requires --confirm, --attempt-id and the reviewed digest")
+		}
 		if cmd.Flags().Changed("attempt-id") || cmd.Flags().Changed("expected-review-digest") || maatPreflightAttemptID != "" || maatPreflightExpectedReviewDigest != "" {
 			expected := maatPreflightExpectedReviewDigest
 			if !maatPreflightConfirm || maatPreflightAttemptID == "" || !strings.HasPrefix(expected, "sha256=") || len(expected) != 71 || expected != strings.ToLower(expected) {
@@ -189,7 +207,18 @@ separate protected-workflow proof.`,
 			if !ok {
 				return fmt.Errorf("maat credential preflight: journal does not support idempotent recording")
 			}
-			decision, err := recorder.RecordReviewedCredentials(expected, maatPreflightAttemptID)
+			var decision maat.ReviewedReleaseReceipt
+			if maatPreflightRecoverPrepared {
+				recovery, ok := journal.(interface {
+					RecoverPreparedCredentialsIntent(string, string) (maat.ReviewedReleaseReceipt, error)
+				})
+				if !ok {
+					return fmt.Errorf("maat credential preflight: journal does not support prepared-attempt recovery")
+				}
+				decision, err = recovery.RecoverPreparedCredentialsIntent(expected, maatPreflightAttemptID)
+			} else {
+				decision, err = recorder.RecordReviewedCredentials(expected, maatPreflightAttemptID)
+			}
 			if err != nil {
 				return err
 			}
@@ -289,10 +318,12 @@ func init() {
 	maatPreflightReleaseCmd.Flags().BoolVar(&maatPreflightConfirm, "confirm", false, "confirm recording this typed preflight in Ma'at's Casebook")
 	maatPreflightReleaseCmd.Flags().StringVar(&maatPreflightExpectedReviewDigest, "expected-review-digest", "", "require the reviewed sha256= digest when recording")
 	maatPreflightReleaseCmd.Flags().StringVar(&maatPreflightAttemptID, "attempt-id", "", "retain a UUID for reviewed recording and recovery; --root must be the absolute resolved root returned by inspection")
+	maatPreflightReleaseCmd.Flags().BoolVar(&maatPreflightRecoverPrepared, "recover-prepared", false, "explicitly recover the exact prepared attempt from its retained sidecar")
 	maatPreflightReleaseCmd.Flags().BoolVar(&maatJSON, "json", false, "JSON output")
 	maatPreflightCredentialsCmd.Flags().BoolVar(&maatPreflightConfirm, "confirm", false, "confirm recording this typed readiness result in Ma'at's Casebook")
 	maatPreflightCredentialsCmd.Flags().StringVar(&maatPreflightExpectedReviewDigest, "expected-review-digest", "", "require the reviewed credential observation digest")
 	maatPreflightCredentialsCmd.Flags().StringVar(&maatPreflightAttemptID, "attempt-id", "", "retain a UUID for reviewed recording and recovery")
+	maatPreflightCredentialsCmd.Flags().BoolVar(&maatPreflightRecoverPrepared, "recover-prepared", false, "explicitly recover the exact prepared attempt from its retained sidecar")
 	maatPreflightCredentialsCmd.Flags().BoolVar(&maatJSON, "json", false, "JSON output")
 	maatPreflightCmd.AddCommand(maatPreflightReleaseCmd, maatPreflightCredentialsCmd)
 	maatCmd.AddCommand(maatPreflightCmd)

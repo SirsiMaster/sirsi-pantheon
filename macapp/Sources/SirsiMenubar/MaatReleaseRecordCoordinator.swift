@@ -161,7 +161,7 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
         }
     }
 
-    func reconcile(_ intent: MaatReleasePendingIntent) async {
+    func reconcile(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
         guard intent.schema == (credential ? 2 : 1) else { return }
         let key = intent.root + "\u{0}" + intent.reviewDigest
         guard !runningKeys.contains(key), !credential || runningKeys.isEmpty else { return }
@@ -173,17 +173,17 @@ final class MaatReleaseRecordCoordinator: ObservableObject {
             guard matches.count == 1, matches[0] == intent else { invalidateRetained("The retained attempt changed; inspect it before retrying."); return }
             guard let existing = try existingStore() else { invalidateRetained("The retained attempt store is unavailable."); return }
             let confirmed = try existing.confirmForLaunch(intent)
-            await execute(confirmed)
+            await execute(confirmed, recoverPrepared: recoverPrepared)
         } catch {
             invalidateRetained("Retained attempts could not be read safely; inspect them before retrying.")
         }
     }
 
-    private func execute(_ intent: MaatReleasePendingIntent) async {
+    private func execute(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
         issue = nil
         phases[intent.attemptID] = .running
         let command = credential ? ["maat", "preflight", "credentials"] : ["maat", "preflight", "release", "--root", intent.root]
-        let result = await run(command + ["--confirm", "--expected-review-digest", intent.reviewDigest, "--attempt-id", intent.attemptID, "--json"])
+        let result = await run(command + ["--confirm", "--expected-review-digest", intent.reviewDigest, "--attempt-id", intent.attemptID, "--json"] + (recoverPrepared ? ["--recover-prepared"] : []))
         guard result.exitStatus == 0, !result.timedOut, result.launchError == nil,
               let receipt = try? JSONDecoder().decode(Receipt.self, from: result.data), receipt.matches(intent) else {
             phases[intent.attemptID] = .uncertain

@@ -1,0 +1,1 @@
+Allow explicit recovery of an exact prepared release or credential review when its retained v2 intent and journal binding verify. Check the installed journal's identity and bytes after repair. These checks do not prove a signed release, installed runtime, or automatic recovery after a journal replacement.

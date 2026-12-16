@@ -18,6 +18,8 @@ import (
 
 // pinnedReleaseJournal uses the same cooperative writer lock as the ordinary
 // journal, while retaining both parent and leaf descriptors for the operation.
+// Cooperative writers must not replace the lock pathname; a same-user actor
+// replacing it can split the lock and is outside this boundary.
 type pinnedReleaseJournal struct {
 	file         *os.File
 	parentFD     int
@@ -29,9 +31,15 @@ type pinnedReleaseJournal struct {
 }
 
 func withPinnedReleaseJournal(path, intentAnchor string, fn func(*pinnedReleaseJournal) error) error {
+	return withPinnedReleaseJournalMode(path, intentAnchor, true, fn)
+}
+
+func withPinnedReleaseJournalMode(path, intentAnchor string, create bool, fn func(*pinnedReleaseJournal) error) error {
 	parent := filepath.Dir(path)
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return err
+	if create {
+		if err := os.MkdirAll(parent, 0700); err != nil {
+			return err
+		}
 	}
 	canonicalParent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
@@ -44,8 +52,14 @@ func withPinnedReleaseJournal(path, intentAnchor string, fn func(*pinnedReleaseJ
 	}
 	return withJournalMutationLockAt(path, func(parentFD int, base string) error {
 		flags := unix.O_RDWR | unix.O_APPEND | unix.O_NOFOLLOW | unix.O_CLOEXEC | unix.O_NONBLOCK
-		fd, err := unix.Openat(parentFD, base, flags|unix.O_CREAT|unix.O_EXCL, 0600)
-		if errors.Is(err, unix.EEXIST) {
+		var fd int
+		var err error
+		if create {
+			fd, err = unix.Openat(parentFD, base, flags|unix.O_CREAT|unix.O_EXCL, 0600)
+			if errors.Is(err, unix.EEXIST) {
+				fd, err = unix.Openat(parentFD, base, flags, 0)
+			}
+		} else {
 			fd, err = unix.Openat(parentFD, base, flags, 0)
 		}
 		if err != nil {

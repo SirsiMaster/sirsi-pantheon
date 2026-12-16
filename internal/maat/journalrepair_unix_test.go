@@ -265,6 +265,61 @@ func TestFileDecisionJournalRepairRefusesNameSubstitutionBeforeInstall(t *testin
 	}
 }
 
+func TestFileDecisionJournalRepairVerifiesInstalledBytesAndIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(string) error
+		want   string
+	}{
+		{"same-inode bytes", func(path string) error {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			b[0] ^= 1
+			return os.WriteFile(path, b, 0o600)
+		}, "installed replacement bytes differ"},
+		{"replaced name", func(path string) error {
+			if err := os.Rename(path, path+".moved"); err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte("other\n"), 0o600)
+		}, "installed replacement identity is invalid"},
+		{"removed name", func(path string) error { return os.Remove(path) }, "replacement installed but named readback failed; preserve and inspect backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "decisions.jsonl")
+			original := `{"time":"2026-09-26T10:01:00Z","host":"m5","kind":"reservation","requester":"alpha","assessed":"free","determination":"grant","why":"no overlap"}` + "\n" + `{broken` + "\n"
+			if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			oldHook := journalRepairAfterInstall
+			t.Cleanup(func() { journalRepairAfterInstall = oldHook })
+			journalRepairAfterInstall = func() {
+				if err := tc.mutate(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := (&FileDecisionJournal{Path: path}).RepairInvalidRecords()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("repair error = %v, want %q", err, tc.want)
+			}
+			errString := err.Error()
+			backups, err := filepath.Glob(path + ".invalid-backup-*")
+			if err != nil || len(backups) != 1 {
+				t.Fatalf("backup paths = %v, err %v", backups, err)
+			}
+			if !strings.Contains(errString, backups[0]) {
+				t.Fatalf("repair error omitted retained backup path: %q", errString)
+			}
+			preserved, err := os.ReadFile(backups[0])
+			if err != nil || string(preserved) != original {
+				t.Fatalf("backup lost or changed: %v", err)
+			}
+		})
+	}
+}
+
 func TestFileDecisionJournalRepairRefusesSameInodeSameSizeMutationBeforeInstall(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "decisions.jsonl")
 	valid := `{"time":"2026-09-26T10:01:00Z","host":"m5","kind":"reservation","requester":"alpha","assessed":"free","determination":"grant","why":"no overlap"}`

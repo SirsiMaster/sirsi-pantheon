@@ -507,17 +507,23 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
             Button("Reconcile retained attempt") {
                 if let attempt = retainedCredentialAttempt { Task { await reconcileCredential(attempt) } }
             }
+            Button("Recover prepared record") {
+                if let attempt = retainedCredentialAttempt { Task { await reconcileCredential(attempt, recoverPrepared: true) } }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Ma’at will use the same retained attempt ID and review digest; if no record was prepared it may record the matching observation. No signing or release is started.\nAttempt: \(retainedCredentialAttempt?.attemptID ?? "Unavailable")")
+            Text("Reconcile uses the same attempt ID. Recover prepared record can append only the exact retained record after verifying its journal and binding; it does not observe current readiness. No signing or release is started.\nAttempt: \(retainedCredentialAttempt?.attemptID ?? "Unavailable")")
         }
         .confirmationDialog("Reconcile this retained release review?", isPresented: $confirmRetainedReleaseAttempt, titleVisibility: .visible) {
             Button("Reconcile retained attempt") {
                 if let attempt = retainedReleaseAttempt { Task { await reconcileRetainedRelease(attempt) } }
             }
+            Button("Recover prepared record") {
+                if let attempt = retainedReleaseAttempt { Task { await reconcileRetainedRelease(attempt, recoverPrepared: true) } }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Ma’at will use the same retained attempt ID. If its record is absent and no prior append was prepared, it may record the reviewed observation after checking the digest. It does not build, sign or publish.\nProject: \(retainedReleaseAttempt?.root ?? "Unavailable")\nAttempt: \(retainedReleaseAttempt?.attemptID ?? "Unavailable")")
+            Text("Reconcile uses the same attempt ID. Recover prepared record can append only the exact retained record after verifying its journal and binding; it does not inspect the current project. It does not build, sign or publish.\nProject: \(retainedReleaseAttempt?.root ?? "Unavailable")\nAttempt: \(retainedReleaseAttempt?.attemptID ?? "Unavailable")")
         }
         .confirmationDialog("Initialize the empty local review store?", isPresented: $confirmEmptyReleaseStore, titleVisibility: .visible) {
             Button("Initialize empty store") {
@@ -1442,9 +1448,9 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
         }
     }
 
-    @MainActor private func reconcileRetainedRelease(_ attempt: MaatReleasePendingIntent) async {
+    @MainActor private func reconcileRetainedRelease(_ attempt: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
         let requestTicket = reviewedReleaseTicket
-        await releaseRecords.reconcile(attempt)
+        await releaseRecords.reconcile(attempt, recoverPrepared: recoverPrepared)
         guard let ticket = requestTicket, reviewedReleaseTicket == ticket, let preflight = releasePreflight,
               releaseReviewBinding.mayPresent(ticket, selectedRoot: engine.projectRoot, attemptRoot: attempt.root,
                                               attemptDigest: attempt.reviewDigest, reviewDigest: preflight.reviewDigest),
@@ -1490,8 +1496,8 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
         credentialPreflightInFlight = false
     }
 
-    @MainActor private func reconcileCredential(_ intent: MaatReleasePendingIntent) async {
-        await credentialRecords.reconcile(intent)
+    @MainActor private func reconcileCredential(_ intent: MaatReleasePendingIntent, recoverPrepared: Bool = false) async {
+        await credentialRecords.reconcile(intent, recoverPrepared: recoverPrepared)
         if credentialPreflight?.reviewDigest == intent.reviewDigest && credentialRecords.isConfirmed(attemptID: intent.attemptID, root: "/", digest: intent.reviewDigest) {
             displayedCredentialAttemptID = intent.attemptID
             credentialPreflightError = nil

@@ -26,3 +26,11 @@ func (*pinnedReleaseJournal) sync(func(*os.File) error) error {
 func (*pinnedReleaseJournal) bindAttempt(ReleaseReviewAttempt, Decision, bool) error {
 	return fmt.Errorf("release review: unavailable")
 }
+
+func (*pinnedReleaseJournal) intentAttempt(ReleaseReviewAttempt, *Decision, bool) ([]byte, error) {
+	return nil, fmt.Errorf("release review: unavailable")
+}
+
+func withPinnedReleaseJournalMode(_, _ string, _ bool, _ func(*pinnedReleaseJournal) error) error {
+	return fmt.Errorf("release review: unavailable")
+}

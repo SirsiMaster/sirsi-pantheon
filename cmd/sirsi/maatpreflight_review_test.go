@@ -17,11 +17,52 @@ type releaseReviewJournal struct{ decisions []maat.Decision }
 type credentialReviewJournal struct {
 	releaseReviewJournal
 	expected, attempt string
+	recovered         bool
+}
+
+type preparedReleaseJournal struct {
+	releaseReviewJournal
+	root, expected, attempt string
+	recovered               bool
+}
+
+func (j *preparedReleaseJournal) RecordReviewedRelease(root, expected, attempt string) (maat.ReviewedReleaseReceipt, error) {
+	j.root, j.expected, j.attempt = root, expected, attempt
+	return maat.ReviewedReleaseReceipt{Decision: maat.Decision{Evidence: "fixture-evidence", Time: "2026-01-01T00:00:00Z"}, ScreenCount: 1}, nil
+}
+
+func (j *preparedReleaseJournal) RecoverPreparedReleaseIntent(root, expected, attempt string) (maat.ReviewedReleaseReceipt, error) {
+	j.recovered = true
+	return j.RecordReviewedRelease(root, expected, attempt)
+}
+
+func TestReleasePreflightPreparedRecoveryIsExplicit(t *testing.T) {
+	oldRoot, oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory := maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal
+	t.Cleanup(func() {
+		maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal = oldRoot, oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory
+	})
+	journal := &preparedReleaseJournal{}
+	newMaatDecisionJournal = func() (maat.DecisionJournal, error) { return journal, nil }
+	maatPreflightRoot, maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared = "/fixture", false, "sha256="+strings.Repeat("a", 64), "01234567-89ab-4cde-8fab-0123456789ab", true, true
+	if err := maatPreflightReleaseCmd.RunE(maatPreflightReleaseCmd, nil); err == nil || journal.recovered {
+		t.Fatalf("unconfirmed recovery accepted: %v", err)
+	}
+	maatPreflightConfirm = true
+	var err error
+	captureStdStreams(t, func() { err = maatPreflightReleaseCmd.RunE(maatPreflightReleaseCmd, nil) })
+	if err != nil || !journal.recovered || journal.root != maatPreflightRoot || journal.expected != maatPreflightExpectedReviewDigest || journal.attempt != maatPreflightAttemptID {
+		t.Fatalf("recovery binding: %+v err=%v", journal, err)
+	}
 }
 
 func (j *credentialReviewJournal) RecordReviewedCredentials(expected, attempt string) (maat.ReviewedReleaseReceipt, error) {
 	j.expected, j.attempt = expected, attempt
 	return maat.ReviewedReleaseReceipt{Decision: maat.Decision{Evidence: "fixture-evidence", Time: "2026-01-01T00:00:00Z"}, ScreenCount: 1}, nil
+}
+
+func (j *credentialReviewJournal) RecoverPreparedCredentialsIntent(expected, attempt string) (maat.ReviewedReleaseReceipt, error) {
+	j.recovered = true
+	return j.RecordReviewedCredentials(expected, attempt)
 }
 
 func TestCredentialPreflightAttemptReceivesBinding(t *testing.T) {
@@ -60,6 +101,25 @@ func TestCredentialPreflightAttemptReceivesBinding(t *testing.T) {
 	maatPreflightExpectedReviewDigest = "sha256=bad"
 	if err := maatPreflightCredentialsCmd.RunE(maatPreflightCredentialsCmd, nil); err == nil || journal.expected != "" {
 		t.Fatalf("invalid binding recorded: %v", err)
+	}
+}
+
+func TestCredentialPreflightPreparedRecoveryIsExplicit(t *testing.T) {
+	oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory := maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal
+	t.Cleanup(func() {
+		maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared, newMaatDecisionJournal = oldConfirm, oldExpected, oldAttempt, oldJSON, oldRecover, oldFactory
+	})
+	journal := &credentialReviewJournal{}
+	newMaatDecisionJournal = func() (maat.DecisionJournal, error) { return journal, nil }
+	maatPreflightConfirm, maatPreflightExpectedReviewDigest, maatPreflightAttemptID, maatJSON, maatPreflightRecoverPrepared = false, "sha256="+strings.Repeat("a", 64), "01234567-89ab-4cde-8fab-0123456789ab", true, true
+	if err := maatPreflightCredentialsCmd.RunE(maatPreflightCredentialsCmd, nil); err == nil || journal.recovered {
+		t.Fatalf("unconfirmed recovery accepted: %v", err)
+	}
+	maatPreflightConfirm = true
+	var err error
+	captureStdStreams(t, func() { err = maatPreflightCredentialsCmd.RunE(maatPreflightCredentialsCmd, nil) })
+	if err != nil || !journal.recovered || journal.attempt != maatPreflightAttemptID {
+		t.Fatalf("recovery binding: %+v err=%v", journal, err)
 	}
 }
 

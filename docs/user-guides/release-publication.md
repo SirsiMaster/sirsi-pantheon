@@ -26,6 +26,15 @@ store, including their access controls. A moved, removed, or replaced intent
 store requires separate reconciliation; it is not evidence that a previous
 append did not happen.
 
+If reconciliation reports that an attempt was prepared but not confirmed,
+select **Recover prepared record** in the app, or use the same attempt ID and
+digest with `--recover-prepared --confirm` in the CLI. Ma’at verifies the
+retained record and journal binding before it can append the exact prepared
+record. This does not make a new observation. Older v1 intents retain only a
+hash and cannot use this automatic recovery without independently preserved
+original record bytes. A damaged or partially appended journal and a journal
+replaced by repair require separate evidence-bound reconciliation.
+
 Credential preflight also returns a `review_digest` for its public local
 observation. Its CLI supports the same retained attempt ID and reviewed-digest
 flags: a new attempt checks the observation again, while reconciliation reads

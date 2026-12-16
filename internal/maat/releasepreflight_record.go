@@ -126,6 +126,10 @@ func (j *FileDecisionJournal) recordReviewedCredentials(expected, attemptID stri
 }
 
 func (j *FileDecisionJournal) recordReviewedObservation(expected, attemptID, rootBinding, requester string, observe func() (string, MaatVerdict, error), verify func([]Decision, Decision) error, syncJournal func(*os.File) error) (ReviewedReleaseReceipt, error) {
+	return j.recordReviewedObservationWithHook(expected, attemptID, rootBinding, requester, observe, verify, syncJournal, nil)
+}
+
+func (j *FileDecisionJournal) recordReviewedObservationWithHook(expected, attemptID, rootBinding, requester string, observe func() (string, MaatVerdict, error), verify func([]Decision, Decision) error, syncJournal func(*os.File) error, prepared func()) (ReviewedReleaseReceipt, error) {
 	if runtime.GOOS == "windows" {
 		return ReviewedReleaseReceipt{}, fmt.Errorf("release review: idempotent recording is unavailable on this platform")
 	}
@@ -232,6 +236,9 @@ func (j *FileDecisionJournal) recordReviewedObservation(expected, attemptID, roo
 		if err := pinned.bindAttempt(binding, result, true); err != nil {
 			return err
 		}
+		if prepared != nil {
+			prepared()
+		}
 		if err := pinned.append(append(encoded, '\n')); err != nil {
 			return fmt.Errorf("release review: append outcome unknown: %w", err)
 		}
@@ -267,6 +274,139 @@ func (j *FileDecisionJournal) recordReviewedObservation(expected, attemptID, roo
 		return ReviewedReleaseReceipt{}, err
 	}
 	return ReviewedReleaseReceipt{Decision: result, ScreenCount: screenCount, Replayed: replayed}, nil
+}
+
+// RecoverPreparedReleaseIntent recovers a v2 prepared intent using its retained bytes.
+// Legacy v1 intents require independently retained bytes through RecoverPreparedRelease.
+func (j *FileDecisionJournal) RecoverPreparedReleaseIntent(root, expected, attemptID string) (ReviewedReleaseReceipt, error) {
+	return j.RecoverPreparedRelease(root, expected, attemptID, nil)
+}
+
+// RecoverPreparedRelease uses independently retained exact decision bytes, including for v1 intents.
+func (j *FileDecisionJournal) RecoverPreparedRelease(root, expected, attemptID string, decisionBytes []byte) (ReviewedReleaseReceipt, error) {
+	return j.recoverPreparedObservation(root, expected, attemptID, decisionBytes, false)
+}
+
+// RecoverPreparedCredentialsIntent recovers a v2 credential intent without observing the host again.
+func (j *FileDecisionJournal) RecoverPreparedCredentialsIntent(expected, attemptID string) (ReviewedReleaseReceipt, error) {
+	return j.recoverPreparedObservation("", expected, attemptID, nil, true)
+}
+
+// RecoverPreparedCredentials accepts separately retained bytes, including for a v1 intent.
+func (j *FileDecisionJournal) RecoverPreparedCredentials(expected, attemptID string, decisionBytes []byte) (ReviewedReleaseReceipt, error) {
+	return j.recoverPreparedObservation("", expected, attemptID, decisionBytes, true)
+}
+
+func (j *FileDecisionJournal) recoverPreparedObservation(root, expected, attemptID string, decisionBytes []byte, credential bool) (ReviewedReleaseReceipt, error) {
+	if j == nil || strings.TrimSpace(j.Path) == "" || (!credential && (!filepath.IsAbs(root) || filepath.Clean(root) != root)) || !releaseReviewHash(expected) || !releaseAttemptIDValid(attemptID) {
+		return ReviewedReleaseReceipt{}, fmt.Errorf("release review: invalid recovery binding")
+	}
+	domain := "sirsi.maat.release-root.v1\x00" + root
+	requester := "sirsi maat preflight release"
+	if credential {
+		domain = "sirsi.maat.credential-observation.v1"
+		requester = "sirsi maat preflight credentials"
+	}
+	sum := sha256.Sum256([]byte(domain))
+	binding := ReleaseReviewAttempt{Schema: 1, AttemptID: attemptID, ReviewDigest: expected, RootBinding: "sha256=" + hex.EncodeToString(sum[:])}
+	anchor := j.ReleaseIntentAnchor
+	var err error
+	if anchor == "" {
+		anchor, err = defaultReleaseIntentAnchor()
+		if err != nil {
+			return ReviewedReleaseReceipt{}, err
+		}
+	}
+	var receipt ReviewedReleaseReceipt
+	appendAttempted := false
+	err = withPinnedReleaseJournalMode(j.Path, anchor, false, func(p *pinnedReleaseJournal) error {
+		rows, size, err := p.read()
+		if err != nil {
+			return err
+		}
+		if decisionBytes == nil {
+			decisionBytes, err = p.intentAttempt(binding, nil, false)
+			if err != nil {
+				return err
+			}
+		}
+		var decision Decision
+		if err := json.Unmarshal(decisionBytes, &decision); err != nil {
+			return fmt.Errorf("release review: invalid recovery decision: %w", err)
+		}
+		canonical, err := json.Marshal(decision)
+		if err != nil || string(canonical) != string(decisionBytes) {
+			return fmt.Errorf("release review: recovery decision bytes are not canonical")
+		}
+		if err := validateDecision(decision); err != nil {
+			return err
+		}
+		if decision.ReleaseReview == nil || *decision.ReleaseReview != binding || decision.Requester != requester {
+			return fmt.Errorf("release review: recovery decision binding conflict")
+		}
+		if err := p.bindAttempt(binding, decision, false); err != nil {
+			return err
+		}
+		found := false
+		for _, row := range rows {
+			if row.Evidence == "release-review-attempt:"+attemptID && (row.ReleaseReview == nil || row.ReleaseReview.AttemptID != attemptID) {
+				return fmt.Errorf("release review: attempt evidence collision")
+			}
+			if row.ReleaseReview != nil && row.ReleaseReview.AttemptID == attemptID {
+				if found || row.releaseRawJSON != string(decisionBytes) {
+					return fmt.Errorf("release review: conflicting attempt history")
+				}
+				found = true
+			}
+		}
+		candidate := rows
+		if !found {
+			candidate = append(append([]Decision(nil), rows...), decision)
+		}
+		if err := verifyReviewScreen(candidate, decision, root, expected, credential); err != nil {
+			return err
+		}
+		if countReviewScreens(candidate, decision) != 1 {
+			return fmt.Errorf("release review: ambiguous recovery screen")
+		}
+		if !found {
+			if err := releaseAppendFits(size, len(decisionBytes)); err != nil {
+				return err
+			}
+			appendAttempted = true
+			if err := p.append(append(append([]byte(nil), decisionBytes...), '\n')); err != nil {
+				return fmt.Errorf("release review: append outcome unknown: %w", err)
+			}
+			retained, _, err := p.read()
+			if err != nil {
+				return err
+			}
+			count := 0
+			for _, row := range retained {
+				if row.ReleaseReview != nil && row.ReleaseReview.AttemptID == attemptID {
+					count++
+					if row.releaseRawJSON != string(decisionBytes) {
+						return fmt.Errorf("release review: readback conflict")
+					}
+				}
+			}
+			if count != 1 {
+				return fmt.Errorf("release review: readback attempt count %d", count)
+			}
+		}
+		if err := p.sync(func(f *os.File) error { return f.Sync() }); err != nil {
+			return err
+		}
+		receipt = ReviewedReleaseReceipt{Decision: decision, ScreenCount: 1, Replayed: found}
+		return nil
+	})
+	if err != nil {
+		if appendAttempted {
+			return ReviewedReleaseReceipt{}, fmt.Errorf("release review: recovery append outcome unknown; retain evidence and reconcile: %w", err)
+		}
+		return ReviewedReleaseReceipt{}, fmt.Errorf("release review: recovery refused before append: %w", err)
+	}
+	return receipt, nil
 }
 
 func countReviewScreens(rows []Decision, attempt Decision) int {

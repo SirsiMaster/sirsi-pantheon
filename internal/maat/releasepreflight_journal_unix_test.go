@@ -3,13 +3,17 @@
 package maat
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -390,5 +394,382 @@ func TestReviewedReleaseRepairRequiresReconciliationWithoutAppending(t *testing.
 	}
 	if _, err := os.Stat(repair.BackupPath); err != nil {
 		t.Fatalf("backup missing: %v", err)
+	}
+}
+
+func TestRecoverPreparedReleaseRealFiles(t *testing.T) {
+	root, digest, j := releaseReviewFixture(t)
+	pre, err := PreflightReleaseContract(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := RecordSystemOne(&captureScreen{}, "sirsi maat preflight release", pre.Verdict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("sirsi.maat.release-root.v1\x00" + root))
+	b := ReleaseReviewAttempt{Schema: 1, AttemptID: reviewAttemptOne, ReviewDigest: digest, RootBinding: "sha256=" + hex.EncodeToString(sum[:])}
+	d.ReleaseReview = &b
+	if err := normalizeDecision(&d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := withPinnedReleaseJournal(j.Path, j.ReleaseIntentAnchor, func(p *pinnedReleaseJournal) error { return p.bindAttempt(b, d, true) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecoverPreparedCredentialsIntent(digest, reviewAttemptOne); err == nil {
+		t.Fatal("source intent accepted in credential domain")
+	}
+	intent := filepath.Join(j.ReleaseIntentAnchor, ".sirsi-release-review-intents", reviewAttemptOne+".json")
+	before, err := os.ReadFile(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("tamper", func(t *testing.T) {
+		altered := append([]byte(nil), raw...)
+		altered = append(altered, ' ')
+		if _, err := j.RecoverPreparedRelease(root, digest, reviewAttemptOne, altered); err == nil {
+			t.Fatal("tampered bytes accepted")
+		}
+	})
+	t.Run("different canonical decision", func(t *testing.T) {
+		altered := d
+		altered.Why += " changed"
+		other, err := json.Marshal(altered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.RecoverPreparedRelease(root, digest, reviewAttemptOne, other); err == nil {
+			t.Fatal("different decision accepted")
+		}
+	})
+	t.Run("sidecar tamper", func(t *testing.T) {
+		bad := append([]byte(nil), before...)
+		bad[len(bad)-2] ^= 1
+		if err := os.WriteFile(intent, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err == nil {
+			t.Fatal("altered intent accepted")
+		}
+		if err := os.WriteFile(intent, before, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("journal replacement", func(t *testing.T) {
+		old := j.Path + ".saved"
+		if err := os.Rename(j.Path, old); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(j.Path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err == nil {
+			t.Fatal("replacement accepted")
+		}
+		if err := os.Remove(j.Path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(old, j.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("partial append", func(t *testing.T) {
+		if err := os.WriteFile(j.Path, []byte("{partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err == nil {
+			t.Fatal("partial tail accepted")
+		}
+		if err := os.WriteFile(j.Path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("concurrent", func(t *testing.T) {
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := j.RecoverPreparedRelease(root, digest, reviewAttemptOne, raw)
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	after, err := os.ReadFile(intent)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("intent changed", err)
+	}
+	rows, err := j.Recent(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestRecoveryProcessHelper(t *testing.T) {
+	mode := os.Getenv("MAAT_RECOVERY_HELPER")
+	if mode == "" {
+		return
+	}
+	root, digest := os.Getenv("MAAT_TEST_ROOT"), os.Getenv("MAAT_TEST_DIGEST")
+	j := &FileDecisionJournal{Path: os.Getenv("MAAT_TEST_JOURNAL"), ReleaseIntentAnchor: os.Getenv("MAAT_TEST_ANCHOR")}
+	if mode == "credential-recover" {
+		if _, err := j.RecoverPreparedCredentialsIntent(digest, reviewAttemptOne); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if mode == "credential-prepare" {
+		p := syntheticCredentialObservation(t, "")
+		sum := sha256.Sum256([]byte("sirsi.maat.credential-observation.v1"))
+		_, err := j.recordReviewedObservationWithHook(digest, reviewAttemptOne, "sha256="+hex.EncodeToString(sum[:]), "sirsi maat preflight credentials", func() (string, MaatVerdict, error) { return p.ReviewDigest, p.Verdict, nil }, func(rows []Decision, d Decision) error { return verifyReviewScreen(rows, d, "", digest, true) }, func(f *os.File) error { return f.Sync() }, func() { os.Exit(42) })
+		t.Fatalf("credential prepare not interrupted: %v", err)
+	}
+	if mode == "recover" {
+		if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	sum := sha256.Sum256([]byte("sirsi.maat.release-root.v1\x00" + root))
+	_, err := j.recordReviewedObservationWithHook(digest, reviewAttemptOne, "sha256="+hex.EncodeToString(sum[:]), "sirsi maat preflight release", func() (string, MaatVerdict, error) {
+		p, e := PreflightReleaseContract(root)
+		return p.ReviewDigest, p.Verdict, e
+	}, func(rows []Decision, d Decision) error { return verifyReviewScreen(rows, d, root, digest, false) }, func(f *os.File) error { return f.Sync() }, func() { os.Exit(42) })
+	t.Fatalf("did not interrupt after preparation: %v", err)
+}
+
+func TestRecoverPreparedReleaseCrossProcess(t *testing.T) {
+	root, digest, j := releaseReviewFixture(t)
+	helper := func(mode string) *exec.Cmd {
+		c := exec.Command(os.Args[0], "-test.run=^TestRecoveryProcessHelper$")
+		c.Env = append(os.Environ(), "MAAT_RECOVERY_HELPER="+mode, "MAAT_TEST_ROOT="+root, "MAAT_TEST_DIGEST="+digest, "MAAT_TEST_JOURNAL="+j.Path, "MAAT_TEST_ANCHOR="+j.ReleaseIntentAnchor)
+		return c
+	}
+	c := helper("prepare")
+	err := c.Run()
+	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 42 {
+		t.Fatalf("prepare exit: %v", err)
+	}
+	raw, err := os.ReadFile(j.Path)
+	if err != nil || len(raw) != 0 {
+		t.Fatalf("interrupted journal=%q err=%v", raw, err)
+	}
+	const n = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := helper("recover").CombinedOutput()
+			if err != nil {
+				errs <- fmt.Errorf("%w: %s", err, out)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	rows, err := j.Recent(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows %d: %v", len(rows), err)
+	}
+}
+
+func TestRecoveryLegacyAndMissingJournal(t *testing.T) {
+	root, digest, j := releaseReviewFixture(t)
+	if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err == nil {
+		t.Fatal("missing journal accepted")
+	}
+	if _, err := os.Stat(j.Path); !os.IsNotExist(err) {
+		t.Fatalf("journal created: %v", err)
+	}
+	pre, err := PreflightReleaseContract(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := RecordSystemOne(&captureScreen{}, "sirsi maat preflight release", pre.Verdict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("sirsi.maat.release-root.v1\x00" + root))
+	b := ReleaseReviewAttempt{Schema: 1, AttemptID: reviewAttemptOne, ReviewDigest: digest, RootBinding: "sha256=" + hex.EncodeToString(sum[:])}
+	d.ReleaseReview = &b
+	if err := normalizeDecision(&d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := withPinnedReleaseJournal(j.Path, j.ReleaseIntentAnchor, func(p *pinnedReleaseJournal) error { return p.bindAttempt(b, d, true) }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(j.ReleaseIntentAnchor, ".sirsi-release-review-intents", reviewAttemptOne+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intent releaseIntent
+	if err := json.Unmarshal(data, &intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.Schema = 1
+	intent.DecisionBytes = nil
+	data, err = json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecoverPreparedReleaseIntent(root, digest, reviewAttemptOne); err == nil {
+		t.Fatal("legacy without bytes accepted")
+	}
+	if _, err := j.RecoverPreparedRelease(root, digest, reviewAttemptOne, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecordReviewedRelease(root, digest, reviewAttemptOne); err != nil {
+		t.Fatalf("v1 replay: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, data) {
+		t.Fatal("legacy intent changed", err)
+	}
+}
+
+func TestRecoverPreparedCredentialsCrossProcessAndDomain(t *testing.T) {
+	p := syntheticCredentialObservation(t, "")
+	root, _, j := releaseReviewFixture(t)
+	helper := func(mode string) *exec.Cmd {
+		c := exec.Command(os.Args[0], "-test.run=^TestRecoveryProcessHelper$")
+		c.Env = append(os.Environ(), "MAAT_RECOVERY_HELPER="+mode, "MAAT_TEST_ROOT="+root, "MAAT_TEST_DIGEST="+p.ReviewDigest, "MAAT_TEST_JOURNAL="+j.Path, "MAAT_TEST_ANCHOR="+j.ReleaseIntentAnchor)
+		return c
+	}
+	if err := helper("credential-prepare").Run(); err == nil {
+		t.Fatal("prepare did not exit")
+	} else if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 42 {
+		t.Fatalf("prepare: %v", err)
+	}
+	if _, err := j.RecoverPreparedReleaseIntent(root, p.ReviewDigest, reviewAttemptOne); err == nil {
+		t.Fatal("credential intent accepted in source domain")
+	}
+	if _, err := j.RecoverPreparedCredentialsIntent("sha256="+repeatHex('b'), reviewAttemptOne); err == nil {
+		t.Fatal("wrong digest accepted")
+	}
+	sidecar := filepath.Join(j.ReleaseIntentAnchor, ".sirsi-release-review-intents", reviewAttemptOne+".json")
+	before, err := os.ReadFile(sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := helper("credential-recover").CombinedOutput()
+			if err != nil {
+				errs <- fmt.Errorf("%w: %s", err, out)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	rows, err := j.Recent(10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+	receipt, err := j.RecoverPreparedCredentialsIntent(p.ReviewDigest, reviewAttemptOne)
+	if err != nil || !receipt.Replayed {
+		t.Fatalf("replay=%+v err=%v", receipt, err)
+	}
+	after, err := os.ReadFile(sidecar)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("intent changed", err)
+	}
+}
+
+func TestRecoverPreparedCredentialsLegacyAndTamper(t *testing.T) {
+	p := syntheticCredentialObservation(t, "")
+	j := credentialJournal(t)
+	d, err := RecordSystemOne(&captureScreen{}, "sirsi maat preflight credentials", p.Verdict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("sirsi.maat.credential-observation.v1"))
+	b := ReleaseReviewAttempt{Schema: 1, AttemptID: reviewAttemptOne, ReviewDigest: p.ReviewDigest, RootBinding: "sha256=" + hex.EncodeToString(sum[:])}
+	d.ReleaseReview = &b
+	if err := normalizeDecision(&d); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := withPinnedReleaseJournal(j.Path, j.ReleaseIntentAnchor, func(p *pinnedReleaseJournal) error { return p.bindAttempt(b, d, true) }); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(j.ReleaseIntentAnchor, ".sirsi-release-review-intents", reviewAttemptOne+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intent releaseIntent
+	if err := json.Unmarshal(data, &intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.DecisionBytes[0] ^= 1
+	bad, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad = append(bad, '\n')
+	if err := os.WriteFile(path, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecoverPreparedCredentialsIntent(p.ReviewDigest, reviewAttemptOne); err == nil {
+		t.Fatal("tampered bytes accepted")
+	}
+	if err := json.Unmarshal(data, &intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.Schema = 1
+	intent.DecisionBytes = nil
+	legacy, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy = append(legacy, '\n')
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecoverPreparedCredentialsIntent(p.ReviewDigest, reviewAttemptOne); err == nil {
+		t.Fatal("v1 without bytes accepted")
+	}
+	if _, err := j.RecoverPreparedCredentials(p.ReviewDigest, reviewAttemptOne, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.RecordReviewedCredentials(p.ReviewDigest, reviewAttemptOne); err != nil {
+		t.Fatalf("v1 replay: %v", err)
 	}
 }
