@@ -37,7 +37,7 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 			}
 			if id == "claude-m5-compasspoint" {
 				// The Ma'at guard refuses legacy `router ack`; the worker must be told the allowed verbs.
-				for _, want := range []string{"acknowledge <id>", "close <id> --ack --result", "task claim-id", "task yield"} {
+				for _, want := range []string{"acknowledge <id>", "close <id> --ack --result", "task claim-id", "task yield", "Never close an item just to show progress"} {
 					if !strings.Contains(cfg.Consumer.Prompt, want) {
 						t.Fatalf("builder prompt omits the verb %q", want)
 					}
