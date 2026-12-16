@@ -1,10 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/jackal"
 	"github.com/spf13/cobra"
@@ -13,7 +14,7 @@ import (
 const maxGrowthSnapshotBytes = 32 << 20
 
 func readGrowthSnapshot(path string) (*jackal.AnalyzeResult, error) {
-	f, err := os.Open(path)
+	f, err := openGrowthSnapshot(path)
 	if err != nil {
 		return nil, fmt.Errorf("growth: open snapshot: %w", err)
 	}
@@ -32,11 +33,67 @@ func readGrowthSnapshot(path string) (*jackal.AnalyzeResult, error) {
 	if len(data) > maxGrowthSnapshotBytes {
 		return nil, fmt.Errorf("growth: snapshot exceeds size limit")
 	}
+	if err := validateGrowthJSON(data); err != nil {
+		return nil, err
+	}
 	var result jackal.AnalyzeResult
 	if err := json.Unmarshal(data, &result); err != nil {
 		return nil, fmt.Errorf("growth: invalid snapshot: %w", err)
 	}
 	return &result, nil
+}
+
+// Version 1 requires exactly the canonical top-level field names. Rejecting
+// aliases avoids encoding/json case-folding collisions. Nested entries are not
+// used by the growth comparison.
+func validateGrowthJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return fmt.Errorf("growth: snapshot must be an object")
+	}
+	required := []string{"SnapshotVersion", "RootIdentity", "Path", "MaxDepth", "Complete", "ScopeComplete", "AllocationAvailable", "DeviceBoundaryChecked", "AllocatedBytes", "IssueCount", "Issues", "TerminationReason", "StartedAt", "FinishedAt", "ExcludedPaths", "ExcludedMatches", "ExcludedCount", "VolumeAvailableKnown", "VolumeAvailableBytes", "TotalSize", "Entries", "ScanTime"}
+	allowed := make(map[string]bool, len(required))
+	for _, key := range required {
+		allowed[key] = true
+	}
+	seen := make(map[string]json.RawMessage)
+	for dec.More() {
+		tok, err = dec.Token()
+		if err != nil {
+			return fmt.Errorf("growth: invalid snapshot key")
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return fmt.Errorf("growth: invalid snapshot key")
+		}
+		if !allowed[key] {
+			return fmt.Errorf("growth: unknown or noncanonical snapshot field")
+		}
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("growth: duplicate snapshot field")
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return fmt.Errorf("growth: invalid snapshot value")
+		}
+		seen[key] = raw
+	}
+	if tok, err = dec.Token(); err != nil || tok != json.Delim('}') {
+		return fmt.Errorf("growth: invalid snapshot object")
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("growth: trailing snapshot data")
+	}
+
+	for _, key := range required {
+		raw, ok := seen[key]
+		if !ok || (string(raw) == "null" && key != "Issues" && key != "ExcludedPaths" && key != "ExcludedMatches" && key != "Entries") {
+			return fmt.Errorf("growth: missing snapshot field %s", key)
+		}
+	}
+	return nil
 }
 
 var diskGrowthCmd = &cobra.Command{
@@ -78,7 +135,7 @@ copy-on-write sharing and snapshots can make estimates differ from reclaimable s
 		if JsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Root: %s\nObserved allocated change: %d bytes\nRate: %d bytes/day (threshold %d)\nAlert: %t\nDaily key: %s\n", report.Path, report.DeltaBytes, report.BytesPerDay, report.ThresholdBytesPerDay, report.Alert, report.AlertKey)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Root: %s\nObservations: %s to %s\nAllocated-block estimates, report only; not guaranteed reclaimable.\nObserved allocated change: %d bytes\nRate: %d bytes/day (threshold %d)\nThreshold exceeded: %t\nMax depth: %d; requested exclusions: %q; matched exclusions: %q\nDaily key: %s\n", report.Path, report.BeforeAt.Format(time.RFC3339), report.AfterAt.Format(time.RFC3339), report.DeltaBytes, report.BytesPerDay, report.ThresholdBytesPerDay, report.ThresholdExceeded, report.MaxDepth, report.ExcludedPaths, report.ExcludedMatches, report.AlertKey)
 		return err
 	},
 }

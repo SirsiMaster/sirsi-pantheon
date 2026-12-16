@@ -28,8 +28,11 @@ Unmatched filters and spelling ambiguities mark the scan incomplete. Matching is
 walk is not an adversarial filesystem sandbox: concurrent path changes can
 alter what is observed.
 
-`CompareGrowth` accepts two complete `AnalyzeResult` snapshots from the same
-path with available allocation and device-boundary observations, separated by at
-least one hour. It reports signed growth normalized to 24 hours and a deterministic
-root/UTC-day key. It does not verify snapshot provenance or persistent volume
-identity, schedule scans, deliver alerts, or implement durable deduplication.
+`CompareGrowth` accepts two version-1 `AnalyzeResult` snapshots from the same
+root and scope with matching local fingerprints and available allocation and
+device-boundary observations, separated by at least one hour. Scoped snapshots
+must have no issues and matching requested and observed exclusions. It reports signed growth normalized to 24 hours and a deterministic
+root/UTC-day key. The hashed machine-and-root fingerprint can correlate reports and is only a
+comparability hint: it does not authenticate snapshots or guarantee persistent
+volume identity. It does not schedule scans, deliver alerts, or implement durable
+deduplication.

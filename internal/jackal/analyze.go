@@ -3,6 +3,8 @@ package jackal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,8 +15,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/machineid"
 )
 
 // DirEntry is a top-level entry and its observed recursive sizes.
@@ -40,6 +45,9 @@ type AnalyzeIssue struct {
 // filesystem snapshots can still make this differ from space actually freed.
 type AnalyzeResult struct {
 	Path                  string
+	SnapshotVersion       int
+	RootIdentity          string // local fingerprint; empty when identity is unavailable
+	MaxDepth              int
 	TotalSize             int64 // logical bytes observed
 	AllocatedBytes        int64 // observed filesystem blocks, including root directory
 	AllocationAvailable   bool
@@ -90,6 +98,10 @@ func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(st
 }
 
 func analyzeWithExclusions(ctx context.Context, path string, maxDepth int, exclude []string, readRoot func(string) ([]os.DirEntry, error), walk func(string, fs.WalkDirFunc) error) (*AnalyzeResult, error) {
+	return analyzeWithDependencies(ctx, path, maxDepth, exclude, readRoot, walk, machineid.ProbeContext)
+}
+
+func analyzeWithDependencies(ctx context.Context, path string, maxDepth int, exclude []string, readRoot func(string) ([]os.DirEntry, error), walk func(string, fs.WalkDirFunc) error, identity func(context.Context) string) (*AnalyzeResult, error) {
 	// Validate before inspecting even the root.
 	exclusions := make([]string, 0, len(exclude))
 	seenExclusions := make(map[string]bool)
@@ -138,13 +150,24 @@ func analyzeWithExclusions(ctx context.Context, path string, maxDepth int, exclu
 	}
 	entries, rootReadErr := readRoot(path)
 
-	result := &AnalyzeResult{Path: path, Complete: true, ScopeComplete: true, ExcludedPaths: exclusions, StartedAt: start.UTC()}
+	result := &AnalyzeResult{Path: path, SnapshotVersion: 1, MaxDepth: maxDepth, Complete: true, ScopeComplete: true, ExcludedPaths: exclusions, StartedAt: start.UTC()}
 	result.VolumeAvailableBytes, result.VolumeAvailableKnown = analyzeVolumeAvailable(path)
 	rootMeta, ok := analyzeFileMetadata(info)
 	result.AllocationAvailable = ok
 	result.DeviceBoundaryChecked = ok
 	if ok {
 		result.AllocatedBytes = rootMeta.allocated
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 2*time.Second)
+		machine := identity(probeCtx)
+		cancelProbe()
+		validIdentityScope := utf8.ValidString(path)
+		for _, name := range exclusions {
+			validIdentityScope = validIdentityScope && utf8.ValidString(name)
+		}
+		if machine != "" && rootMeta.id.inode != 0 && validIdentityScope {
+			digest := sha256.Sum256([]byte(fmt.Sprintf("sirsi-disk-root-v1\x00%s\x00%d\x00%d", machine, rootMeta.id.device, rootMeta.id.inode)))
+			result.RootIdentity = hex.EncodeToString(digest[:])
+		}
 	}
 	seen := make(map[analyzeFileID]struct{})
 	addIssue := func(p, reason string) {
