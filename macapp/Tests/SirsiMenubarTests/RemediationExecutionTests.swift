@@ -2,6 +2,44 @@ import XCTest
 @testable import SirsiMenubar
 
 final class RemediationExecutionTests: XCTestCase {
+    func testSavedScanCoverageIsHonestForPartialAndLegacyResults() throws {
+        func scan(_ extra: String) throws -> ScanResult {
+            let json = "{\"timestamp\":\"now\",\"total_size\":0,\"findings\":[]" + extra + "}"
+            return try JSONDecoder().decode(ScanResult.self, from: Data(json.utf8))
+        }
+        XCTAssertNil(try scan(",\"coverage\":\"no_reported_errors\"").coverageWarning)
+        XCTAssertNotNil(try scan(",\"coverage\":\"partial\"").coverageWarning)
+        XCTAssertNotNil(try scan("").coverageWarning)
+        XCTAssertNotNil(try scan(",\"coverage\":\"future-value\"").coverageWarning)
+    }
+
+    @MainActor func testScanReceiptKeepsIncompleteOutcomeVisibleUntilSuccess() {
+        let engine = SirsiEngine()
+        engine.applyScanReceipt(CommandExecution(timedOut: true, childState: .exitUnknown))
+        XCTAssertEqual(engine.lastScanError, "Capture deadline expired; execution outcome is not confirmed.")
+        engine.lastError = "unrelated operation"
+        XCTAssertNotNil(engine.lastScanError, "another operation must not erase the scan failure")
+        engine.applyScanReceipt(CommandExecution(exitCode: 0, childState: .exitConfirmed))
+        XCTAssertNil(engine.lastScanError)
+    }
+
+    @MainActor func testScanTaskRejectsDuplicateAndCanBeCancelled() async throws {
+        let engine = SirsiEngine()
+        var calls = 0
+        engine.startScan {
+            calls += 1
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        engine.startScan { calls += 100 }
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(engine.scanInProgress)
+        engine.cancelScan()
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(engine.scanInProgress)
+        XCTAssertEqual(calls, 1)
+    }
+
     @MainActor func testLegacyDockerFindingIsNotOfferedForTrash() throws {
         let engine = SirsiEngine()
         let json = "{\"path\":\"/var/run/docker.sock\",\"size_bytes\":100,\"severity\":\"safe\",\"description\":\"Docker\",\"rule\":\"docker_dangling_images\"}"

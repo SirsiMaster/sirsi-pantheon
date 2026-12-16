@@ -3350,7 +3350,6 @@ struct ScanCleanView: View {
     // impersonate a destructive cleanup here. This screen owns its own visible
     // operation state so an unrelated background read cannot trap someone on
     // “Moving selected items to Trash…”.
-    @State private var isScanning = false
     @State private var isCleaning = false
 
     private var selectedSafe: [Finding] { engine.safe.filter { selected.contains($0.path) } }
@@ -3366,12 +3365,15 @@ struct ScanCleanView: View {
         }
         .navigationTitle("Scan & Clean")
         .task { if !didInit { didInit = true; syncSelection() } }
+        .onChange(of: engine.scanInProgress) { running in
+            if !running && engine.lastScanError == nil { syncSelection() }
+        }
     }
 
     @ViewBuilder private var content: some View {
         if let resultLine {
             resultState(resultLine)
-        } else if isScanning || isCleaning {
+        } else if engine.scanInProgress || isCleaning {
             progressState
         } else if engine.safe.isEmpty && engine.caution.isEmpty {
             emptyState
@@ -3388,6 +3390,10 @@ struct ScanCleanView: View {
             ProgressView()
             Text(isCleaning ? "Moving selected items to Trash…" : "Scanning your Mac for waste…")
                 .sirsiFont(.callout).foregroundStyle(.secondary)
+            if engine.scanInProgress {
+                Button("Cancel scan") { engine.cancelScan() }
+                    .buttonStyle(.bordered).sirsiFont(.callout)
+            }
         }
         .frame(maxWidth: .infinity).padding(.top, 60)
     }
@@ -3402,23 +3408,22 @@ struct ScanCleanView: View {
                  ? "Scan your Mac to find reclaimable waste."
                  : "Nothing reclaimable to review right now.")
                 .sirsiFont(.callout).multilineTextAlignment(.center)
-            if let error = engine.lastError {
+            if let error = engine.lastScanError {
                 Text("Scan failed: \(error)")
                     .sirsiFont(.caption).foregroundStyle(.red)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
+            if let warning = engine.scanCoverageWarning {
+                Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+            }
             Button {
-                Task {
-                    isScanning = true
-                    await engine.rescan()
-                    syncSelection()
-                    isScanning = false
-                }
+                startScan()
             } label: {
-                Label(engine.lastError == nil ? "Scan now" : "Try again", systemImage: "magnifyingglass")
+                Label(engine.lastScanError == nil ? "Scan now" : "Try again", systemImage: "magnifyingglass")
             }
             .buttonStyle(.borderedProminent).controlSize(.large).tint(gold)
-            .disabled(isScanning)
+            .disabled(engine.scanInProgress)
         }
         .frame(maxWidth: .infinity).padding(24)
     }
@@ -3439,6 +3444,18 @@ struct ScanCleanView: View {
 
     private var reviewList: some View {
         MaybeList {
+            if let warning = engine.scanCoverageWarning {
+                Section {
+                    Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                }
+            }
+            if let error = engine.lastScanError {
+                Section {
+                    Text("The latest scan did not complete: \(error) Previous results may be stale.")
+                        .sirsiFont(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Try scan again") { startScan() }.buttonStyle(.bordered).sirsiFont(.callout)
+                }
+            }
             Section {
                 ForEach(engine.safe) { f in
                     itemRow(f, toggleable: true)
@@ -3534,6 +3551,10 @@ struct ScanCleanView: View {
 
     private func toggle(_ path: String) {
         if selected.contains(path) { selected.remove(path) } else { selected.insert(path) }
+    }
+
+    private func startScan() {
+        engine.startScan()
     }
 
     private func cleanSelection(includeCaution: Bool = false) async {
