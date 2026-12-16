@@ -1,1 +1,1 @@
-- Classify a direct release-notes-only Git successor and check the code parent's full CI separately from the successor's documentation and secrets checks. This evidence does not authorize publication or establish artifact equivalence.
+- Classify a direct release-notes-only Git successor and observe the code parent's full CI separately from the successor's documentation and secrets checks. This evidence does not authorize publication or establish artifact equivalence.

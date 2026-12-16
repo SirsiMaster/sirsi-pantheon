@@ -57,3 +57,16 @@ push workflows as distinct exact-SHA observations. Its JSON input must come from
 authenticated, complete GitHub responses; the qualifier cannot authenticate a
 caller-provided snapshot. The release train does not yet invoke this path, and
 it does not supply a publisher claim or a resume operation.
+
+`python3 scripts/release-transition-observe.py <parent-sha> <candidate-sha> --output <new-private-file>`
+collects those GitHub push snapshots using the configured fleet robot and emits
+a JSON observation containing the selected workflow identities and raw pages.
+It does not create a branch, tag, workflow, signing job, or release. Its result
+spans a non-atomic collection interval and does not review the notes or authorize a
+publisher. Use a trusted private parent directory. The output is create-only and
+owner-readable; the command prints its path and hash, not the raw pages. An
+interrupted or failed write may leave a partial file; inspect that file before
+choosing a new output path. The observer requires a single-threaded main
+process at entry and assumes no thread starts or independently reaps its child
+during observation. It requires default SIGCHLD handling; SIGKILL cannot be
+handled.
