@@ -43,8 +43,8 @@ reconciliation. Safe to run from any context, including audit scripts.
   Pending by agent:
     claude-pantheon: 3
   Agent CLI health:
-    claude: ok
-    codex:  needs-login — not authenticated (blocking 2 items)
+    claude: auth-unverified — authentication unverified: authentication not checked by metadata-only node status
+    codex:  auth-unverified — authentication unverified: authentication not checked by metadata-only node status
 ```
 
 ## Reading the output
@@ -57,15 +57,18 @@ reconciliation. Safe to run from any context, including audit scripts.
 - **Recent failures** — last 5 work-queue dispatch failures, newest first.
 - **Daemon** — `ok` / `go-run` / `configured-binary-missing` (the ADR-023
   binary-drift class surfaces here automatically).
-- **Agent CLI health** — `needs-login` means the CLI is installed but
-  unauthenticated; the count in parentheses is how many inbox items are
-  blocked behind that auth failure.
+- **Agent CLI health** — the default status reports CLI presence and leaves
+  authentication unverified. It does not run a model request or treat a version
+  response as proof of authentication. An explicitly supplied diagnostic can
+  report an authentication failure as `auth-unavailable`; unverified status
+  alone is not counted as a login blocker.
 
 ## Flags
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `--json` | `false` | Output raw JSON. The shape is **contract-identical** to `GET /api/node-status` (same schema; the CLI pretty-prints with 2-space indent, the HTTP body uses compact encoding). Safe to pipe to `jq`. |
+| `--probe-timeout-ms` | `5000` | Accepted for compatibility; metadata-only node status does not run an agent authentication probe, so the value has no effect. |
 
 ## JSON shape
 
@@ -94,6 +97,8 @@ The `summary` view returns a smaller `OpsSummary` shape with:
   `recent_failure_count` / `suspended_threads` — pure rollups.
 - `has_drift_or_auth_issue` + `worst_icon` (🟢/🟡/🔴) for the menubar's lead
   row.
+- `auth_unverified` when a present agent CLI has no authentication conclusion;
+  this is informational and does not assert a login failure.
 - `agents[]` — bounded to 12 rows (top-N by pending+live signal), with
   `more_agents` carrying the count of agents not shown.
 

@@ -65,7 +65,8 @@ type OpsSummary struct {
 	// Drift / health flags — true if any agent CLI has auth issues, daemon misconfig,
 	// or the binary drift detector (ADR-023) found a stale sibling.
 	HasDriftOrAuthIssue bool   `json:"has_drift_or_auth_issue"`
-	WorstIcon           string `json:"worst_icon,omitempty"` // glyph hint for the menubar's lead row
+	AuthUnverified      bool   `json:"auth_unverified,omitempty"` // at least one present CLI has no auth conclusion
+	WorstIcon           string `json:"worst_icon,omitempty"`      // glyph hint for the menubar's lead row
 
 	// Bounded agent list — top-N agents by pending+live signal, others collapsed.
 	Agents     []AgentSummary `json:"agents"`
@@ -135,9 +136,11 @@ func Summarize(ns *router.NodeStatus, max int) OpsSummary {
 	// alarm: nothing the user could click would clear it). See feedback
 	// "surfaces_current_actionable_only".
 	for _, h := range ns.AgentHealth {
+		if h.CLIFound && !h.AuthOK && !h.NeedsLogin {
+			sum.AuthUnverified = true
+		}
 		if h.CLIFound && h.NeedsLogin {
 			sum.HasDriftOrAuthIssue = true
-			break
 		}
 	}
 	if !sum.HasDriftOrAuthIssue {

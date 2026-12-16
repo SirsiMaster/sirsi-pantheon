@@ -10,6 +10,13 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 )
 
+func TestOpsLeadRowReportsUnverifiedAuthentication(t *testing.T) {
+	row := opsLeadRow(dashboard.OpsSummary{AuthUnverified: true})
+	if !strings.Contains(row, "auth unverified") {
+		t.Fatalf("unverified authentication is missing from the menu: %s", row)
+	}
+}
+
 func TestOpsLeadRow(t *testing.T) {
 	// Healthy: default glyph, compact roll-up.
 	if got := opsLeadRowAt(dashboard.OpsSummary{LiveThreadCount: 5, QueueOpenItems: 2}, time.Now()); got != "🟢 ops: 5 live · 0 stale · 2 queued · age unknown" {
@@ -88,8 +95,8 @@ func TestOpsAgentRows(t *testing.T) {
 		!strings.Contains(rows[1], "2 old") || !strings.Contains(rows[1], "3 pending") {
 		t.Errorf("row1 = %q", rows[1])
 	}
-	// Needs-login agent: 🔑 + "needs login" (precedence over live count).
-	if !strings.Contains(rows[2], "🔑") || !strings.Contains(rows[2], "needs login") {
+	// An explicit auth failure takes precedence over the live count.
+	if !strings.Contains(rows[2], "🔑") || !strings.Contains(rows[2], "authentication unavailable") {
 		t.Errorf("row2 = %q", rows[2])
 	}
 	// Overflow row.

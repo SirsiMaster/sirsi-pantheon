@@ -162,11 +162,9 @@ struct CommandResult: Decodable {
 // both sources. The surface only RENDERS what Go already decided; it never
 // re-aggregates fabric state.
 
-// RBAgentHealth mirrors agent_health[]. The three auth outcomes are distinct on
-// purpose (honest-auth, ADR-026): only needsLogin is an ACTIONABLE blocker the
-// operator can clear by re-authing. degraded is an inconclusive probe (a cold CLI
-// start that timed out) — informational, never an alarm. authOk==false alone is
-// ambiguous, so the surface branches on needsLogin / degraded, never authOk.
+// RBAgentHealth mirrors agent_health[]. Metadata-only node status reports
+// authentication as unverified; an explicitly supplied diagnostic can report
+// success or an authentication failure. authOk==false alone is ambiguous.
 struct RBAgentHealth: Decodable, Identifiable {
     var id: String { agentType }
     let agentType: String

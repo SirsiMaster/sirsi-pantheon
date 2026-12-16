@@ -1910,28 +1910,6 @@ struct FleetTile: View {
 // alarm — nothing the user clicks would clear it, so it must not read red
 // (feedback_surfaces_current_actionable_only). A healthy fabric reads calm green.
 
-// openAgentSignIn launches an installed, interactive agent application rather
-// than ejecting an operator into Terminal. Authentication stays user-owned, but
-// Pantheon owns the recovery path: it opens the right app and verifies the
-// fabric again when the person returns.
-@MainActor
-func openAgentSignIn(_ agentType: String) -> Bool {
-    let type = agentType.lowercased()
-    let bundleID: String?
-    if type.contains("claude") {
-        bundleID = "com.anthropic.claudefordesktop"
-    } else if type.contains("codex") || type.contains("openai") {
-        bundleID = "com.openai.codex"
-    } else {
-        bundleID = nil
-    }
-    guard let bundleID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-        return false
-    }
-    NSWorkspace.shared.open(url)
-    return true
-}
-
 // Some evidence views expose a copy affordance for immutable references. This
 // is separate from the retired Terminal workflow: the user remains in the app
 // and can paste a receipt or identifier wherever they choose.
@@ -2219,14 +2197,14 @@ struct RaFabricView: View {
 
                     // ── Inconclusive probes (plain info, never an alarm) ────
                     if !engine.routerDegraded.isEmpty {
-                        SectionLabel("PROBE INCONCLUSIVE — INFORMATIONAL")
+                        SectionLabel("AUTHENTICATION — UNVERIFIED")
                         ForEach(engine.routerDegraded) { h in
                             HStack(alignment: .top, spacing: 8) {
                                 Text("🛈").sirsiFont(.callout)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(h.agentType) — auth check inconclusive")
+                                    Text("\(h.agentType) — authentication not verified")
                                         .sirsiFont(12, weight: .medium)
-                                    Text("The CLI didn't answer in time (a cold start), so we can't confirm login. This is not a logout — it clears on its own and blocks nothing.")
+                                    Text("The agent is present, but this observation does not establish whether authentication works. No login failure is inferred.")
                                         .sirsiFont(.caption).foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -2483,16 +2461,19 @@ struct SectionLabel: View {
     }
 }
 
-// AuthBlockerCard surfaces a REAL logout (needs_login) with an in-app recovery
-// route. Pantheon opens the installed interactive agent, then verifies the Ra
-// fabric when the operator returns; it never turns the problem into a shell
-// command the user must reconstruct.
+func agentAuthRefreshMessage(refreshed: Bool) -> String {
+    refreshed
+        ? "Status refreshed. Authentication may still be unverified; review the current evidence."
+        : "Status could not be refreshed. The previous observation may be stale."
+}
+
+// An explicit authentication failure is distinct from an unverified status.
+// Refreshing the board does not itself prove that the route is repaired.
 struct AuthBlockerCard: View {
     @ObservedObject var engine: SirsiEngine
     let health: RBAgentHealth
     @State private var rechecking = false
     @State private var recheckResult: String?
-    @State private var agentLaunchResult: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2501,55 +2482,35 @@ struct AuthBlockerCard: View {
                     .sirsiFont(16)
                     .foregroundStyle(gold)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(health.agentType) needs re-login")
+                    Text("\(health.agentType) authentication unavailable")
                         .sirsiFont(14, weight: .semibold)
                     Text(blockedNote).sirsiFont(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            Text("Pantheon can open the installed \(health.agentType) app for sign-in. Complete sign-in there, return here, and Pantheon will verify the live fabric.")
+            Text("The configured agent authentication route needs attention. Review the current evidence in Ma'at.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button {
-                    agentLaunchResult = openAgentSignIn(health.agentType)
-                        ? "Opened \(health.agentType). Finish its sign-in, then recheck this fabric."
-                        : "Pantheon could not locate a compatible installed \(health.agentType) app. Open Ma'at for a guided local resolution instead."
-                } label: {
-                    Label("Open \(health.agentType)", systemImage: "arrow.up.forward.app")
-                }.buttonStyle(.borderedProminent).tint(gold)
-                NavLink { MaatWorkspaceView(engine: engine) } label: {
-                    Label("Guided resolution", systemImage: "checkmark.seal")
-                }.buttonStyle(.bordered)
-            }
+            NavLink { MaatWorkspaceView(engine: engine) } label: {
+                Label("Review in Ma'at", systemImage: "checkmark.seal")
+            }.buttonStyle(.bordered)
             Button {
                 rechecking = true
                 recheckResult = nil
                 Task {
-                    await engine.loadRouterBoard()
-                    let stillBlocked = engine.routerAuthBlockers.contains { $0.id == health.id }
-                    recheckResult = stillBlocked
-                        ? "\(health.agentType) is still waiting for its sign-in to finish. Complete the sign-in in the app Pantheon opened, then recheck this fabric here."
-                        : "Rechecked the live fabric — this sign-in blocker is cleared."
+                    let refreshed = await engine.loadRouterBoard(force: true)
+                    recheckResult = agentAuthRefreshMessage(refreshed: refreshed)
                     rechecking = false
                 }
             } label: {
-                Label(rechecking ? "Checking fabric…" : "I've signed in — recheck", systemImage: "arrow.clockwise")
+                Label(rechecking ? "Checking fabric…" : "Refresh status", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(gold)
+            .buttonStyle(.bordered)
             .disabled(rechecking)
-            if let agentLaunchResult {
-                Label(agentLaunchResult, systemImage: agentLaunchResult.hasPrefix("Opened") ? "arrow.up.forward.app.fill" : "checkmark.seal")
-                    .sirsiFont(.caption)
-                    .foregroundStyle(agentLaunchResult.hasPrefix("Opened") ? Color.secondary : Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             if let recheckResult {
-                Label(recheckResult, systemImage: recheckResult.hasPrefix("Rechecked") ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                Label(recheckResult, systemImage: "info.circle")
                     .sirsiFont(.caption)
-                    .foregroundStyle(recheckResult.hasPrefix("Rechecked") ? .green : .secondary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
