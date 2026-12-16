@@ -645,13 +645,13 @@ private struct MaatPrimaryScrollOffsetProbe: NSViewRepresentable {
                     Button { Task { await load() } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.bordered)
                     .disabled(loading)
                     if let history = casebook.history, let cursor = history.nextCursor {
                         Button { Task { await load(cursor: cursor) } } label: {
                             Label(history.coverage == "partial" ? "Continue history search" : "Load older", systemImage: "clock.arrow.circlepath")
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
                         .disabled(loading || historyRefresh.state.restartRequired)
                     }
                 }
@@ -2177,7 +2177,7 @@ struct MaatKnownFailureProposalsView: View {
                 .accessibilityLabel("Filter Ma'at decisions")
                 .onSubmit { Task { await load(query: query) } }
             Button("Search") { Task { await load(query: query) } }
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
                 .accessibilityHint("Searches retained history before applying the page limit.")
             if !query.isEmpty {
                 Button {
@@ -2407,7 +2407,7 @@ struct MaatKnowledgeView: View {
                 Button { Task { await load() } } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
                 .disabled(loading)
             }
             .padding(.horizontal, 16)

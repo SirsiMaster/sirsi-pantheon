@@ -2884,10 +2884,13 @@ struct AnubisView: View {
     // return must preserve the explicit-retry fence, never create new intent.
     @ObservedObject var workflow: TrashWorkflow
     @State private var historyExpanded = false
+    private let initialBrowse: @MainActor () async -> CommandExecution
 
-    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil) {
+    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil, initialBrowse: (@MainActor () async -> CommandExecution)? = nil) {
         self.engine = engine
-        self.workflow = workflow ?? TrashWorkflow()
+        let resolved = workflow ?? TrashWorkflow()
+        self.workflow = resolved
+        self.initialBrowse = initialBrowse ?? { await engine.trashList(browser: resolved.browser) }
     }
 
     var body: some View {
@@ -2938,10 +2941,13 @@ struct AnubisView: View {
                         if page.directory != "." { Button("Browse parent folder") { browseParent(page) } }
                         ForEach(page.entries, id: \.path) { member in
                             HStack(alignment: .top) {
-                                Button { workflow.toggle(member) } label: {
-                                    Label(member.path, systemImage: workflow.selected.contains(member.path) ? "checkmark.square" : "square")
-                                        .sirsiFont(12).fixedSize(horizontal: false, vertical: true)
-                                }.buttonStyle(.plain)
+                                Toggle(isOn: Binding(
+                                    get: { workflow.selected.contains(member.path) },
+                                    set: { workflow.setSelected(member, selected: $0) }
+                                )) {
+                                    Text(member.path).sirsiFont(12).fixedSize(horizontal: false, vertical: true)
+                                }
+                                .toggleStyle(.checkbox)
                                 if member.identity.type == "directory" {
                                     Button("Open folder") {
                                         let request = TrashBrowseRequest(directory: member.path, root: page.root)
@@ -3136,7 +3142,7 @@ struct AnubisView: View {
             }
         }
         .task {
-            await workflow.loadInitial { await engine.trashList(browser: workflow.browser) }
+            await workflow.loadInitial(capture: initialBrowse)
         }
         .onAppear { workflow.activateBrowse() }
         .onDisappear { workflow.cancelBrowse(); workflow.cancelHistoryRead() }
@@ -3487,16 +3493,16 @@ struct ScanCleanView: View {
     private func itemRow(_ f: Finding, toggleable: Bool) -> some View {
         HStack(spacing: 8) {
             if toggleable {
-                Button { toggle(f.path) } label: {
-                    // 15pt glyph in a padded region — a bare icon toggle was a
-                    // ~15pt target you had to poke at (same class as BackBar).
-                    Image(systemName: selected.contains(f.path) ? "checkmark.circle.fill" : "circle")
-                        .sirsiFont(15)
-                        .foregroundStyle(selected.contains(f.path) ? gold : Color.secondary)
-                        .sirsiFrame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Toggle("Select \(f.description): \(f.path)", isOn: Binding(
+                    get: { selected.contains(f.path) },
+                    set: { shouldSelect in
+                        if shouldSelect { selected.insert(f.path) } else { selected.remove(f.path) }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .accessibilityLabel("Select \(f.description): \(f.path)")
+                .sirsiFrame(width: 34, height: 34)
             }
             NavLink { ItemDetailView(engine: engine, finding: f) } label: {
                 HStack(spacing: 8) {
@@ -3547,10 +3553,6 @@ struct ScanCleanView: View {
         } message: {
             Text("These items are recoverable in Trash, but may take time or network bandwidth to rebuild. Pantheon will move only the \(selected.count) item\(selected.count == 1 ? "" : "s") you selected.")
         }
-    }
-
-    private func toggle(_ path: String) {
-        if selected.contains(path) { selected.remove(path) } else { selected.insert(path) }
     }
 
     private func startScan() {

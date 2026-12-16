@@ -7,6 +7,75 @@ final class FeaturePanelViewportTests: XCTestCase {
     private let panelSize = NSSize(width: 560, height: 460)
 
     @MainActor
+    func testScanSelectionNativeCheckboxAccessibilityPress() throws {
+        let oracle = independentCheckboxOracle()
+        guard oracle.available else { throw XCTSkip("Independent native accessibility oracle unavailable; scan checkbox interaction UNVERIFIED. \(oracle.diagnostics)") }
+        let engine = SirsiEngine()
+        let raw = #"{"path":"/tmp/pantheon-synthetic-cache","size_bytes":100,"severity":"safe","description":"Synthetic cache"}"#
+        engine.findings = [try JSONDecoder().decode(Finding.self, from: Data(raw.utf8))]
+        let window = try host(ScanCleanView(engine: engine).environmentObject(Nav()))
+        defer { window.close() }
+        let label = "Select Synthetic cache: /tmp/pantheon-synthetic-cache"
+        let initial = try waitForAccessibilityTree(window) { snapshot in
+            snapshot.checkboxes.contains { box in
+                box.labels.contains(label) && ((box.element as? NSAccessibilityProtocol)?.accessibilityValue() as? NSNumber)?.intValue == 1
+            }
+        }
+        let checkbox = try XCTUnwrap(initial.checkboxes.first { $0.labels.contains(label) }, initial.diagnostics)
+        let control = try XCTUnwrap(checkbox.element as? NSAccessibilityProtocol)
+        XCTAssertEqual((control.accessibilityValue() as? NSNumber)?.intValue, 1, "safe finding starts selected")
+        XCTAssertTrue(control.accessibilityPerformPress())
+        let changed = try waitForAccessibilityTree(window) { snapshot in
+            snapshot.checkboxes.contains { box in
+                box.labels.contains(label) && ((box.element as? NSAccessibilityProtocol)?.accessibilityValue() as? NSNumber)?.intValue == 0
+            }
+        }
+        XCTAssertTrue(changed.checkboxes.contains { box in
+            box.labels.contains(label) && ((box.element as? NSAccessibilityProtocol)?.accessibilityValue() as? NSNumber)?.intValue == 0
+        }, changed.diagnostics)
+    }
+
+    @MainActor
+    func testTrashSelectionNativeCheckboxAccessibilityPress() async throws {
+        let oracle = independentCheckboxOracle()
+        guard oracle.available else { throw XCTSkip("Independent native accessibility oracle unavailable; Trash checkbox interaction UNVERIFIED. \(oracle.diagnostics)") }
+        let root = TrashIdentity(device: 1, inode: 2, uid: 501, mode: 0o040700, size: 0, mtime_ns: 10, ctime_ns: 10, type: "directory")
+        let identity = TrashIdentity(device: 1, inode: 3, uid: 501, mode: 0o100600, size: 4, mtime_ns: 10, ctime_ns: 10, type: "file")
+        let member = TrashMember(path: "synthetic-entry", identity: identity)
+        let page = TrashPage(schema: "pantheon.trash-browse.v3", status: "page", uid: 501, root: root,
+                             directory: ".", containers: [], entries: [member], blocked: [],
+                             work: TrashBrowseWork(native_calls: 1, bytes: 4, inspected: 1),
+                             generation: String(repeating: "a", count: 64), more: false, next: nil, errors: [])
+        let workflow = TrashWorkflow()
+        let data = try JSONEncoder().encode(page)
+        await workflow.loadInitial { CommandExecution(stdout: data, exitCode: 0, childState: .exitConfirmed) }
+        XCTAssertEqual(workflow.phase, .browsing)
+        var unexpectedReads = 0
+        let view = EmptyTrashView(engine: SirsiEngine(), workflow: workflow, initialBrowse: {
+            unexpectedReads += 1
+            return CommandExecution(stdout: data, exitCode: 0, childState: .exitConfirmed)
+        }).environmentObject(Nav())
+        let window = try host(view)
+        defer { window.close() }
+        let initial = try waitForAccessibilityTree(window) { $0.checkboxes.contains { $0.labels.contains(member.path) } }
+        let checkbox = try XCTUnwrap(initial.checkboxes.first { $0.labels.contains(member.path) }, initial.diagnostics)
+        let control = try XCTUnwrap(checkbox.element as? NSAccessibilityProtocol)
+        XCTAssertEqual((control.accessibilityValue() as? NSNumber)?.intValue, 0)
+        XCTAssertTrue(control.accessibilityPerformPress())
+        for _ in 0..<40 where !workflow.selected.contains(member.path) { settle(window) }
+        XCTAssertEqual(workflow.selected, [member.path])
+        XCTAssertNil(workflow.approval, "selecting a checkbox must not authorize deletion")
+        XCTAssertEqual(unexpectedReads, 0, "the preloaded fixture must not re-read on its first appearance")
+        window.close()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let reopened = try host(view)
+        defer { reopened.close() }
+        for _ in 0..<40 where unexpectedReads == 0 { settle(reopened) }
+        XCTAssertEqual(unexpectedReads, 1, "reappearance reads only the injected fixture")
+        XCTAssertNil(workflow.approval)
+    }
+
+    @MainActor
     func testFullDiskAccessGuideNativeScrollGeometry() throws {
         let nav = Nav()
         let guide = FDAGuideView(returnToTrash: true).environmentObject(nav)
@@ -198,6 +267,7 @@ final class FeaturePanelViewportTests: XCTestCase {
     private struct AXSnapshot {
         var strings: Set<String> = []
         var buttons: [AXButton] = []
+        var checkboxes: [AXButton] = []
         var diagnostics = ""
     }
 
@@ -244,6 +314,31 @@ final class FeaturePanelViewportTests: XCTestCase {
     }
 
     @MainActor
+    private func independentCheckboxOracle() -> AXOracleResult {
+        let common = independentAccessibilityOracle()
+        guard common.available else { return common }
+        var selected = false
+        do {
+            let checkbox = Toggle("Native SwiftUI AX checkbox control", isOn: Binding(get: { selected }, set: { selected = $0 }))
+                .toggleStyle(.checkbox)
+            let window = try host(checkbox)
+            defer { window.close() }
+            let label = "Native SwiftUI AX checkbox control"
+            let observed = try waitForAccessibilityTree(window) { $0.checkboxes.contains { $0.labels.contains(label) } }
+            guard let element = observed.checkboxes.first(where: { $0.labels.contains(label) })?.element as? NSAccessibilityProtocol,
+                  (element.accessibilityValue() as? NSNumber)?.intValue == 0,
+                  element.accessibilityPerformPress() else {
+                return AXOracleResult(available: false, diagnostics: observed.diagnostics + "\nIndependent checkbox role/value/press unavailable")
+            }
+            for _ in 0..<40 where !selected { settle(window) }
+            guard selected else { return AXOracleResult(available: false, diagnostics: observed.diagnostics + "\nIndependent checkbox press did not update state") }
+            return AXOracleResult(available: true, diagnostics: observed.diagnostics + "\nIndependent checkbox press passed")
+        } catch {
+            return AXOracleResult(available: false, diagnostics: "Independent checkbox oracle error: \(error)")
+        }
+    }
+
+    @MainActor
     private func waitForAccessibilityTree(_ window: NSWindow, matching matches: (AXSnapshot) -> Bool) throws -> AXSnapshot {
         var snapshot = try accessibilityTree(window)
         for _ in 0..<40 {
@@ -284,6 +379,9 @@ final class FeaturePanelViewportTests: XCTestCase {
             }
             if role == NSAccessibility.Role.button.rawValue, !labels.isEmpty {
                 snapshot.buttons.append(AXButton(element: element, labels: labels))
+            }
+            if role == NSAccessibility.Role.checkBox.rawValue, !labels.isEmpty {
+                snapshot.checkboxes.append(AXButton(element: element, labels: labels))
             }
             if diagnostics.count < 64 {
                 diagnostics.append("\(type(of: element)) role=\(role ?? "nil") formal=\(element is any NSAccessibilityProtocol) children=\(children.count) title=\((title ?? "nil").prefix(100)) description=\((description ?? "nil").prefix(100)) value=\((value ?? "nil").prefix(100))")
