@@ -867,9 +867,9 @@ func (rs *RemoteStore) ThreadBinding(threadID string) (ThreadBinding, error) {
 	return out, err
 }
 
-func (rs *RemoteStore) GetVerifiedOwnThread(ctx context.Context) (VerifiedOwnThread, error) {
-	var out VerifiedOwnThread
-	err := rs.callCtx(ctx, "GetVerifiedOwnThread", nil, &out)
+func (rs *RemoteStore) ObserveSessionThread(ctx context.Context) (SessionThreadObservation, error) {
+	var out SessionThreadObservation
+	err := rs.callCtx(ctx, "ObserveSessionThread", nil, &out)
 	return out, err
 }
 

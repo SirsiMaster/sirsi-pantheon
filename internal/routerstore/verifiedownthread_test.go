@@ -3,12 +3,13 @@ package routerstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestVerifiedOwnThreadBoundSnapshot(t *testing.T) {
+func TestSessionThreadObservationBoundSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name, host, tokenMachine, sessionHost, rowHost, payloadHost, payloadMachine, mutation string
 		want                                                                                  bool
@@ -66,8 +67,8 @@ func TestVerifiedOwnThreadBoundSnapshot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := context.WithValue(context.Background(), verifiedOwnThreadActorKey{}, verifiedOwnThreadActor{Session: sess, TokenID: tok.ID})
-			got, err := s.GetVerifiedOwnThread(ctx)
+			ctx := context.WithValue(context.Background(), sessionThreadActorKey{}, sessionThreadActor{Session: sess, TokenID: tok.ID})
+			got, err := s.ObserveSessionThread(ctx)
 			if (err == nil) != tc.want {
 				t.Fatalf("got %+v err=%v want success %v", got, err, tc.want)
 			}
@@ -78,18 +79,18 @@ func TestVerifiedOwnThreadBoundSnapshot(t *testing.T) {
 	}
 }
 
-func TestVerifiedOwnThreadRefusesUnstampedCaller(t *testing.T) {
+func TestSessionThreadObservationRefusesUnstampedCaller(t *testing.T) {
 	s, err := OpenPath(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if _, err := s.GetVerifiedOwnThread(context.Background()); err == nil {
+	if _, err := s.ObserveSessionThread(context.Background()); err == nil {
 		t.Fatal("unstamped caller accepted")
 	}
 }
 
-func TestVerifiedOwnThreadScopedHTTP(t *testing.T) {
+func TestSessionThreadObservationScopedHTTP(t *testing.T) {
 	t.Setenv("CODEX_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -102,19 +103,19 @@ func TestVerifiedOwnThreadScopedHTTP(t *testing.T) {
 	client := f.client("cloud-a")
 	client.threadID = "own"
 	defer func() { _ = client.Close() }()
-	got, err := client.GetVerifiedOwnThread(context.Background())
-	if err != nil || got.ThreadID != "own" || got.Binding != "logical-host" || got.PID != 42 {
+	got, err := client.ObserveSessionThread(context.Background())
+	if err != nil || got.ThreadID != "own" || got.Binding != "cloud-named-host" || got.PID != 42 {
 		t.Fatalf("own call: %+v %v", got, err)
 	}
 	if _, err := f.backend.exec(`UPDATE threads SET status='closed' WHERE thread_id='own'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.GetVerifiedOwnThread(context.Background()); err == nil {
+	if _, err := client.ObserveSessionThread(context.Background()); err == nil {
 		t.Fatal("closed envelope accepted")
 	}
 }
 
-func TestVerifiedOwnThreadBootstrapHTTPRefused(t *testing.T) {
+func TestSessionThreadObservationBootstrapHTTPRefused(t *testing.T) {
 	t.Setenv("CODEX_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -122,7 +123,49 @@ func TestVerifiedOwnThreadBootstrapHTTPRefused(t *testing.T) {
 	client := NewMemoryOnlyRemoteStore(f.url, "t0k")
 	client.host, client.agent, client.threadID = f.host, "cloud-a", "own"
 	defer func() { _ = client.Close() }()
-	if _, err := client.GetVerifiedOwnThread(context.Background()); err == nil {
+	if _, err := client.ObserveSessionThread(context.Background()); err == nil {
 		t.Fatal("bootstrap accepted")
+	}
+}
+
+// Cancellation is an operational error, not a claim that a token is revoked.
+func TestSessionThreadObservationPreservesCancellation(t *testing.T) {
+	s, err := OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx = context.WithValue(ctx, sessionThreadActorKey{}, sessionThreadActor{Session: Session{ID: "id", ThreadID: "thread"}, TokenID: "token"})
+	if _, err := s.ObserveSessionThread(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost cancellation: %v", err)
+	}
+}
+
+// A host token can mint a session naming a same-host sibling. This documents
+// the trust boundary: the response alone is not proof of process ownership.
+func TestSessionThreadObservationAllowsTokenHolderSibling(t *testing.T) {
+	s, err := OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	_, tok, err := s.MintHostToken("cloud-fixture", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.mintSessionForToken(tok.ID, "cloud-fixture", "agent", "runtime", "sibling")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"thread_id":"sibling","agent_id":"agent","status":"active","host":"cloud-fixture","pid":42,"start_time":"fixture"}`)
+	if err := s.UpsertThreads([]ThreadRecord{{ThreadID: "sibling", Agent: "agent", Host: "cloud-fixture", Status: "active", LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), sessionThreadActorKey{}, sessionThreadActor{Session: sess, TokenID: tok.ID})
+	got, err := s.ObserveSessionThread(ctx)
+	if err != nil || got.ThreadID != "sibling" {
+		t.Fatalf("host credential boundary: %+v %v", got, err)
 	}
 }
