@@ -32,6 +32,11 @@ func testFacade(t *testing.T) *Facade {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This fresh disposable database is known to be pre-cutover. Real
+	// existing ledgers must be classified through the coordinated transition.
+	if err := store.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
 	f := New(filepath.Join(t.TempDir(), "idea-router"), store)
 	writeTestRegistry(t, f.root)
 	t.Cleanup(func() { _ = f.Close() })

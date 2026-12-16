@@ -94,7 +94,16 @@ func (f *Facade) migrate(batchID, authorityID string, items []routerstore.Item) 
 	var bf routerstore.BackfillReport
 	var err error
 	if batchID == "" {
-		bf, err = f.store.Backfill(items)
+		// Only an explicitly classified file-authoritative ledger may accept
+		// this snapshot. The authority check and the upserts must share the
+		// store's cross-process writer transaction.
+		importer, ok := f.store.(interface {
+			BackfillLegacyGuarded([]routerstore.Item) (routerstore.BackfillReport, error)
+		})
+		if !ok {
+			return rep, fmt.Errorf("dispatch: migrate: store does not support guarded local legacy import")
+		}
+		bf, err = importer.BackfillLegacyGuarded(items)
 	} else if importer, ok := f.store.(interface {
 		BackfillWithBatch(string, string, []routerstore.Item) (routerstore.BackfillReport, error)
 	}); ok {

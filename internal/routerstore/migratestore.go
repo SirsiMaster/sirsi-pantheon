@@ -242,12 +242,156 @@ var ErrSourceMoved = errors.New("routerstore: source ledger changed during migra
 
 const conflictKeysCap = 20
 
+// legacyMigrationAuthority reads the raw source dump, before optional NUL
+// scrubbing: scrubbing must not turn an invalid authority into a valid one.
+func legacyMigrationAuthority(d Dump, scrubNUL bool) (string, bool, error) {
+	for _, table := range d.Tables {
+		if table.Table != "state" || len(table.rows) == 0 {
+			continue
+		}
+		cols := table.rows[0][0].([]string)
+		ki, vi := -1, -1
+		for i, col := range cols {
+			switch col {
+			case "key":
+				ki = i
+			case "value":
+				vi = i
+			}
+		}
+		if ki < 0 || vi < 0 {
+			return "", false, fmt.Errorf("%w: state schema missing key or value", ErrLegacyAuthority)
+		}
+		var authority string
+		found := false
+		for _, row := range table.rows[1:] {
+			key, ok := row[ki].(string)
+			if !ok {
+				return "", false, fmt.Errorf("%w: invalid state key", ErrLegacyAuthority)
+			}
+			if scrubNUL && key != legacyAuthorityKey && strings.ReplaceAll(key, "\x00", "") == legacyAuthorityKey {
+				return "", false, fmt.Errorf("%w: scrubbed state key would become reserved authority", ErrLegacyAuthority)
+			}
+			if key != legacyAuthorityKey {
+				continue
+			}
+			value, ok := row[vi].(string)
+			if !ok || (value != legacyFiles && value != legacyStore) {
+				return "", false, fmt.Errorf("%w: invalid source authority", ErrLegacyAuthority)
+			}
+			authority, found = value, true
+		}
+		return authority, found, nil
+	}
+	return "", false, nil
+}
+
+// scrubMigrationDump derives the import and its hashes from the same captured
+// raw rows. A second source read could observe a different reserved-key origin.
+func scrubMigrationDump(raw Dump) (Dump, error) {
+	var out Dump
+	overall := sha256.New()
+	for _, table := range raw.Tables {
+		if len(table.rows) == 0 {
+			return Dump{}, fmt.Errorf("scrub %s: missing column header", table.Table)
+		}
+		cols := table.rows[0][0].([]string)
+		order := make([]int, len(table.Columns))
+		for i, name := range table.Columns {
+			order[i] = -1
+			for j, col := range cols {
+				if name == col {
+					order[i] = j
+					break
+				}
+			}
+			if order[i] < 0 {
+				return Dump{}, fmt.Errorf("scrub %s: missing column %s", table.Table, name)
+			}
+		}
+		clean := TableDump{Table: table.Table, Columns: table.Columns, Rows: table.Rows, rows: [][]any{{cols}}}
+		var lines [][]byte
+		for _, original := range table.rows[1:] {
+			row := append([]any(nil), original...)
+			for i, cell := range row {
+				if value, ok := cell.(string); ok {
+					row[i] = strings.ReplaceAll(value, "\x00", "")
+				}
+			}
+			values := make([]any, len(order))
+			for i, idx := range order {
+				values[i] = normalizeCell(row[idx])
+			}
+			line, err := json.Marshal(values)
+			if err != nil {
+				return Dump{}, err
+			}
+			lines = append(lines, line)
+			clean.rows = append(clean.rows, row)
+		}
+		sort.Slice(lines, func(a, b int) bool { return bytes.Compare(lines[a], lines[b]) < 0 })
+		h := sha256.New()
+		for _, line := range lines {
+			h.Write(line)
+			h.Write([]byte{'\n'})
+		}
+		clean.SHA256 = hex.EncodeToString(h.Sum(nil))
+		out.Tables = append(out.Tables, clean)
+		overall.Write([]byte(clean.Table + ":" + clean.SHA256 + "\n"))
+	}
+	out.SHA256 = hex.EncodeToString(overall.Sum(nil))
+	return out, nil
+}
+
+func lockLegacyMigrationAuthority(w runner, dialectName string) error {
+	switch dialectName {
+	case "sqlite":
+		_, err := w.Exec(`UPDATE state SET value=value WHERE key=?`, legacyAuthorityKey)
+		return err
+	case "postgres":
+		// Serialize cooperating migrations without blocking unrelated state
+		// writers. Raw SQL, old binaries and any future writer that omits this
+		// lock can bypass it; old-writer exclusion and quiescence remain required.
+		_, err := w.Exec(`SELECT pg_advisory_xact_lock(1397314131, 1279345223)`)
+		return err
+	default:
+		return fmt.Errorf("unsupported destination dialect %q", dialectName)
+	}
+}
+
+// Check under the destination transaction's cooperative lock on real runs.
+// Dry runs intentionally use an unlocked observation and must be repeated at
+// execution; they do not reserve destination authority.
+func checkLegacyMigrationAuthority(w runner, source string, sourceExists bool) error {
+	var current string
+	err := w.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAuthorityKey).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read destination legacy authority: %w", err)
+	}
+	if current != legacyFiles && current != legacyStore {
+		return fmt.Errorf("%w: invalid destination authority", ErrLegacyAuthority)
+	}
+	if !sourceExists {
+		return fmt.Errorf("%w: source authority missing while destination has authority", ErrLegacyAuthority)
+	}
+	if current == legacyStore && source == legacyFiles {
+		return fmt.Errorf("%w: refusing store-to-files authority downgrade", ErrLegacyAuthority)
+	}
+	return nil
+}
+
 // MigrateStore copies src into dst inside ONE destination transaction. On a
 // real run the destination dump (read through that transaction) must
 // hash-equal the source dump; the transaction commits only then, and any
 // failure — source moved, gate mismatch, insert error — rolls the destination
 // back to exactly what it was. Rows the destination already held are reported
-// as Conflicts so a failed gate names what to repair.
+// as Conflicts so a failed gate names what to repair. PostgreSQL's advisory
+// lock coordinates only updated MigrateStore callers: exclude old binaries,
+// raw SQL and other non-cooperating writers, and quiesce both ledgers for the
+// fidelity proof. A concurrent unrelated write can invalidate that proof.
 func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, error) {
 	dryRun := opts.DryRun
 	rep := MigrateReport{DryRun: dryRun, Wrote: map[string]int{}, WouldWrite: map[string]int{}, Conflicts: map[string][]string{}, ConflictCount: map[string]int{}}
@@ -279,13 +423,17 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 	}
 	before := unscrubbed
 	if opts.ScrubNUL {
-		scrubbed, serr := canonicalDump(src, true)
+		scrubbed, serr := scrubMigrationDump(unscrubbed)
 		if serr != nil {
 			return rep, fmt.Errorf("source dump (scrubbed): %w", serr)
 		}
 		before = scrubbed
 	}
 	rep.Source = before
+	sourceAuthority, sourceHasAuthority, err := legacyMigrationAuthority(unscrubbed, opts.ScrubNUL)
+	if err != nil {
+		return rep, err
+	}
 
 	// Import order matters on ONE axis: the destination's insert triggers
 	// (wake_item_created, wake_task_created, wake_requirement_created) mint
@@ -314,6 +462,12 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 		w = tx
 		// Rollback after a successful Commit is a harmless ErrTxDone.
 		defer func() { _ = tx.Rollback() }()
+		if err := lockLegacyMigrationAuthority(w, dst.dialect().name); err != nil {
+			return rep, fmt.Errorf("lock destination legacy authority: %w", err)
+		}
+	}
+	if err := checkLegacyMigrationAuthority(w, sourceAuthority, sourceHasAuthority); err != nil {
+		return rep, fmt.Errorf("migration refused; source fidelity not established: %w", err)
 	}
 	for _, td := range ordered {
 		if len(td.rows) == 0 {
@@ -349,6 +503,32 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 					if str, ok := r[vi].(string); ok && strings.ContainsRune(str, 0) {
 						r[vi] = strings.ReplaceAll(str, "\x00", "")
 					}
+				}
+				if key, ok := r[ki].(string); ok && key == legacyAuthorityKey {
+					// The conditional upsert handles an absent Postgres row racing
+					// with insertion/promotion after our preliminary check. It never
+					// overwrites store with files or an invalid destination value.
+					res, err := w.Exec(`INSERT INTO state(key,value) VALUES(?,?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value
+WHERE state.value IN (?,?) AND state.value <> excluded.value`, legacyAuthorityKey, sourceAuthority, legacyFiles, sourceAuthority)
+					if err != nil {
+						return rep, fmt.Errorf("upsert destination legacy authority: %w", err)
+					}
+					n, err := res.RowsAffected()
+					if err != nil {
+						return rep, fmt.Errorf("legacy authority upsert result: %w", err)
+					}
+					if n == 0 {
+						var current string
+						if err := w.QueryRow(`SELECT value FROM state WHERE key=?`, legacyAuthorityKey).Scan(&current); err != nil {
+							return rep, fmt.Errorf("read destination legacy authority: %w", err)
+						}
+						if current != sourceAuthority {
+							return rep, fmt.Errorf("%w: migration refused; source fidelity not established", ErrLegacyAuthority)
+						}
+					}
+					rep.Wrote[td.Table] += int(n)
+					continue
 				}
 				var cur string
 				qerr := w.QueryRow(`SELECT value FROM state WHERE key=?`, r[ki]).Scan(&cur)
@@ -416,6 +596,15 @@ func MigrateStore(src, dst *SQLiteStore, opts MigrateOptions) (MigrateReport, er
 	rep.SourceAfter = after.SHA256
 	if after.SHA256 != before.SHA256 {
 		return rep, ErrSourceMoved
+	}
+	if opts.ScrubNUL {
+		afterRaw, err := canonicalDump(src, false)
+		if err != nil {
+			return rep, fmt.Errorf("source raw re-dump: %w", err)
+		}
+		if afterRaw.SHA256 != unscrubbed.SHA256 {
+			return rep, ErrSourceMoved
+		}
 	}
 	if dryRun {
 		return rep, nil
