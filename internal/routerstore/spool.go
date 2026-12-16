@@ -699,6 +699,7 @@ type Relay struct {
 	Client *http.Client
 	Log    *slog.Logger
 	now    func() time.Time
+	tally  forwardTally // routine successes, summarized once a minute (relaylog.go)
 
 	// TrustGroup opts into CheckSpoolDirTrustingGroup instead of the default
 	// single-UID CheckSpoolDir — for a relay deployed under a dedicated service
@@ -866,6 +867,7 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		discover = rl.discoverFn
 	}
 	lastSweep := rl.now()
+	defer rl.flushForwardSummary()
 	for {
 		select {
 		case <-ctx.Done():
@@ -886,6 +888,7 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		}
 		if rl.now().Sub(lastSweep) > time.Minute {
 			rl.sweep()
+			rl.flushForwardSummary()
 			lastSweep = rl.now()
 		}
 		// A delivered wake is not proof the request file was claimed yet:
@@ -1739,6 +1742,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	forwardClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	t0 := time.Now()
 	resp, err := forwardClient.Do(httpReq)
 	// rs-30 SAFE re-dial (ADR-062 relay trust boundary): if the first attempt
 	// PROVABLY never reached the service (neverReachedService — a dial/DNS-phase
@@ -1780,7 +1784,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	if len(body) > spoolMaxResponse {
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
-	rl.Log.Info("relay: forwarded", "agent", agent, "method", req.Method, "id", id, "status", resp.StatusCode)
+	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: resp.StatusCode == http.StatusBadGateway}
 }
 

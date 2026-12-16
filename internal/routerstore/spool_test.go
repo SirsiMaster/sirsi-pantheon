@@ -84,7 +84,8 @@ func TestSpoolRelayEndToEnd(t *testing.T) {
 		t.Fatalf("spool not cleaned: %v", left)
 	}
 	// The relay log never carries a token or a signature.
-	if l := logBuf.String(); strings.Contains(l, "h0st") || strings.Contains(l, "X-Sirsi-Signature") || !strings.Contains(l, "method=SendGuarded") {
+	rl.flushForwardSummary() // routine successes are summarized, not logged one by one
+	if l := logBuf.String(); strings.Contains(l, "h0st") || strings.Contains(l, "X-Sirsi-Signature") || !strings.Contains(l, "SendGuarded=") {
 		t.Fatalf("relay log must be secret-free and name the method:\n%s", l)
 	}
 	// Token methods are refused by name, never forwarded.
