@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import signal
 import subprocess
@@ -212,7 +213,81 @@ def collect(sha, required, read=api):
     return 0, {"sha": sha, "workflows": identities, "documents": documents}
 
 
-def observe(parent, candidate, read=None):
+def prepared_identity(candidate, version, number, read):
+    """Bind a candidate to a merged preparation; this does not grant custody."""
+    if not qualifier.OID.fullmatch(candidate) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("full candidate and numeric version required")
+    if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+        raise ValueError("positive preparation PR number required")
+    pages = read(f"repos/{REPO}/pulls/{number}")
+    if len(pages) != 1 or not isinstance(pages[0], dict):
+        raise ValueError("preparation PR response is invalid")
+    pr = pages[0]
+    base, head = pr.get('base') or {}, pr.get('head') or {}
+    if not isinstance(base, dict) or not isinstance(head, dict) or not isinstance(base.get('repo'), dict) or not isinstance(head.get('repo'), dict):
+        raise ValueError("preparation PR references are invalid")
+    if (pr.get('number') != number or pr.get('state') != 'closed' or
+            pr.get('merged') is not True or not pr.get('merged_at') or
+            base.get('ref') != 'main' or (base.get('repo') or {}).get('full_name') != REPO or
+            head.get('ref') != f'release/{version}' or (head.get('repo') or {}).get('full_name') != REPO):
+        raise ValueError("preparation PR identity is invalid")
+    merged, head_sha = pr.get('merge_commit_sha'), head.get('sha')
+    if not isinstance(merged, str) or not qualifier.OID.fullmatch(merged) or not isinstance(head_sha, str) or not qualifier.OID.fullmatch(head_sha):
+        raise ValueError("preparation PR commit identities are invalid")
+    if qualifier.git('cat-file', '-t', head_sha).strip() != b'commit' or qualifier.git('rev-parse', f'{head_sha}^{{tree}}') != qualifier.git('rev-parse', f'{merged}^{{tree}}'):
+        raise ValueError("preparation PR head tree differs from merge")
+    raw_merge = qualifier.git('cat-file', 'commit', merged)
+    headers, separator, _ = raw_merge.partition(b'\n\n')
+    merge_parents = [line[7:] for line in headers.splitlines() if line.startswith(b'parent ')]
+    if not separator or len(merge_parents) != 1 or not re.fullmatch(rb'[0-9a-f]{40}', merge_parents[0]):
+        raise ValueError("preparation must be a single-parent merge commit")
+    raw_diff = qualifier.git('diff-tree', '--no-commit-id', '-r', '--raw', '-z', '--no-renames',
+                             '--no-ext-diff', merge_parents[0].decode('ascii'), merged, '--')
+    fields = raw_diff.split(b'\0')
+    if not fields or fields[-1] != b'' or (len(fields) - 1) % 2:
+        raise ValueError("invalid preparation diff")
+    changed = set()
+    for i in range(0, len(fields) - 1, 2):
+        header, path = fields[i:i + 2]
+        match = re.fullmatch(rb':([0-7]{6}) ([0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} ([A-Z])', header)
+        if not match or path in changed:
+            raise ValueError("invalid preparation change")
+        modes = match.groups()
+        if path in (b'VERSION', qualifier.ROOT, qualifier.CANON):
+            valid = modes == (b'100644', b'100644', b'M')
+        else:
+            valid = bool(qualifier.FRAGMENT.fullmatch(path) and path != b'changelog.d/README.md' and
+                         modes == (b'100644', b'000000', b'D'))
+        if not valid:
+            raise ValueError("preparation contains non-release changes")
+        changed.add(path)
+    if not {b'VERSION', qualifier.ROOT, qualifier.CANON}.issubset(changed) or len(changed) < 4:
+        raise ValueError("preparation release changes are incomplete")
+    current = candidate
+    for _ in range(5000):
+        if qualifier.git('cat-file', '-t', current).strip() != b'commit':
+            raise ValueError("candidate ancestry is not commits")
+        if current == merged:
+            break
+        raw = qualifier.git('cat-file', 'commit', current)
+        headers, separator, _ = raw.partition(b'\n\n')
+        parents = [line[7:] for line in headers.splitlines() if line.startswith(b'parent ')]
+        if not separator or not parents or not re.fullmatch(rb'[0-9a-f]{40}', parents[0]):
+            raise ValueError("preparation merge is not on first-parent history")
+        current = parents[0].decode('ascii')
+    else:
+        raise ValueError("preparation ancestry exceeds limit")
+    for commit in (merged, candidate):
+        if qualifier.git('ls-tree', commit, '--', 'VERSION') != b'100644 blob ' + qualifier.git('rev-parse', f'{commit}:VERSION').strip() + b'\tVERSION\n':
+            raise ValueError("VERSION is not a regular file")
+        if qualifier.git('show', f'{commit}:VERSION') != (version + '\n').encode('ascii'):
+            raise ValueError("prepared version differs from candidate")
+    return {'number': number, 'head': head_sha, 'merge': merged, 'candidate': candidate,
+            'version': version, 'pr_observation': pr,
+            'scope': 'current-pr-head-tree-and-first-parent-version-and-diff-only; not merge-time review'}
+
+
+def observe(parent, candidate, read=None, preparation=None):
     started = datetime.now(timezone.utc).isoformat()
     transition = qualifier.classify(parent, candidate)
     if read is None:
@@ -229,6 +304,7 @@ def observe(parent, candidate, read=None):
             if total > MAX_TOTAL_SERIALIZED:
                 raise ValueError("GitHub observation exceeded its aggregate data limit")
             return value
+    identity = prepared_identity(candidate, *preparation, read) if preparation else None
     code, old = collect(parent, qualifier.PUSH_WORKFLOWS, read)
     if code:
         return code, {"stage": "code-parent"}
@@ -237,16 +313,21 @@ def observe(parent, candidate, read=None):
         return code, {"stage": "notes-candidate"}
     return 0, {"schema": "pantheon.release-notes-transition-observation.v1", "repository": REPO,
                "started_at": started, "finished_at": datetime.now(timezone.utc).isoformat(),
-               "transition": transition, "code_parent": old, "notes_candidate": new,
+               "transition": transition, "preparation": identity, "code_parent": old, "notes_candidate": new,
                "scope": "non-atomic read-only-source-and-checks; not note review, custody, signing or publication"}
 
 
 def main():
-    if len(sys.argv) != 5 or sys.argv[3] != "--output":
-        raise ValueError("usage: release-transition-observe.py PARENT CANDIDATE --output NEW_PRIVATE_FILE")
+    if len(sys.argv) not in (5, 9) or sys.argv[3] != "--output" or (len(sys.argv) == 9 and sys.argv[5:6] != ['--version']) or (len(sys.argv) == 9 and sys.argv[7:8] != ['--prepared-pr']):
+        raise ValueError("usage: release-transition-observe.py PARENT CANDIDATE --output NEW_PRIVATE_FILE [--version VERSION --prepared-pr NUMBER]")
+    preparation = None
+    if len(sys.argv) == 9:
+        if not re.fullmatch(r'[1-9][0-9]*', sys.argv[8]):
+            raise ValueError("positive preparation PR number required")
+        preparation = (sys.argv[6], int(sys.argv[8]))
     previous = signal.signal(signal.SIGTERM, cancel_observation)
     try:
-        code, result = observe(*sys.argv[1:3])
+        code, result = observe(*sys.argv[1:3], preparation=preparation)
     finally:
         signal.signal(signal.SIGTERM, previous)
     if code == 0:

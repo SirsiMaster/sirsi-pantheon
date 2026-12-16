@@ -70,3 +70,12 @@ choosing a new output path. The observer requires a single-threaded main
 process at entry and assumes no thread starts or independently reaps its child
 during observation. It requires default SIGCHLD handling; SIGKILL cannot be
 handled.
+
+Add `--version <version> --prepared-pr <number>` to bind the observation to
+the existing merged preparation PR, its release branch and repository, its
+head-to-merge tree, the permitted preparation diff, the candidate's first-parent
+history, and the version file at both endpoints. The current PR head is not a
+merge-time review receipt. This
+is a read-only, non-atomic GitHub observation; it does not establish that the
+candidate is the current main tip, that release notes were reviewed, or that
+any publisher holds custody. It does not resume the train.

@@ -22,6 +22,69 @@ spec.loader.exec_module(observer)
 
 
 class ObservationTests(notes.NotesDeltaTests):
+    def test_preparation_binding_requires_real_merged_history_and_version(self):
+        self.write('VERSION', '0.24.185\n')
+        self.commit('before preparation')
+        self.write('VERSION', '0.24.186\n')
+        self.notes()
+        merged = self.commit('prepared')
+        self.write('CHANGELOG.md', 'later notes\n')
+        candidate = self.commit('notes')
+        pr = {'number': 1614, 'state': 'closed', 'merged': True,
+              'merged_at': '2026-12-16T06:01:31Z', 'merge_commit_sha': merged,
+              'base': {'ref': 'main', 'repo': {'full_name': observer.REPO}},
+              'head': {'ref': 'release/0.24.186', 'sha': merged, 'repo': {'full_name': observer.REPO}}}
+        previous = os.getcwd()
+        os.chdir(self.root)
+        try:
+            def validate(value, sha=candidate, version='0.24.186'):
+                return observer.prepared_identity(sha, version, 1614, lambda _: [value])
+            self.assertEqual(validate(pr)['merge'], merged)
+            for key, value in [('merged', False), ('merge_commit_sha', self.parent),
+                               ('number', 1615), ('head', {'ref': 'release/other', 'sha': merged,
+                                                          'repo': {'full_name': observer.REPO}}),
+                               ('base', 'malformed')]:
+                with self.subTest(key=key):
+                    bad = dict(pr)
+                    bad[key] = value
+                    with self.assertRaises(ValueError):
+                        validate(bad)
+            with self.assertRaises(ValueError):
+                validate(pr, version='0.24.185')
+            changed_head = dict(pr)
+            changed_head['head'] = dict(pr['head'], sha=self.parent)
+            with self.assertRaises(ValueError):
+                validate(changed_head)
+            self.write('VERSION', '0.24.185\n')
+            wrong_version = self.commit('changed version')
+            with self.assertRaises(ValueError):
+                validate(pr, sha=wrong_version)
+            self.git('checkout', '-q', '--detach', self.parent)
+            self.write('VERSION', '0.24.186\n')
+            unrelated = self.commit('unrelated preparation')
+            with self.assertRaises(ValueError):
+                validate(pr, sha=unrelated)
+        finally:
+            os.chdir(previous)
+
+    def test_preparation_cannot_hide_code_changes(self):
+        self.write('VERSION', '0.24.185\n')
+        self.commit('before preparation')
+        self.write('VERSION', '0.24.186\n')
+        self.notes()
+        self.write('scripts/build.sh', 'unexpected change\n')
+        merged = self.commit('prepared with code')
+        pr = {'number': 1614, 'state': 'closed', 'merged': True, 'merged_at': 'present',
+              'merge_commit_sha': merged, 'base': {'ref': 'main', 'repo': {'full_name': observer.REPO}},
+              'head': {'ref': 'release/0.24.186', 'sha': merged, 'repo': {'full_name': observer.REPO}}}
+        previous = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with self.assertRaisesRegex(ValueError, 'non-release changes'):
+                observer.prepared_identity(merged, '0.24.186', 1614, lambda _: [pr])
+        finally:
+            os.chdir(previous)
+
     def pages(self, parent, candidate):
         values = [json.loads(line) for line in self.transition_payload(parent, candidate).splitlines()]
         for run in values[8][0]['workflow_runs']:
