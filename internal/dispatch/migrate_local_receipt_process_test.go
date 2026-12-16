@@ -127,6 +127,13 @@ func TestLocalReceiptedMigrationProcessCrash(t *testing.T) {
 			if err != nil || authority != view.AuthorityID || len(items) != 1 || items[0].ID != id {
 				t.Fatalf("snapshot: %+v %v", items, err)
 			}
+			recovery, active, recoveryErr := New(root, fresh).InspectLocalLegacyRecovery(home)
+			if mode == "before-apply" && (!active || recoveryErr == nil) {
+				t.Fatalf("pending attempt accepted as completed: %+v active=%v err=%v", recovery, active, recoveryErr)
+			}
+			if mode == "after-apply" && (recoveryErr != nil || !active || recovery.Receipt.AttemptID != view.AttemptID || len(recovery.Failures) != 0) {
+				t.Fatalf("completed recovery: %+v active=%v err=%v", recovery, active, recoveryErr)
+			}
 			_, itemErr := fresh.Get(id)
 			if mode == "before-apply" && !errors.Is(itemErr, routerstore.ErrNotFound) {
 				t.Fatalf("pre-apply item: %v", itemErr)

@@ -7,3 +7,4 @@
 - Validate any different active-attempt record on readback and exercise receipt recovery after a process exits following acknowledgement.
 - Add an opt-in experimental local path joining snapshot retention, import receipts and active-attempt inspection; supervisor wiring, delivery acknowledgement and ledger-lineage recovery remain unqualified.
 - Keep a retained or possibly published snapshot discoverable across import rollback or uncertain retention; detect capture-lock drift when retention fails. This is local prototype behavior, not deployed recovery.
+- Add observational local recovery readback that matches a completed receipt to its retained snapshot and reports failed positions, while rejecting incomplete or changed evidence; acknowledgement and live supervisor integration remain unqualified.
