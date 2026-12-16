@@ -229,6 +229,87 @@ class ChecksTests(unittest.TestCase):
                                     stdin=payload(check_pages(passing_gates()))).returncode, 1)
 
 
+def push_workflows():
+    runs = workflow_pages()[0]["workflow_runs"][:3]
+    for run in runs:
+        run.update(event="push", head_branch="main", pull_requests=[])
+    return [{"total_count": len(runs), "workflow_runs": runs}]
+
+
+def push_checks():
+    return [check for check in passing_gates() if check["name"] != "binding-hold"]
+
+
+def push_payload(checks=None, workflows=None, jobs=None, statuses=None):
+    workflows = push_workflows() if workflows is None else workflows
+    jobs = jobs_pages(workflows)[:3] if jobs is None else jobs
+    return "\n".join(json.dumps(part) for part in
+                     (check_pages(push_checks()) if checks is None else checks,
+                      status_pages() if statuses is None else statuses, workflows, *jobs))
+
+
+class PushQualificationTests(unittest.TestCase):
+    def qualify(self, expected, **kwargs):
+        result = run_helper("checks-push", HEAD, stdin=push_payload(**kwargs))
+        self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_paginated_exact_main_push(self):
+        runs = push_workflows()[0]["workflow_runs"]
+        pages = [{"total_count": 3, "workflow_runs": runs[:1]},
+                 {"total_count": 3, "workflow_runs": runs[1:]}]
+        result = run_helper("select-push", HEAD, stdin=json.dumps(pages))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["101", "1", "102", "1", "103", "1"])
+        self.qualify(0, workflows=pages)
+
+    def test_workflow_state_and_identity(self):
+        for changes, expected in (({"conclusion": "failure"}, 1),
+                                  ({"status": "in_progress", "conclusion": None}, 2),
+                                  ({"head_sha": "c" * 40}, 1),
+                                  ({"event": "pull_request"}, 1),
+                                  ({"head_branch": "release/other"}, 2),
+                                  ({"head_branch": None}, 2)):
+            pages = push_workflows()
+            pages[0]["workflow_runs"][0].update(changes)
+            with self.subTest(changes=changes):
+                self.qualify(expected, workflows=pages)
+        pages = push_workflows()
+        pages[0]["workflow_runs"].pop()
+        pages[0]["total_count"] -= 1
+        self.qualify(2, workflows=pages)
+
+    def test_wrong_attempt_job_and_changed_check(self):
+        for field, value in (("run_id", 999), ("run_attempt", 2),
+                             ("head_sha", "c" * 40), ("id", None)):
+            jobs = jobs_pages(push_workflows())[:3]
+            jobs[0][0][0]["jobs"][0][field] = value
+            with self.subTest(field=field):
+                self.qualify(1, jobs=jobs)
+        checks = push_checks()
+        checks[0]["conclusion"] = "failure"
+        self.qualify(1, checks=check_pages(checks))
+        checks = push_checks()
+        checks[0]["details_url"] = checks[0]["details_url"].rsplit("/", 1)[0] + "/999"
+        self.assertNotEqual(run_helper("checks-push", HEAD,
+                            stdin=push_payload(checks=check_pages(checks))).returncode, 0)
+
+    def test_partial_rerun_uses_latest_job_per_name(self):
+        workflows = push_workflows()
+        workflows[0]["workflow_runs"][0]["run_attempt"] = 2
+        jobs = jobs_pages(workflows)[:3]
+        newer = {**jobs[0][0][0]["jobs"][0], "id": 201, "run_attempt": 2}
+        jobs[0][1] = [{"total_count": 1, "jobs": [newer]}]
+        checks = push_checks()
+        checks[0]["details_url"] = checks[0]["details_url"].rsplit("/", 1)[0] + "/201"
+        self.qualify(0, checks=check_pages(checks), workflows=workflows, jobs=jobs)
+        stale = push_checks()
+        self.assertNotEqual(run_helper("checks-push", HEAD, stdin=push_payload(
+            checks=check_pages(stale), workflows=workflows, jobs=jobs)).returncode, 0)
+        jobs[0][1][0]["jobs"][0]["conclusion"] = "failure"
+        checks[0]["conclusion"] = "failure"
+        self.qualify(1, checks=check_pages(checks), workflows=workflows, jobs=jobs)
+
+
 class StatusTests(unittest.TestCase):
     def test_status_pages(self):
         for statuses, expected in (([], 0), ([{"context": "ci", "state": "success"}], 0),
@@ -285,7 +366,7 @@ class BindingTests(unittest.TestCase):
 
 class ShellIntegrationTests(unittest.TestCase):
     def run_sequence(self, checks, *, changed_head=False, changed_tree=False, statuses=None,
-                     workflows=None, mergeable="CLEAN"):
+                     workflows=None, mergeable="CLEAN", push=None):
         source = HELPER.with_name("release-train.sh").read_text()
         # Execute exactly the bounded gate/merge/binding portion. Any source
         # change to its delimiters fails this test instead of broadening scope.
@@ -298,8 +379,16 @@ class ShellIntegrationTests(unittest.TestCase):
                 (tmp / f"checks{index}").write_text(json.dumps(value))
             (tmp / "statuses").write_text(json.dumps(statuses if statuses is not None else status_pages()))
             (tmp / "workflows").write_text(json.dumps(workflows if workflows is not None else workflow_pages()))
+            (tmp / "push-workflows").write_text(json.dumps(push if push is not None else push_workflows()))
+            (tmp / "push-checks").write_text(json.dumps(check_pages(push_checks())))
+            (tmp / "push-statuses").write_text(json.dumps(status_pages(head="c" * 40)))
+            # The merge SHA is distinct from the reviewed PR head.
+            for filename in ("push-workflows", "push-checks"):
+                path = tmp / filename
+                path.write_text(path.read_text().replace(HEAD, "c" * 40))
             for run_id, pages in zip(WORKFLOW_IDS.values(), jobs_pages(workflows)):
                 (tmp / f"jobs{run_id}").write_text(json.dumps(pages[0]))
+                (tmp / f"push-jobs{run_id}").write_text(json.dumps(pages[0]).replace(HEAD, "c" * 40))
             harness = r'''set -uo pipefail
 ROOT="$TEST_ROOT"; B=synthetic; REVIEWED_HEAD="$(printf 'a%.0s' {1..40})"
 REVIEWED_TREE="$(printf 'b%.0s' {1..40})"
@@ -309,6 +398,8 @@ die() { echo "STOP: $*" >&2; exit 1; }
 sleep() { :; }
 gh() {
   case "$*" in
+    api*"/commits/cccccccccccccccccccccccccccccccccccccccc/check-runs"*) cat "$TEST_DIR/push-checks" ;;
+    api*"/commits/cccccccccccccccccccccccccccccccccccccccc/status"*) cat "$TEST_DIR/push-statuses" ;;
     api*"/commits/$REVIEWED_HEAD/check-runs"*)
       case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
       case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
@@ -323,17 +414,18 @@ gh() {
     api*"/actions/runs/"*"/attempts/"*"/jobs"*)
       case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
       case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
+      prefix=""; [ ! -f "$TEST_DIR/push-phase" ] || prefix="push-"
       case "$*" in
-        *"/runs/101/attempts/1/jobs"*) cat "$TEST_DIR/jobs101" ;;
-        *"/runs/102/attempts/1/jobs"*) cat "$TEST_DIR/jobs102" ;;
-        *"/runs/103/attempts/1/jobs"*) cat "$TEST_DIR/jobs103" ;;
-        *"/runs/104/attempts/1/jobs"*) cat "$TEST_DIR/jobs104" ;;
+        *"/runs/101/attempts/1/jobs"*) cat "$TEST_DIR/${prefix}jobs101" ;;
+        *"/runs/102/attempts/1/jobs"*) cat "$TEST_DIR/${prefix}jobs102" ;;
+        *"/runs/103/attempts/1/jobs"*) cat "$TEST_DIR/${prefix}jobs103" ;;
+        *"/runs/104/attempts/1/jobs"*) cat "$TEST_DIR/${prefix}jobs104" ;;
         *) echo "unexpected jobs request: $*" >&2; return 93 ;;
       esac ;;
     api*"/actions/runs"*)
       case " $* " in *" --paginate "*) : ;; *) return 92 ;; esac
       case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
-      cat "$TEST_DIR/workflows" ;;
+      case "$*" in *"event=push"*) : > "$TEST_DIR/push-phase"; cat "$TEST_DIR/push-workflows" ;; *) cat "$TEST_DIR/workflows" ;; esac ;;
     'pr merge synthetic --squash --match-head-commit '*)
       printf '%s\n' "$*" >> "$TEST_DIR/merges" ;;
     'pr view synthetic --json headRefOid -q .headRefOid')
@@ -371,6 +463,25 @@ git() {
         self.assertEqual(count, 2)
         self.assertEqual(merges, ["pr merge synthetic --squash --match-head-commit " + "a" * 40])
         self.assertIn("BOUND", result.stdout)
+
+    def test_postmerge_failure_blocks_deploy_and_tag(self):
+        # The extracted shell ends immediately before the deploy branch and
+        # tag command; BOUND is reachable only if both are reachable.
+        source = HELPER.with_name("release-train.sh").read_text()
+        self.assertLess(source.index('checks-push "$MERGED_SHA"'),
+                        source.index('if [ "$DEPLOY" = 1 ]; then'))
+        self.assertLess(source.index('if [ "$DEPLOY" = 1 ]; then'),
+                        source.index('git tag -a "v$VERSION"'))
+        for changes in ({"conclusion": "failure"},
+                        {"status": "in_progress", "conclusion": None},
+                        {"head_branch": "other"}):
+            pages = push_workflows()
+            pages[0]["workflow_runs"][0].update(changes)
+            with self.subTest(changes=changes):
+                result, merges, _ = self.run_sequence([check_pages(passing_gates())], push=pages)
+                self.assertEqual(len(merges), 1, result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("BOUND", result.stdout)
 
     def test_failed_cancelled_and_missing_checks_do_not_merge(self):
         for checks in (check_pages([{**passing_gates()[0], "conclusion": "failure"}]),

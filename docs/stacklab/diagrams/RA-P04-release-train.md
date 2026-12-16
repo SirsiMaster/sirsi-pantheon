@@ -12,7 +12,8 @@ flowchart TD
   D --> E[Open PR - wait for all named CI gates]
   E -- CI failed --> STOP2([STOP])
   E -- green --> F[Merge exact reviewed head and verify merge tree]
-  F --> G{deploy-service?}
+  F --> Q[Qualify CI, canon and secrets on exact merge]
+  Q --> G{deploy-service?}
   G -- yes --> H[Deploy router from verified merge - require 100% traffic on new revision]
   G -- no --> I
   H --> I[Tag verified merge, push tag]
@@ -39,4 +40,4 @@ flowchart LR
 - Combined push that fails lint no longer proceeds: each step verifies its own result.
 - Version-bound router rollback is attempted before publication when appropriate; unknown or published tag outcomes suppress automatic rollback. Client rollback remains a separate operation.
 - Existing release branches and worktrees are preserved. A timeout, missing or failed gate, changed head, or mismatched merge tree stops the train before it signs or publishes.
-- A workflow can be rerun after client-side qualification and before merge. GitHub's server-side required-check policy must cover the release gates to close that race; the robot's protection read returned HTTP 403, so that coverage is not yet verified. For a partial rerun, the candidate checks each required job's most recent actual attempt and its matching check-run identity.
+- A workflow can be rerun after client-side qualification and before merge, deployment, or tagging. GitHub's server-side required-check policy must cover the PR gates to close the merge race; the robot's protection read returned HTTP 403, so that coverage is not yet verified. The post-merge check is also a point-in-time observation and is not atomic with deployment or tagging. For a partial rerun, the candidate checks each required job's most recent actual attempt and its matching check-run identity.

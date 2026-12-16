@@ -12,6 +12,7 @@ WORKFLOWS = {
     ".github/workflows/gitleaks.yml": {"Secrets Scan (gitleaks)"},
     ".github/workflows/binding-hold.yml": {"binding-hold"},
 }
+PUSH_WORKFLOWS = {path: names for path, names in WORKFLOWS.items() if path != ".github/workflows/binding-hold.yml"}
 
 
 def valid_oid(value):
@@ -51,28 +52,33 @@ def flatten(data, key):
     return rows if len(rows) == total else "moving"
 
 
-def select_workflows(workflows, head, number, base):
+def select_workflows(workflows, head, number, base, event, required_workflows):
     selected, seen_runs = {}, set()
     for run in workflows:
         if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] in seen_runs:
             return 1, None
         seen_runs.add(run["id"])
         path = run.get("path")
-        if path not in WORKFLOWS:
+        if path not in required_workflows:
             continue
-        if run.get("head_sha") != head or run.get("event") != "pull_request" or not isinstance(run.get("pull_requests"), list):
+        if run.get("head_sha") != head or run.get("event") != event:
             return 1, None
-        matches = [p for p in run["pull_requests"] if isinstance(p, dict) and p.get("number") == number]
-        if not matches:
+        if event == "pull_request":
+            if not isinstance(run.get("pull_requests"), list):
+                return 1, None
+            matches = [p for p in run["pull_requests"] if isinstance(p, dict) and p.get("number") == number]
+            if not matches:
+                continue
+            if len(matches) != 1 or not isinstance(matches[0].get("head"), dict) or not isinstance(matches[0].get("base"), dict) or matches[0]["head"].get("sha") != head or matches[0]["base"].get("sha") != base or matches[0]["base"].get("ref") != "main":
+                return 1, None
+        elif run.get("head_branch") != "main":
             continue
-        if len(matches) != 1 or not isinstance(matches[0].get("head"), dict) or not isinstance(matches[0].get("base"), dict) or matches[0]["head"].get("sha") != head or matches[0]["base"].get("sha") != base or matches[0]["base"].get("ref") != "main":
-            return 1, None
         if type(run.get("run_number")) is not int or type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
             return 1, None
         current = selected.get(path)
         if current is None or (run["run_number"], run["run_attempt"]) > (current["run_number"], current["run_attempt"]):
             selected[path] = run
-    if set(selected) != set(WORKFLOWS):
+    if set(selected) != set(required_workflows):
         return 2, None
     for run in selected.values():
         if run.get("status") != "completed":
@@ -82,7 +88,7 @@ def select_workflows(workflows, head, number, base):
     return 0, selected
 
 
-def select(head, number, base):
+def select(head, number, base, event="pull_request"):
     documents = decode_documents(1)
     if documents is None:
         return 1
@@ -91,14 +97,16 @@ def select(head, number, base):
         return 2
     if workflows is None:
         return 1
-    code, selected = select_workflows(workflows, head, number, base)
+    required_workflows = WORKFLOWS if event == "pull_request" else PUSH_WORKFLOWS
+    code, selected = select_workflows(workflows, head, number, base, event, required_workflows)
     if code == 0:
-        print(" ".join(f"{selected[path]['id']} {selected[path]['run_attempt']}" for path in WORKFLOWS))
+        print(" ".join(f"{selected[path]['id']} {selected[path]['run_attempt']}" for path in required_workflows))
     return code
 
 
-def qualify(head, number, base):
-    documents = decode_documents(7)
+def qualify(head, number, base, event="pull_request"):
+    required_workflows = WORKFLOWS if event == "pull_request" else PUSH_WORKFLOWS
+    documents = decode_documents(3 + len(required_workflows))
     if documents is None:
         return 1
     check_pages, status_pages, workflow_pages, *job_pages = documents
@@ -108,7 +116,7 @@ def qualify(head, number, base):
         return 2
     if checks is None or workflows is None or not isinstance(status_pages, list) or not status_pages:
         return 1
-    code, selected = select_workflows(workflows, head, number, base)
+    code, selected = select_workflows(workflows, head, number, base, event, required_workflows)
     if code:
         return code
     statuses, total = [], None
@@ -134,7 +142,7 @@ def qualify(head, number, base):
             return 1
 
     expected_jobs = {}
-    for path, attempts in zip(WORKFLOWS, job_pages):
+    for path, attempts in zip(required_workflows, job_pages):
         if not isinstance(attempts, list) or len(attempts) != selected[path]["run_attempt"]:
             return 2
         seen_jobs, latest = set(), {}
@@ -154,7 +162,7 @@ def qualify(head, number, base):
                 if job.get("run_id") != selected[path]["id"] or job.get("run_attempt") != attempt or job.get("head_sha") != head:
                     return 1
                 name = job.get("name")
-                if name in WORKFLOWS[path]:
+                if name in required_workflows[path]:
                     if name in names_in_attempt:
                         return 1
                     names_in_attempt.add(name)
@@ -174,7 +182,7 @@ def qualify(head, number, base):
         name, state = check.get("name"), check.get("status")
         if not isinstance(name, str) or not name or check.get("head_sha") != head:
             return 1
-        matched_path = next((path for path, names in WORKFLOWS.items() if name in names), None)
+        matched_path = next((path for path, names in required_workflows.items() if name in names), None)
         if matched_path:
             app, url = check.get("app"), check.get("details_url")
             prefix = "https://github.com/SirsiMaster/sirsi-pantheon/actions/runs/"
@@ -196,13 +204,15 @@ def qualify(head, number, base):
                 passed.add(name)
         elif conclusion != "skipped" or matched_path:
             return 1
-    required = set().union(*WORKFLOWS.values())
+    required = set().union(*required_workflows.values())
     return 2 if pending or not required.issubset(passed) else 0
 
 
 def main(args):
     if len(args) == 4 and args[0] in ("checks", "select") and valid_oid(args[1]) and args[2].isdigit() and int(args[2]) > 0 and valid_oid(args[3]):
         return (qualify if args[0] == "checks" else select)(args[1], int(args[2]), args[3])
+    if len(args) == 2 and args[0] in ("checks-push", "select-push") and valid_oid(args[1]):
+        return (qualify if args[0] == "checks-push" else select)(args[1], None, None, "push")
     if len(args) == 4 and args[0] == "binding":
         reviewed_tree, merge_tree, merge_commit = args[1:]
         return 0 if all(map(valid_oid, (reviewed_tree, merge_tree, merge_commit))) and len(reviewed_tree) == len(merge_commit) and reviewed_tree == merge_tree else 1

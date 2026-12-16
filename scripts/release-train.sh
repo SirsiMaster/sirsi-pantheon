@@ -126,6 +126,28 @@ git fetch -q origin main || die "fetch merged main failed"
 git merge-base --is-ancestor "$MERGED_SHA" origin/main || die "release merge is not on main"
 MERGED_TREE="$(git rev-parse "$MERGED_SHA^{tree}")" || die "cannot identify merge tree"
 python3 -c "$QUALIFIER" binding "$REVIEWED_TREE" "$MERGED_TREE" "$MERGED_SHA" || die "merged source differs from reviewed release tree"
+# Qualify the actual immutable merge as well as the PR head. A PR's check runs
+# may have executed against a synthetic merge, not the eventual pushed commit.
+merge_checks_passed=0
+for _ in $(seq 1 180); do
+  workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$MERGED_SHA&event=push&per_page=100")" || die "cannot read merge workflow runs"
+  selection_state=0
+  selection="$(printf '%s\n' "$workflows" | python3 -c "$QUALIFIER" select-push "$MERGED_SHA")" || selection_state=$?
+  [ "$selection_state" != 1 ] || die "merge workflow qualification failed or returned invalid data"
+  if [ "$selection_state" = 2 ]; then sleep 10; continue; fi
+  read -r ci_run ci_attempt canon_run canon_attempt secrets_run secrets_attempt <<< "$selection"
+  checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/check-runs?per_page=100")" || die "cannot read merge check runs"
+  statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/status?per_page=100")" || die "cannot read merge statuses"
+  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || die "cannot read merge CI attempt jobs"
+  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || die "cannot read merge canon attempt jobs"
+  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || die "cannot read merge secrets attempt jobs"
+  check_state=0
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$checks" "$statuses" "$workflows" "$ci_jobs" "$canon_jobs" "$secrets_jobs" | python3 -c "$QUALIFIER" checks-push "$MERGED_SHA" || check_state=$?
+  [ "$check_state" != 1 ] || die "merge checks failed, were cancelled or returned invalid data"
+  if [ "$check_state" = 0 ]; then merge_checks_passed=1; break; fi
+  sleep 10
+done
+[ "$merge_checks_passed" = 1 ] || die "merge checks did not complete before the wait limit"
 if [ "$DEPLOY" = 1 ]; then
   # Built locally and staged by stage.sh (no-traffic revision, health check, then 100%): Cloud Build cannot
   # compile cmd/sirsi, which imports a private module. stage.sh reports the revision that served before.
