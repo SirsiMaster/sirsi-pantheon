@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -65,13 +66,14 @@ func TestAnalyzeDoesNotFollowDirectorySymlinks(t *testing.T) {
 // This context deterministically cancels after traversal has begun.
 type cancelDuringAnalysis struct {
 	context.Context
-	cancel context.CancelFunc
-	checks int
+	cancel   context.CancelFunc
+	checks   int
+	cancelAt int
 }
 
 func (c *cancelDuringAnalysis) Err() error {
 	c.checks++
-	if c.checks > 3 {
+	if c.checks > c.cancelAt {
 		c.cancel()
 	}
 	return c.Context.Err()
@@ -86,7 +88,7 @@ func TestAnalyzeMarksCanceledTraversalIncomplete(t *testing.T) {
 	}
 	base, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ctx := &cancelDuringAnalysis{Context: base, cancel: cancel}
+	ctx := &cancelDuringAnalysis{Context: base, cancel: cancel, cancelAt: 3}
 	got, err := AnalyzeCtx(ctx, root, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +96,61 @@ func TestAnalyzeMarksCanceledTraversalIncomplete(t *testing.T) {
 	if got.Complete || got.IssueCount == 0 || got.TotalSize >= 6 {
 		t.Fatalf("canceled scan must report partial result: %+v", got)
 	}
+}
+
+func TestAnalyzeRetainsEntriesFromPartialRootRead(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "visible"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	partial := func(path string) ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, err
+		}
+		return entries, os.ErrPermission
+	}
+	got, err := analyzeCtx(context.Background(), root, 0, partial)
+	if err != nil {
+		t.Fatalf("partial root read must preserve results: %v", err)
+	}
+	if got.Complete || got.IssueCount != 1 || len(got.Entries) != 1 || got.TotalSize != 4 {
+		t.Fatalf("root partial result not retained: %+v", got)
+	}
+}
+
+func TestAnalyzeReportsCancellationAfterEarlierIssue(t *testing.T) {
+	root := t.TempDir()
+	private := filepath.Join(root, "a-private")
+	if err := os.Mkdir(private, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "z-empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0700) })
+	if _, err := os.ReadDir(private); err == nil {
+		t.Skip("current user can read mode-000 directory")
+	}
+	base, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := &cancelDuringAnalysis{Context: base, cancel: cancel, cancelAt: 6}
+	got, err := AnalyzeCtx(ctx, root, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Complete || got.IssueCount < 2 {
+		t.Fatalf("expected permission and cancellation issues: %+v", got)
+	}
+	for _, issue := range got.Issues {
+		if strings.Contains(issue.Reason, context.Canceled.Error()) {
+			return
+		}
+	}
+	t.Fatalf("cancellation missing from issues: %+v", got.Issues)
 }
 
 func TestAnalyzeReportsUnreadableDirectory(t *testing.T) {

@@ -65,6 +65,10 @@ func Analyze(path string, maxDepth int) (*AnalyzeResult, error) {
 // depth limit. A depth limit, cancellation, mount boundary, or read error is
 // reported as incomplete. No files are modified.
 func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult, error) {
+	return analyzeCtx(ctx, path, maxDepth, os.ReadDir)
+}
+
+func analyzeCtx(ctx context.Context, path string, maxDepth int, readRoot func(string) ([]os.DirEntry, error)) (*AnalyzeResult, error) {
 	start := time.Now()
 	info, err := os.Stat(path)
 	if err != nil {
@@ -79,10 +83,7 @@ func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return nil, fmt.Errorf("analyze: read %s: %w", path, err)
-	}
+	entries, rootReadErr := readRoot(path)
 
 	result := &AnalyzeResult{Path: path, Complete: true, StartedAt: start.UTC()}
 	result.VolumeAvailableBytes, result.VolumeAvailableKnown = analyzeVolumeAvailable(path)
@@ -107,10 +108,15 @@ func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult,
 		}
 		*dst += amount
 	}
+	if rootReadErr != nil {
+		addIssue(path, rootReadErr.Error())
+	}
+	cancellationReported := false
 
 	for _, de := range entries {
 		if err := ctx.Err(); err != nil {
 			addIssue(path, err.Error())
+			cancellationReported = true
 			break
 		}
 		entryPath := filepath.Join(path, de.Name())
@@ -191,11 +197,12 @@ func AnalyzeCtx(ctx context.Context, path string, maxDepth int) (*AnalyzeResult,
 		if walkErr != nil {
 			addIssue(entryPath, walkErr.Error())
 			if errors.Is(walkErr, context.Canceled) || errors.Is(walkErr, context.DeadlineExceeded) {
+				cancellationReported = true
 				break
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil && result.Complete {
+	if err := ctx.Err(); err != nil && !cancellationReported {
 		addIssue(path, err.Error())
 	}
 	sort.SliceStable(result.Entries, func(i, j int) bool {

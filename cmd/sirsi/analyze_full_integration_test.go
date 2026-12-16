@@ -71,3 +71,28 @@ func TestAnalyzeCLIReportsIncompleteScan(t *testing.T) {
 		t.Fatalf("missing incomplete indication: %+v", result)
 	}
 }
+
+func TestAnalyzeCLIReportsUnreadableRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0700) })
+	if _, err := os.ReadDir(root); err == nil {
+		t.Skip("current user can read mode-000 directory")
+	}
+	stdout, _, err := runSirsi(t, 30*time.Second, "analyze", root, "--json")
+	if err == nil {
+		t.Fatal("unreadable root must exit nonzero")
+	}
+	var result struct {
+		Complete   bool
+		IssueCount int
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("invalid partial JSON for unreadable root: %v: %s", err, stdout)
+	}
+	if result.Complete || result.IssueCount == 0 {
+		t.Fatalf("missing root read issue: %+v", result)
+	}
+}
