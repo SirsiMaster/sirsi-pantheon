@@ -480,13 +480,17 @@ func registerTools(s *Server) {
 
 	s.RegisterTool(Tool{
 		Name:        "router_ledger",
-		Description: "Universal task ledger board: completion %, done/in-review/queued/blocked counts, and blocked-item list. The same board the owner sees in the menubar and TUI. Call without agent for global view.",
+		Description: "Universal task ledger board: completion %, done/in-review/queued/blocked counts, and blocked-item list, and per-phase progress. The same board the owner sees in the menubar and TUI. Call without agent for global view. Counts always cover every task; by default phases whose tasks are all done are left out (the output says how many) so a lane with thousands of finished tasks stays small. Pass include_done=true for every phase.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]SchemaField{
 				"agent": {
 					Type:        "string",
 					Description: "Optional: filter to one agent id (e.g. \"claude-pantheon\"). Omit for global.",
+				},
+				"include_done": {
+					Type:        "boolean",
+					Description: "Optional, default false: also list phases where every task is done (can be hundreds of lines on a long-lived lane).",
 				},
 			},
 		},
@@ -1636,7 +1640,16 @@ func handleRouterLedger(args map[string]interface{}) (*ToolResult, error) {
 	if err != nil {
 		return textResult(fmt.Sprintf("router_ledger: %v", err), true), nil
 	}
-	bs := ledger.Summarize(snap)
+	includeDone, _ := args["include_done"].(bool)
+	return textResult(renderRouterLedger(ledger.Summarize(snap), includeDone), false), nil
+}
+
+// renderRouterLedger is the tool's output. By default phase groups that are
+// fully done are left out (one line says how many); counts always cover all tasks.
+func renderRouterLedger(bs ledger.BoardSummary, includeDone bool) string {
+	if !includeDone {
+		bs = bs.WithoutFinishedPhases()
+	}
 	data, _ := json.MarshalIndent(bs, "", "  ")
-	return textResult(bs.TextBoard()+"\nJSON:\n"+string(data), false), nil
+	return bs.TextBoard() + "\nJSON:\n" + string(data)
 }
