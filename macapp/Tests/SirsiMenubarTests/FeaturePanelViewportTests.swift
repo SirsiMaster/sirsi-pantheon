@@ -70,7 +70,10 @@ final class FeaturePanelViewportTests: XCTestCase {
         try await Task.sleep(nanoseconds: 30_000_000)
         let reopened = try host(view)
         defer { reopened.close() }
-        for _ in 0..<40 where unexpectedReads == 0 { settle(reopened) }
+        for _ in 0..<40 where unexpectedReads == 0 {
+            try await Task.sleep(nanoseconds: 30_000_000)
+            settle(reopened)
+        }
         XCTAssertEqual(unexpectedReads, 1, "reappearance reads only the injected fixture")
         XCTAssertNil(workflow.approval)
     }
