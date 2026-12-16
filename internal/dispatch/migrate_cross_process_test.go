@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,5 +162,183 @@ func TestLegacyImportReorderedSnapshotsNegativeControl(t *testing.T) {
 	}
 	if got.Status != "open" || got.Result != "" {
 		t.Fatalf("negative control no longer reproduces snapshot reorder: %+v", got)
+	}
+}
+
+// Cooperating importers must acquire the database writer boundary before
+// reading files. This does not coordinate file writers or older importers.
+func TestLegacyImportSerializesSnapshotCapture(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	dir := t.TempDir()
+	root, db := filepath.Join(dir, "router"), filepath.Join(dir, "router.db")
+	writeTestRegistry(t, root)
+	a, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err := a.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	f := New(root, a)
+	id, err := work.SendTyped(root, "a", "b", "fixture", "review", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, resume := make(chan struct{}), make(chan struct{})
+	var captureOnce sync.Once
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, _, err := a.BackfillLegacyFromSource(func() ([]routerstore.Item, error) {
+			items, err := f.PrepareMigration()
+			captureOnce.Do(func() { close(captured) })
+			<-resume
+			return items, err
+		})
+		first <- err
+	}()
+	select {
+	case <-captured:
+	case err := <-first:
+		t.Fatalf("capture failed before starting: %v", err)
+	case <-time.After(10 * time.Second):
+		close(resume)
+		t.Fatal("capture did not start")
+	}
+	if err := work.Close(root, id, "newer file result"); err != nil {
+		close(resume)
+		t.Fatal(err)
+	}
+	go func() { _, err := New(root, b).Migrate(); second <- err }()
+	select {
+	case err := <-second:
+		close(resume)
+		t.Fatalf("second import passed active capture: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(resume)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "closed" || got.Result != "newer file result" {
+		t.Fatalf("newer capture not retained: %+v", got)
+	}
+}
+
+func TestLegacyImportOrdersRealProcesses(t *testing.T) {
+	if os.Getenv("PANTHEON_ORDER_CHILD") == "1" {
+		s, err := routerstore.OpenPath(os.Getenv("PANTHEON_TEST_DB"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		fmt.Fprintln(os.Stdout, "starting")
+		if _, err := New(os.Getenv("PANTHEON_TEST_ROOT"), s).Migrate(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(os.Stdout, "finished")
+		return
+	}
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	dir := t.TempDir()
+	root, db := filepath.Join(dir, "router"), filepath.Join(dir, "router.db")
+	writeTestRegistry(t, root)
+	s, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.InitLegacyFileAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	f := New(root, s)
+	id, err := work.SendTyped(root, "a", "b", "fixture", "review", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, resume := make(chan struct{}), make(chan struct{})
+	var captureOnce sync.Once
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := s.BackfillLegacyFromSource(func() ([]routerstore.Item, error) {
+			items, err := f.PrepareMigration()
+			captureOnce.Do(func() { close(captured) })
+			<-resume
+			return items, err
+		})
+		first <- err
+	}()
+	select {
+	case <-captured:
+	case err := <-first:
+		t.Fatalf("capture failed before starting: %v", err)
+	case <-time.After(10 * time.Second):
+		close(resume)
+		t.Fatal("capture did not start")
+	}
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	if err := work.Close(root, id, "closed after first capture"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLegacyImportOrdersRealProcesses$")
+	cmd.Env = append(os.Environ(), "PANTHEON_ORDER_CHILD=1", "PANTHEON_TEST_DB="+db, "PANTHEON_TEST_ROOT="+root)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cancel(); _ = cmd.Wait() })
+	r := bufio.NewReader(stdout)
+	if line, err := r.ReadString('\n'); err != nil || line != "starting\n" {
+		t.Fatalf("child start: %q %v %s", line, err, stderr.String())
+	}
+	finished := make(chan string, 1)
+	go func() { line, _ := r.ReadString('\n'); finished <- line }()
+	select {
+	case line := <-finished:
+		t.Fatalf("child returned while capture held: %q", line)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(resume)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if line := <-finished; line != "finished\n" {
+		t.Fatalf("child result: %q %s", line, stderr.String())
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("child: %v %s", err, stderr.String())
+	}
+	got, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "closed" || got.Result != "closed after first capture" {
+		t.Fatalf("newer snapshot not retained: %+v", got)
 	}
 }

@@ -85,19 +85,36 @@ func requireLegacyAuthority(tx *txHandle, want string) error {
 // This does not coordinate file snapshot creation or protect against old code
 // and direct Put calls that do not use this fence.
 func (s *SQLiteStore) BackfillLegacyGuarded(items []Item) (BackfillReport, error) {
-	report := BackfillReport{Seen: len(items)}
+	report, _, err := s.BackfillLegacyFromSource(func() ([]Item, error) { return items, nil })
+	return report, err
+}
+
+// BackfillLegacyFromSource serializes cooperating snapshot capture and import
+// with promotion. The callback may be retried on SQLite contention and must be
+// read-only. File writers and older binaries do not participate in this fence.
+func (s *SQLiteStore) BackfillLegacyFromSource(source func() ([]Item, error)) (BackfillReport, []Item, error) {
+	var report BackfillReport
+	var items []Item
 	if s.dialect().name != "sqlite" {
-		return report, fmt.Errorf("%w: SQLite required", ErrLegacyAuthority)
+		return report, nil, fmt.Errorf("%w: SQLite required", ErrLegacyAuthority)
 	}
 	err := s.withTx(func(tx *txHandle) error {
-		// Reset on retry: withTx can rerun its callback after contention.
-		report = BackfillReport{Seen: len(items)}
+		// Capture only after acquiring the writer lock; another cooperating
+		// importer cannot apply a later snapshot before this one.
+		report = BackfillReport{}
+		items = nil
 		if _, err := tx.Exec(`UPDATE state SET value=value WHERE key=?`, legacyAuthorityKey); err != nil {
 			return err
 		}
 		if err := requireLegacyAuthority(tx, legacyFiles); err != nil {
 			return err
 		}
+		var err error
+		items, err = source()
+		if err != nil {
+			return fmt.Errorf("capture legacy snapshot: %w", err)
+		}
+		report.Seen = len(items)
 		for _, it := range items {
 			if strings.TrimSpace(it.ID) == "" {
 				return fmt.Errorf("%w: legacy backfill item id is required", ErrInvalidInput)
@@ -133,7 +150,7 @@ blocked_by=excluded.blocked_by, acked_at=excluded.acked_at`
 		return nil
 	})
 	if err != nil {
-		return BackfillReport{Seen: len(items)}, fmt.Errorf("routerstore: guarded legacy backfill: %w", err)
+		return BackfillReport{Seen: len(items)}, nil, fmt.Errorf("routerstore: guarded legacy backfill: %w", err)
 	}
-	return report, nil
+	return report, items, nil
 }

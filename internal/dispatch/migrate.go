@@ -74,11 +74,17 @@ func (f *Facade) Migrate() (MigrateReport, error) {
 	if routercfg.StoreWake() {
 		return MigrateReport{}, fmt.Errorf("dispatch: migrate: local legacy import refused after store cutover; use the supported receipt-backed remote import or reconcile authority")
 	}
-	items, err := f.PrepareMigration()
-	if err != nil {
-		return MigrateReport{}, err
+	importer, ok := f.store.(interface {
+		BackfillLegacyFromSource(func() ([]routerstore.Item, error)) (routerstore.BackfillReport, []routerstore.Item, error)
+	})
+	if !ok {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: store does not support ordered legacy import")
 	}
-	return f.migrate("", "", items)
+	bf, items, err := importer.BackfillLegacyFromSource(f.PrepareMigration)
+	if err != nil {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: backfill: %w", err)
+	}
+	return f.migrationReport("", items, bf), nil
 }
 
 // MigrateWithBatch imports the caller-retained snapshot under its retained ID.
@@ -114,6 +120,11 @@ func (f *Facade) migrate(batchID, authorityID string, items []routerstore.Item) 
 	if err != nil {
 		return rep, fmt.Errorf("dispatch: migrate: backfill: %w", err)
 	}
+	return f.migrationReport(batchID, items, bf), nil
+}
+
+func (f *Facade) migrationReport(batchID string, items []routerstore.Item, bf routerstore.BackfillReport) MigrateReport {
+	rep := MigrateReport{FilesSeen: len(items), BatchID: batchID}
 	rep.BatchID, rep.Inserted, rep.Updated, rep.Unchanged = bf.BatchID, bf.Inserted, bf.Updated, bf.Unchanged
 	rep.Errors = append(rep.Errors, bf.Errors...)
 	// These are sample checks, not a proof that every source item is unchanged.
@@ -134,7 +145,7 @@ func (f *Facade) migrate(batchID, authorityID string, items []routerstore.Item) 
 		}
 		rep.SpotChecked++
 	}
-	return rep, nil
+	return rep
 }
 
 // spotIndices picks up to three representative indices: first, middle, last.
