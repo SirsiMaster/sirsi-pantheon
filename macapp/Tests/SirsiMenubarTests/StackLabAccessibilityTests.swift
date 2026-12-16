@@ -65,8 +65,14 @@ final class StackLabAccessibilityTests: XCTestCase {
         let window = try host(MaybeScroll { StackLabComponentCard(component: component) })
         defer { window.close() }
         let observed = try inspect(window, nav: nil, buttons: [])
-        for text in [component.id, "Source", "Tests", "Inputs", "Outputs", "Upgrade recipe"]
-            + component.source + component.tests + component.inputs + component.outputs + component.writes + component.upgradeRecipe {
+        var expected = [component.id, "Source", "Tests", "Inputs", "Outputs", "Upgrade recipe"]
+        expected.append(contentsOf: component.source)
+        expected.append(contentsOf: component.tests)
+        expected.append(contentsOf: component.inputs)
+        expected.append(contentsOf: component.outputs)
+        expected.append(contentsOf: component.writes)
+        expected.append(contentsOf: component.upgradeRecipe)
+        for text in expected {
             XCTAssertTrue(observed.contains(text), "Missing native AX component field: \(text)")
         }
     }
