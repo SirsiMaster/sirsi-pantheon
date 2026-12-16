@@ -121,7 +121,8 @@ tool and network execution. Fixtures check moving post-create page boundaries,
 creation response status/shape, selected-ID continuity, unknown outcomes,
 signatures, byte readbacks, ordering and temporary download cleanup. These
 fixtures do not claim a real GitHub release has succeeded; the exact next
-release must supply that observed proof.
+release must supply that observed proof. Normal CI also runs this suite as part
+of the required Test job.
 
 The source plan and original135 failure are recorded in
 `docs/stacklab/pantheon-pt/canon/PUBLISHER_CREATED_ID_CORRECTION_20261024.md`.
