@@ -3503,6 +3503,7 @@ struct ScanCleanView: View {
                 .labelsHidden()
                 .accessibilityLabel("Select \(f.description): \(f.path)")
                 .sirsiFrame(width: 34, height: 34)
+                .contentShape(Rectangle())
             }
             NavLink { ItemDetailView(engine: engine, finding: f) } label: {
                 HStack(spacing: 8) {
