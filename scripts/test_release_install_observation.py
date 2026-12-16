@@ -12,9 +12,15 @@ class InstallObservationTests(unittest.TestCase):
     commit = 'a' * 40
 
     def execute(self, m1, m5=None, m1_exit=0, m5_exit=0, bind_failure=False,
-                cancel=False, overflow=False, poison=False):
+                cancel=False, overflow=False, poison=False, stderr_overflow=False, marker_failure=False,
+                cancel_before_ready=False):
         source = Path(__file__).with_name('release-train.sh').read_text()
-        block = source.split('# BEGIN RELEASE CASK OBSERVATION', 1)[1].split('# END RELEASE CASK OBSERVATION', 1)[0]
+        block = source.split('# BEGIN RELEASE CASK OBSERVATION', 1)[1].split('\n', 1)[1].split('# END RELEASE CASK OBSERVATION', 1)[0]
+        if cancel_before_ready:
+            needle = '  FABRIC_CONTROL_SENT=0; FABRIC_CONTROL_READY=1'
+            self.assertEqual(block.count(needle), 1)
+            block = block.replace(needle, '  kill -TERM $$\n' + needle)
+        handler = 'write_cancel_marker() {' + source.split('write_cancel_marker() {', 1)[1].split('trap cancel_release_observation INT TERM', 1)[0] + 'trap cancel_release_observation INT TERM\n'
         cleanup = 'rollback_failed_release() {' + source.split('rollback_failed_release() {', 1)[1].split('trap rollback_failed_release EXIT', 1)[0] + 'trap rollback_failed_release EXIT\n'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -24,13 +30,18 @@ class InstallObservationTests(unittest.TestCase):
             fabric.write_text('''#!/bin/bash
 printf 'CALL\\n' >> "$TEST_ROOT/$1.calls"
 printf '%s\\n' "$*" > "$TEST_ROOT/$1.args"
+printf 'private-fixture-identifier\\n' >&2
 if [ "$1" = m1 ] && [ "$TEST_CANCEL" = 1 ]; then
-  trap 'printf term > "$TEST_ROOT/terminated"; exit 143' TERM
+  trap 'printf term > "$TEST_ROOT/terminated"; printf "private-cleanup-diagnostic\\n" >&2; exit 143' TERM
   printf ready > "$TEST_ROOT/ready"
   while :; do sleep .1; done
 fi
 if [ "$1" = m1 ] && [ "$TEST_OVERFLOW" = 1 ]; then
   /usr/bin/yes x | /usr/bin/head -c 300000
+  exit 0
+fi
+if [ "$1" = m1 ] && [ "$TEST_STDERR_OVERFLOW" = 1 ]; then
+  /usr/bin/yes x | /usr/bin/head -c 300000 >&2
   exit 0
 fi
 case "$1" in
@@ -47,13 +58,23 @@ VERSION=0.24.18
 MERGED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 REVIEWED_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 QUALIFIER="$(cat "$TEST_QUALIFIER")"
-OBS_CANCEL=""; OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0
+OBS_CANCEL=""; OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0; OBS_MARKER_FAILED=0; OBS_MARKER_ATTEMPTED=0
+FABRIC_CONTROL_READY=0; FABRIC_CONTROL_SENT=0; FABRIC_CONTROL_FAILED=0
 FABRIC_RETAIN=0; FABRIC_DEBT=0
 FABRIC_DIR=""; DEPLOYED_REV=""; PREVIOUS_REV=""; RELEASE_SUCCEEDED=0; RELEASE_PUBLISHED=1; RELEASE_PUBLICATION_UNKNOWN=0
-cancel_release_observation() { OBS_CANCELLED=1; OBS_SIGNAL_COUNT=$((OBS_SIGNAL_COUNT+1)); [ -z "$OBS_CANCEL" ] || : > "$OBS_CANCEL"; }
-trap cancel_release_observation INT TERM
+__HANDLER__
 if [ "$TEST_POISON" = 1 ]; then export BASH_ENV="$TEST_ROOT/poison.sh" PYTHONPATH="$TEST_ROOT"; fi
 die() { echo "STOP: $*; RETAIN=$FABRIC_RETAIN" >&2; exit 1; }
+mktemp() {
+  local result
+  if [ "$#" = 1 ] && [ "$1" = -d ]; then
+    result="$(/usr/bin/mktemp -d "$TEST_ROOT/observation.XXXXXXXX")" || return
+    printf '%s' "$result" > "$TEST_ROOT/observation-path"
+  else
+    result="$(/usr/bin/mktemp "$@")" || return
+  fi
+  printf '%s\n' "$result"
+}
 git() {
   case "$2" in
     *fabric-run.sh) cat "$TEST_ROOT/fabric-run.sh";;
@@ -61,10 +82,11 @@ git() {
     *) return 1;;
   esac
 }
-''' + cleanup + block
+'''.replace('__HANDLER__', handler) + cleanup + block
             env = {**os.environ, 'HOME': directory, 'TEST_ROOT': directory, 'TMPDIR': directory + '/', 'TEST_M1_EXIT': str(m1_exit),
                    'TEST_M5_EXIT': str(m5_exit), 'TEST_BIND_FAILURE': str(int(bind_failure)),
                    'TEST_CANCEL': str(int(cancel)), 'TEST_OVERFLOW': str(int(overflow)), 'TEST_POISON': str(int(poison)),
+                   'TEST_STDERR_OVERFLOW': str(int(stderr_overflow)),
                    'TEST_QUALIFIER': str(Path(__file__).with_name('release-train-qualify.py').resolve())}
             process = subprocess.Popen(['bash', '-c', shell], env=env, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -74,6 +96,9 @@ git() {
                     while not (root / 'ready').exists() and time.monotonic() < deadline:
                         time.sleep(.02)
                     self.assertTrue((root / 'ready').exists(), 'fixture did not start')
+                    if marker_failure:
+                        observation = Path((root / 'observation-path').read_text())
+                        observation.rename(root / 'moved-observation')
                     process.terminate()
                     time.sleep(.03)
                     if process.poll() is None:
@@ -96,6 +121,13 @@ git() {
             result.retained_matches = (len(retained) == 1 and
                                        (retained[0] / 'fabric-run.sh').read_bytes() == fabric.read_bytes() and
                                        (retained[0] / 'fabric-endpoints.py').read_bytes() == (root / 'fabric-endpoints.py').read_bytes())
+            result.diagnostics = ({p.name: p.read_text() for p in retained[0].glob('*.stderr')}
+                                  if len(retained) == 1 else {})
+            result.diagnostic_modes = ({p.name: p.stat().st_mode & 0o777 for p in retained[0].glob('*.stderr')}
+                                       if len(retained) == 1 else {})
+            result.outcomes = ({p.name: json.loads(p.read_text()) for p in retained[0].glob('*.outcome.json')}
+                               if len(retained) == 1 else {})
+            result.exposed_private_path = directory in result.stdout + result.stderr
             return result
 
     def identity(self, version='v0.24.18', commit=None):
@@ -112,7 +144,14 @@ git() {
         self.assertIn('self-reported', result.stdout)
         self.assertIn('consumer continuity', result.stdout)
         self.assertNotIn('consumers were not signaled', result.stdout)
-        self.assertEqual(result.retained, 0)
+        self.assertEqual(result.retained, 1)
+        self.assertTrue(result.retained_matches)
+        self.assertIn('private-fixture-identifier', result.diagnostics.get('m1.stderr', ''))
+        self.assertIn('private-fixture-identifier', result.diagnostics.get('m5.stderr', ''))
+        self.assertEqual(result.diagnostic_modes, {'m1.stderr': 0o600, 'm5.stderr': 0o600})
+        self.assertEqual(set(result.outcomes), {'m1.stderr.outcome.json', 'm5.stderr.outcome.json'})
+        self.assertFalse(result.exposed_private_path)
+        self.assertNotIn('private-fixture-identifier', result.stdout + result.stderr)
 
     def test_failed_m1_outcome_does_not_stop_independent_m5(self):
         result = self.execute(self.identity(), m1_exit=1)
@@ -122,6 +161,8 @@ git() {
         self.assertEqual(len(result.m5), 1)
         self.assertIn('RETAIN=1', result.stderr)
         self.assertTrue(result.retained_matches)
+        self.assertIn('private-fixture-identifier', result.diagnostics.get('m1.stderr', ''))
+        self.assertNotIn('private-fixture-identifier', result.stdout + result.stderr)
         self.assertNotIn('Release workflow completed', result.stdout)
 
     def test_version_prefix_and_wrong_commit_are_not_accepted(self):
@@ -159,6 +200,24 @@ git() {
         self.assertEqual(len(result.m1), 1)
         self.assertEqual(len(result.m5), 0)
         self.assertTrue(result.terminated)
+        self.assertIn('private-cleanup-diagnostic', result.diagnostics.get('m1.stderr', ''))
+        self.assertNotIn('private-cleanup-diagnostic', result.stdout + result.stderr)
+        self.assertNotIn('Release workflow completed', result.stdout)
+
+    def test_active_marker_failure_uses_control_channel_without_leaking_path(self):
+        result = self.execute(self.identity(), cancel=True, marker_failure=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.m1), 1)
+        self.assertEqual(len(result.m5), 0)
+        self.assertTrue(result.terminated)
+        self.assertFalse(result.exposed_private_path)
+        self.assertIn('private-cleanup-diagnostic', result.diagnostics.get('m1.stderr', ''))
+
+    def test_cancellation_before_control_ready_never_starts_target(self):
+        result = self.execute(self.identity(), cancel_before_ready=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.m1, [])
+        self.assertEqual(result.m5, [])
         self.assertNotIn('Release workflow completed', result.stdout)
 
     def test_bounded_output_fails_without_retry(self):
@@ -167,6 +226,17 @@ git() {
         self.assertEqual(len(result.m1), 1)
         self.assertEqual(len(result.m5), 1)
         self.assertIn('RETAIN=1', result.stderr)
+        self.assertIn('outcome unknown', result.stderr)
+
+    def test_bounded_private_diagnostics_fail_without_exposure_or_retry(self):
+        result = self.execute(self.identity(), stderr_overflow=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.m1), 1)
+        self.assertEqual(len(result.m5), 1)
+        self.assertTrue(result.retained_matches)
+        self.assertLessEqual(len(result.diagnostics.get('m1.stderr', '').encode()), 262144)
+        self.assertTrue(result.outcomes['m1.stderr.outcome.json']['stderr_truncated'])
+        self.assertNotIn('private-fixture-identifier', result.stdout + result.stderr)
         self.assertIn('outcome unknown', result.stderr)
 
     def test_launcher_does_not_inherit_shell_or_python_startup(self):
@@ -186,6 +256,65 @@ git() {
             result = subprocess.run(['bash', '-c', setup + command], text=True, capture_output=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('Release workflow completed', result.stdout)
+
+    def test_failed_cancellation_marker_does_not_expose_private_path(self):
+        source = Path(__file__).with_name('release-train.sh').read_text()
+        functions = source.split('write_cancel_marker() {', 1)[1].split('trap cancel_release_observation INT TERM', 1)[0]
+        functions = 'write_cancel_marker() {' + functions
+        with tempfile.TemporaryDirectory() as directory:
+            marker = str(Path(directory) / 'missing' / 'cancel')
+            setup = ('OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0; OBS_MARKER_FAILED=0; OBS_MARKER_ATTEMPTED=0; '
+                     'FABRIC_CONTROL_READY=0; FABRIC_CONTROL_SENT=0; FABRIC_CONTROL_FAILED=0; OBS_CANCEL="$TEST_MARKER"\n')
+            command = setup + functions + 'cancel_release_observation\nprintf "%s %s\\n" "$OBS_CANCELLED" "$OBS_MARKER_FAILED"\n'
+            result = subprocess.run(['bash', '-c', command], env={**os.environ, 'TEST_MARKER': marker},
+                                    text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '1 1\n')
+            self.assertNotIn(directory, result.stdout + result.stderr)
+
+    def test_diagnostic_sync_failure_requests_cleanup_and_records_debt(self):
+        source = Path(__file__).with_name('release-train.sh').read_text()
+        wrapper = source.split("<<'FABRIC_BOUND_END'\n", 1)[1].split('\nFABRIC_BOUND_END\n', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            code = root / 'wrapper.py'
+            code.write_text(wrapper)
+            child = root / 'child.sh'
+            child.write_text('''#!/bin/bash
+trap 'printf term > "$TEST_ROOT/terminated"; exit 143' TERM
+printf 'private-diagnostic\\n' >&2
+while :; do sleep .1; done
+''')
+            child.chmod(0o700)
+            bootstrap = '''import os,sys
+from unittest import mock
+original=os.fsync
+calls=0
+def fail_after_create(fd):
+ global calls
+ calls+=1
+ if calls >= 2: raise OSError("fixture sync failure")
+ return original(fd)
+fifo=os.path.join(os.environ["TEST_ROOT"],"control")
+os.mkfifo(fifo,0o600)
+control=os.open(fifo,os.O_RDWR|os.O_NONBLOCK)
+sys.argv=["fixture","--cancel-file",sys.argv[2],"--stderr-file",sys.argv[3],"--control-fd",str(control),"5",sys.argv[4]]
+with mock.patch.object(os,"fsync",side_effect=fail_after_create):
+ exec(compile(open(sys.argv0_path).read(),"fixture","exec"), {"__name__":"__main__"})
+'''
+            # Keep the wrapper path outside its rewritten argv.
+            bootstrap = bootstrap.replace('sys.argv=["fixture"', 'sys.argv0_path=sys.argv[1]\nsys.argv=["fixture"')
+            marker, evidence = root / 'cancel', root / 'm1.stderr'
+            result = subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', bootstrap, str(code),
+                                     str(marker), str(evidence), str(child)],
+                                    env={**os.environ, 'TEST_ROOT': directory}, text=True,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 126, result.stderr)
+            self.assertTrue((root / 'terminated').exists())
+            outcome = json.loads((root / 'm1.stderr.outcome.json').read_text())
+            self.assertTrue(outcome['evidence_write_failed'])
+            self.assertNotIn('private-diagnostic', result.stdout + result.stderr)
+            self.assertNotIn(directory, result.stdout + result.stderr)
 
     def test_invalid_version_is_rejected_before_dry_run(self):
         train = Path(__file__).with_name('release-train.sh')
