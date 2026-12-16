@@ -26,8 +26,8 @@ PEERS = {
 }
 # Surveyed directed links, not a fabricated direct M1--M5 Thunderbolt link.
 THUNDERBOLT = {
-    ("m5", "studio"): ("10.96.127.2", "10.96.195.2", "10.96.154.2"),
-    ("studio", "m5"): ("10.96.127.1", "10.96.195.1", "10.96.154.1"),
+    ("m5", "studio"): ("10.96.161.2", "10.96.154.2", "10.96.142.2"),
+    ("studio", "m5"): ("10.96.161.1", "10.96.154.1", "10.96.142.1"),
     ("m1", "studio"): ("10.96.178.2",),
     ("studio", "m1"): ("10.96.178.1",),
 }
@@ -250,7 +250,7 @@ def origin_host():
 def runtime_proxy(mode, env):
     proxy = env.get("ALL_PROXY") or env.get("all_proxy") or ""
     configured = [env.get(k) for k in ("ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy") if env.get(k)]
-    if len(set(configured)) > 1:
+    if env.get("ALL_PROXY") and env.get("all_proxy") and env["ALL_PROXY"] != env["all_proxy"]:
         raise PolicyError("conflicting runtime proxy settings")
     any_proxy = bool(configured)
     if mode == "direct":
@@ -432,7 +432,10 @@ def relay_reachable(via, address, proxy):
         result = subprocess.run(relay_ssh(via, proxy, address, probe=True),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        # No command ran; later candidates authenticate independently with their own strict host-key checks.
+        return False
+    except OSError as exc:
         raise PolicyError("Studio relay authentication/probe unavailable; no fallback") from exc
     if result.returncode not in (0, 1):
         raise PolicyError("Studio relay identity/authentication/probe rejected; no fallback")

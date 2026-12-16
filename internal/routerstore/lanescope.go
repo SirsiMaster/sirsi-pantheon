@@ -56,7 +56,9 @@ var laneAPI = map[string]laneRule{
 	"ListAgents":           {item: noItem},
 	"GetAgent":             {item: noItem},
 	"OperationalAgents":    {item: noItem},
+	"LedgerSchemaVersion":  {item: noItem}, // read-only constant of the service: the app-update schema-ceiling gate
 	"ClassifyLane":         {item: noItem}, // read-only liveness of any lane: needed to see where a send will land
+	"ClassifyLanes":        {item: noItem}, // batched ClassifyLane: same read, one call
 	"RecipientLoad":        {item: noItem}, // read-only backlog counts of any lane: the sender's warn band
 	"UpsertThreadCAS":      {item: noItem, custom: threadRecordsInScope},
 	"UpsertThreads":        {item: noItem, custom: threadRecordsInScope},
@@ -89,22 +91,29 @@ var laneAPI = map[string]laneRule{
 	"NotifyAgent":  {item: noItem}, // a wake nudge for any recipient
 	"NotifyPath":   {item: noItem},
 	// the lane's own task registry
-	"AddTask":              {item: noItem, custom: taskAgentInScope},
-	"GetTask":              {agents: []int{0}, item: noItem},
-	"ListTasks":            {agents: []int{0}, item: noItem},
-	"ClaimTask":            {agents: []int{0}, item: noItem},
-	"ClaimNextTask":        {agents: []int{0}, item: noItem},
-	"CompleteTaskLease":    {agents: []int{0}, item: noItem},
-	"ReleaseTaskLease":     {agents: []int{0}, item: noItem},
-	"RenewTaskLease":       {agents: []int{0}, item: noItem},
-	"UpdateTask":           {agents: []int{0}, item: noItem},
-	"WithdrawTask":         {agents: []int{0}, item: noItem},
-	"WithdrawTaskLease":    {agents: []int{0}, item: noItem},
-	"ResetTaskAttempts":    {agents: []int{0}, item: noItem},
-	"TaskEligibility":      {agents: []int{0}, item: noItem},
-	"TaskLeaseEventsSince": {agents: []int{0}, item: noItem},
-	"VerifyCompletion":     {agents: []int{0}, item: noItem},
-	"RunnableFor":          {agents: []int{0}, item: noItem},
+	"AddTask":               {item: noItem, custom: taskAgentInScope},
+	"GetTask":               {agents: []int{0}, item: noItem},
+	"ListTasks":             {agents: []int{0}, item: noItem},
+	"ClaimTask":             {agents: []int{0}, item: noItem},
+	"ClaimNextTask":         {agents: []int{0}, item: noItem},
+	"CompleteTaskLease":     {agents: []int{0}, item: noItem},
+	"TaskYieldCapabilities": {agents: []int{0}, item: noItem},
+	"YieldTaskLease":        {agents: []int{0}, item: noItem},
+	"ReleaseTaskLease":      {agents: []int{0}, item: noItem},
+	"RenewTaskLease":        {agents: []int{0}, item: noItem},
+	"UpdateTask":            {agents: []int{0}, item: noItem},
+	"WithdrawTask":          {agents: []int{0}, item: noItem},
+	"WithdrawTaskLease":     {agents: []int{0}, item: noItem},
+	"LaneCancelTask":        {agents: []int{0}, item: noItem},
+	"LaneCancelTaskLease":   {agents: []int{0}, item: noItem},
+	"ResetTaskAttempts":     {agents: []int{0}, item: noItem},
+	"TaskEligibility":       {agents: []int{0}, item: noItem},
+	"TaskLeaseEventsSince":  {agents: []int{0}, item: noItem},
+	"VerifyCompletion":      {agents: []int{0}, item: noItem},
+	"RunnableFor":           {agents: []int{0}, item: noItem},
+	// The successor may absorb or reverse only aliases the service registry maps to it.
+	"TransferAliasTasks": {agents: []int{1}, item: noItem},
+	"ReverseAliasTasks":  {agents: []int{1}, item: noItem},
 }
 
 // ObserverScope is a reserved scope entry (no agent id starts with "@"). A token whose scope includes it is a
@@ -143,7 +152,7 @@ func observerThreadView(r ThreadRecord) ThreadRecord {
 // observerReads are the whole-ledger reads an observer may make, regardless of agent. Each is a read: adding a
 // method here grants every observer token a view of it, so a new entry needs the same review as laneAPI.
 var observerReads = map[string]bool{
-	"ClassifyLane": true, "ListThreads": true, "ListActive": true, "CountClosed": true,
+	"ClassifyLane": true, "ClassifyLanes": true, "ListThreads": true, "ListActive": true, "CountClosed": true,
 	"OperationalAgents": true, "ListTasks": true, "Inbox": true,
 }
 

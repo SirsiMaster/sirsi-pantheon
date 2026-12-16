@@ -370,6 +370,18 @@ final class CoreContractsTests: XCTestCase {
         XCTAssertNil(legacyDiagnosticRepairArgs(check: "unrecognized historical diagnostic", severity: 3))
     }
 
+    func testExplicitReviewCannotBecomeLegacyBinaryUpdate() throws {
+        let raw = #"{"check":"binary-drift","severity":2,"message":"Inventory could not be verified","unverified":true,"resolution":"maat_review"}"#.data(using: .utf8)!
+        let finding = try JSONDecoder().decode(DiagFinding.self, from: raw)
+        let legacy = legacyDiagnosticRepairArgs(check: finding.check, severity: finding.severity)
+        XCTAssertEqual(diagnosticResolutionRoute(resolution: finding.resolution, severity: finding.severity,
+                                                 hasFix: finding.fix != nil, hasRecommendedCommand: legacy != nil), .maatReview)
+        XCTAssertEqual(diagnosticResolutionRoute(resolution: "maat_review", severity: 2,
+                                                 hasFix: true, hasRecommendedCommand: true), .maatReview)
+        XCTAssertNil(legacyDiagnosticRepairArgs(check: finding.check, severity: finding.severity, resolution: finding.resolution))
+        XCTAssertEqual(legacy, ["self-update"]) // Older CLI without a disposition remains supported.
+    }
+
     func testMaatSystemOneCommandResultDecodesBothTypedTriageAndScreenShapes() {
         let triage = MaatSystemOneCommandResult.decode(#"""
         {

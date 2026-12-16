@@ -7,6 +7,7 @@ enum SnapshotAppearance: Equatable {
 
 enum MenubarCommand: Equatable {
     case launch
+    case open(PantheonWorkspace)
     case help
     case versionJSON
     case snapshot(directory: String, width: Double, appearance: SnapshotAppearance)
@@ -20,9 +21,12 @@ enum MenubarCommandError: Error, Equatable {
     case widthRequiresPositiveFiniteNumber
     case appearanceRequiresValue
     case snapshotRequired(String)
+    case openRequiresWorkspace
 
     var message: String {
         switch self {
+        case .openRequiresWorkspace:
+            return "--open requires one workspace: " + PantheonWorkspace.allCases.map(\.rawValue).joined(separator: ", ")
         case let .unknownFlag(flag): return "unknown flag \(flag)"
         case let .duplicateFlag(flag): return "duplicate flag \(flag)"
         case .versionRequiresJSON: return "version requires --json"
@@ -38,6 +42,7 @@ enum MenubarCommandParser {
     static let usage = """
     Usage: SirsiMenubar [--snapshot <dir> [--width <pt>] [--appearance light|dark]]
            SirsiMenubar version --json
+           SirsiMenubar --open <workspace>    (also: open sirsi-pantheon://open/<workspace>)
 
     With no arguments, opens the Pantheon desktop workspace and its menu-bar companion.
 
@@ -55,6 +60,12 @@ enum MenubarCommandParser {
                 throw MenubarCommandError.versionRequiresJSON
             }
             return .versionJSON
+        }
+        if arguments.first == "--open" {
+            guard arguments.count == 2, let workspace = PantheonWorkspace(deepLink: arguments[1]) else {
+                throw MenubarCommandError.openRequiresWorkspace
+            }
+            return .open(workspace)
         }
         let knownFlags: Set<String> = ["--snapshot", "--width", "--appearance"]
         let flags = arguments.filter { $0.hasPrefix("-") }

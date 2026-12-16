@@ -54,11 +54,14 @@ var (
 var ownerTerminals = map[string]bool{"CompleteTaskByOwner": true, "CancelTask": true}
 
 var notServed = map[string]bool{
+	"Put":        true, // remote snapshots cannot replace authoritative rows
 	"GetSession": true, "RevokeSession": true, "TouchSession": true,
 	"BindItemSession": true, "ItemSession": true, "BindTaskSession": true, "TaskSession": true,
 	"MintHostToken": true, "MintScopedHostToken": true, "LookupHostToken": true, "RevokeHostToken": true, "ListHostTokens": true,
 	"DiscardMintedToken": true,
-	"Close":              true, "RecordAudience": true, "RecordTaskLeaseEvent": true,
+	// Lane-to-Mac pins are the router operator's record: a lane must never set, retire or read them.
+	"SetLanePin": true, "RetireLanePin": true, "ListLanePins": true, "ActiveLanePinMachines": true,
+	"Close": true, "RecordAudience": true, "RecordTaskLeaseEvent": true,
 	// HostIdentity is the ADR-067 identity resolver: read by threadAuthority and
 	// the mint host-check, never a node-reachable RPC (it takes no credential).
 	"HostIdentity": true,
@@ -86,7 +89,7 @@ var itemOwnership = map[string]int{
 
 // taskOwnership: method → indexes of (agent, taskID).
 var taskOwnership = map[string][2]int{
-	"CompleteTaskLease": {0, 1}, "ReleaseTaskLease": {0, 1}, "RenewTaskLease": {0, 1}, "WithdrawTaskLease": {0, 1},
+	"YieldTaskLease": {0, 1}, "CompleteTaskLease": {0, 1}, "ReleaseTaskLease": {0, 1}, "RenewTaskLease": {0, 1}, "WithdrawTaskLease": {0, 1}, "LaneCancelTaskLease": {0, 1},
 }
 
 const nonceWindow = 60 * time.Second
@@ -114,6 +117,10 @@ type ServerOptions struct {
 	RuleOfRa string
 	// RuleOfRaStale is the heartbeat window; zero means ruleOfRaDefaultStale.
 	RuleOfRaStale time.Duration
+	// LanePinEnforce turns the lane-to-Mac pin from report-only into a refusal at a served Wait (ADR-065 rs-37,
+	// option a'): a token whose adopted machine id differs from the lane's pinned machine gets 403 ErrLanePinMismatch.
+	// Off by default; the service sets it once at start from SIRSI_ROUTER_LANE_PIN_ENFORCE.
+	LanePinEnforce bool
 	// Log receives the gate's log lines (nil → stderr).
 	Log func(format string, args ...any)
 	// now is injectable for the freshness tests (Rule A16).
@@ -132,10 +139,10 @@ var ruleOfRaExempt = map[string]bool{
 	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "GetThreadRecord": true, "AdoptTokenMachineID": true,
 	"Get": true, "Inbox": true, "ListAll": true, "ListPage": true, "ListTasks": true, "GetTask": true, "GetAgent": true, "ListAgents": true,
 	"GetState": true, "Counters": true, "Breakers": true, "Render": true, "ListWakeEvents": true, "ListIdentifiers": true,
-	"ListRequirements": true, "UnmetRequirements": true, "RunnableFor": true, "ClassifyLane": true, "RecipientLoad": true, "OperationalAgents": true,
+	"ListRequirements": true, "UnmetRequirements": true, "RunnableFor": true, "ClassifyLane": true, "ClassifyLanes": true, "RecipientLoad": true, "OperationalAgents": true, "LedgerSchemaVersion": true,
 	"Wait": true, "ListenNotify": true, "NotifyAgent": true, "NotifyPath": true, "ExportItem": true,
-	"WakeLatencySamples": true,
-	"ForceOwner":         true, "AudienceSince": true, "TaskLeaseEventsSince": true,
+	"WakeLatencySamples": true, "TaskYieldCapabilities": true,
+	"ForceOwner": true, "AudienceSince": true, "TaskLeaseEventsSince": true,
 }
 
 // ErrThreadAuthority: a session tried to write or delete a thread binding
@@ -254,6 +261,16 @@ func (s *server) threadAuthority(sess Session, name string, in []reflect.Value) 
 		in[0] = reflect.ValueOf(recs)
 	case "UpsertThreadCAS", "ResumeThreadCAS":
 		r := in[0].Interface().(ThreadRecord)
+		if name == "UpsertThreadCAS" {
+			// Owner-ra orphan-host quarantine: the single cross-host exception (orphanquarantine.go).
+			ok, oerr := s.orphanQuarantineWrite(sess, r)
+			if oerr != nil {
+				return oerr
+			}
+			if ok {
+				return nil // r.Host already equals the row's host, so the store fence accepts it
+			}
+		}
 		if err := stamp(&r); err != nil {
 			return err
 		}
@@ -327,12 +344,20 @@ type server struct {
 
 	nonceMu sync.Mutex
 	nonces  map[string]time.Time // "session|nonce" → expiry
+
+	pins lanePinObserver // report-only lane-to-Mac pin verdicts (lanepinobserve.go)
 }
 
 // Handler serves store over HTTP at /v1/call/{Method}.
 func Handler(store Store, opts ServerOptions) (http.Handler, error) {
+	h, _, err := newHandler(store, opts)
+	return h, err
+}
+
+// newHandler is Handler plus the server, so tests can read the lane-pin counters.
+func newHandler(store Store, opts ServerOptions) (http.Handler, *server, error) {
 	if strings.TrimSpace(opts.Token) == "" {
-		return nil, errors.New("routerstore: serve: a bearer token is required (ADR-062 §3); refusing to serve an unauthenticated ledger")
+		return nil, nil, errors.New("routerstore: serve: a bearer token is required (ADR-062 §3); refusing to serve an unauthenticated ledger")
 	}
 	if opts.MaxWait <= 0 {
 		opts.MaxWait = 60 * time.Second
@@ -351,7 +376,7 @@ func Handler(store Store, opts ServerOptions) (http.Handler, error) {
 		opts.RuleOfRa = "log"
 	case "off", "log", "enforce":
 	default:
-		return nil, fmt.Errorf("routerstore: serve: SIRSI_ROUTER_RULE_OF_RA=%q is not off|log|enforce; refusing to serve with an unknown gate mode", opts.RuleOfRa)
+		return nil, nil, fmt.Errorf("routerstore: serve: SIRSI_ROUTER_RULE_OF_RA=%q is not off|log|enforce; refusing to serve with an unknown gate mode", opts.RuleOfRa)
 	}
 	s := &server{store: store, sv: reflect.ValueOf(store), opts: opts, nonces: map[string]time.Time{}}
 	mux := http.NewServeMux()
@@ -362,7 +387,7 @@ func Handler(store Store, opts ServerOptions) (http.Handler, error) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/v1/call/", gzipped(s.call))
-	return mux, nil
+	return mux, s, nil
 }
 
 func (s *server) call(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +400,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	// A store failure here (database down) is 503, never 401: a node must
 	// retry, not conclude its credentials died (rs-13 outage finding — every
 	// call during a 30 s Postgres outage came back "invalid bearer token").
-	tokenHost, tokenScope, ok, tokenID, lookupErr := s.hostForBearer(r)
+	tokenHost, tokenScope, ok, tokenID, tokenMachineID, lookupErr := s.hostForBearer(r)
 	tokenScope, observer, editor := splitCapabilities(tokenScope)
 	if lookupErr != nil {
 		writeErr(w, http.StatusServiceUnavailable, "", "ledger unavailable: "+lookupErr.Error())
@@ -440,6 +465,18 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusForbidden, "", ErrHostMismatch.Error()+": token is for "+tokenHost)
 				return
 			}
+		}
+		// Import can create messages under arbitrary sender and recipient names.
+		// Only the operator-wide bootstrap credential has migration authority;
+		// ordinary host tokens must use the guarded send path.
+		if (name == "Backfill" || name == "ImportReceiptPage" || name == "ImportAuthorityID") && (tokenHost != bootstrapHost || tokenID != "") {
+			entry := AudienceEntry{TS: s.opts.now().UTC().Format(time.RFC3339Nano), Method: name, SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID, Verdict: "refused", Reason: "remote import requires operator authority"}
+			if aerr := s.store.RecordAudience(entry); aerr != nil {
+				writeErr(w, http.StatusServiceUnavailable, "", "audience log unavailable: "+aerr.Error())
+				return
+			}
+			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": remote import requires operator authority")
+			return
 		}
 		// 6. the Rule of Ra — every thread registers or receives no audience.
 		if mode := s.opts.RuleOfRa; mode != "off" && !ruleOfRaExempt[name] {
@@ -558,6 +595,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 			ThreadID: sess.ThreadID, Runtime: sess.RuntimeHash, FreshFor: s.opts.RuleOfRaStale,
 		})
 	}
+	var importBatchID, importAuthorityID string
 	for i := 0; i < mt.NumIn(); i++ {
 		pt := mt.In(i)
 		if pt == ctxType {
@@ -570,7 +608,23 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		pv := reflect.New(pt)
 		var decodeErr error
-		if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
+		if name == "Backfill" && pt == reflect.TypeOf([]Item{}) {
+			var envelope []json.RawMessage
+			var marker string
+			if json.Unmarshal(req.Args[ai], &envelope) == nil && len(envelope) == 4 && json.Unmarshal(envelope[0], &marker) == nil {
+				if marker != "guarded-import.v3" {
+					decodeErr = fmt.Errorf("unknown guarded import protocol %q", marker)
+				} else if err := json.Unmarshal(envelope[1], &importBatchID); err != nil {
+					decodeErr = fmt.Errorf("invalid import batch ID: %w", err)
+				} else if err := json.Unmarshal(envelope[2], &importAuthorityID); err != nil {
+					decodeErr = fmt.Errorf("invalid import authority: %w", err)
+				} else {
+					decodeErr = json.Unmarshal(envelope[3], pv.Interface())
+				}
+			} else {
+				decodeErr = fmt.Errorf("remote import requires guarded-import.v3 and a retained batch and authority ID")
+			}
+		} else if name == "UpsertThreadCAS" && pt == reflect.TypeOf(ThreadRecord{}) {
 			decodeErr = decodeThreadCASArgument(req.Args[ai], pv.Interface().(*ThreadRecord))
 		} else {
 			decodeErr = json.Unmarshal(req.Args[ai], pv.Interface())
@@ -581,6 +635,11 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 		in = append(in, pv.Elem())
 		ai++
+	}
+	// Generic state access must not bypass the operator-only receipt API.
+	if name == "GetState" && len(in) == 1 && strings.HasPrefix(in[0].String(), importReceiptPrefix) && (tokenHost != bootstrapHost || tokenID != "") {
+		writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": import receipt access requires operator authority")
+		return
 	}
 	// 6a. lane scope (schema v25): a token confined to listed agents may only call the lane API, as those
 	// agents. Checked on EVERY call including mint, before any ownership or thread rule, and deny-by-default.
@@ -619,6 +678,13 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		if d, ok := in[2].Interface().(time.Duration); ok && (d <= 0 || d > s.opts.MaxWait) {
 			in[2] = reflect.ValueOf(s.opts.MaxWait)
 		}
+		// Lane-to-Mac pin: the verdict is always counted (report-only log line unchanged). It changes the
+		// outcome only when ServerOptions.LanePinEnforce is on and the verdict is exactly a mismatch.
+		if v, refuse := s.observeLanePin(in[1].String(), tokenMachineID); refuse {
+			s.logf("lane-pin: REFUSED Wait for %s from %s@%s (verdict %s)", in[1].String(), sess.Agent, sess.Host, v)
+			writeErr(w, http.StatusForbidden, "ErrLanePinMismatch", s.lanePinMismatchMessage(in[1].String(), tokenMachineID))
+			return
+		}
 	}
 
 	// Delegation administration stays off the scoped lane API. Pod grants and
@@ -640,8 +706,25 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	if name == "ConvertItemToTask" && sess.Agent != "" {
 		in[3] = reflect.ValueOf(sess.Agent + "@" + sess.Host)
 	}
+	// A ledger alias drain names the authenticated session as actor, and moves rows only along an alias
+	// the service's own registry declares; the caller's registry is never trusted.
+	if name == "TransferAliasTasks" || name == "ReverseAliasTasks" {
+		if sess.Agent == "" {
+			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": TransferAliasTasks needs an authenticated agent session")
+			return
+		}
+		aliases, aerr := RetiredAliases(s.opts.RecipientRegistry)
+		if aerr == nil && aliases[in[0].String()] != in[1].String() {
+			aerr = fmt.Errorf("%w: %q is not a retired alias of %q in the service registry", ErrInvalidInput, in[0].String(), in[1].String())
+		}
+		if aerr != nil {
+			s.writeCallErr(w, name, aerr)
+			return
+		}
+		in[2] = reflect.ValueOf(sess.Agent + "@" + sess.Host)
+	}
 	// A lane withdraws only its own task, and the audit names the authenticated session.
-	if name == "WithdrawTask" || name == "WithdrawTaskLease" {
+	if name == "WithdrawTask" || name == "WithdrawTaskLease" || name == "LaneCancelTask" || name == "LaneCancelTaskLease" {
 		if sess.Agent == "" || in[0].String() != sess.Agent {
 			writeErr(w, http.StatusForbidden, "ErrLaneScope", ErrLaneScope.Error()+": WithdrawTask is for the task's own lane session")
 			return
@@ -649,6 +732,12 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		actor := 3
 		if name == "WithdrawTaskLease" {
 			actor = 4
+		}
+		if name == "LaneCancelTaskLease" {
+			actor = 3
+		}
+		if name == "LaneCancelTask" {
+			actor = 2
 		}
 		in[actor] = reflect.ValueOf(sess.Agent + "@" + sess.Host)
 	}
@@ -719,7 +808,17 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var outs []reflect.Value
-	if isMint && tokenID != "" {
+	if name == "Backfill" {
+		backend, ok := s.store.(interface {
+			serviceImportWithReceipt(context.Context, string, string, []Item, AudienceEntry) (BackfillReport, error)
+		})
+		if !ok {
+			writeErr(w, http.StatusServiceUnavailable, "", "safe service import unavailable")
+			return
+		}
+		report, err := backend.serviceImportWithReceipt(ctx, importBatchID, importAuthorityID, in[0].Interface().([]Item), AudienceEntry{SessionID: sess.ID, Agent: sess.Agent, Host: sess.Host, ThreadID: sess.ThreadID})
+		outs = []reflect.Value{reflect.ValueOf(report), reflect.ValueOf(&err).Elem()}
+	} else if isMint && tokenID != "" {
 		// Record the issuing token on the session. tokenID is the bearer this request authenticated with, never a
 		// wire argument, and a mint is the only way a session row is created (a session cannot mint a session), so
 		// no later path can rewrite or blank it. The bootstrap token (tokenID "") falls through to the plain mint.
@@ -768,11 +867,12 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if strings.TrimSpace(sess.ThreadID) == "" || in[threadIndex].String() != sess.ThreadID || in[0].String() != sess.Agent {
+		if reason := taskClaimBindingRefusal(sess, in[0].String(), in[threadIndex].String()); reason != "" {
 			if exactID != "" {
 				s.recordTaskLeaseEvent(exactID, in[0].String(), "bind", sess, "refused", "empty or mismatched authenticated caller thread/agent; task unchanged")
 			}
-			writeErr(w, http.StatusForbidden, "ErrNotOwner", "routerstore: task claim requires this authenticated agent and bound caller thread; body --thread is not a session binding")
+			// The message must contain ErrNotOwner's text so the client keeps the whole reason (remote.go wireSentinel).
+			writeErr(w, http.StatusForbidden, "ErrNotOwner", ErrNotOwner.Error()+": task claim refused, "+reason)
 			return
 		}
 		backend, ok := s.store.(interface {
@@ -931,6 +1031,21 @@ func (s *server) checkNonce(sid, nonce string) error {
 	return nil
 }
 
+// taskClaimBindingRefusal returns why an authenticated task claim is refused, or "" when the claim's agent and
+// --thread are exactly this session's bound agent and thread. The refusal is right (body --thread is never an
+// identity) — this only names which of the three differing facts failed and the next step.
+func taskClaimBindingRefusal(sess Session, agent, thread string) string {
+	switch {
+	case strings.TrimSpace(sess.ThreadID) == "":
+		return fmt.Sprintf("this session (agent %q) is bound to no thread, so --thread cannot be honored; the process had no SIRSI_THREAD_ID and no registered session marker when it minted. Register or resume the thread (or export SIRSI_AGENT_ID and SIRSI_THREAD_ID) and claim again with the same --thread", sess.Agent)
+	case agent != sess.Agent:
+		return fmt.Sprintf("claim names agent %q but this session is agent %q; claim as the session's own agent id (check SIRSI_AGENT_ID)", agent, sess.Agent)
+	case thread != sess.ThreadID:
+		return fmt.Sprintf("--thread %q is not this session's bound thread %q; pass --thread %s (or run from the session that owns %q)", thread, sess.ThreadID, sess.ThreadID, thread)
+	}
+	return ""
+}
+
 func (s *server) checkItemOwner(id string, caller Session) error {
 	owner, err := s.store.ItemSession(id)
 	if err != nil {
@@ -1043,6 +1158,10 @@ func (s *server) writeCallErr(w http.ResponseWriter, method string, err error) {
 		writeErr(w, http.StatusConflict, "ErrTaskResumeRefused", err.Error())
 		return
 	}
+	if errors.Is(err, schedule.ErrReservationRefused) {
+		writeErr(w, http.StatusConflict, "ErrReservationRefused", err.Error())
+		return
+	}
 	if errors.Is(err, ErrLaneScope) {
 		writeErr(w, http.StatusForbidden, "ErrLaneScope", err.Error())
 		return
@@ -1117,26 +1236,28 @@ func (s *server) sameIdentity(a, b string) (bool, error) {
 // third result is a STORE failure (not an auth verdict) and maps to 503.
 //
 // The fifth result is the authenticated token's id ("" for the bootstrap token): the only source of
-// sessions.token_id, so a client can never choose it.
-func (s *server) hostForBearer(r *http.Request) (string, map[string]bool, bool, string, error) {
+// sessions.token_id, so a client can never choose it. The sixth is that token's adopted machine id
+// (host_tokens.machine_id, "" until adopted and for the bootstrap token): the only input the lane-pin
+// verdict takes from the caller, read by the same lookup as the rest of the record.
+func (s *server) hostForBearer(r *http.Request) (string, map[string]bool, bool, string, string, error) {
 	h := r.Header.Get("Authorization")
 	const p = "Bearer "
 	if !strings.HasPrefix(h, p) {
-		return "", nil, false, "", nil
+		return "", nil, false, "", "", nil
 	}
 	got := strings.TrimSpace(strings.TrimPrefix(h, p))
 	if subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) == 1 {
-		return bootstrapHost, nil, true, "", nil
+		return bootstrapHost, nil, true, "", "", nil
 	}
 	t, err := s.store.LookupHostToken(got)
 	switch {
 	case err == nil:
 		// scope is nil for an unscoped host token (every pre-v25 token): the lane API is not applied to it.
-		return t.Host, scopeSet(t.Agents), true, t.ID, nil
+		return t.Host, scopeSet(t.Agents), true, t.ID, t.MachineID, nil
 	case errors.Is(err, ErrTokenUnknown), errors.Is(err, ErrTokenRevoked):
-		return "", nil, false, "", nil
+		return "", nil, false, "", "", nil
 	default:
-		return "", nil, false, "", err
+		return "", nil, false, "", "", err
 	}
 }
 

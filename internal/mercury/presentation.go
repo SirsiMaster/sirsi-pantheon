@@ -208,7 +208,9 @@ func projectHeadline(d Dashboard, freshness freshnessAssessment) *Headline {
 	}
 	if wire == 0 {
 		if d.Run.Phase == "running" {
-			h.Cables = len(d.Run.Live)
+			if len(d.Run.Live) > 0 {
+				h.Cables = len(d.Run.Live)
+			}
 			h.Lamps = []Lamp{{"TCP", d.Run.Transport == "tcp"}, {"RDMA", d.Run.Transport == "rdma"}, {"MERCURY", d.Run.Engine == "mercury"}, {"CPU DECODE", d.Run.Decode == "cpu"}, {"GPU DECODE", d.Run.Decode == "gpu"}}
 		}
 		h.Context = fmt.Sprintf("Idle · nothing moving on %d Thunderbolt links", up)
@@ -240,7 +242,11 @@ func projectHeadline(d Dashboard, freshness freshnessAssessment) *Headline {
 		mercury = d.Run.Engine == "mercury"
 		cpu = d.Run.Decode == "cpu"
 		gpu = d.Run.Decode == "gpu"
-		h.Cables = len(d.Run.Live)
+		// A running run that names no live cables (Mercury's RDMA pool does
+		// not) must not erase the counted active links: 3 up showed "0 cables".
+		if len(d.Run.Live) > 0 {
+			h.Cables = len(d.Run.Live)
+		}
 	} else {
 		tcp = tcp || !rdma
 	}

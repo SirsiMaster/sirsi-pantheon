@@ -291,6 +291,7 @@ def publish(version, expected_commit, directory, app, record, run=execute, inclu
     # reports are retained with the exact final asset hashes in the CI receipt.
     commands = [
         ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", REQUIREMENT, str(app)],
+        ["/usr/bin/xcrun", "stapler", "validate", str(app)],
         ["/usr/bin/codesign", "--verify", "--strict", "-R", REQUIREMENT, str(paths[names[0]])],
         ["/usr/sbin/pkgutil", "--check-signature", str(paths[names[1]])],
         *([["/usr/bin/codesign", "--verify", "--strict", "-R", REQUIREMENT, str(paths[names[2]])]]

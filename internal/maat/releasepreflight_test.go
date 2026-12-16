@@ -132,18 +132,27 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// No copied script is executed. Future route changes must deliberately
 	// update this provenance and the observer together.
 	// The v165 native continuation reuses the exact enrolled v164 pair and
-	// preserves legacy keychain checks while excluding their execution and
-	// imported signing secrets for the protected v165 route. Its reviewed
-	// workflow bytes and causal route/retry/CI fixtures are pinned deliberately.
+	// retains the enrolled v164 pair. The current workflow delegates all tags
+	// without importing credentials; its route and retry fixtures are pinned deliberately.
+	// Cask custody candidate bf1b40b81beb09b31dfd69faa78f6af214b95268
+	// changes only the Cask tail to verify the same-run signed app and use its
+	// CLI. Pin the exact workflow and preparation helper; these source checks
+	// do not themselves prove signature validation or authorize publication.
 	pinned := map[string]string{
-		"cmd/sirsi/update.go":                  "6afdb9391a36adf4d1ca46d630bdeaa863f04002c4923ece204e41dafef09567",
-		"cmd/sirsi/update_app_darwin.go":       "bf03bf0ebba9c49b65382ecbaa2f0e35dd38f773a56722e2ea54edba77fcfa0b",
-		"scripts/build-dmg.sh":                 "2eae7c74a88e62f47a184d510974c1463baf139e63f9e40614f5d15fcdbe9385",
-		"scripts/build-pkg.sh":                 "82fd6b3377bf42d3be3ea68381f01067f75f7a91a8a470be5f71159be1cc66d6",
+		// Candidate syntax/minimum is checked here; update_app_darwin.go
+		// independently checks direction against the observed installation.
+		"cmd/sirsi/update.go":            "52656a99fa32c3941c0f49c43620d8dc7bfbc45174511bbe014acd5f2a43a640",
+		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
+		// macOS 13 CLI target and final executable payload verification.
+		"scripts/build-dmg.sh":                 "a30de50b3d7a0b664c0ad54b07fc7003ec966e516730f8c70933bd8df78198e3",
+		"scripts/build-pkg.sh":                 "21e7db271bcefc8f1dda7e73928e4b0052de17fc5ffc7c0805e7be5427718da9",
+		"scripts/publish-release-assets.py":    "08e1f43c0f8ea27542009344728401689f321e6d8e9793312ea0aaea4bf6edc9",
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
-		".github/workflows/release.yml": "b2ce4acfcb3ce5eaed44179a62d2ef564632ac5348fed4eea05c123bcc1ce088",
+		".github/workflows/release.yml": "3ba0d22d52f345edb2204d4ec0d0aec732111952d54337461920baff8b59ec14",
+		"scripts/prepare-cask-cli.py":   "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
+		"scripts/release-custody.py":    "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
 		"tools/signing/sirsi-sign":      "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba",
 	}
 	for _, requirement := range releaseContractRequirements {
@@ -189,10 +198,28 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"notary-wait", "scripts/notarize-release-artifact.sh", `--timeout 20m --wait`, "delegated-notarization-contract"},
 		{"notary-failure", "scripts/notarize-release-artifact.sh", `exit "$status"`, "delegated-notarization-contract"},
 		{"staple-validation", "scripts/build-dmg.sh", `xcrun stapler validate "${DMG_PATH}"`, "dmg-explicit-artifact-mode"},
+		{"app-archive-notarization", "scripts/build-dmg.sh", `"${PROJECT_ROOT}/scripts/notarize-release-artifact.sh" "$archive_dir/Pantheon.zip"`, "dmg-explicit-artifact-mode"},
+		{"app-stapling", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler staple "$BUNDLE_DIR"`, "dmg-explicit-artifact-mode"},
+		{"app-ticket-before-packaging", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler validate "$BUNDLE_DIR"`, "dmg-explicit-artifact-mode"},
+		{"image-app-ticket", "scripts/build-dmg.sh", `/usr/bin/xcrun stapler validate "$final_app"`, "dmg-explicit-artifact-mode"},
+		{"package-app-ticket", "scripts/build-pkg.sh", `/usr/bin/xcrun stapler validate "$FINAL_EXPANDED_ROOT/Payload/Applications/Pantheon.app"`, "pkg-explicit-artifact-mode"},
+		{"publication-app-ticket", "scripts/publish-release-assets.py", `["/usr/bin/xcrun", "stapler", "validate", str(app)]`, "publication-app-ticket"},
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
-		{"selected-keychain-existence", ".github/workflows/release.yml", `test -f "$KEYCHAIN"`, "installer-identity-keychain-preflight"},
-		{"selected-keychain-absence-refusal", ".github/workflows/release.yml", `|| { echo "Selected signing keychain is absent: $KEYCHAIN" >&2; exit 1; }`, "installer-identity-keychain-preflight"},
-		{"selected-keychain-comparison", ".github/workflows/release.yml", `if [ "$IMPORTED_INSTALLER" != "$DEVELOPER_ID_INSTALLER" ]; then`, "installer-identity-keychain-preflight"},
+		{"delegated-client", ".github/workflows/release.yml", `      - name: Select delegated signing client`, "delegated-workflow-signing"},
+		{"delegated-enforced", ".github/workflows/release.yml", `[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`, "delegated-workflow-signing"},
+		{"delegated-daemon", ".github/workflows/release.yml", `launchctl print "gui/$(id -u)/ai.sirsi.signd"`, "delegated-workflow-signing"},
+		{"cask-checkout", ".github/workflows/release.yml", `[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] ||`, "cask-custody-workflow"},
+		{"cask-prepare", ".github/workflows/release.yml", `CLI="$(python3 -B scripts/prepare-cask-cli.py`, "cask-custody-workflow"},
+		{"cask-render", ".github/workflows/release.yml", `"${PANTHEON_CASK_CLI:?}" cask-release render`, "cask-custody-workflow"},
+		{"cask-verify", ".github/workflows/release.yml", `"${PANTHEON_CASK_CLI:?}" cask-release verify`, "cask-custody-workflow"},
+		{"custody-source-version", "scripts/prepare-cask-cli.py", `record.get('commit') != commit or record.get('version') != version`, "cask-custody-verification"},
+		{"custody-input-digest", "scripts/prepare-cask-cli.py", `custody.sha(regular(source / name)) != expected`, "cask-custody-verification"},
+		{"custody-public-dmg", "scripts/prepare-cask-cli.py", `custody.sha(regular(public_dmg)) != record['sha256'][names[0]]`, "cask-custody-verification"},
+		{"custody-archive", "scripts/prepare-cask-cli.py", `custody.inspect_app_archive(archive)`, "cask-custody-verification"},
+		{"custody-team", "scripts/prepare-cask-cli.py", `certificate leaf[subject.OU] = "9D382WV988"`, "cask-custody-verification"},
+		{"custody-code-signature", "scripts/prepare-cask-cli.py", `'/usr/bin/codesign', '--verify', '--strict', '--deep', '-R', requirement`, "cask-custody-verification"},
+		{"custody-archive-traversal", "scripts/release-custody.py", `raise RuntimeError('app archive entry traverses symlink')`, "cask-custody-archive"},
+		{"custody-digest-implementation", "scripts/release-custody.py", `h = hashlib.sha256()`, "cask-custody-archive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := makeReleaseContractFixture(t, false)
@@ -204,7 +231,15 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 			if !strings.Contains(string(raw), tc.control) {
 				t.Fatalf("mutation target absent: %q", tc.control)
 			}
-			if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(raw), tc.control, "REMOVED_CONTROL")), 0o600); err != nil {
+			replacement := "REMOVED_CONTROL"
+			// Keep the older generic command-presence check intact while
+			// independently removing the verified-CLI binding.
+			if tc.name == "cask-render" {
+				replacement = "REMOVED_CONTROL cask-release render"
+			} else if tc.name == "cask-verify" {
+				replacement = "REMOVED_CONTROL cask-release verify"
+			}
+			if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(raw), tc.control, replacement)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			result, err := PreflightReleaseContract(root)

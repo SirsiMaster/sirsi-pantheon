@@ -31,6 +31,26 @@ func TestRenderAndVerifyCanonicalCask(t *testing.T) {
 	}
 }
 
+func TestMercuryDependencyStartsAt0_24_173(t *testing.T) {
+	const mercury = "  on_golden_gate :or_newer do\n    depends_on cask: \"sirsimaster/tools/sirsi-mercury\"\n  end\n\n  app \"Pantheon.app\"\n"
+	for version, want := range map[string]bool{"0.24.172": false, "0.24.173-rc.1": true, "0.24.173": true, "0.25.0": true} {
+		got := strings.Contains(string(mustRender(t, Input{Version: version, DMGSHA256: testSHA})), mercury)
+		if got != want {
+			t.Errorf("%s: Mercury dependency present=%v, want %v", version, got, want)
+		}
+	}
+	in := Input{Version: "0.24.173", DMGSHA256: testSHA}
+	bytes := mustRender(t, in)
+	for _, drift := range []string{
+		strings.Replace(string(bytes), `sirsimaster/tools/sirsi-mercury`, `other/tap/sirsi-mercury`, 1),
+		strings.Replace(string(bytes), mercury, "  app \"Pantheon.app\"\n", 1),
+	} {
+		if err := Verify([]byte(drift), in); err == nil {
+			t.Fatal("Verify() accepted a drifted Mercury dependency")
+		}
+	}
+}
+
 func TestVerifyRejectsAnyCaskDrift(t *testing.T) {
 	in := Input{Version: "0.24.154", DMGSHA256: testSHA}
 	bytes, err := Render(in)

@@ -151,7 +151,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
   AND (threads.host='' OR excluded.host='' OR threads.host=excluded.host)
   AND (excluded.last_seen_at > threads.last_seen_at
        OR excluded.last_seen_at = threads.last_seen_at
-          AND (excluded.status IN ('closed','reaped','suspended')
+          AND (excluded.status IN ('closed','reaped','suspended','quarantined') OR threads.status = 'quarantined'
                OR excluded.status = threads.status AND excluded.payload > threads.payload))`, r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host); err != nil {
 			return fmt.Errorf("routerstore: upsert thread %q: %w", r.ThreadID, err)
 		}
@@ -187,7 +187,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
   AND (threads.host='' OR excluded.host='' OR threads.host=excluded.host)
   AND (excluded.last_seen_at > threads.last_seen_at
        OR excluded.last_seen_at = threads.last_seen_at
-          AND (excluded.status IN ('closed','reaped','suspended')
+          AND (excluded.status IN ('closed','reaped','suspended','quarantined') OR threads.status = 'quarantined'
                OR excluded.status = threads.status AND excluded.payload > threads.payload))`,
 		r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host)
 	if err != nil {
@@ -296,7 +296,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
   AND (threads.host='' OR excluded.host='' OR threads.host=excluded.host)
   AND (excluded.last_seen_at > threads.last_seen_at
        OR excluded.last_seen_at = threads.last_seen_at
-          AND (excluded.status IN ('closed','reaped','suspended')
+          AND (excluded.status IN ('closed','reaped','suspended','quarantined') OR threads.status = 'quarantined'
                OR excluded.status = threads.status AND excluded.payload > threads.payload))
   AND threads.agent IN (`+ph+`)`, args...)
 		if err != nil {
@@ -349,7 +349,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
   AND (threads.host='' OR excluded.host='' OR threads.host=excluded.host)
   AND (excluded.last_seen_at > threads.last_seen_at
        OR excluded.last_seen_at = threads.last_seen_at
-          AND (excluded.status IN ('closed','reaped','suspended')
+          AND (excluded.status IN ('closed','reaped','suspended','quarantined') OR threads.status = 'quarantined'
                OR excluded.status = threads.status AND excluded.payload > threads.payload))
   AND threads.agent IN (`+ph+`)`, args...)
 	}
@@ -604,7 +604,9 @@ func (s *SQLiteStore) AudienceSince(since string) (AudienceReport, error) {
 	}
 	sinceSess := sinceSec.Format(time.RFC3339)
 	rep := AudienceReport{Since: sinceLog, ByAgent: map[string]int{}, Failures: []AudienceEntry{}, Unbound: []string{}}
-	rows, err := s.db.Query(`SELECT ts,method,session_id,agent,host,thread_id,verdict,reason FROM audience_log WHERE ts >= ? ORDER BY ts`, sinceLog)
+	// Import outcome records are not registration-gate verdicts. Keep them
+	// out of this report's gated-call and unregistered-caller statistics.
+	rows, err := s.db.Query(`SELECT ts,method,session_id,agent,host,thread_id,verdict,reason FROM audience_log WHERE ts >= ? AND method <> 'BackfillItem' ORDER BY ts`, sinceLog)
 	if err != nil {
 		return rep, fmt.Errorf("routerstore: AudienceSince: %w", err)
 	}

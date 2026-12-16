@@ -71,7 +71,9 @@ func parse(args []string) (request, error) {
 	f.StringVar(&r.identifier, "expected-code-identifier", "", "signed code identifier")
 	f.StringVar(&r.team, "expected-team-id", "", "signing team")
 	f.StringVar(&r.originalProvenance, "expected-original-provenance", "", "independent original provenance proof JSON")
-	if f.Parse(args) != nil || f.NArg() != 0 {
+	if err := f.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return r, flag.ErrHelp
+	} else if err != nil || f.NArg() != 0 {
 		return r, errors.New("invalid arguments")
 	}
 	if r.target != "codex-user" && r.target != "claude-user" && r.target != "codex-system" {
@@ -100,6 +102,16 @@ func parse(args []string) (request, error) {
 
 func main() {
 	r, err := parse(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Fprintln(os.Stdout, `Usage: sirsi-pretoolguard-install -action <install|rollback|recover> -target <codex-user|claude-user|codex-system> [options]
+
+Install requires -artifact, -expected-current, -expected-original-provenance,
+-expected-replacement-sha256, -expected-code-identifier and -expected-team-id.
+Rollback and recover require -transaction, -expected-current and -expected-backup.
+See https://github.com/SirsiMaster/sirsi-pantheon/blob/main/cmd/sirsi-pretoolguard-install/README.md
+for identity proofs and recovery.`)
+		return
+	}
 	if err == nil {
 		err = execute(r)
 	}

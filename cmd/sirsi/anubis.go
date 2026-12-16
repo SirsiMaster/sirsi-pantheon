@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -333,6 +334,11 @@ func runWeigh(ctx context.Context) error {
 func selectCleanTargets(findings []jackal.Finding, includeCaution bool) []jackal.Finding {
 	var safe, caution []jackal.Finding
 	for _, f := range findings {
+		// Docker cannot move images to Trash. Exclude even old saved findings
+		// from both the Trash preview and apply path.
+		if f.RuleName == "docker_dangling_images" {
+			continue
+		}
 		switch f.Severity {
 		case jackal.SeveritySafe:
 			safe = append(safe, f)
@@ -1183,6 +1189,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	warnCount := 0
 	for _, f := range report.Findings {
+		if f.Check == "mercury-rdma-pool" { // Info-level, so it would never reach Priority; the owner asked to see it.
+			result.AddEvidence("Mercury", strings.TrimPrefix(f.Message, "Mercury "))
+		}
 		if f.Severity >= guard.SeverityWarn {
 			warnCount++
 			result.Priority = append(result.Priority, fmt.Sprintf("%s: %s", f.Check, f.Message))
@@ -1213,7 +1222,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		if f.Severity < guard.SeverityWarn {
 			continue
 		}
-		cmd, desc := remediationFor(f.Check)
+		cmd, desc := remediationForFinding(f)
 		if cmd == "" || seen[cmd] {
 			continue
 		}
@@ -1244,14 +1253,30 @@ func pantheonDoctor() (*guard.DoctorReport, error) {
 	return report, nil
 }
 
+// mercuryPoolDaemons matches Mercury's RDMA pool LaunchDaemons: the survey daemon its signed pkg sets up, and the
+// per-peer tx/rx pools (ai.sirsi.mercury-rdma-pool-m5-studio-tx.plist, ...) set up on cabled Macs.
+const mercuryPoolDaemons = "/Library/LaunchDaemons/ai.sirsi.mercury-rdma-pool-*.plist"
+
+// mercuryPoolFinding reports whether Mercury's RDMA pool is on this Mac (owner 11-28: on every Sirsi Mac). Report
+// only: Pantheon's pkg stays script-free, so Mercury's own signed pkg does the root setup.
+func mercuryPoolFinding(pattern string) guard.DiagnosticFinding {
+	f := guard.DiagnosticFinding{Check: "mercury-rdma-pool", Severity: guard.SeverityOK, Message: "Mercury RDMA pool: present"}
+	if found, _ := filepath.Glob(pattern); len(found) == 0 {
+		f.Severity = guard.SeverityInfo
+		f.Message = "Mercury RDMA pool: missing"
+		f.Detail = "no " + pattern + "; multi-Mac Apollo and Mercury transport need it. Install Mercury's signed pkg (its installer sets the pool up), or Apollo › Fleet Care › Install Mercury"
+	}
+	f.Resolution = guard.ResolutionFor(f)
+	return f
+}
+
 func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 	// Binary-drift check (ADR-023): local, no network. Surfaces the CTR
 	// deploy-drift class — a stale sibling binary (e.g. sirsi-menubar) running
 	// old internal/router code while source is fixed. Flows into the
 	// SessionStart health line via the standard findings surface.
-	if drift, derr := selfupdate.ScanHost(); derr == nil {
-		report.Findings = append(report.Findings, pantheonBinaryDriftFinding(drift))
-	}
+	drift, derr := selfupdate.ScanHost()
+	report.Findings = append(report.Findings, pantheonBinaryDriftFindingResult(drift, derr))
 
 	// Liveness-watch lever (A32 durability): the launchd safety net must be
 	// installed so the gemma/menubar/memory-death watch survives a reboot with no
@@ -1272,6 +1297,8 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 		lw.Resolution = guard.ResolutionFor(lw)
 		report.Findings = append(report.Findings, lw)
 	}
+
+	report.Findings = append(report.Findings, mercuryPoolFinding(mercuryPoolDaemons))
 
 	// Leaked-session pileup (A32 leak source): count leaked claude-desktop
 	// runners (read-only; the caller's own ancestry is never counted) and surface
@@ -1303,9 +1330,25 @@ func applyPantheonDoctorPostChecks(report *guard.DoctorReport) {
 // Doctor output and the bounded Ma'at binary-drift pre/postcheck. Keeping the
 // builder pure prevents the repair path from invoking unrelated platform
 // probes in guard.Doctor.
+func pantheonBinaryDriftFindingResult(drift *selfupdate.DriftReport, err error) guard.DiagnosticFinding {
+	if err != nil {
+		return pantheonBinaryDriftFinding(nil)
+	}
+	return pantheonBinaryDriftFinding(drift)
+}
+
 func pantheonBinaryDriftFinding(drift *selfupdate.DriftReport) guard.DiagnosticFinding {
 	f := guard.DiagnosticFinding{Check: "binary-drift", Severity: guard.SeverityWarn, Message: "Sirsi binary inventory unavailable"}
 	if drift == nil {
+		f.Unverified = true
+		f.Detail = "The local binary inventory could not be read; retry before deciding whether a repair is needed"
+		f.Resolution = guard.ResolutionFor(f)
+		return f
+	}
+	if drift.Incomplete {
+		f.Message = "Sirsi binary inventory could not be verified"
+		f.Detail = drift.Summary() + "; retry the inventory before deciding whether a repair is needed"
+		f.Unverified = true
 		f.Resolution = guard.ResolutionFor(f)
 		return f
 	}
@@ -1325,6 +1368,13 @@ func pantheonBinaryDriftFinding(drift *selfupdate.DriftReport) guard.DiagnosticF
 // remediationFor maps a diagnostic check to a concrete, runnable remediation
 // command + description. Empty command = no automatic remediation (skipped).
 // Commands MUST exist (verified: clean, monitor, diagnose, scan, brew upgrade).
+func remediationForFinding(f guard.DiagnosticFinding) (string, string) {
+	if f.Unverified {
+		return "", ""
+	}
+	return remediationFor(f.Check)
+}
+
 func remediationFor(check string) (string, string) {
 	switch {
 	case strings.Contains(check, "App Crash"), strings.Contains(check, "Crash Report"):

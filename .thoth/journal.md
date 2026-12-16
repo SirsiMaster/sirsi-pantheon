@@ -1,4 +1,50 @@
 # 𓃣 Anubis Engineering Journal
+## Nov28 — `sirsi maat gate` lands on current main (Codex takeover)
+
+Owner direction 2026-11-28: Codex rows are taken back. Codex's last reviewed
+gate lineage (5ddb0efb fixes, 82a047ce inherited-Git-config fixture, 5d8afce7
+range lint-only, 7057da86 bare lint-only refusal) was cherry-picked clean onto
+main 2df5067c and squashed. The Nov25 entries below describe that lineage; their
+"untested/unpushed" notes refer to the isolated candidates of the time.
+## Nov25 — make the range-scoped lint-only contract explicit
+
+Owner-directed recovery of the FinalWishes pre-push compatibility command is
+being carried on current Pantheon main in an isolated worktree. Source inspection
+found that `sirsi maat gate --lint-only --base X --head Y` already flowed through
+the range linter, but the CLI mode table had no explicit positive case and help
+documented only `--all --lint-only`. The successor adds the exact mode control,
+reports `lint-only-range`, and pins that only one changed-blob lint step executes
+against the pushed head (not the dirty working tree). No test or build has run
+yet; the Pantheon candidate, installed CLI, hook qualification, independent
+review, and merge remain open.
+## Nov25 — PR1455 current-main terminal-projection source candidate (unqualified)
+
+Started from freshly read `origin/main` `2c7f432f0deae705c5691ca4ea06bd40a739031a`
+(tree `1f09d4b65a9c8b65d7b833c6a5ad3653924e0c1f`) in a separate clean clone.
+Integrated only the Fleet/task-history projection portions of predecessor
+`ab1a7886ea2232b4496f4e525000b0e484f428fb` (tree
+`081b71a7e1860502d4321561088c4443b5bd96c4`; bundle SHA-256
+`3f11533942ef1acfaef9e171e3f651916f5b93086b0ab990c741cdca618bc009`). The
+source commit is `15834ca7a7e454e8332193b8f637eec3ae0e098f` (tree
+`8831ce469a77b16e288f559d7a6302ba543e98e9`); exact binary source diff from
+the base, using `git diff --binary --full-index origin/main 15834ca7...`, hashes
+to `913b9e5f6f7fe823c558b50a653a2207869d3055e719c048ca6878defb529dca`.
+
+FleetTracker and generation-backed Fleet now report canceled/withdrawn as
+retired, outside active/open/stalled denominators and touch recency. The API and
+all-task projection preserve original rows and statuses; paged work views reject
+terminal rows. `routerdoctorledger.go` was not changed because this exact base
+already uses `routerstore.IsTerminalTaskStatus`, with a canceled/withdrawn
+regression test.
+
+Nov28 (Codex takeover, claude-finalwishes-m5): rebased onto main `2df5067c`
+as the #1455 successor. Two fixes on top: the Fleet text summary states its
+numerator and denominator again (M1 review item 2), and a canceled/withdrawn row
+with stalled liveness keeps the Dim role instead of Warn (the candidate's own
+`TestClosedNotDoneTasksLeaveTheBoard` failed without it). Red controls: removing
+the retired count fails `TestFleetTracker_RetiredTasksAreHistoryNotInFlightWork`;
+removing the terminal guard fails `TestClosedNotDoneTasksLeaveTheBoard`.
+
 ## Nov24 — composed source checkpoint
 
 Normal deep publication of328ba6d passed107 Go packages and unchanged gates,
@@ -2772,3 +2818,248 @@ contract was failing before it evaluated the product. The shell guard now starts
 the renamed probe itself, polls its PID for five seconds, terminates a hung probe,
 and records that as the same launch failure. Normal output and exit semantics are
 unchanged; this makes the behavioral assertion executable on the release target.
+
+### `sirsi maat gate` isolated restoration candidate (2026-11-25)
+
+Restored the historical command and `internal/maat/trustboundary` implementation
+in `/private/tmp/sirsi-pantheon-maat-gate-20261125`, based on `origin/main`
+`16e80ab0922e4d96b8881f84e491f8f9f816d5d`. The current ADR index explicitly
+keeps ADR-076 unallocated, so A–H are described as optional heuristics and the
+report worksheet is explicitly non-canonical. Exact-head blob checking,
+per-ref pre-push aggregation, strict range selection, JSON failure exit and
+explicit `--lint-only` compatibility are retained. `--report` does not locate
+or inspect a repository or configure hooks. Source is uncommitted; tests/builds
+were not run because fresh Ma'at admission was not obtained. No FinalWishes
+changes, hook installation, commit, push, publication or deployment occurred.
+
+### Review successor (2026-11-25)
+
+Independent review of frozen tree `eeba7612af11b9a714fdd4457e8b42ddbb850793`
+found that `--install` only changed `core.hooksPath`, without wiring the hook,
+and could overwrite custom configuration. Successor is isolated in a new
+worktree: the CLI no longer exposes `--install`; the retained `ArmHooks` helper
+refuses conflicting worktree/local/global/system values. Nonempty malformed
+pre-push records now produce errors, including malformed-only and mixed input.
+Result JSON adds scope, skipped-step names and `complete`, so `ok` is not a
+standalone full-pass signal. A–H remains explicitly heuristic-only. Tests are
+authored but not run; no hook, test/build, commit, push, or deployment occurred.
+
+### Fail-closed review correction (2026-11-25)
+
+Newton's exact staged review of the restored gate found scanner configuration
+could come from mutable worktree files; new branches guessed `origin/*` instead
+of destination context; incomplete required checks, empty pre-push input and
+JSON early-return paths could appear successful. Corrected the isolated
+candidate to use the base commit's unchanged `.gitleaks.toml`/`.gitleaksignore`,
+require explicit `--new-branch-base`, reject empty input, fail pre-push on
+incomplete checks, and route report/no-content JSON through the command writer.
+Added command and gate regressions. The first fresh admitted run failed because
+the host injected `GIT_CONFIG_COUNT` into ArmHooks tests; fixtures now clear and
+restore every inherited `GIT_CONFIG_*` variable. A follow-up vet run found an
+append-with-no-values construction in the hook-path test helper; that was
+replaced with direct `exec.Command` arguments. Both failed runs remain recorded.
+The latest fresh admitted `go test ./cmd/sirsi ./internal/maat/trustboundary
+-count=1`, `go vet` on both packages, and `git diff --check` passed (exit 0,
+terminal `/Users/thekryptodragon/.sirsi/evidence/maat-runs/5cd643bec2924b3ca93501a7bce6c38f/terminal.json`; admission
+`20261125T110732Z-m5-codex-finalwishes-b8280cbb7c62b6ac5fb5aaa9632259fa`).
+Hilbert's exact-diff follow-up found no remaining concrete findings in the
+correction set. The candidate remains uncommitted/unmerged/uninstalled;
+current-main composition and operational adoption remain open. The root
+checkout's broad tracked deletions remain untouched.
+
+Follow-up review then found that a caller-supplied new-branch base could equal
+or descend from the pushed head, producing an empty/reversed range; report JSON
+also carried gate-like `ok`/`complete` fields, and the hook fixture did not
+clear all possible `GIT_CONFIG_*` variables. The isolated candidate now rejects
+equal/non-ancestor bases, report JSON contains only `scope` and `report`, and
+the fixture clears/restores the complete variable prefix. Hilbert reviewed the
+exact correction and reported no remaining concrete findings; the admitted
+test, vet, and diff-check results are recorded above.
+
+Repository-wide fresh Ma'at admission then passed `go test ./...`, `go vet
+./...`, and `git diff --check HEAD` on this exact candidate, exit 0, terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/19884e009e4d4071844decda1b40b0e7/terminal.json`
+(admission `20261125T111453Z-m5-codex-finalwishes-4aca36e4e58a7ab8a098c186fca545b8`,
+617.743 seconds, one core). No current-main commits had moved at the read-only
+`git ls-remote` check (`16e80ab`). The candidate is still local/uncommitted;
+this does not establish installation, hook adoption, merge, or release.
+
+The repository completion contract's remaining gates were run under fresh
+admission. The first attempt stopped at golangci-lint because one parser-local
+zero constant was unused; it was removed and remains recorded as a failed run.
+The subsequent exact candidate run passed `go build ./cmd/sirsi/`, `go vet
+./...`, `golangci-lint run ./...` (0 issues), `go test ./... -race`, and final
+`git diff --check HEAD`, exit 0, terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/7ad0750cf3ac4b43804f4aba06e78336/terminal.json`
+(admission `20261125T113329Z-m5-codex-finalwishes-d0fef7e2b2b9d26802cd163399e2320f`,
+1160.269 sec, one core). Source remains uncommitted/unmerged/uninstalled.
+
+After that gate passed, the exact source and current Thoth state were committed
+locally on an isolated branch based on current main
+`16e80ab0922e4d96b8881f84e491f8f9f816d5d5`. The exact latest commit/tree and
+Claude Deck review request are recorded in the linked handoff. The first review
+request named an earlier commit and was superseded before review. No push, PR,
+merge, install, publication, or deployment has occurred; review and operational
+adoption remain open.
+
+## 2026-11-29 Ma'at update-helper release identity
+
+The installed v0.24.174 CLI refused to stage the published v0.24.180 package
+before any Installer handoff: its package helper reported `v0.24.180`, while
+the selected package tag was passed as `0.24.180` and compared literally.
+Reconciliation returned `no_pending_attempt`. On an isolated worktree at
+current main `d334bea99664eeced4736a86caf947ac54955c16` (v0.24.180), the
+candidate accepts only the exact bare or single-`v` spelling of the selected
+release and keeps the selected tag's bare version in the staged plan/manifest.
+Current-engine helper equality remains strict. An independent source review
+accepted this bounded correction. Fresh Ma'at evidence: focused regression
+terminal `8b60ad1e97894bae9e4caa07bcf87833`, full `cmd/sirsi` tests terminal
+`7a612c30fd7c4d9996b728a6e72e4839`, and `go vet ./cmd/sirsi` terminal
+`861d60e9fec04fbb9b76fae60a89db22`; diff-check clean. The signed package was
+not staged after correction, Installer was not opened, and nothing was
+installed. The shared router remains undeployed/unqualified; M5's inbox and
+ledger remain M5-owned and are not represented as clear.
+
+The target repository completion scaffold also passed on the exact candidate
+worktree under separate fresh one-core Ma'at admissions: `go build ./cmd/sirsi/`
+terminal `281e1e905cf5481f8f47c868d74d04e6`; `go vet ./...` terminal
+`6eff6eee220a494590f675f158d43ea4`; `golangci-lint run ./...` (0 issues)
+terminal `1174fe3fa7c54eea8472267254c8cbaf`; `go test ./... -race` terminal
+`bf1dfe05b62147529befff642d8f243a`. Focused regression and full `cmd/sirsi`
+tests also passed (terminals `8b60ad1e97894bae9e4caa07bcf87833` and
+`7a612c30fd7c4d9996b728a6e72e4839`); `go vet ./cmd/sirsi` passed in
+`861d60e9fec04fbb9b76fae60a89db22`. The bounded source review accepted the
+normalization. These checks do not replace hosted CI, package staging/readback,
+Installer, installed-version, or shared-router service evidence.
+### 2026-11-29 — FinalWishes web lane transfer and router release safety
+
+Registered this actual Codex runtime as `sirsi-software-admin` on the isolated
+Pantheon release worktree. Fresh task read showed `maat-router-v181-and-m5-handoff-20261129`
+in progress. Current M5 inbox read returned empty, but its ledger still has
+pending/blocked/in-progress work; Codex FinalWishes web rows are 54 blocked +
+27 done. The web tasks remain assigned to the retired `codex-finalwishes-web`
+identity and are NOT closed or completed.
+
+Found #1513's task transfer already exists in current Pantheon source, while the
+installed CLI/service are older and host registry remains pinned before the new
+alias. The existing transfer preserved task status/receipt/history but failed to
+create a durable wake under the successor. Added `insertAliasTransferWake` to the
+same transaction as forward/reverse namespace re-key for nonterminal rows,
+preserving previous wake rows and avoiding wakes for terminal tasks. New tests
+cover pending, blocked, done and reverse-restored rows. Fresh Ma'at admission
+`20261129T135006Z-m5-sirsi-software-admin-23439227320fd5b9ddf6f085ae4f0535`
+ran `go test ./internal/routerstore ./internal/dispatch ./internal/router -count=1`
+successfully (terminal `/Users/thekryptodragon/.sirsi/evidence/maat-runs/854b6b72cfff480d817be4722d851428/terminal.json`, exit 0, M5 floor share, 2 requested cores).
+
+Candidate also has the alias registry change (remove retired worker entry, map
+it to M5), release-train/CAS safety changes, and a changelog. No PR/commit/push/
+merge/release/deploy or live transfer has occurred. A source-built dry-run was
+correctly refused because the host registry remains pinned to the older main
+snapshot (`a91d31e6`).
+
+Tesla's independent review found stale task-specific wakes and wakes for
+blocked/unclaimable tasks. The candidate now marks pending/expired old wakes as
+superseded history, defers transfer while a wake-delivery lease is live, and
+creates a successor wake only for a dispatchable task. PostgreSQL locks matching
+wake rows; SQLite's immediate transaction serializes the equivalent operation.
+Reverse transfer applies the same treatment. The transfer API now authorizes the
+successor's scoped session only; the server validates the exact alias→successor
+mapping. Alias-only and unrelated scopes are refused. The initial correction
+gate caught a compile error and a stale dual-scope test; both were corrected.
+Final fresh Ma'at gate passed Go tests (routerstore/dispatch/router), vet, release
+consumer-preservation, staged-tag, rollback-serving and release-tag reconciliation
+tests, and diff-check; terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/f718fb19ea08413092358756a6496ca7/terminal.json`.
+Tesla's final re-review is still pending.
+
+Current M5 inbox pull is empty. Raw M5 task-list status conflicts with the
+worker's filtered report: raw state shows 245 pending, 143 blocked, 8 in-progress
+under M5 (plus 1 pending owner and 1 pending M1), while the worker report says
+zero actionable. This is unresolved projection/assignment state, not completion.
+The codex-finalwishes-web ledger remains 54 blocked and 27 done. Transfer remains
+held until the release is published/deployed, host registry is re-pinned, and an
+exact dry-run is reconciled. Unresolved task statuses must stay open under M5.
+
+## 2026-11-30 — Retired FinalWishes sub-lane alias candidate
+
+The user directed that remaining FinalWishes work formerly keyed to Codex be
+owned and worked by `claude-finalwishes-m5`. A fresh router query found four
+unfinished task rows still keyed to `codex-finalwishes-media-generation` and
+`codex-fw-estate-repair`; the shipped registry only maps the parent Codex
+FinalWishes aliases, so `task drain-aliases` correctly could not move these
+rows. I added the two exact aliases to `.agents/idea-router/agents.json`,
+extended the shipped-registry alias test, and added a changelog fragment in
+local commit `e5766014` on `codex/retired-finalwishes-sublanes-to-m5-20261130`.
+Fresh Ma'at-admitted `go test ./internal/dispatch -count=1` and
+`go vet ./internal/dispatch` passed (terminal
+`c22a8af34c334607a512a12671ab8576`). A direct router handoff to M5 was refused
+without appending because the saturation guard reports 139 stale started
+records (limit 99). No task row was transferred or marked done. PR, merge and
+host re-pin occurred later; see the following continuation for current state.
+
+### 2026-11-30 — Alias service registry and Cloud Run traffic preflight
+
+PR #1530 (`2b271a4a5dc9bf92308fb5879af63bf14a01f56c`) merged as
+`2cb68f1dd7baa3c9c7746df1c090bfe91e516816`; hosted checks and independent
+`claude-home` source review passed. The host registry now pins that merged
+origin/main snapshot. The live task-transfer endpoint still rejects the new
+aliases, confirming the service image has not incorporated the packaged
+recipient registry. The four original task rows remain untouched.
+
+Ma'at-admitted `stage.sh --stage-only` stopped before image build or mutation:
+`traffic-target.sh` refused the live service status because it contains an
+untagged revision with omitted `percent`. Read-only Cloud Run output showed one
+explicit 100% serving revision plus that entry. Google's official Cloud Run v2
+API states omitted traffic `percent` defaults to zero. A follow-up change in
+`scripts/router-service/traffic-target.sh` now accepts omitted/null percent as
+zero only after requiring valid revision identities, and still requires one
+explicit 100% serving target. Synthetic traffic-target tests pass under Ma'at
+terminal `b424d0f8d3e949478157fa9d789a2f59`; controls cover untagged omitted/null
+zero entries and missing-revision refusal. `stage.test.sh` was not reached
+because it enforces clean committed source. This follow-up remains local pending
+independent review; no Cloud Run revision or traffic changed. The live transfer
+API still rejects the aliases, and direct M5 messaging remains refused by the
+139 stale-started-record saturation guard. Keep rows/statuses unchanged until a
+reviewed clean-source stage and separately authorized promotion are completed.
+
+### 2026-11-30 — Cloud Run alias promotion and transfer readback
+
+PR #1531 (`bfa51272a2541c02cb2fff6230a833e15f21199d`) merged as
+`46f9e2a823fbdaad99ed4b537d1038b4a0789f64`. Independent `claude-home` review
+returned ACCEPT for the exact PR head; required CI contexts passed. A fresh
+Ma'at stage-only admission built and health-probed a zero-traffic tagged
+revision. The subsequent guarded stage/promote path built a second revision
+and successfully shifted 100% of traffic, but then refused tag removal because
+the Cloud Run desired spec contains a valid untagged revision whose percent is
+omitted. The rollback helper encountered the same overly strict parser and
+failed closed without a rollback update. No assertion is made that the command
+completed cleanly; exact Ma'at terminal is
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/bf5d63059ac94a8a98e21dcb8d5b7d76/terminal.json`.
+Read-only Cloud Run inspection confirms the new revision
+`sirsi-router-s-5ba32f6134e6c181a4cbb68c` is Ready and serves 100%, old serving
+revision remains tagged at zero, and digest is
+`sha256:6a425a23b2ba235edd72dd2353dbd5006b408a93dbb06250a76228696bcdd631`.
+
+Using the canonical authenticated router client, task-drain dry-runs showed
+one open row under `codex-finalwishes-media-generation` and three under
+`codex-fw-estate-repair`, all targeting `claude-finalwishes-m5` with no live
+leases/collisions. Applied each named alias separately. Readback shows all four
+under M5 with unchanged statuses (in-progress, pending, two blocked), and
+`task why` confirms the first two row predicates claimable while the blocked
+rows remain unclaimable with their existing reasons. No row was completed and
+no task was claimed as M5. Inbox-level alias dry-run moved zero; M5 inbox is
+still empty. Global router status has 638 open messages; no global-clear claim.
+
+Follow-up source branch `codex/router-null-spec-traffic-guard-20261130` accepts
+valid Cloud Run untagged omitted/null percentages as zero in stage post-probe
+validation, tag removal and version-bound traffic-set/rollback validation. It
+adds synthetic end-to-end controls for a valid untagged null-percent target
+surviving stage/promotion/tag removal and for rollback with an untagged omitted
+target. Changelog and Thoth were updated. Fresh Ma'at admission passed
+`traffic-target.test.sh`, `staged-tag.test.sh`, `rollback-serving.test.sh`, and
+`git diff --check` (terminal
+`/Users/thekryptodragon/.sirsi/evidence/maat-runs/ccc65ca85ba74c86bca52a376ed04510/terminal.json`).
+The earlier attempt failed because the first correction omitted the
+set-traffic-target status validator; that defect is fixed in the passing tree.
+Source review/PR and cleanup-tag mutation remain pending. Current serving state
+and the leftover stage tag remain as observed above.

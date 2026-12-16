@@ -103,6 +103,50 @@ var apolloTelemetryCmd = &cobra.Command{
 	},
 }
 
+var apolloOverviewCmd = &cobra.Command{
+	Use:   "overview",
+	Short: "Is Apollo running here: version, default model, modes, speed and machines",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("locate home directory: %w", err)
+		}
+		o := apollo.ReadOverview(home)
+		if JsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(o)
+		}
+		w := cmd.OutOrStdout()
+		fmt.Fprintln(w, o.Headline)
+		if o.Advice != "" {
+			fmt.Fprintln(w, "What to do: "+o.Advice)
+		}
+		if m := o.DefaultModel; m != nil {
+			fmt.Fprintf(w, "Default model: %s (%s)\n", m.Name, m.Variant)
+		}
+		if d := o.Deployment; d != nil {
+			fmt.Fprintf(w, "Default setup: %s, %s mode, %s\n", d.Name, d.Mode, d.State)
+		}
+		if a := o.LastAnswer; a != nil {
+			label := a.Model
+			if a.Mode != "" {
+				label += ", " + a.Mode
+			}
+			fmt.Fprintf(w, "Speed, last hour: about %.0f tokens/s (median of %d answers; latest %s)\n", a.TokensPerSecond, a.Answers, label)
+		} else if o.State == "running" {
+			fmt.Fprintln(w, "Speed, last hour: no recent answers long enough to measure")
+		}
+		for _, m := range o.Machines {
+			state := "offline"
+			if m.Online {
+				state = "online"
+			}
+			fmt.Fprintf(w, "Machine: %s, %s, Apollo %s, %s\n", m.Name, m.Chip, m.ApolloVersion, state)
+		}
+		return nil
+	},
+}
+
 var apolloCapabilitiesCmd = &cobra.Command{
 	Use:   "capabilities",
 	Short: "Read authenticated Apollo cluster capabilities",
@@ -116,10 +160,10 @@ var apolloChatCmd = &cobra.Command{
 	Long: `Runs the installed Apollo profile only: the current macOS user is the
 principal, Ma'at provides live all-rank memory fences, and Apollo owns pinned
 native workers and teardown. The command accepts no endpoint, token, model path,
-or worker-path override. Qwen3.5-9B uses the exact installed Apollo 2.2.6 loopback
+or worker-path override. Qwen3.5-9B uses the signed installed Apollo app's loopback
 profile instead; the existing Apollo service owns admission and teardown there.
-Qwen requires explicit --mode and --precision Q4-affine-g64-bf16. Plain, Flash
-and MLX-certified never fall back between each other.`,
+Qwen requires explicit --mode and --precision Q4-affine-g64-bf16. Plain, Flash-Max
+(alias flash) and MLX-certified never fall back between each other.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		messages, err := apolloChatMessages(cmd)
 		if err != nil {
@@ -334,7 +378,7 @@ func init() {
 	apolloChatCmd.Flags().StringVar(&apolloRequestID, "request-id", "", "Opaque request id bound to the authenticated session")
 	apolloChatCmd.Flags().StringVar(&apolloSessionID, "session-id", "", "Opaque authenticated conversation session id")
 	apolloChatCmd.Flags().StringVar(&apolloModelID, "model", "", "Exact registered model id")
-	apolloChatCmd.Flags().StringVar(&apolloMode, "mode", "plain", "Inference mode: plain or flash; installed Qwen also supports mlx-certified")
+	apolloChatCmd.Flags().StringVar(&apolloMode, "mode", "plain", "Inference mode: plain or flash; installed Qwen supports plain, flash-max (alias flash), and mlx-certified")
 	apolloChatCmd.Flags().StringVar(&apolloPrecision, "precision", "Q8", "Exact admitted precision")
 	apolloChatCmd.Flags().Uint32Var(&apolloMaxOutput, "max-output-tokens", 0, "Maximum output token count")
 	apolloChatCmd.Flags().StringVar(&apolloPrompt, "prompt", "", "One user chat message")
@@ -343,5 +387,5 @@ func init() {
 		command.Flags().StringVar(&apolloJobID, "job-id", "", "Authoritative Apollo job id")
 	}
 	apolloEventsCmd.Flags().Uint64Var(&apolloEventAfter, "after", 0, "Last persisted event sequence; replay starts after it")
-	apolloCmd.AddCommand(apolloCatalogCmd, apolloPlanCmd, apolloTelemetryCmd, apolloCapabilitiesCmd, apolloChatCmd, apolloStatusCmd, apolloEventsCmd, apolloCancelCmd)
+	apolloCmd.AddCommand(apolloOverviewCmd, apolloCatalogCmd, apolloPlanCmd, apolloTelemetryCmd, apolloCapabilitiesCmd, apolloChatCmd, apolloStatusCmd, apolloEventsCmd, apolloCancelCmd)
 }

@@ -21,6 +21,10 @@ type ReconcileCounters struct {
 	// evidence — ADR-057's evidence-backed completion gate FIRING. A gate nobody
 	// can observe firing cannot be shown to work, so this must reach a surface.
 	FalseDoneRejected int `json:"false_done_rejected"`
+	// WakeEventsSuperseded counts pending wakes relabelled `superseded` because
+	// their source item/task was already closed, acked or done (or a newer lane
+	// wake coalesced them). Rows are relabelled, never deleted.
+	WakeEventsSuperseded int `json:"wake_events_superseded"`
 }
 
 type ReconcileReport struct {
@@ -135,6 +139,12 @@ func (s *SQLiteStore) ReconcileOperationalState(agent string, wakeRoutable bool)
 		return report, fmt.Errorf("routerstore: reject false done: %w", err)
 	}
 	report.FalseDoneRejected, _ = rowsAffectedInt(res)
+
+	// Last, so a reverted false-done task's wake is judged against its repaired
+	// state: relabel pending wakes whose source is already closed/acked/done.
+	if report.WakeEventsSuperseded, err = supersedeStaleWakesTx(tx, now, agent); err != nil {
+		return report, fmt.Errorf("routerstore: supersede stale wakes: %w", err)
+	}
 
 	if err = tx.Commit(); err != nil {
 		return report, err

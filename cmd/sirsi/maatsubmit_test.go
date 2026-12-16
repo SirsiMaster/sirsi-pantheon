@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 )
 
 // A linked worktree deliberately resolves the production router at its shared
@@ -140,6 +144,8 @@ func TestResolveSubmitRequester(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_URL", "")
 	t.Setenv("SIRSI_ROUTER_TOKEN", "")
 	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(home, "router.db"))
+	t.Setenv("SIRSI_AGENT_ID", "")
+	t.Setenv("SIRSI_THREAD_ID", "")
 
 	t.Run("no session id refuses", func(t *testing.T) {
 		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
@@ -243,6 +249,109 @@ func TestResolveSubmitRequester(t *testing.T) {
 		if _, err := resolveSubmitRequester(); err == nil || !strings.Contains(err.Error(), "read agents.json") || !strings.Contains(err.Error(), path) {
 			t.Fatalf("missing owned registry must fail closed, got %v", err)
 		}
+	})
+
+	// Wrapper-thread fallback: no provider marker, so identity comes from
+	// SIRSI_AGENT_ID + SIRSI_THREAD_ID, admitted only after the registration
+	// row and the process ancestry verify. Router rows, parents and start times
+	// are injected; no real process is inspected.
+	t.Run("wrapper thread fallback", func(t *testing.T) {
+		const (
+			agent  = "codex-apollo"
+			thread = "thr-wrapper"
+			anchor = 4242
+		)
+		self := os.Getpid()
+		// self -> 9000 -> anchor -> 1
+		parents := map[int]int{self: 9000, 9000: anchor, anchor: 1}
+		row := func(mut func(*router.Thread)) router.Thread {
+			r := router.Thread{ThreadID: thread, AgentID: agent, Status: router.ThreadStatusActive, PID: anchor, StartTime: "gen-A"}
+			if mut != nil {
+				mut(&r)
+			}
+			return r
+		}
+		cases := []struct {
+			name      string
+			envAgent  string
+			envThread string
+			row       router.Thread
+			rowErr    error
+			parents   map[int]int
+			start     string
+			want      string // "" = admitted, else error substring
+		}{
+			{"valid ancestor anchor admitted", agent, thread, row(nil), nil, parents, "gen-A", ""},
+			{"idle thread admitted", agent, thread, row(func(r *router.Thread) { r.Status = router.ThreadStatusIdle }), nil, parents, "gen-A", ""},
+			{"wrong agent refused", agent, thread, row(func(r *router.Thread) { r.AgentID = "mercury" }), nil, parents, "gen-A", "not an active registration"},
+			{"closed thread refused", agent, thread, row(func(r *router.Thread) { r.Status = router.ThreadStatusClosed }), nil, parents, "gen-A", "not an active registration"},
+			{"returned row for another thread refused", agent, thread, row(func(r *router.Thread) { r.ThreadID = "thr-other" }), nil, parents, "gen-A", "not an active registration"},
+			{"anchor not an ancestor refused", agent, thread, row(func(r *router.Thread) { r.PID = 777 }), nil, parents, "gen-A", "ancestry"},
+			{"start time changed refused", agent, thread, row(nil), nil, parents, "gen-B", "start identity changed"},
+			{"row without start time refused", agent, thread, row(func(r *router.Thread) { r.StartTime = "" }), nil, parents, "", "process anchor"},
+			{"ancestry cycle refused", agent, thread, row(func(r *router.Thread) { r.PID = 777 }), nil, map[int]int{self: 9000, 9000: self}, "gen-A", "ancestry"},
+			{"only thread id set refused", "", thread, row(nil), nil, parents, "gen-A", "no wrapper thread"},
+			{"only agent id set refused", agent, "", row(nil), nil, parents, "gen-A", "no wrapper thread"},
+			{"router error refused", agent, thread, router.Thread{}, errors.New("router unreachable"), parents, "gen-A", "router unreachable"},
+			{"undeclared wrapper agent refused", "ghost-agent", thread, row(func(r *router.Thread) { r.AgentID = "ghost-agent" }), nil, parents, "gen-A", "not a declared agent"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+				t.Setenv("CODEX_SESSION_ID", "")
+				t.Setenv("CODEX_THREAD_ID", "")
+				t.Setenv("SIRSI_AGENT_ID", c.envAgent)
+				t.Setenv("SIRSI_THREAD_ID", c.envThread)
+
+				oldRow := getSubmitThreadRow()
+				setSubmitThreadRow(func(_ *dispatch.Facade, id string) (router.Thread, error) {
+					if id != c.envThread {
+						t.Errorf("looked up %q, want %q", id, c.envThread)
+					}
+					return c.row, c.rowErr
+				})
+				oldProbe := getAnchorProbe()
+				setAnchorProbe(anchorProbe{
+					parent: func(pid int) (int, error) {
+						p, ok := c.parents[pid]
+						if !ok {
+							return 0, errors.New("no such process")
+						}
+						return p, nil
+					},
+					start: func(int) string { return c.start },
+				})
+				t.Cleanup(func() { setSubmitThreadRow(oldRow); setAnchorProbe(oldProbe) })
+
+				got, err := resolveSubmitRequester()
+				if c.want == "" {
+					if err != nil || got != c.envAgent {
+						t.Fatalf("got %q, %v; want admitted %q", got, err, c.envAgent)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("got %q, %v; want refusal containing %q", got, err, c.want)
+				}
+			})
+		}
+
+		t.Run("provider marker wins over wrapper env", func(t *testing.T) {
+			const sid = "sid-marker-first"
+			t.Setenv("CLAUDE_CODE_SESSION_ID", sid)
+			t.Setenv("SIRSI_AGENT_ID", agent)
+			t.Setenv("SIRSI_THREAD_ID", thread)
+			writeMarker(t, sid, "mercury")
+			oldRow := getSubmitThreadRow()
+			setSubmitThreadRow(func(*dispatch.Facade, string) (router.Thread, error) {
+				t.Error("thread row consulted although a provider marker resolved")
+				return router.Thread{}, errors.New("unexpected")
+			})
+			t.Cleanup(func() { setSubmitThreadRow(oldRow) })
+			if got, err := resolveSubmitRequester(); err != nil || got != "mercury" {
+				t.Fatalf("got %q, %v; want mercury", got, err)
+			}
+		})
 	})
 }
 

@@ -94,6 +94,7 @@ struct PantheonDesktopView: View {
             .padding(18)
             .frame(minWidth: 480)
         }
+        .onChange(of: engine.pendingWorkspace) { _ in openPendingWorkspace() }
         .onChange(of: engine.pendingOwnerItemID) { id in
             guard let id else { return }
             session.open(.maat, detail: OwnerActionView(engine: engine, itemID: id))
@@ -121,6 +122,7 @@ struct PantheonDesktopView: View {
             ]
             menuBridge?.bindWorkspaceNavigation(session: session)
             syncMenuNavigationAvailability()
+            openPendingWorkspace()
         }
         .onDisappear {
             menuBridge?.tearDown()
@@ -134,6 +136,14 @@ struct PantheonDesktopView: View {
         .onChange(of: section) { _ in
             syncMenuNavigationAvailability()
         }
+    }
+
+    // A deep link (URL, --open, menu-bar item) opens that workspace's home.
+    private func openPendingWorkspace() {
+        guard let workspace = engine.pendingWorkspace else { return }
+        engine.pendingWorkspace = nil
+        session.select(workspace)
+        session.navigation(for: workspace).popToRoot()
     }
 
     private func syncMenuNavigationAvailability() {
@@ -172,10 +182,12 @@ struct PantheonDesktopView: View {
             .padding(.horizontal, 12).padding(.bottom, 18)
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 20) {
-                    sidebarSection("Workspace", [.command, .activity])
+                    // Owner 2026-11-26: hygiene tools first, sub-applications second.
+                    // The landing page (Overview) still defaults to .command.
+                    sidebarSection("This Mac", [.horus, .anubis, .osiris, .threads, .fleet, .library])
                     sidebarSection("Intelligence & fabric", [.apollo, .mercury, .ra, .maat])
                     sidebarSection("Build & release", [.stackLab, .release])
-                    sidebarSection("This Mac", [.horus, .anubis, .osiris, .threads, .fleet, .library])
+                    sidebarSection("Workspace", [.command, .activity])
                     if PantheonWorkspace.matching(search).isEmpty {
                         Text("No matching workspace. Clear the search to see all tools.")
                             .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText).padding(8)
@@ -213,6 +225,13 @@ struct PantheonDesktopView: View {
                 Button { nav.popToRoot() } label: {
                     Label("\(section.title) home", systemImage: "arrow.uturn.backward")
                 }.buttonStyle(.borderless).sirsiFont(12)
+            }
+            if section == .apollo {
+                Picker("Apollo view", selection: $session.apolloPage) {
+                    ForEach(ApolloPage.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+                .accessibilityLabel("Apollo view: Apollo, Details or Run planner")
             }
             // Refresh belongs to the active workflow, whose inputs it retains.
             // Replacing the root here would destroy edited plans and case context.
@@ -254,7 +273,12 @@ struct PantheonDesktopView: View {
     @ViewBuilder private func workspaceView(_ workspace: PantheonWorkspace) -> some View {
         switch workspace {
         case .command: PantheonControlCenterView(engine: engine)
-        case .apollo: session.apolloPlanner(engine: engine)
+        case .apollo:
+            switch session.apolloPage {
+            case .apollo: ApolloModuleView(controller: session.apolloWeb, engine: engine)
+            case .details: ScrollView { ApolloOverviewView(engine: engine).padding(16) }
+            case .planner: session.apolloPlanner(engine: engine)
+            }
         case .mercury: MercuryWorkspaceView(engine: engine)
         case .maat:
             MaatWorkspaceView(engine: engine, preloadedCasebook: maatCasebookPreview,
@@ -274,7 +298,8 @@ struct PantheonDesktopView: View {
 }
 
 enum PantheonWorkspace: String, CaseIterable, Identifiable {
-    case command, apollo, mercury, ra, maat, activity, stackLab, release, threads, horus, anubis, osiris, fleet, library
+    // Declaration order is the sidebar order (search results follow it too).
+    case horus, anubis, osiris, threads, fleet, library, apollo, mercury, ra, maat, stackLab, release, command, activity
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -297,12 +322,12 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .command: return "Your Mac, intelligence, and connected work"
-        case .apollo: return "Choose a model and machine, plan a run, inspect telemetry"
-        case .mercury: return "Inspect transport, machines, and the connections between them"
+        case .apollo: return "Local AI on your Macs: model, speed, and machines"
+        case .mercury: return "Data transport between your Macs: health and speed"
         case .ra: return "Coordinate workers, messages, claims, and handbacks"
         case .maat: return "Understand findings, resolve issues, and retain the evidence"
         case .activity: return "Completed actions and their retained evidence"
-        case .stackLab: return "Recipes, components, candidates, and releases"
+        case .stackLab: return "Models on this Mac, the hub they come from, and engines"
         case .release: return "Prepare and inspect Pantheon delivery"
         case .threads: return "Active sessions and work across Pantheon"
         case .horus: return "Inspect this Mac’s health and capacity"
@@ -335,6 +360,25 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
         return query.isEmpty || (title + " " + detail).localizedStandardContains(query)
     }
     static func matching(_ search: String) -> [PantheonWorkspace] { allCases.filter { $0.matches(search) } }
+
+    // Deep-link name: `sirsi-pantheon://open/apollo`, `--open stack-lab`.
+    // Case, hyphens and underscores are ignored; the sidebar title works too.
+    init?(deepLink name: String) {
+        let key = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let wanted = key(name)
+        guard !wanted.isEmpty,
+              let match = Self.allCases.first(where: { key($0.rawValue) == wanted || key($0.title) == wanted }) else { return nil }
+        self = match
+    }
+
+    // Accepts sirsi-pantheon://open/<name> and sirsi-pantheon://<name>.
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "sirsi-pantheon" else { return nil }
+        let parts = ([url.host ?? ""] + url.pathComponents).filter { $0 != "/" && !$0.isEmpty }
+        let name = parts.first?.lowercased() == "open" ? parts.dropFirst().first : parts.first
+        guard let name, let workspace = PantheonWorkspace(deepLink: name) else { return nil }
+        self = workspace
+    }
 }
 
 typealias OpenPantheonWorkspaceAction = @MainActor @Sendable (PantheonWorkspace) -> Void

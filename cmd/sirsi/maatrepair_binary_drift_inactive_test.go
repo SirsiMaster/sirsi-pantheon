@@ -156,9 +156,11 @@ func TestRecordBinaryDriftInactiveDispositionRejectsUnusableBuildReportSiblings(
 	} {
 		t.Run(sibling.Err+"/"+sibling.Version, func(t *testing.T) {
 			report := selfupdate.BuildReport(modversion.Info{Binary: "sirsi", Version: "1.2.3"}, []selfupdate.Sibling{sibling}, "")
-			if !report.Healthy {
-				t.Fatal("fixture no longer demonstrates BuildReport's healthy-but-unusable sibling shape")
+			if report.Healthy || !report.Incomplete {
+				t.Fatal("unusable sibling must make the report incomplete")
 			}
+			// Retain the defense-in-depth check for an inconsistent older report.
+			report.Healthy = true
 			journal, evidence := binaryDriftInactiveFixture(t, "fixture-host", false)
 			if _, err := runInactiveDispositionFixture(journal, evidence, "fixture-host", report, nil); err == nil {
 				t.Fatal("inactive disposition accepted an unusable sibling observation")

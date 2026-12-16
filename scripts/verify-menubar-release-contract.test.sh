@@ -144,16 +144,14 @@ replace_once '[[ "$ACTUAL_HW_MODEL" == "MacBookPro18,1" ]]' '[[ "$ACTUAL_HW_MODE
 expect_refusal 'wrong hardware model'
 
 reset_workflow
-replace_once "if: always() && steps.m1_binding.outputs.accepted == 'true' && steps.keychain_setup.outputs.cleanup == 'true'" \
-    "if: always() && steps.keychain_setup.outputs.cleanup == 'true'"
-expect_refusal 'cleanup after rejected host binding'
+replace_once '      - name: Select delegated signing client' '      - name: Removed signer selection'
+expect_refusal 'missing delegated signer'
 
 reset_workflow
-replace_once "if: always() && steps.m1_binding.outputs.accepted == 'true' && steps.keychain_setup.outputs.cleanup == 'true'" \
-    "if: always() && steps.m1_binding.outputs.accepted == 'true'"
-expect_refusal 'cleanup before keychain mutation'
+replace_once '      - name: Select delegated signing client' '      - name: Select delegated signing client\n        env:\n          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}'
+expect_refusal 'credential import reintroduced'
 
-for target in Checkout 'Setup Go' 'Import Developer ID signing identities'; do
+for target in Checkout 'Setup Go' 'Select delegated signing client'; do
     reset_workflow
     move_guard_after "$target"
     expect_refusal "M1 guard after $target"

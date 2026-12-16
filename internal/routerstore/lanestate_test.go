@@ -175,3 +175,53 @@ func TestWakeLatencySamplesMeasuresOpenedToFirstClaim(t *testing.T) {
 		t.Fatalf("agent filter leaked another agent's sample: %+v", samples)
 	}
 }
+
+func TestWakeLatencySamplesReportsTaskFirstClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		claim     bool
+		wantTasks int
+	}{
+		{"claimed task yields a sample", true, 1},
+		{"unclaimed task is excluded", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			now := time.Date(2026, 8, 6, 2, 0, 0, 0, time.UTC)
+			s.now = func() time.Time { return now }
+			if _, err := s.Send("sender", "ra", "T", "proposal", "body"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AddTask(Task{Agent: "ra", TaskID: "T1", Subject: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(42 * time.Second)
+			if tc.claim {
+				if _, err := s.ClaimTask("ra", "T1", "w", "thr", time.Minute); err != nil {
+					t.Fatal(err)
+				}
+			}
+			samples, err := s.WakeLatencySamples("ra", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var items, tasks []WakeLatencySample
+			for _, smp := range samples {
+				if smp.Kind == "task" {
+					tasks = append(tasks, smp)
+				} else {
+					items = append(items, smp)
+				}
+			}
+			if len(items) != 0 {
+				t.Fatalf("unclaimed item leaked: %+v", items)
+			}
+			if len(tasks) != tc.wantTasks {
+				t.Fatalf("task samples = %+v, want %d", tasks, tc.wantTasks)
+			}
+			if tc.claim && (tasks[0].ID != "T1" || tasks[0].LatencySeconds != 42) {
+				t.Fatalf("task sample = %+v, want T1 at 42s", tasks[0])
+			}
+		})
+	}
+}

@@ -276,7 +276,13 @@ var routerDoctorCmd = &cobra.Command{
 		}
 		if len(ns.StaleThreads) > 0 {
 			issues++
-			fmt.Printf("⚠ %d stale thread record(s) — heartbeat aged out (OS-dead ones are reapable).\n\n", len(ns.StaleThreads))
+			fmt.Printf("⚠ %d stale thread record(s) — heartbeat aged out (OS-dead ones are reapable).\n", len(ns.StaleThreads))
+			fmt.Println("    → park them reversibly with `sirsi thread quarantine --stale --dry-run`, then without --dry-run.")
+			fmt.Println()
+		}
+		if len(ns.QuarantinedThreads) > 0 {
+			// Informational: parked records are not an issue and not counted above.
+			fmt.Printf("🔒 %d quarantined thread record(s) — parked, excluded from live/stale; a heartbeat releases one (`sirsi thread list --quarantined`).\n\n", len(ns.QuarantinedThreads))
 		}
 
 		// LEDGER ROT — the thread checks above cover only one of A36's three
@@ -285,6 +291,17 @@ var routerDoctorCmd = &cobra.Command{
 		// the ledger too. Report-only by design: --fix never rewrites a status,
 		// because a body that says DONE is a signal, not a verdict.
 		issues += checkLedgerRot()
+
+		// Read-only (ADR-065 NC3/NC4): silent unless a lane opted into the informer.
+		if fs := router.InformerFindings(reg); len(fs) > 0 {
+			issues++
+			fmt.Printf("⚠ %d informer finding(s):\n", len(fs))
+			for _, f := range fs {
+				fmt.Printf("    %s\n", f)
+			}
+			fmt.Println("    → report-only: start `sirsi router informer` deliberately, or clear delivery.informer on the lane; the doctor never starts or kills it.")
+			fmt.Println()
+		}
 
 		if w := fleetCheckWarning(repoRoot); w != "" {
 			issues++

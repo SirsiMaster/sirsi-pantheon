@@ -220,6 +220,44 @@ func printStacklabCatalog(out interface{ Write([]byte) (int, error) }, catalog s
 	}
 }
 
+var stacklabModelJSON bool
+
+var stacklabModelCmd = &cobra.Command{
+	Use:   "model hub:<org>/<name>@<rev>...",
+	Short: "Resolve model ingredients against the Stack Lab hub; refuse any unknown or mismatched revision",
+	Long: `Resolves each pinned hub:<org>/<name>@<rev> model ingredient through the
+Apollo Stack Lab hub (/hub/v1/models, exact revision only) using this Mac's
+Stack Lab account. Exits non-zero unless every listing matches the pinned
+revision and reports a SHA-256 for every file. This checks listing metadata;
+it does not verify checkout bytes or model qualification. An unreachable hub,
+a missing account or an unpinned ref is a refusal, never a fallback.`,
+	Args: cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := stacklab.LoadHubClient(stacklab.HubAccountPath())
+		if err != nil {
+			return fmt.Errorf("Ma'at refuses model ingredients: %w", err)
+		}
+		models, err := stacklab.AdmitModelIngredients(cmd.Context(), c, args)
+		if err != nil {
+			return err
+		}
+		out := cmd.OutOrStdout()
+		if stacklabModelJSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(models)
+		}
+		for _, m := range models {
+			var n int64
+			for _, f := range m.Files {
+				n += f.Size
+			}
+			fmt.Fprintf(out, "resolved hub:%s@%s  %d files  %d bytes  via %s (listing only; checkout and qualification not verified)\n", m.Repo, m.Revision, len(m.Files), n, m.Source)
+		}
+		return nil
+	},
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -232,5 +270,7 @@ func init() {
 	stacklabCatalogCmd.Flags().BoolVar(&stacklabCatalogJSON, "json", false, "machine-readable local recipe and wing catalog")
 	stacklabCmd.AddCommand(stacklabDoctorCmd)
 	stacklabCmd.AddCommand(stacklabCatalogCmd)
+	stacklabModelCmd.Flags().BoolVar(&stacklabModelJSON, "json", false, "machine-readable listings (checkout and qualification not verified)")
+	stacklabCmd.AddCommand(stacklabModelCmd)
 	rootCmd.AddCommand(stacklabCmd)
 }

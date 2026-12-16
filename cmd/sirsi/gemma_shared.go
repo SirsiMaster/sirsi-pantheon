@@ -212,35 +212,6 @@ func sharedGemmaActorThread(actor, tid, machineID string, records []routerstore.
 	return fmt.Errorf("current registered thread not found")
 }
 
-// Reuse the registration resolver rather than treating a Codex Desktop
-// code-mode host (a broker child, not a tool ancestor) as somebody else's PID.
-// Ambiguity, missing start identity and PID reuse still fail closed.
-func sharedGemmaRuntimeOwned(t router.Thread, origin string, ancestor func(int) bool, resolve func(string) (int, error), start func(int) string) bool {
-	if t.PID <= 1 || t.StartTime == "" || start(t.PID) != t.StartTime {
-		return false
-	}
-	if ancestor(t.PID) {
-		return true
-	}
-	if t.Surface != "codex" || origin != "Codex Desktop" {
-		return false
-	}
-	anchor, err := resolve("codex")
-	return err == nil && anchor == t.PID && start(t.PID) == t.StartTime
-}
-func sharedGemmaAncestor(pid int) bool {
-	for current, hops := os.Getpid(), 0; current > 1 && hops < maxAnchorAncestryHops; hops++ {
-		if current == pid {
-			return true
-		}
-		p, e := lookupAnchorProcess(current)
-		if e != nil || p.parentPID == current {
-			return false
-		}
-		current = p.parentPID
-	}
-	return false
-}
 func sharedGemmaRemoteConfigured() error {
 	if _, ok := os.LookupEnv("SIRSI_ROUTER_DB"); ok {
 		return fmt.Errorf("shared Gemma refuses local DB configuration")

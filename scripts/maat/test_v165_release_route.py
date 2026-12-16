@@ -120,22 +120,17 @@ class V165ProtectedRoute(unittest.TestCase):
         positive = "github.ref == 'refs/tags/v0.24.165'"
         negative = "github.ref != 'refs/tags/v0.24.165'"
         for name in ('Verify v164 release supervisor before reserving a draft',
-                     'Verify v164 signer before reserving a draft',
-                     'Select v164 delegated signing client'):
+                     'Verify v164 signer before reserving a draft'):
             with self.subTest(step=name):
                 block = source.split('      - name: ' + name, 1)[1].split('      - name:', 1)[0]
                 self.assertIn(positive, block)
                 self.assertIn('github.run_attempt == 1', block)
-        for name in ('Import Developer ID signing identities',
-                     'Resolve enrolled or imported Developer ID identity',
-                     'Preflight imported Developer ID Installer identity'):
-            with self.subTest(step=name):
-                block = source.split('      - name: ' + name, 1)[1].split('      - name:', 1)[0]
-                self.assertIn(negative, block)
+        delegated = source.split('      - name: Select delegated signing client', 1)[1].split('      - name:', 1)[0]
+        self.assertIn('github.run_attempt == 1', delegated)
+        self.assertIn('PANTHEON_SIGNING_EXECUTION=remote-service', delegated)
         build = source.split('      - name: Build + sign + notarize', 1)[1].split('      - name:', 1)[0]
-        for name in ('DEVELOPER_ID_INSTALLER:', 'APPLE_ID:', 'APPLE_TEAM_ID:', 'APPLE_APP_PASSWORD:'):
-            line = next(line for line in build.splitlines() if line.strip().startswith(name))
-            self.assertIn(negative, line)
+        self.assertNotIn('secrets.APPLE_APP_PASSWORD', build)
+        self.assertIn('== remote-service', build)
         npm = source.split('\n  publish-npm:\n', 1)[1]
         conditions = [line.strip() for line in npm.splitlines() if line.startswith('    if:')]
         self.assertEqual(conditions, ["if: ${{ github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' }}"])

@@ -189,8 +189,11 @@ if command -v gitleaks >/dev/null 2>&1; then
         if [ -n "$PUSH_REMOTE_SHA" ] && [ "$PUSH_REMOTE_SHA" != "$ZERO_SHA" ]; then
             GL_RANGE="${PUSH_REMOTE_SHA}..${PUSH_LOCAL_SHA}"
         else
-            GL_BASE=$(git merge-base HEAD origin/main 2>/dev/null || \
-                      git merge-base HEAD origin/master 2>/dev/null || echo "")
+            # Base on the commit being PUSHED, not the checkout's HEAD: pushing
+            # `branch:refs/heads/x` from a checkout parked on old main would otherwise
+            # scan every main commit between HEAD and the pushed tip.
+            GL_BASE=$(git merge-base "$PUSH_LOCAL_SHA" origin/main 2>/dev/null || \
+                      git merge-base "$PUSH_LOCAL_SHA" origin/master 2>/dev/null || echo "")
             GL_RANGE="${GL_BASE:+$GL_BASE..}${PUSH_LOCAL_SHA}"
         fi
         if ! gitleaks detect --log-opts="$GL_RANGE" --no-banner --redact 2>/dev/null; then

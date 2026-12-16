@@ -1,0 +1,3 @@
+## Fixed
+
+- A wake-loop lane quarantined for consecutive no-progress dispatches now gets exactly one trial dispatch when its consumer command or prompt in `agents.json` changes (the thread id substituted into the prompt is ignored). A trial that makes no progress re-quarantines the lane, and the same unchanged config never earns a second trial. A config load error, or a missing or resident consumer, never counts as a change. Quota holds, the hourly spawn ceiling, fabric quarantine and the attended and measurement-window gates still apply. The informer keeps its startup consumer and does not reload config, so it is unchanged.

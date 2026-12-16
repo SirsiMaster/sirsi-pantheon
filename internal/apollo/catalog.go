@@ -13,6 +13,9 @@ import (
 
 const gib = int64(1024 * 1024 * 1024)
 
+// localEngineID is this Mac's Apollo service route (the installed Apollo app).
+const localEngineID = "apollo-local-sne"
+
 // Catalog is the typed source used by Stack Lab. It has no candidate model or
 // machine guessing: configured routes are explicit, unavailable routes remain
 // visibly unconfigured, and every estate is detected by Seba.
@@ -97,11 +100,19 @@ func Collect(home string) (Catalog, error) {
 	}
 	conf := provider.LoadConf(home)
 	local := provider.Local(home, conf)
-	engine := Engine{ID: "apollo-local-sne", MachineID: "this-mac", Name: "Apollo local inference", Provider: "SNE", State: "unconfigured"}
+	engine := Engine{ID: localEngineID, MachineID: "this-mac", Name: "Apollo local inference", Provider: "SNE", State: "unconfigured"}
 	if local != nil {
 		engine.State = "configured"
 		engine.ResidentModel = strings.TrimSpace(local.Model)
 		engine.Endpoint = strings.TrimSpace(local.Endpoint)
+	}
+	// The installed Apollo app's router is the real local route. It outranks
+	// the brain's orchestrator.conf, which on the M1 still named the retired
+	// sned :8477 and a model Apollo does not serve by default.
+	if o := ReadOverview(home); o.State == "running" && o.DefaultModel != nil {
+		engine.State, engine.Provider, engine.Endpoint = "configured", "Apollo", o.Endpoint
+		engine.Name = strings.TrimSpace("Apollo " + o.Version)
+		engine.ResidentModel = o.DefaultModel.ID
 	}
 	estates := []ChipEstate{
 		{ID: "cpu", Name: "CPU", Available: hw.CPUCores > 0, Description: fmt.Sprintf("%d logical cores", hw.CPUCores)},
@@ -120,7 +131,7 @@ func Collect(home string) (Catalog, error) {
 }
 
 func withInstalledAppEngine(engines []Engine, profile InstalledAppProfile) []Engine {
-	return append(engines, Engine{ID: "apollo-app-qwen35-9b", MachineID: "this-mac", Name: "Installed Apollo 2.2.6 Qwen", Provider: "Apollo", Endpoint: profile.Endpoint, State: "configured", InstalledProfile: &profile})
+	return append(engines, Engine{ID: "apollo-app-qwen35-9b", MachineID: "this-mac", Name: "Installed Apollo " + profile.Version + " Qwen", Provider: "Apollo", Endpoint: profile.Endpoint, State: "configured", InstalledProfile: &profile})
 }
 
 // BuildPlan validates a user-selected resource envelope without reserving

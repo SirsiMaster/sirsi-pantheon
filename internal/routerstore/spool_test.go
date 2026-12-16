@@ -70,8 +70,17 @@ func TestSpoolRelayEndToEnd(t *testing.T) {
 	if err != nil || it.Title != "via spool" {
 		t.Fatalf("get through spool: %v %+v", err, it)
 	}
-	// Files are cleaned up after each round trip.
-	if left, _ := filepath.Glob(filepath.Join(spool, "lane-x", "*", "*.json")); len(left) != 0 {
+	// Files are cleaned up after each round trip. The client may now see its
+	// response a moment before the relay drops the settled inflight file, so
+	// allow that settle instead of relying on the old 150 ms poll hiding it.
+	var left []string
+	for i := 0; i < 200; i++ {
+		if left, _ = filepath.Glob(filepath.Join(spool, "lane-x", "*", "*.json")); len(left) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(left) != 0 {
 		t.Fatalf("spool not cleaned: %v", left)
 	}
 	// The relay log never carries a token or a signature.
@@ -500,7 +509,15 @@ func TestSpoolPartialResponseBodyCloseRetainsResponseFile(t *testing.T) {
 					result <- err
 					return
 				}
-				if err := os.WriteFile(filepath.Join(spool, "lane-partial", "res", id+".json"), response, 0600); err != nil {
+				// Publish atomically like the relay does: the client now wakes on the
+				// first directory event, so a truncate-then-write fixture would be
+				// read half-written.
+				resFile := filepath.Join(spool, "lane-partial", "res", id+".json")
+				if err := os.WriteFile(resFile+".tmp", response, 0600); err != nil {
+					result <- err
+					return
+				}
+				if err := os.Rename(resFile+".tmp", resFile); err != nil {
 					result <- err
 					return
 				}
@@ -1156,9 +1173,10 @@ func TestSpoolRelayBacklogDoesNotSpinAndCancels(t *testing.T) {
 		t.Fatal("relay did not begin the first queued request")
 	}
 	observedFrom := time.Now()
+	scansBefore := rl.scans.Load()     // the relay's own claim of the first request is an event, not a spin
 	time.Sleep(600 * time.Millisecond) // first request held upstream, two remain queued
 	observedFor := time.Since(observedFrom)
-	if n, max := rl.scans.Load(), int32(observedFor/spoolPoll)+2; n > max {
+	if n, max := rl.scans.Load()-scansBefore, int32(observedFor/spoolPoll)+2; n > max {
 		t.Fatalf("discovery spun: %d scans in %s with a %s poll (max %d)", n, observedFor, spoolPoll, max)
 	}
 	cancel()

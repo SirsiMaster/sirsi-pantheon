@@ -1,5 +1,298 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-14 — v0.24.185 release candidate
+
+- Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
+- Qualification, signing, notarization, publication, and installed-runtime verification remain separate from this source preparation.
+
+## 2026-12-07 — v0.24.184 release candidate
+
+- Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.
+
+## 2026-11-29 — v0.24.183 release candidate
+
+- Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
+- Add optional fleet GitHub App token and sign-in helpers, including a Git credential helper and an alert-only sign-in check. The helpers require separately configured App credentials; fleet installation and sign-in behavior have not been verified by this release preparation.
+- Prevent Stack Lab model-hub redirects from forwarding the machine account token or accepting a listing from a different endpoint.
+- Preserve an existing unpublished release's notes when adding later changes, and stop the release train if the remote tag's existence cannot be verified.
+- Report unavailable or unstamped binary-version inventories as unverified instead of in sync, and avoid offering an automatic update until the inventory is complete.
+- Verify that the signed Pantheon app carries its own notarization ticket before packaging and publication, and check that the ticket survives both release containers.
+- Open Apollo's local interface directly in the Pantheon workspace, while keeping the existing details and run planner available from the Apollo view menu.
+- Fix Apollo's embedded screen reporting an HTTP error page as ready, and ignore completion or failure callbacks from superseded navigations.
+- Use the async WebKit download delegate required by newer macOS SDKs.
+- Harden signer-daemon and signing-transport test fixtures so setup errors, unexpected source changes, or unavailable fake tools fail before execution. These changes affect tests only and do not change signing or publication.
+- The router-service traffic preflight honors Cloud Run's documented zero default
+  for omitted or null traffic percentages while requiring valid revision
+  identities and exactly one explicit 100% serving target. It permits safe staging
+  with a retained untagged zero-allocation revision; it does not change traffic or
+  claim a deployment.
+- Cloud Run traffic cleanup and rollback accept omitted/null percentages as zero
+  for entries with valid revision identities, while still requiring a single
+  explicit 100% serving target and preserving version-bound compare-and-set
+  updates. This repairs post-promotion tag cleanup when Cloud Run omits a zero
+  allocation; synthetic controls cover stage, tag removal, and rollback.
+- Fix the fleet GitHub login helper found during the three-Mac hand install: the `gh` wrapper now falls back to `/opt/homebrew/bin/gh` and `/usr/local/bin/gh` in non-login shells, resolves symlinks so it never selects itself, and finds `sirsi-gh-token` beside itself or in `~/.sirsi/bin`; `install.sh` creates `~/.sirsi/fleet-bin` symlinks, appends the PATH line last in `.zshenv`/`.zprofile`/`.zshrc` once, verifies a login shell resolves fleet `gh`, and refuses to reset the git credential helper when `~/.sirsi/fleet-app.pem` is missing; `signin-check.sh` probes a repo instead of `gh api user`, which App installation tokens cannot call.
+- Retire two remaining FinalWishes Codex sub-lane names to `claude-finalwishes-m5` in the shared router registry. Moving existing ledger rows is a separate operation; the task-transfer safety correction remains under review. A transfer does not mark work complete.
+- CI: the required `Build (self-hosted, macOS, ARM64, 1.25)` check is now a single non-matrix job that runs on the self-hosted `pantheon-ci` runners instead of queueing on hosted macOS. The duplicate hosted `branch-protection-build` compatibility job is removed.
+- Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
+- router: refuse to write the host token to a non-loopback plist without a valid TLS pin.
+- Lanes answer messages but never close them, so inboxes saturate at `RecipientHaltAt`. `SendGuarded` now closes, after a fresh (not deduped, not refused) send from X, the open `proposal`/`review`/`decision` items addressed to X that the new title or body cites: by full item id or `YYYYMMDD-HHMMSS` prefix (any recipient), or by the bare `HHMMSS` stamp (only when the message is addressed to the item's sender and the item is older). Result: `auto-closed: answered by <new id>`. Never closes owner-addressed items, untyped work requests, items not addressed to the sender, or more than 50 per send; a failed close is logged and never fails the send. Lives in the shared store, so a router service deploy activates it with no Mac client release.
+- router: experimental node-side informer loop and delivery marker, default off (rs-37 part B, PR 2 of 6).
+- router: informer census row, load-bearing pidfile and doctor check (rs-37 part B, PR 5 of 6).
+- Keep changelog reference lines attached to the changes they document during release preparation, rather than counting them as separate release notes.
+- `sirsi router probe` cleanup now closes its leftover probe requests as their recipient. It closed them as the sender, which the router refuses, so on the live service the requests stayed open (`leftover_open=2`). The test fake now enforces the recipient-only close rule, so this class cannot hide behind a permissive double.
+- router: token mint no longer revokes a good token when Secret Manager answers with the project number.
+- router: consumer admission and dispatch gates extracted into a shared layer (rs-37 part B, PR 1 of 6; internal refactor, no behaviour change).
+- router: `sirsi router probe floor|echo|run`, the measurement probe for M0 tests T1-T3.
+- Admit pull requests authored by the `sirsi-fleet[bot]` GitHub App to the CI private-SDK gate. Fleet lanes open PRs through that App, whose author association is NONE, so every CI job on those PRs was refused with exit 77. The gate still refuses forks first and matches the bot login exactly; look-alike logins and other non-collaborators stay refused. Owner-approved 2026-12-06.
+- The CI private-SDK fixture script no longer inherits the real pull request's `CI_AUTHOR_LOGIN`, `CI_AUTHOR_ASSOCIATION`, `CI_HEAD_REPO`, `GITHUB_EVENT_NAME` or `GITHUB_REPOSITORY`. On App-authored PRs the job env leaked `sirsi-fleet[bot]` into cases that expect refusal (exit 77), so they were admitted and Lint failed on every such PR. Each fixture now sets what it relies on explicitly.
+
+## 2026-11-29 — v0.24.182 release candidate
+
+- Fix guard installer release builds to target macOS 13 using a fresh cgo cache and verify the resulting minimum version before signing. This build check does not replace testing on older macOS hosts.
+- Show usage and proof requirements when guard installer help is requested, without attempting a target operation.
+- Retire the separate `codex-finalwishes-web` router lane into the existing
+  `claude-finalwishes-m5` alias. The task-drain command preserves task status,
+  history, leases, dependencies, and completion receipts; transferring a row is
+  not completion. Release promotion and rollback use Cloud Run's versioned
+  service replacement so a competing service update invalidates the stale
+  resource version instead of being overwritten. The release train attempts
+  that version-checked rollback only before publication and suppresses it after
+  the public tag exists; a published release failure requires explicit
+  reconciliation. Abrupt publisher or host loss still requires serving-state
+  readback and operator recovery. Alias task transfer preserves old wake history,
+  defers rows with a live wake-delivery lease, and creates a successor wake only
+  when the moved task is currently dispatchable. The transfer RPC is now scoped to
+  the declared successor; the service's own registry must map the retired alias
+  to that successor.
+
+## 2026-11-29 — v0.24.181 release candidate
+
+- Fix the Ma'at whole-app updater's release identity check so a signed helper
+  reporting `vX.Y.Z` matches the exact selected `X.Y.Z` package tag without
+  weakening helper identity checks or changing the canonical staged release.
+
+## 2026-11-29 — v0.24.180 release candidate
+
+- Stack Lab: "Copying now" lists a model copy only while its job is actually running (it holds the job's lock), so a copy that was stopped no longer shows as "running", and a real copy that runs past an hour is no longer hidden.
+- Stack Lab: the two-Mac split weights show as "Gemma 4 31B (8-bit) — two-Mac split weights" instead of an internal id.
+
+## 2026-11-29 — v0.24.179 release candidate
+
+- Router: `sirsi router task drain-aliases --alias <retired name> [--dry-run] [--reason]` moves the ledger task rows of ONE retired registry alias (`aliases` in agents.json) to its declared successor — the ledger counterpart of `router drain-aliases`. A real run must name the alias; only a forward `--dry-run` without `--alias` lists every alias. Status, attempts, timeline, links, receipt and `blocked_by` are kept; each move appends a `transferredFrom <alias>/<id>` timeline entry and one `alias-transfer` row in the task-lease audit log (old/new agent, old/new id, actor, reason). Live-leased rows are skipped and reported, and so are the dependents of a leased colliding blocker; an id the successor already uses is kept as `<id>--from-<alias>` and reported. `--reverse` moves that alias's transferred rows back to their original ids from the audit rows (same lease fence, own `alias-transfer-reverse` audit row). Served as the `TransferAliasTasks` / `ReverseAliasTasks` store RPCs: the service checks the alias against its own registry (the Cloud Run registry projection now carries `aliases`), stamps the authenticated session as actor, and a scoped token must hold both names. No schema change. Refs: ADR-072 C5, ADR-062.
+
+## 2026-11-29 — v0.24.178 release candidate
+
+- Router: `sirsi router wake-latency` now reports task first-claim latency separately from item latency.
+- Stack Lab: reject ambiguous or unsafe model listings and identify successful results as listing-only evidence, without implying checkout or model qualification.
+- CI: show temporary PostgreSQL startup diagnostics when its test server cannot start, so failed setup is distinguishable from an unrun database test suite.
+- CI: isolate temporary PostgreSQL servers with private Unix sockets so concurrent jobs do not compete for a shared TCP port.
+- Router: the source registry aliases `codex-finalwishes` to `claude-finalwishes-m5`. With the updated registry active, new mail to the old name routes to the successor; `sirsi router drain-aliases` can move open inbox items after the registry is re-pinned. Ledger task transfers are separate.
+
+## 2026-11-28 — v0.24.177 release candidate
+
+- Deep links reach the running Pantheon even when macOS opens them with another installed Pantheon.app (for example /Applications next to ~/Applications): the second copy hands the workspace over instead of re-opening the link.
+- Apollo screen: the installed version comes from the engines Apollo serves, not from a deployment that still names the previous version right after an update.
+- Keep launchctl format and model-directory checks while omitting live service output and arguments from failure messages.
+
+## 2026-11-28 — v0.24.176 release candidate
+
+- Permit read-only review of a retained pre-sign release reservation when its initial post-create listing did not show the draft, while preserving exact draft, artifact, tag and skipped-signing checks.
+- Release: the source-bound draft reservation waits (bounded, read-only, never recreating) for GitHub's eventually consistent release list to show the draft it just created. v0.24.175 stopped at "reserved release not uniquely visible" and stays an unpublished draft; its changes ship in v0.24.176.
+
+## 2026-11-28 — v0.24.175 release candidate
+
+- `stacklab store`: "1 model", not "1 models".
+- Apollo speed: the Apollo screen and `apollo overview` show the median decode speed of Apollo's answers of 32+ tokens in the last hour ("about 67 tokens/s"), or "No recent answers". The activity-log fallback for `apollo telemetry` uses the latest qualifying answer, which may be older than an hour. That fallback skips shorter requests.
+- Apollo overview preserves malformed deployment identifiers rather than crashing.
+- Apollo machines list Fleet Care deployments by friendly model name, flag "model not installed" and a failing self-test.
+- Stack Lab names quantization-aware builds plainly ("Gemma 4 12B (4-bit, quantization-aware)"); the q4g32 detail stays in the model ID under Details.
+
+## 2026-11-28 — v0.24.174 release candidate
+
+- `sirsi stacklab store [--json]` and the Stack Lab screen: the models in this Mac's store (friendly name, size, Apollo's default, abliterated or original), the hub it copies from and whether it answers, copies in flight and recent copies, and the engines. The old recipe settings moved under "Advanced" with plain labels; the disabled "Show recipes" button says why.
+- Apollo screen lists the modes this Mac can actually run, including Flash-Max, with the model families each applies to.
+- Mercury screen: empty compression gauges say why ("No compressed transfer right now"), the transport is one plain sentence (raw indicators under Details), and the Studio is called "Studio".
+- `apollo overview` and the Apollo screen: a Mac without the fleet view is named "This Mac" (not "This Mac (this Mac)"), and a last answer without a mode no longer prints a trailing ", ".
+
+## 2026-11-28 — v0.24.173 release candidate
+
+- Pending wake-event backlog no longer grows without bound. Wakes are minted by triggers on many transitions but only
+  left `pending` when the supervisor leased them, so items closed or acknowledged by their recipient (and tasks
+  completed or withdrawn) stranded their wakes forever (tens of thousands of rows on the service). The periodic
+  `ReconcileOperationalState` pass now relabels, per agent and at most 5000 rows per kind per pass, pending wakes whose
+  source item is closed/completed/dead_letter or acked, whose source task is done/withdrawn/canceled, and all but the
+  newest pending lane wake, to the new status `superseded` (`ack_ref` = `superseded:source-closed|source-acked|
+  source-done|coalesced`). Rows are never deleted and leased rows are never touched. New reconcile counter
+  `wake_events_superseded`. No schema migration, no trigger change.
+- Refs: ADR-057, ADR-062, task wake-events-pending-backlog-20261128
+- Threads: new reversible `quarantined` status for stale thread records. `sirsi thread quarantine --thread <id> | --stale [--stale-after 1h] [--dry-run]`, `sirsi thread unquarantine --thread <id>`, and `sirsi thread list --quarantined`. Quarantined records are never reaped or pruned, are excluded from live/stale counts, attended-session detection, armed credit and wake targeting, and are listed separately by `sirsi router doctor`. A heartbeat or re-register from the same thread releases the record ("proved alive"). The router service's thread CAS accepts the equal-timestamp transition into and out of `quarantined` (no schema change). `router board-serve` now waits for its own thread close on SIGTERM so Cloud Run instances stop leaving stale `router-board` records. See `docs/user-guides/thread-quarantine.md`.
+- Threads: `sirsi thread quarantine --stale --orphan-hosts` parks stale records of dead Cloud Run hosts (`cloud-board`, `cloud-ra-*`) that no Mac can write. The router service allows exactly one cross-host write: agent `ra` moving a stale (>=1h) live-state row on an unadopted `cloud-*` host to `quarantined` (and back to its recorded prior status), changing nothing else; every other cross-host write is refused as before. Rows are marked `quarantined (orphan host)`. See `docs/user-guides/thread-quarantine.md`.
+- Threads: new hourly supervisor duty `thread-quarantine` (ON by default; `SIRSI_THREAD_QUARANTINE_DUTY=0` turns it off). Each Mac quarantines its OWN threads whose heartbeat has been quiet for 24h (never other hosts, never orphan hosts) and writes a dated snapshot of stale and quarantined threads to `~/.sirsi/evidence/stale-threads/` (newest 30 kept). See `docs/user-guides/thread-quarantine.md`.
+- Router: removed the expired FinalWishes seven-day recipient-limit override (expired 2026-11-28T05:50Z, already inert). A saturated recipient now always takes the escalate-and-refuse path; the `finalwishes_override_admit*` counters are no longer written. `recipientLimitExempt` is unchanged. Task fw-seven-day-override-20261111.
+- Restores the `sirsi maat gate` CLI and its repository source-pattern package on
+  current main (FinalWishes `.githooks/pre-push` calls it). The A–H checks are optional heuristics; ADR-076 remains
+  unallocated. The command has no hook-install mode, and JSON exposes skipped
+  checks separately from completeness. Pre-push fails closed on empty input,
+  incomplete checks, unreviewed secret-policy changes, or a new branch without an
+  explicit ancestor base. Gitleaks receives committed policy snapshots; its
+  heuristic worksheet JSON has no gate verdict fields. Explicit
+  `--lint-only --base <base> --head <head>` reports a distinct `lint-only-range`
+  scope and inspects only changed blobs at the selected head; missing endpoints
+  remain a refusal, never a working-tree fallback. Bare `--lint-only` now refuses
+  unless paired with `--all` or both range endpoints. Git gate subprocesses ignore
+  system/global configuration but continue honoring repository-local Git config.
+  An explicit `--base`/`--head` run now exits nonzero when any step was skipped,
+  as `--pre-push` already did; only `--lint-only` may pass incomplete. A bare
+  unranged `sirsi maat gate` is refused instead of exiting 0. The unused
+  hook-arming code is removed. The H pipe heuristic no longer flags a
+  display-only `tool --version | head` or a verifier word from a different command
+  on the same line.
+- `routerstore`: a later recipient acknowledgement of one of the lane's own items (`items.acked_at`, recipient-only, never delegable) now resolves an older terminal wake failure, so an attended session that reads its inbox without a lease claim is no longer UNROUTABLE. Closes by other agents are not evidence (items record no closer).
+- `routerstore`: a terminal wake failure is now also resolved by any later acknowledged wake for the same lane. Live lanes that finish work by other paths (items closed with `--ack`, tasks completed with receipts) were pinned at UNROUTABLE on the Fabric board by one historical failure.
+- Fleet and router task views now classify canceled and withdrawn records as terminal rather than in-flight work. Their original rows and statuses remain in task history; Fleet exposes a retired count, and retired records do not affect active-work or last-mutation projections. Router doctor uses the shared terminal-status predicate, preserving the distinction between historical disposition and successful completion.
+- Fabric read: lane classification is now one served `ClassifyLanes` call instead of one `ClassifyLane` RPC per lane (47 lanes took ~9 s through 4 workers, near the 15 s web timeout). Results are identical to per-lane `ClassifyLane`. A client talking to an older service (404 "no such store method") falls back to the per-lane path, now with 8 workers instead of 4. The service needs a Cloud Run deploy for the batch path; the Mac client needs a release.
+- CI: `Test extras` now runs on the fabric runners instead of hosted macOS. The self-hosted shell wrapper selects `/Applications/Xcode.app` per process when `xcode-select` points at Command Line Tools, whose Swift cannot build the menubar app. Extras was the slowest PR check on hosted macOS (8.4 min of an 8.5 min run).
+- `ledger`/`dashboard`/`router fleet`: every UNROUTABLE lane now carries a plain-English `reason` (retired/aliased, waiting for an attended session, no worker configured, N wake failures, and so on) plus the ping `verdict`, derived from the same `PingLane` result that decides routability (`router.ReachFromRuntime`, one predicate). Additive: no state-enum or schema change. Shown on the Fabric board and printed by `sirsi router fleet`.
+- `apollo telemetry` and the Apollo screens show the installed Apollo app's real decode tokens/second (its newest completed request in `~/.sirsi/apollo/activity.jsonl`) instead of "Awaiting session" when no `session-telemetry.json` exists.
+- `doctor`: the Mercury RDMA pool counts per-peer pool daemons (`ai.sirsi.mercury-rdma-pool-*.plist`), not only the survey daemon, and the brief prints a `Mercury  RDMA pool: present|missing` line.
+- Mercury screen: refreshes every 2 seconds and no longer goes blank ("STALE") between reads; plain-English health line at the top; technical sources moved behind "Details".
+- `mercury`: the headline counts the cables carrying data (it said 0 while 3 were up during an RDMA pool run).
+- Apollo screen: opens with what a person needs: installed Apollo version, default model by name (abliterated or original), its modes, live tokens/s and the Macs running it. The planner's jargon is rewritten and moved under "Advanced".
+- Apollo catalog and plans use the installed Apollo router on 127.0.0.1:8520 and its default model, not the brain's retired sned :8477 route.
+- Snapshot renders draw buttons instead of yellow placeholders.
+- `sirsi <group> <unknown>` (for example `sirsi stacklab bogus`) now fails with "unknown command" instead of printing help and exiting 0.
+- `sirsi apollo overview [--json]`: Apollo's version, default model, modes, speed and machines in one read.
+- Deep links: `open sirsi-pantheon://open/apollo` (or mercury, stack-lab, any workspace) and `Pantheon --open <workspace>`.
+- Menu-bar menu and Window menu entries for Apollo, Mercury and Stack Lab.
+- ADR-065 rs-37 part C (docs only): the ADR status note, the informer authorization decision note (new section 9) and the Phase-1 sprint plan (per-task status table) now record that option (a') was adopted by Ra on 2026-11-28 for the service-side predicate, that part A shipped as #1463 (enforcement flag default off; enabling is an owner decision), that part B (node-side informer) is pending, and the remaining condition-4 question. Negative controls NC1 is marked covered service-side; NC2 to NC6 are not. The informer census and load-bearing rows are left to part B, and lane-pin mismatch counts have no read surface until a served method exists.
+- Refs: ADR-065
+- CI: the Go suite now runs as four parallel jobs (`internal/maat`, `internal/routerstore`, `cmd/sirsi`, and the other 108 packages), with the non-Go checks in a parallel `Test extras` job. The required check is still the single job named `Test`, which passes only when every part passed and which merges shard coverage into the same `coverage` artifact. Each shard fails loudly if a named package disappears. Before this, PR checks took 15–19 min, mostly one serial `go test -race ./...` (8.6 min).
+- Opt-in enforcement seam for the lane-to-Mac pin (ADR-065 rs-37, option a'). New service-side flag
+  `SIRSI_ROUTER_LANE_PIN_ENFORCE` (read once at `sirsi router serve` start; unset or false = today's report-only
+  behavior exactly; a non-boolean value is a startup error). When on, a served `Wait` whose token's adopted machine
+  id differs from the lane's pinned machine is refused with 403 `ErrLanePinMismatch` (message names the lane, the
+  pinned machine and the token's machine; no token value). Only an exact mismatch refuses: unpinned lanes, tokens
+  with no machine id, and evaluation errors never do. `RemoteStore.ListenNotify` long-polls `Wait`, so it is covered.
+  No schema change, no new verb or credential. Turning the flag on is an owner decision.
+- Refs: ADR-065, docs/design/ADR065_INFORMER_AUTHORIZATION_DECISION.md
+- `sirsi router fabric` (and every `ListActive` caller) no longer falls back to the legacy full-ledger read when
+  `SIRSI_ROUTER_URL` is unset on a cut-over host, as in a LaunchAgent with a minimal environment. `routerstore.Resolve`
+  already recovered the service from `~/.sirsi/router-service.env`, but `routercfg.StoreWake` only looked at the
+  environment and `~/.sirsi/store-wake`, so the store was the service while reads took the slow legacy path (8-10 s
+  `ListActive` returning 5 items instead of 706, plus an empty thread registry). `StoreWake` now also treats
+  `router-service.env` as the cut-over marker. Measured on the M1 with `env -i HOME PATH=/usr/bin:/bin:...`: see the PR.
+- The Fabric snapshot stage now reads open items, tasks and the thread registry concurrently (same calls, same error
+  precedence), so the stage costs the slowest read rather than the sum; the 15 s acquisition ceiling is unchanged.
+- Refs: PANTHEON_RULES.md A35, ADR-062 section 1
+- `sirsi update --app` on hosts whose ledger of record is the router service (https or spool relay) now learns the live ledger schema from the service through the new read-only `LedgerSchemaVersion` store call instead of refusing for lack of a local database; an older or unreachable service still refuses.
+- `sirsi update --app` now initializes the Ma'at failure-memory store on genuine first use (store state exactly uninitialized) instead of refusing; incomplete or damaged stores still refuse.
+
+## 2026-11-27 — v0.24.172 release candidate
+
+- Release note: v0.24.171 was tagged (83037912) but never published. Its binaries were signed with Developer ID, but notarization failed with keychainLocked on the default keychain, which the release job had switched to its temporary build.keychain. Fixed in this release (the release workflow keeps the login keychain as the default). v0.24.172 carries the same app content as v0.24.166–v0.24.171.
+- `sirsi-signd`: `notarytool` is no longer pinned to the login keychain. The `sirsi-notary` profile is not stored there, so the #1469 pin made notarization fail (v0.24.170). codesign and productsign stay pinned.
+- Release workflow: the imported-secret path no longer makes the temporary `build.keychain` the user default keychain. The enrolled signing service on the M1 (`sirsi-signd`) runs in the same user session, and `notarytool` resolves its saved `sirsi-notary` profile through the default keychain, which the job had made locked for it. v0.24.166–v0.24.171 were tagged but never published; v0.24.164–165, which never touched the default, published normally. The pinned `release.yml` digest in `internal/maat/releasepreflight_test.go` is updated deliberately in this change.
+
+## 2026-11-27 — v0.24.171 release candidate
+
+- Release note: v0.24.170 was tagged (1d6cf22b) but never published. Its binary was signed with Developer ID, but notarization failed: "No Keychain password item found for profile: sirsi-notary". The #1469 signer change had pinned notarytool to the login keychain, where that profile is not stored. #1471 removes that pin and keeps codesign and productsign pinned. The fix was deployed to the M1 signer, and a post-deploy job signed and notarized (Accepted). v0.24.171 carries the same app content as v0.24.166–v0.24.170.
+- `sirsi-signd`: every `codesign`, `productsign` and `notarytool` call is pinned to the login keychain (`--keychain ~/Library/Keychains/login.keychain-db`). A release job on the signing Mac makes its temporary `build.keychain` the default and first in the search list (and leaves it so when the run fails before its restore step); unpinned signing then picked the identity there, macOS prompted for a password nobody on the Mac has, and signing failed with `errSecInternalComponent` (v0.24.167–v0.24.169).
+
+## 2026-11-27 — v0.24.170 release candidate
+
+- Release note: v0.24.169 was tagged (07157066) but never published. Root cause of the v0.24.167–169 signing failures: while a release job runs, the M1's default keychain and first search-list entry is the job's temporary `build.keychain`. It stays that way when a run fails before its restore step. The signing service's unpinned codesign therefore resolved the Developer ID identity there, raised a console password prompt, and failed with `errSecInternalComponent`. The signer custodian deployed the fix from #1469 to the M1 signing service on 2026-11-27: every codesign, productsign and notarytool call is pinned to the login keychain, the prior script is kept as `sirsi-signd.sh.bak-20261127`, and a post-deploy sign test passed. v0.24.170 carries the same app content as v0.24.166–v0.24.169.
+
+## 2026-11-27 — v0.24.169 release candidate
+
+- Release note: v0.24.168 was tagged (e95b0a83) but never published. Its signing job (b60eafef) hit `errSecInternalComponent` at 08:33Z, after the release run had waited about 3.5 h for the M1 runner, which was most likely asleep. A sign-only test right afterwards (d79501c8) produced a valid Developer ID signature. A retry cannot reuse the run because publication custody is retained only after signing succeeds. v0.24.169 carries the same content as v0.24.166–v0.24.168; their empty drafts await operator reconciliation.
+
+## 2026-11-26 — v0.24.168 release candidate
+
+- Release note: v0.24.167 was tagged (e8b13c47) but never published. Its signing job (f842e6f7) failed with `errSecInternalComponent` because the M1 signer's login keychain was locked. The owner unlocked it and disabled its auto-lock on 2026-11-26, and a sign-only test job (309abe01) then returned a verified Developer ID (9D382WV988) signature. v0.24.168 carries the same content as v0.24.166 and v0.24.167. Their empty reserved drafts await operator reconciliation under cross-run tag custody.
+
+## 2026-11-26 — v0.24.167 release candidate
+
+- Release note: v0.24.166 was tagged (3d1c4bea) but never published. Its signed build stopped at the release Ma’at preflight ("installed Ma’at supervisor does not match release source"), because the M1 runner still had the 2026-11-02 `sirsi-maat-run` (sha256 33b3d5c1…) while release source `scripts/maat/admitted-run.py` is 9515e1a8…. With the owner's approval on 2026-11-26, the reviewed source was installed as the M1 supervisor; the prior copy is kept as `~/.local/bin/sirsi-maat-run.bak-20261126` on the M1. A retry of the same run was correctly refused because no prior-attempt custody artifact existed, and cross-run tag custody refuses a second run for v0.24.166 until operator reconciliation, so its empty reserved draft is left for that reconciliation. v0.24.167 carries the same content as v0.24.166.
+
+## 2026-11-26 — v0.24.166 release candidate
+
+- Pantheon.app: every command is now a standard macOS button (`.bordered` / `.borderedProminent` / `.borderless`). `NavLink` no longer forces `.plain` internally, which had silently overridden callers' button styles and left many buttons rendering as bare text. Full-width stretched labels and the custom `ResultActionButtonStyle` / `DiagnosticRepairButtonStyle` are gone. Anubis Scan and Clean now read the CLI exit status and show failures in red with "Try again" instead of discarding the result (Clean previously showed a green check even on failure). Sidebar order: This Mac (Horus, Anubis, Osiris, Work, Fleet, All Tools) first, then Apollo/Mercury/Ra/Ma'at, then Stack Lab/Release, then Overview/Activity; Overview stays the landing page. Owner request 2026-11-26. Refs: #1464.
+- Add a source-bound, publication-only recovery for the retained v0.24.165 release after guard mount verification refused the first attempt. The recovery preserves the existing signed files and draft, and uses a single create-only claim.
+- `router task claim` / `claim-id` refusals (`ErrNotOwner`, "caller's session does not own this lease") now name which fact differed (session bound to no thread, claim names another agent, `--thread` is not the session's bound thread) and the next step, instead of a bare sentinel. Fencing is unchanged; `router task why` now notes that claiming also needs the session bound to the same agent and `--thread`.
+- The router now keeps its own server-side record of which Mac each lane belongs to (ADR-065 Decision 6, input for
+  rs-37; owner decision 2026-11-25). Schema v30 adds `lane_machine_pins(agent, machine_id, set_by, reason, created,
+  retired)`: a lane may hold several active pins, a pin is retired and never deleted (history kept), and nothing is
+  backfilled. The pin is set only by the router operator (`sirsi router lane-pin set|retire|list --store <backend>`,
+  the same surface as `router token mint|revoke`); `SetLanePin`, `RetireLanePin`, `ListLanePins` and
+  `ActiveLanePinMachines` are not served over the wire and are refused by the relay, so a lane cannot set, retire or
+  read a pin. It is never derived from a thread's self-asserted host.
+- Report-only.
+- Cost: one indexed read per lane per 60 s per service instance (10 s after a failed read); a pin change is seen by a
+  running instance within 60 s.
+- Deploy order: the router service and every `sirsi` binary that opens the Postgres ledger require schema version 30
+  exactly. Apply `pg/schema.sql` (the apply-schema job now expects 20 tables and version 30), then roll the service,
+  the token job and the Mac binaries to the new image together; a SQLite store upgraded by a v30 binary is refused by
+  older binaries. Until the operator pins lanes and each Mac token has adopted its machine id, every verdict reads
+  `unpinned` or `no-machine-id`.
+- Refs: PANTHEON_RULES.md A35, ADR-065 Decision 6, docs/design/ADR065_INFORMER_AUTHORIZATION_DECISION.md §8
+- Open-task counts no longer include canceled and withdrawn tasks: the ledger `OpenTasks` figure (CLI `router ledger`, `ctr`), the fabric "open" drill-down filter, `router doctor` ledger-rot findings and `OperationalAgents` now all use the single terminal-status list (`routerstore.IsTerminalTaskStatus`: done, canceled, withdrawn) instead of testing only `done`.
+- Record of the M5 checkout loss of 2026-11-20 and its restore.
+- A worker that cleanly yields a task no longer burns one of its retry attempts. New `YieldTaskLease` (clean or external-wait, fenced by the live lease and the claiming session, audited in the same transaction) refunds exactly the current claim; earlier failures stay charged and the legacy `ReleaseTaskLease` is unchanged and never parses its reason. `router task release --disposition clean|external-wait` and `router task yield` dispatch through `SettleTaskAttempt`, which negotiates the additive `TaskYieldCapabilities` read first and fails closed (no failure or reset fallback) against an older server. Bound: at most 3 consecutive refunded yields per task; the next yield keeps its attempt charged (and blocks at the retry ceiling), so a worker cannot yield forever. No schema change, source is the SSA-accepted `bd3357e8` and `1e4c47db` (Refs: ADR-057, A36).
+- The one-pass headless worker contract (ADR-079 D3) now also covers the lanes with a live interactive session: codex-finalwishes, claude-finalwishes-m1 and mercury (ra already had it). Only those three prompts changed; lane-specific text (codex-finalwishes' cross-host execution rules, mercury's attended-fence wording) is kept. The registry guard requires the contract for an explicit list of lanes and forbids it on every other lane, so it cannot spread by accident.
+- The wake loop can now wake early when a new item lands instead of waiting for its next fixed tick (A27, ADR-065). Opt-in and default OFF: set `SIRSI_WAKE_EVENT_TICK=1` on a wake loop to enable it. The tick stays as the fallback, every dispatch gate (progress gate, spawn ceiling, holds, backoff) is unchanged, bursts coalesce, and any source error or false wake backs off to the tick cadence. Adds `dispatch.Facade.WaitInbox`, a cursor-free park so the observer never steals a lane's own `router wait` delivery.
+- `sirsi thread list` no longer retires or imports thread records as a side effect of listing. Intentional dead and superseded local-thread reconciliation is available through `sirsi thread sweep --agent <id>` or the explicitly broad `--all`; JSON reports partial results and errors. Older installed clients retain their old behavior until updated.
+- A failed publication of a freshly minted host token no longer signs out every session on that host.
+  `sirsi router token mint --secret-resource` cleaned up with `RevokeHostToken`, which revokes every active
+  session on the token's host because sessions did not record the token that issued them. Sessions now carry
+  `token_id` (SQLite schema v29, Postgres schema version 29), stamped by the service at mint from the bearer the
+  request authenticated with (never from a client argument; a bootstrap-token, in-process or pre-v29 session is
+  `''`). The publish-failure cleanup is the new server-side `DiscardMintedToken(id)`: one transaction marks that
+  token revoked and revokes only the sessions whose `token_id` equals it. It refuses an empty id, is idempotent,
+  keeps the token and scope rows (marked revoked, not deleted), and is not served over the wire or forwarded by the
+  relay. A cleanup that itself fails is still reported as `CLEANUP_DEBT`. The operator command
+  `sirsi router token revoke` (`RevokeHostToken`) is unchanged: it still revokes the host's every session.
+  Deploy order: the router service and every `sirsi` binary that opens the Postgres ledger require schema version 29
+  exactly, so apply the schema and roll the service and token job to the new image together; a SQLite store
+  upgraded by a v29 binary is refused by older binaries. Sessions minted before v29 have no `token_id` and are
+  never matched by a discard (a later rotation that must clear them uses the explicit revoke).
+- Refs: PANTHEON_RULES.md A35
+- `recheck-receipts` finishes inside the service limit and makes progress across calls.
+- One merged PR may close every task its description names.
+- `sirsi maat reserve --queue --wait <seconds>` waits for the resource and returns the grant.
+- Ma'at reserve latency findings for Mercury (2026-11-24).
+- Ma'at heartbeat, extend, release and invalidate answer a legitimate refusal with HTTP 409 instead of 500.
+- `sirsi maat reserve r1 r2 ...` reserves several resources all-or-nothing.
+- The direct task claim's transactional wake-ACK rollback test now runs on Postgres as well as SQLite (test-only; the other direct-claim ACK tests already ran on both through `ci-postgres.sh`).
+- Three design/report notes under `docs/design/`, documents only, no behaviour change.
+- The recipient-halt stalled count no longer forgets a started task when
+  `task reset-attempts` zeroes `attempts`. New column `tasks.first_claimed_at`
+  (SQLite schema v28, Postgres schema version 28) is written once by every task
+  claim path (`ClaimTask`, `task resume-claim`) and never cleared or rewritten by
+  reset-attempts, release or withdraw. The "was started" predicate is now
+  `status='in-progress' OR first_claimed_at<>'' OR attempts>0`; `attempts>0` is
+  kept because there is no backfill, so rows claimed before v28 count exactly as
+  before. Deploy order: the router service and every `sirsi` binary that opens
+  the Postgres ledger require schema version 28 exactly, so apply the schema and
+  roll the service and token job to the new image together; a SQLite store
+  upgraded by a v28 binary is refused by older binaries.
+- Expose evidence-backed owner sign-off on the shared board without private task enumeration. Bind the opening account, preserve uncertain responses without automatic retry, and atomically refuse any retained worker custody before owner completion; cancellation remains distinct.
+- Preserve the enrolled protected signing/supervisor route and native-artifact-only publication scope for v0.24.165; refuse mismatched tag/version without legacy fallback. No signing, publication or host-adoption success is implied.
+- Router and board context builders explicitly set the generated binary to 0755
+  and only the copied public registry, machine-list and changelog assets to 0644.
+  Private context directories and unrelated files are not widened. Both static
+  builds require `-buildvcs=true` instead of permitting automatic omission.
+- Inert-compiler fixtures exercise both actual context functions under umask 077,
+  including private-file preservation and build argv. They are not real compiler,
+  container startup, deployment or installed-runtime qualification.
+  Existing staged-tag and traffic-selection fixtures now create their named
+  inert compiler output; every prior traffic/refusal assertion is retained.
+- Refs: docs/router-service/RUNBOOK.md, docs/user-guides/router-board.md, ADR-062
+  Diagrams: unchanged — packaging and provenance only
+  ADR: not required — correct existing distroless nonroot packaging contract
+- The native release publisher now verifies guard-image mount identity by filesystem object rather than path spelling, allowing macOS `/var` and `/private/var` aliases while retaining the single-mount and device checks. This fixes a pre-publication refusal; it does not itself publish a release.
+- Embed versioned production completion policy, require exact item and contract-command declarations, refuse caller-selected helper and Git-root substitution, and provide explicit non-overwriting standalone export. Preserve actor/session/lease fences; declaration validation is not proof that tests or delivery occurred.
+
 ## 2026-11-24 — v0.24.165 release candidate
 
 - Host-readiness change-only history retains changes in admission and GUI reasons and distinct SSH and screen-sharing probe state/reason signatures, while ignoring timestamps and attempt ordering. Existing history is not removed; variable diagnostic text may increase retained private history and storage. This is a source change; live deployment remains separate.

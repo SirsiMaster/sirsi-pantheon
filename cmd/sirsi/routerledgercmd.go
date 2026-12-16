@@ -195,6 +195,27 @@ var routerTaskWithdrawCmd = &cobra.Command{
 	},
 }
 
+var routerTaskCancelCmd = &cobra.Command{
+	Use:   "cancel <agent> <task-id> --reason <text>",
+	Args:  cobra.ExactArgs(2),
+	Short: "End your own task that will not be done, with no successor (terminal canceled; never counts as done)",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(taskLeaseReason) == "" {
+			return fmt.Errorf("--reason is required")
+		}
+		f, err := openTaskFacade()
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		// The router service replaces this actor with the authenticated session.
+		if cmd.Flags().Changed("lease") {
+			return f.Store().LaneCancelTaskLease(args[0], args[1], taskLeaseToken, args[0]+"@local", taskLeaseReason)
+		}
+		return f.Store().LaneCancelTask(args[0], args[1], args[0]+"@local", taskLeaseReason)
+	},
+}
+
 // resolveReceipt is a convenience only: "maat:<run-dir>" naming a local
 // ~/.sirsi/evidence/maat-runs/<run-dir> becomes "maat:<its reservation id>".
 // Proof never comes from this file — the router checks the reservation in its
@@ -243,6 +264,10 @@ var routerTaskRecheckReceiptsCmd = &cobra.Command{
 			return json.NewEncoder(os.Stdout).Encode(found)
 		}
 		for _, r := range found {
+			if r.TaskID == "" && r.Remaining > 0 { // trailing summary: the service's time budget stopped this call early
+				fmt.Printf("%s; run again to continue\n", r.Error)
+				continue
+			}
 			state := "still valid"
 			switch {
 			case r.Reopened:
@@ -264,7 +289,7 @@ var routerTaskReleaseCmd = &cobra.Command{
 			return err
 		}
 		defer f.Close()
-		return f.Store().ReleaseTaskLease(args[0], args[1], taskLeaseToken, taskLeaseReason)
+		return routerstore.SettleTaskAttempt(f.Store(), args[0], args[1], taskLeaseToken, routerstore.TaskAttemptOutcome{Disposition: taskReleaseDisposition, EvidenceRef: taskReleaseEvidence, Dependency: taskReleaseDependency, FailureReason: taskLeaseReason})
 	},
 }
 
@@ -408,6 +433,10 @@ func renderTaskEligibility(out io.Writer, e routerstore.TaskEligibility) error {
 		if _, err := fmt.Fprintf(out, "  • %s\n", reason); err != nil {
 			return err
 		}
+	}
+	if e.Claimable {
+		_, err := fmt.Fprintln(out, "  Claiming also needs this process's session bound to the same agent and --thread (SIRSI_AGENT_ID / SIRSI_THREAD_ID or a registered session marker); a refusal names which one differs.")
+		return err
 	}
 	return nil
 }
@@ -591,6 +620,38 @@ func init() {
 	routerTaskWithdrawCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Why this task is withdrawn (required)")
 	routerTaskWithdrawCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced task lease token")
 	routerTaskCmd.AddCommand(routerTaskWithdrawCmd)
+	routerTaskCancelCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Why this task is canceled (required)")
+	routerTaskCancelCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced task lease token")
+	routerTaskCmd.AddCommand(routerTaskCancelCmd)
 	routerTaskCmd.AddCommand(routerTaskAddCmd, routerTaskUpdateCmd, routerTaskListCmd, routerTaskClaimCmd, routerTaskClaimIDCmd, routerTaskRenewCmd, routerTaskCompleteCmd, routerTaskReleaseCmd, routerTaskReclaimExpiredCmd, routerTaskRecheckReceiptsCmd, routerTaskResetAttemptsCmd, routerTaskWhyCmd)
 	routerCmd.AddCommand(routerLedgerCmd, routerTaskCmd, routerDependCmd)
+}
+
+var taskYieldDisposition, taskYieldEvidence, taskYieldDependency string
+var routerTaskYieldCmd = &cobra.Command{
+	Use: "yield <agent> <task-id>", Args: cobra.ExactArgs(2), Short: "Cleanly yield a live task without consuming a failure retry",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		f, err := openTaskFacade()
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return routerstore.SettleTaskAttempt(f.Store(), args[0], args[1], taskLeaseToken, routerstore.TaskAttemptOutcome{Disposition: taskYieldDisposition, EvidenceRef: taskYieldEvidence, Dependency: taskYieldDependency})
+	},
+}
+
+func init() {
+	routerTaskYieldCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced lease capability")
+	routerTaskYieldCmd.Flags().StringVar(&taskYieldDisposition, "disposition", "", "Explicit clean or external-wait")
+	routerTaskYieldCmd.Flags().StringVar(&taskYieldEvidence, "evidence", "", "Correlated partial outcome reference; not task completion")
+	routerTaskYieldCmd.Flags().StringVar(&taskYieldDependency, "dependency", "", "Required external-wait blocker; never replaces an existing different dependency")
+	routerTaskCmd.AddCommand(routerTaskYieldCmd)
+}
+
+var taskReleaseDisposition, taskReleaseEvidence, taskReleaseDependency string
+
+func init() {
+	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseDisposition, "disposition", "failure", "Explicit failure (legacy default), clean or external-wait")
+	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseEvidence, "evidence", "", "Required partial-result reference for clean/wait")
+	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseDependency, "dependency", "", "Required external-wait blocker")
 }

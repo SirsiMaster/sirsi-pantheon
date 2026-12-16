@@ -56,10 +56,10 @@ struct MercuryWorkspaceView: View {
             BackBar(title: "Mercury")
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Mercury workspace")
+                    Text("Mercury")
                         .sirsiFont(.title3, weight: .bold)
                         .foregroundStyle(Color.white)
-                    Text("Mercury’s canonical snapshot, with separately labelled Ra admission and local transport receipts.")
+                    Text("Mercury moves data between your Macs over Thunderbolt cables. This page shows whether it is healthy and how fast it is moving, and updates every 2 seconds.")
                         .sirsiFont(.caption)
                         .foregroundStyle(PantheonTheme.mutedText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +78,7 @@ struct MercuryWorkspaceView: View {
             if loading && lane == nil && machines == nil && links == nil {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("Reading canonical Ra and transport evidence…")
+                    Text("Reading Mercury…")
                         .sirsiFont(.subheadline)
                         .foregroundStyle(PantheonTheme.mutedText)
                 }
@@ -87,14 +87,22 @@ struct MercuryWorkspaceView: View {
                 MaybeScroll {
                     VStack(alignment: .leading, spacing: 12) {
                         MercuryLiveMachinesView(monitor: monitor)
-                        truthNote
-                        TimelineView(.periodic(from: .now, by: 5)) { context in
-                            laneSection(at: context.date)
-                        }
-                        machinesSection
-                        transportSection
-                        railSection
                         routesSection
+                        // Precise sources stay one click away, never in the headline.
+                        DisclosureGroup("Details: where these numbers come from") {
+                            VStack(alignment: .leading, spacing: 12) {
+                                truthNote
+                                TimelineView(.periodic(from: .now, by: 5)) { context in
+                                    laneSection(at: context.date)
+                                }
+                                machinesSection
+                                transportSection
+                                railSection
+                            }
+                            .padding(.top, 8)
+                        }
+                        .sirsiFont(.subheadline, weight: .semibold)
+                        .tint(PantheonTheme.gold)
                     }
                     .padding(16)
                 }
@@ -106,7 +114,7 @@ struct MercuryWorkspaceView: View {
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText)
                 Spacer()
-                Text("Canonical readers · read only")
+                Text("Read only: this page never changes your Macs")
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText.opacity(0.75))
             }
@@ -118,7 +126,7 @@ struct MercuryWorkspaceView: View {
             guard !snapshotMode, engine.workspaceVisible else { return }
             await refresh()
             while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 5_000_000_000) }
+                do { try await Task.sleep(nanoseconds: 2_000_000_000) }
                 catch { return }
                 guard !Task.isCancelled else { return }
                 await monitor.refresh()
@@ -372,12 +380,12 @@ struct MercuryWorkspaceView: View {
     }
 
     private var routesSection: some View {
-        sectionCard(title: "Related workspaces", subtitle: "Open the native surfaces for the adjacent systems") {
+        sectionCard(title: "Related", subtitle: "Apollo runs AI models across these Macs; Ra coordinates the work") {
             HStack(spacing: 8) {
-                workspaceAction(.apollo, title: "Apollo run planner", symbol: "cpu", tint: PantheonTheme.emerald) {
+                workspaceAction(.apollo, title: "Open Apollo", symbol: "cpu", tint: PantheonTheme.emerald) {
                     ApolloRunPlannerView(engine: engine)
                 }
-                workspaceAction(.ra, title: "Ra fabric", symbol: "point.3.connected.trianglepath.dotted", tint: PantheonTheme.gold) {
+                workspaceAction(.ra, title: "Open Ra", symbol: "point.3.connected.trianglepath.dotted", tint: PantheonTheme.gold) {
                     RaFabricView(engine: engine)
                 }
             }

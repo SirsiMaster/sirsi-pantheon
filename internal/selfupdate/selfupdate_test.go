@@ -56,15 +56,15 @@ func TestBuildReport_D2SiblingDrift(t *testing.T) {
 	}
 }
 
-func TestBuildReport_IgnoresUnknownAndDevSiblings(t *testing.T) {
+func TestBuildReport_UnknownAndDevSiblingsAreIncomplete(t *testing.T) {
 	self := version.Info{Binary: "sirsi", Version: "v0.22.0"}
 	siblings := []Sibling{
 		sib("sirsi-menubar", "dev", "/x/sirsi-menubar"),                   // unstamped — not a real mismatch
 		{Info: version.Info{Binary: "sirsi-menubar"}, Err: "exec failed"}, // unprobeable
 	}
 	r := BuildReport(self, siblings, "")
-	if !r.Healthy {
-		t.Errorf("dev/errored siblings must not count as drift: %s", r.Summary())
+	if r.Healthy || !r.Incomplete || len(r.D2Mismatch) != 0 {
+		t.Errorf("dev/errored siblings are unverified, not healthy or confirmed drift: %s", r.Summary())
 	}
 }
 

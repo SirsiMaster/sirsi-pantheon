@@ -17,6 +17,8 @@ import (
 // may depend on the concrete type.
 type Store interface {
 	LaneClaimBarrier(context.Context, LaneClaimBarrierRequest) (LaneClaimBarrierResult, error)
+	TaskYieldCapabilities(agent string) (TaskYieldProtocol, error)
+	YieldTaskLease(agent, taskID, token, disposition, evidenceRef, dependency string) error
 	MaatDelegation(action string, req schedule.Delegation) (schedule.Delegation, error)
 	MaatGetDelegation(pod string) (*schedule.Delegation, error)
 	MaatAuthorityReserve(machine string, req schedule.Reservation) (schedule.ReserveResult, error)
@@ -25,6 +27,7 @@ type Store interface {
 	DesktopSleep(context.Context, desktopcustody.CustodyCall) (desktopcustody.CustodyState, error)
 	CompareAndSwapState(key, expected string, exists bool, value string) (bool, error)
 	MaatReserve(req schedule.Reservation, queue bool) (schedule.ReserveResult, error)
+	MaatReserveMulti(reqs []schedule.Reservation) (schedule.MultiResult, error)
 	MaatMutate(action, id, value string) (*schedule.Reservation, error)
 	MaatRead(kind, resource string) ([]schedule.Reservation, error)
 	AckItem(id string) error
@@ -36,6 +39,10 @@ type Store interface {
 	AddTask(t Task) error
 	AllocateIdentifier(namespace, title, owner string) (Identifier, error)
 	Backfill(items []Item) (BackfillReport, error)
+	// ImportAuthorityID identifies the logical ledger for a remote import.
+	ImportAuthorityID() (string, error)
+	// ImportReceiptPage returns a bounded page of an import's recorded decisions.
+	ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error)
 	BindItemSession(id, session string) error
 	BindTaskSession(agent, taskID, session string) error
 	Block(id, token, reason string) error
@@ -54,6 +61,8 @@ type Store interface {
 	ClaimWakeEvent(ttl time.Duration) (*WakeEvent, error)
 	ClaimWakeEventFor(agent string, ttl time.Duration) (*WakeEvent, error)
 	ClassifyLane(agent string, wakeRoutable bool, recentWithin time.Duration) (LaneOperationalState, error)
+	// ClassifyLanes is ClassifyLane for many lanes in one served call (same results, request order).
+	ClassifyLanes(reqs []LaneClassifyReq, recentWithin time.Duration) ([]LaneOperationalState, error)
 	Close() error
 	CloseItem(id, result string) error
 	// ConvertItemToTask closes an open item and adds it to agent's ledger in one transaction (convert.go).
@@ -74,6 +83,10 @@ type Store interface {
 	WithdrawTask(agent, taskID, supersededBy, actor, reason string) error
 	// WithdrawTaskLease uses the authenticated holder's unexpired task fence.
 	WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error
+	// LaneCancelTask ends the lane's own task with no successor (terminal canceled, reason required; never done).
+	LaneCancelTask(agent, taskID, actor, reason string) error
+	// LaneCancelTaskLease cancels under the authenticated holder's unexpired task fence.
+	LaneCancelTaskLease(agent, taskID, token, actor, reason string) error
 	Counters() (DispatchCounters, error)
 	// DeleteThreadCAS retires the exact ordinary row to a retained pruned key
 	// with empty user payload. Existing fences remain unchanged. True means
@@ -123,6 +136,13 @@ type Store interface {
 	// spool's 64 MiB response ceiling; callers that need history page with ListAllPaged.
 	ListPage(ctx context.Context, afterID string, limit int) ([]Item, error)
 	ListHostTokens() ([]HostToken, error)
+	// Lane-to-Mac pins (v30, lanepins.go). Operator-only: none is served over the wire or forwarded by the relay.
+	// SetLanePin is idempotent for an existing active pin; RetireLanePin keeps the row (history); ListLanePins
+	// optionally includes retired rows; ActiveLanePinMachines is the evaluator's read (active pins only).
+	SetLanePin(agent, machineID, setBy, reason string) (LanePin, error)
+	RetireLanePin(agent, machineID string) error
+	ListLanePins(includeRetired bool) ([]LanePin, error)
+	ActiveLanePinMachines(agent string) ([]string, error)
 	ListIdentifiers(namespace string) ([]Identifier, error)
 	ListRequirements(owner string) ([]Requirement, error)
 	ListTasks(agent string) ([]Task, error)
@@ -144,6 +164,8 @@ type Store interface {
 	NotifyAgent(agent string)
 	NotifyPath(agent string) string
 	OperationalAgents() ([]string, error)
+	// LedgerSchemaVersion is the live ledger schema (Postgres: verified at open; SQLite: user_version).
+	LedgerSchemaVersion() (int, error)
 	PublishIdentifier(namespace string, number int, slug string) error
 	Put(it Item) error
 	ReclaimExpiredTaskLeases(dryRun bool) ([]ExpiredLeaseReclaim, error)
@@ -185,6 +207,12 @@ type Store interface {
 	// TaskLeaseEventsSince is the read-only audit query: every task_lease_log
 	// row at or after `since`, optionally narrowed to one (agent, taskID).
 	TaskLeaseEventsSince(agent, taskID, since string) ([]TaskLeaseLogEntry, error)
+	// TransferAliasTasks re-keys every task row of a retired alias to its successor (tasktransfer.go),
+	// skipping live leases. Over the wire actor is the authenticated session and the alias is checked
+	// against the service registry.
+	TransferAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
+	// ReverseAliasTasks moves one alias pair's transferred rows back, driven by their audit rows.
+	ReverseAliasTasks(from, to, actor, reason string, dryRun bool) (TaskTransferReport, error)
 	TaskSession(agent, taskID string) (string, error)
 	TouchSession(id string) error
 	UnmetRequirements(owner string) ([]Requirement, error)

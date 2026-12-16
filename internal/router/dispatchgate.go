@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -188,6 +189,40 @@ func recentDispatchCount(agentID string, now time.Time, window time.Duration) in
 func spawnCeilingReached(agentID string, now time.Time) (bool, int) {
 	n := recentDispatchCount(agentID, now, time.Hour)
 	return n >= wakeLoopMaxSpawnsPerHour, n
+}
+
+// consumerFingerprint is the dispatch definition of a resolved consumer: the
+// declared command + prompt (Argv) and working directory, with the per-load
+// thread id folded back to its placeholder so a changing thread id is not a
+// config change. "" for nil or resident (nothing dispatchable to compare).
+func consumerFingerprint(rc *ResolvedConsumer, threadID string) string {
+	if rc == nil || rc.Resident {
+		return ""
+	}
+	parts := make([]string, 0, len(rc.Argv)+1)
+	parts = append(parts, rc.Cwd)
+	for _, a := range rc.Argv {
+		if threadID != "" {
+			a = strings.ReplaceAll(a, threadID, consumerThreadPlaceholder)
+		}
+		parts = append(parts, a)
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// quarantineTrialAllowed reports whether a quarantined lane earns exactly one
+// trial dispatch: it is at/over the threshold, the freshly reloaded consumer
+// resolved cleanly and is dispatchable, and its dispatch definition differs
+// from quarantinedFP (the fingerprint in force when the lane was quarantined).
+// The caller re-records quarantinedFP each time the lane (re)quarantines, so an
+// unchanged config can never earn a second trial. A load error, a nil or a
+// resident consumer never counts as a change.
+func quarantineTrialAllowed(fruitless int, quarantinedFP string, reloaded *ResolvedConsumer, loadErr error, threadID string) bool {
+	if fruitless < wakeLoopFruitlessQuarantine || loadErr != nil {
+		return false
+	}
+	fp := consumerFingerprint(reloaded, threadID)
+	return fp != "" && fp != quarantinedFP
 }
 
 // madeProgress reports whether a completed consumer reduced the inbox.

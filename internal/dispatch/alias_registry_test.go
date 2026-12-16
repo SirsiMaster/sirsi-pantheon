@@ -26,4 +26,17 @@ func TestShippedRegistryAliasesResolve(t *testing.T) {
 			t.Fatalf("alias %q → %q, want codex-sirsinexusapp", name, got)
 		}
 	}
+	// Owner 2026-11-28: FinalWishes authority moved from codex-finalwishes to
+	// claude-finalwishes-m5; mail to the old name must land with the successor.
+	if got := aliases["codex-finalwishes"]; got != "claude-finalwishes-m5" {
+		t.Fatalf("alias codex-finalwishes → %q, want claude-finalwishes-m5", got)
+	}
+	if got := aliases["codex-finalwishes-web"]; got != "claude-finalwishes-m5" {
+		t.Fatalf("alias codex-finalwishes-web → %q, want claude-finalwishes-m5", got)
+	}
+	for _, name := range []string{"codex-finalwishes-media-generation", "codex-fw-estate-repair"} {
+		if got := aliases[name]; got != "claude-finalwishes-m5" {
+			t.Fatalf("alias %s → %q, want claude-finalwishes-m5", name, got)
+		}
+	}
 }

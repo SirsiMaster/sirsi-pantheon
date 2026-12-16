@@ -57,7 +57,8 @@ class FakeGH:
             out = ("Status: signed by a developer certificate issued by Apple\n"
                    "Developer ID Installer: Owned Fixture (" + team + ")\n").encode()
         elif argv[0] == "/usr/bin/xcrun":
-            if self.fail == "staple":
+            is_app = argv[-1].endswith(".app")
+            if (self.fail == "staple" and not is_app) or (self.fail == "app-staple" and is_app):
                 code = 1
         elif self.is_create(argv) and argv[:2] == ["gh", "api"]:
             expected = [
@@ -205,7 +206,7 @@ class ReleasePublicationTests(unittest.TestCase):
         result = self.publish(fake)
         self.assertFalse(fake.draft)
         self.assertEqual(result["prepublication_readback"], result["assets"])
-        self.assertEqual(len(result["verification"]), 5)
+        self.assertEqual(len(result["verification"]), 6)
         self.assertEqual([a for a in fake.calls if a[0] == "/usr/bin/codesign"], [
             ["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", EXPECTED_INLINE_REQUIREMENT,
              str(self.directory / "inert.app")],
@@ -213,6 +214,13 @@ class ReleasePublicationTests(unittest.TestCase):
              str(self.directory / NAMES[0])],
         ])
         self.assertEqual(fake.mutation_kinds(), ["create", "upload", "upload", "edit"])
+
+    def test_unstapled_app_refuses_before_any_publication_mutation(self):
+        fake = FakeGH()
+        fake.fail = "app-staple"
+        with self.assertRaises(publication.Refusal):
+            self.publish(fake)
+        self.assertEqual(fake.mutations(), [])
 
     def test_partial_upload_failure_keeps_draft_and_retry_resumes_without_overwrite(self):
         fake = FakeGH()
@@ -547,7 +555,7 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertEqual(result["release_id"], 314)
         self.assertEqual(result["status"], "published_verified_pair")
         self.assertEqual(result["prepublication_readback"], result["assets"])
-        self.assertEqual(len(result["verification"]), 5)
+        self.assertEqual(len(result["verification"]), 6)
         self.assertEqual(fake.assets, PAYLOADS)
         self.assertEqual(fake.mutation_kinds(), ["create", "upload", "upload", "edit"])
         lists = [i for i, a in enumerate(fake.calls) if a[:2] == ["gh", "api"] and "?per_page=" in a[-1]]
@@ -663,6 +671,10 @@ class ReleasePublicationTests(unittest.TestCase):
                 with self.assertRaises(publication.Refusal):
                     self.publish(fake)
                 self.assertEqual(fake.mutations(), [])
+                if defect == "staple":
+                    self.assertTrue(any(
+                        a[:3] == ["/usr/bin/xcrun", "stapler", "validate"] and a[-1].endswith(".dmg")
+                        for a in fake.calls))
 
     def test_unobserved_public_release_stays_unknown_on_lookup_or_verifier_failure(self):
         for defect in ("lookup", "signature"):

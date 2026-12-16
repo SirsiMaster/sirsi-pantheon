@@ -29,7 +29,10 @@ GO_LDFLAGS="-s -w -X github.com/SirsiMaster/sirsi-pantheon/internal/version.Vers
 echo "▸ building native Pantheon workspace…"
 ( cd "$HERE" && swift build -c release )
 echo "▸ building bundled sirsi CLI…"
-( cd "$PROJECT_ROOT" && CGO_ENABLED=1 GOARCH="$(uname -m)" go build -ldflags="$GO_LDFLAGS" -o "$CLI_BIN" ./cmd/sirsi/ )
+MACOS_CLI_CACHE=$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX)
+echo "▸ retaining isolated CLI build cache: $MACOS_CLI_CACHE"
+( cd "$PROJECT_ROOT" && GOCACHE="$MACOS_CLI_CACHE" MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 GOARCH="$(uname -m)" go build -ldflags="$GO_LDFLAGS" -o "$CLI_BIN" ./cmd/sirsi/ )
+python3 -B "$PROJECT_ROOT/scripts/verify-macos-executables.py" "$(uname -m)" "$CLI_BIN" "$SWIFT_BIN"
 
 echo "▸ assembling complete developer payload at $APP"
 rm -rf "$APP"

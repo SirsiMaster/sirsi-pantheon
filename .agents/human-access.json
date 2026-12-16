@@ -16,9 +16,23 @@
         }
       },
       "canonical_repo_path": "docs/ADR-050-UNIVERSAL-TASK-LEDGER.md",
-      "desktop_path": "/Users/thekryptodragon/Desktop/Sirsi - Owner Reading Room/02 Supporting Canon/08 Router Universal Task Ledger.md",
+      "desktop_path": "/Users/thekryptodragon/Desktop/Sirsi/00 Owner Reading Room/02 Supporting Canon/08 Router Universal Task Ledger.md",
       "google_workspace_url": "https://docs.google.com/document/d/1i00_61RwKxUspxV-HWtsTLp0pNtkJTQwlC1QEJknAcs",
       "updated": "2026-08-02"
+    },
+    {
+      "id": "pantheon-maat-failure-memory-contract",
+      "status": "mirror-text-verified-operational-qualification-open",
+      "canonical_repo_path": "docs/contracts/PANTHEON_MAAT_FAILURE_MEMORY_CONTRACT.md",
+      "verified_source_commit": "a1054e43882de0cef767252f4b9f80877166d933",
+      "canonical_body_sha256": "b2d63495e7d4b3bb2b84db38d4c79e69c9442545c102c0f341bf7453ad444d32",
+      "desktop_path": "/Users/thekryptodragon/Desktop/Sirsi/00 Owner Reading Room/Pantheon/Pantheon Maat failure memory contract.md",
+      "desktop_file_sha256": "31a5a120db88115d7822c0302000db1fb260b2e0002d11c1416135a6d58e08c0",
+      "google_workspace_url": "https://docs.google.com/document/d/1Sj5e1sIYd7-zyNjOO1xWYMBgEntWNG4ufbD_Cmz3928/edit",
+      "native_tab_id": "t.0",
+      "matching_nonempty_source_lines_and_native_paragraphs": 551,
+      "verification_scope": "Text identity and existing access pointers only; rendered layout, tenant-wide access, source publication, installed enforcement and release qualification are not established by this record.",
+      "updated": "2026-11-22"
     }
   ]
 }

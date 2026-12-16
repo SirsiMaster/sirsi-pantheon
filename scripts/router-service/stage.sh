@@ -12,7 +12,7 @@
 #
 # Prints PREV and NEW for receipts; stage-only also prints TAG, TURL, and phase.
 # Rollback:
-#   gcloud run services update-traffic sirsi-router --to-revisions PREV=100 --region R --project P
+#   scripts/router-service/rollback-serving.sh NEW PREV PROJECT REGION
 set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 PROJECT=${PROJECT:-sirsi-nexus-live}; REGION=${REGION:-us-central1}
@@ -26,11 +26,12 @@ build_context() {
     echo "stage: clean committed source required; preserve changes and build an isolated checkout" >&2; return 1;
   }
   mkdir -p "$1"
-  # Ship only the recipient admission projection, not Mac paths, consumer
+  # Ship only the recipient admission projection and the retired-name alias map (name -> name, which
+  # task drain-aliases checks server-side), not Mac paths, consumer
   # commands, environment overrides or any live store/session data. FindRepoRoot
   # recognizes this immutable declared registry without a fake .git directory.
   jq --sort-keys --arg source "$(git -C "$ROOT" rev-parse HEAD)" \
-    '{schema:"sirsi-router-recipient-registry.v1",source_commit:$source,agents:(.agents|map_values({type,description,mail_to,wake:{mechanism:.wake.mechanism},delivery_contract}|with_entries(select(.value!=null))))}' \
+    '{schema:"sirsi-router-recipient-registry.v1",source_commit:$source,agents:(.agents|map_values({type,description,mail_to,wake:{mechanism:.wake.mechanism},delivery_contract}|with_entries(select(.value!=null)))),aliases:(.aliases // {})}' \
     "$ROOT/.agents/idea-router/agents.json" >"$1/recipient-registry.json"
   (cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=true -trimpath \
     -ldflags="-s -w -X github.com/SirsiMaster/sirsi-pantheon/internal/version.Version=$VERSION" -o "$1/sirsi" ./cmd/sirsi)
@@ -64,6 +65,10 @@ if [ "$STAGE_ONLY" = 1 ]; then
 fi
 RP=(--project="$PROJECT" --region="$REGION")
 PREV=$(bash "$ROOT/scripts/router-service/traffic-target.sh" "${RP[@]}") || exit 1
+if [ -z "$PREV" ] && [ "${REQUIRE_PREVIOUS:-0}" = 1 ]; then
+  echo "stage: an existing serving revision is required for a rollback-capable release; refusing first deployment" >&2
+  exit 1
+fi
 if [ "$STAGE_ONLY" = 1 ] && [ -z "$PREV" ]; then
   echo "stage: --stage-only requires an existing service; refusing first deployment" >&2
   exit 1
@@ -102,8 +107,10 @@ staged_target() {
   target=$(jq -ser --arg tag "$TAG" --arg prev "$PREV" --arg expected "$EXPECTED" '
     if length != 1 or .[0].metadata.name != "sirsi-router" or (.[0].status.traffic | type) != "array" then error("invalid service") else .[0].status.traffic end
     | if all(.[]; type == "object" and
+        (.revisionName | type == "string" and test("^[a-z]([-a-z0-9]*[a-z0-9])?$")) and
         (((.percent | type) == "number" and .percent >= 0 and .percent <= 100 and (.percent | floor) == .percent)
-         or (.percent == null and (.tag | type == "string" and length > 0)))) then . else error("invalid traffic") end
+         or .percent == null) and
+        ((.tag == null) or (.tag | type == "string" and length > 0))) then . else error("invalid traffic") end
     | . as $traffic
     | [ $traffic[] | select((.percent // 0) > 0) ] as $serving
     | [ $traffic[] | select(.tag == $tag) ] as $staged
@@ -133,7 +140,25 @@ if [ "$STAGE_ONLY" = 1 ]; then
   echo "PHASE=zero-traffic"
   exit 0
 fi
-gcloud run services update-traffic sirsi-router "${RP[@]}" --to-revisions "$NEW=100" --quiet
-gcloud run services update-traffic sirsi-router "${RP[@]}" --remove-tags "$TAG" --quiet >/dev/null
-echo "PREV=$PREV"; echo "NEW=$NEW"
-echo "RACE=readbacks are not atomic with health probes or traffic update; single publisher required"
+# Emit recovery identity before the first command that can change serving traffic.
+echo "PREV=$PREV"
+echo "NEW=$NEW"
+echo "TAG=$TAG"
+if ! bash "$ROOT/scripts/router-service/set-traffic-target.sh" "$PREV" "$NEW" "$PROJECT" "$REGION"; then
+  echo "stage: traffic shift returned failure; checking and restoring the previous serving revision" >&2
+  bash "$ROOT/scripts/router-service/rollback-serving.sh" "$NEW" "$PREV" "$PROJECT" "$REGION" || {
+    echo "stage: automatic rollback could not be verified; inspect serving traffic before retrying" >&2
+    exit 1
+  }
+  exit 1
+fi
+if ! bash "$ROOT/scripts/router-service/remove-traffic-tag.sh" "$TAG" "$NEW" "$PROJECT" "$REGION"; then
+  echo "stage: staged tag removal failed after traffic shift; restoring the previous serving revision" >&2
+  bash "$ROOT/scripts/router-service/rollback-serving.sh" "$NEW" "$PREV" "$PROJECT" "$REGION" || {
+    echo "stage: automatic rollback could not be verified; inspect serving traffic before retrying" >&2
+    exit 1
+  }
+  exit 1
+fi
+echo "TAG_REMOVED=$TAG"
+echo "RACE=health probes precede versioned compare-and-set updates; every traffic mutation checks resource version and serving revision"

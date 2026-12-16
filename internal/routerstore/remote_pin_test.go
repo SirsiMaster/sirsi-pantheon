@@ -55,6 +55,39 @@ func pinsOf(t *testing.T, certs ...*x509.Certificate) [][32]byte {
 
 // A pin matches any key in the verified chain, so pinning the CA survives leaf renewal;
 // a key that is not in the chain is rejected; so is an empty chain.
+func TestCheckPinRequired(t *testing.T) {
+	const valid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	cases := []struct {
+		name, url, pin string
+		wantErr        bool
+	}{
+		{"https no pin", "https://router.example.test", "", true},
+		{"https malformed pin", "https://router.example.test", "nope", true},
+		{"https only commas", "https://router.example.test", " , ", true},
+		{"https one bad of two", "https://router.example.test", valid + ",nope", true},
+		{"https valid pin", "https://router.example.test", valid, false},
+		{"https two valid pins", "https://router.example.test", valid + "," + valid, false},
+		{"spool no pin", "spool:///tmp/relay", "", false},
+		{"empty URL", "", "", false},
+		{"loopback v4", "https://127.0.0.1:8443", "", false},
+		{"localhost", "https://localhost:8443", "", false},
+		{"loopback v6", "https://[::1]:8443", "", false},
+		{"unparseable URL", "https://exa mple.test", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv(EnvSPKIPin, c.pin)
+			err := CheckPinRequired(c.url)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("CheckPinRequired(%q, pin=%q) err=%v, wantErr=%v", c.url, c.pin, err, c.wantErr)
+			}
+			if err != nil && c.url != "https://exa mple.test" && !strings.Contains(err.Error(), EnvSPKIPin) {
+				t.Fatalf("error must name %s: %v", EnvSPKIPin, err)
+			}
+		})
+	}
+}
+
 func TestPinMatchesAnyKeyInTheVerifiedChain(t *testing.T) {
 	ca, caKey := mkCert(t, "ca", nil, nil, true)
 	leaf, _ := mkCert(t, "leaf", ca, caKey, false)

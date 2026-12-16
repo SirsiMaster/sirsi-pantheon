@@ -1,6 +1,8 @@
 package signing_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +10,54 @@ import (
 	"testing"
 	"time"
 )
+
+// The fixture's controlled transport is valid only for this reviewed client
+// and the three exact negative controls below. New client bytes require review.
+const reviewedSignerClientSHA256 = "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba"
+
+func fixtureClientSourceAllowed(candidate []byte) (bool, error) {
+	src, err := os.ReadFile("sirsi-sign")
+	if err != nil {
+		return false, err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(src)) != reviewedSignerClientSHA256 {
+		return false, fmt.Errorf("signing client changed; review fixture isolation")
+	}
+	base := string(src)
+	for _, allowed := range []string{
+		base,
+		strings.Replace(base, "SIRSI_SIGN_HOSTS:-sirsi-m5 sirsi-m1", "SIRSI_SIGN_HOSTS:-thekryptodragon@192.168.1.155 sirsimasterdev@192.168.1.180", 1),
+		strings.Replace(base, "-o ServerAliveInterval=15 ", "", 1),
+		strings.ReplaceAll(base, "StrictHostKeyChecking=yes", "StrictHostKeyChecking=accept-new"),
+	} {
+		if string(candidate) == allowed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestFixtureClientSourceControls(t *testing.T) {
+	src, err := os.ReadFile("sirsi-sign")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := string(src)
+	for _, text := range []string{
+		base,
+		strings.Replace(base, "SIRSI_SIGN_HOSTS:-sirsi-m5 sirsi-m1", "SIRSI_SIGN_HOSTS:-thekryptodragon@192.168.1.155 sirsimasterdev@192.168.1.180", 1),
+		strings.Replace(base, "-o ServerAliveInterval=15 ", "", 1),
+		strings.ReplaceAll(base, "StrictHostKeyChecking=yes", "StrictHostKeyChecking=accept-new"),
+	} {
+		ok, err := fixtureClientSourceAllowed([]byte(text))
+		if err != nil || !ok {
+			t.Fatalf("reviewed source refused: %v", err)
+		}
+	}
+	if ok, err := fixtureClientSourceAllowed(append(src, '\n')); err != nil || ok {
+		t.Fatalf("unreviewed source accepted: %v", err)
+	}
+}
 
 // Transport fixtures never contact a signer, read credentials or sign anything.
 // They execute the real client with fake transport/verification programs.
@@ -22,13 +72,21 @@ func signingFixtureWithHosts(t *testing.T, source []byte, app bool, mode string,
 
 func signingFixtureWithHostsAndID(t *testing.T, source []byte, app bool, mode string, hosts *string, jobID string) (string, string, string, error) {
 	t.Helper()
-	zsh, err := exec.LookPath("zsh")
-	if err != nil {
-		t.Skip("signing client requires zsh")
+	zsh := fixtureSystemZsh(t)
+	ok, err := fixtureClientSourceAllowed(source)
+	if err != nil || !ok {
+		t.Fatalf("signing client fixture source is not reviewed: %v", err)
 	}
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
+	if !fixturePathAllowed(bin) {
+		t.Fatal("fixture directory cannot be safely used as PATH")
+	}
 	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	utilities, err := installFixtureUtilities(bin)
+	if err != nil {
 		t.Fatal(err)
 	}
 	write := func(path, body string, mode os.FileMode) {
@@ -53,6 +111,14 @@ func signingFixtureWithHostsAndID(t *testing.T, source []byte, app bool, mode st
 set -eu
 op=${0##*/}
 printf '%s %s\n' "$op" "$*" >> "$SIGN_FIXTURE_LOG"
+if [ "$op" = scp ]; then
+  for arg; do
+    if [ "${arg##*/}" = caller ] && [ -f "$arg" ]; then
+      [ "$(cat "$arg")" = 'fixture-user@fixture-host' ] || { echo INVALID_FIXTURE_CALLER >> "$SIGN_FIXTURE_LOG"; exit 94; }
+      echo FIXTURE_CALLER_OK >> "$SIGN_FIXTURE_LOG"
+    fi
+  done
+fi
 for required in ConnectTimeout=10 BatchMode=yes StrictHostKeyChecking=yes PasswordAuthentication=no KbdInteractiveAuthentication=no ServerAliveInterval=15 ServerAliveCountMax=4; do
   case " $* " in *"-o $required "*) ;; *) echo "UNSAFE_TRANSPORT $op $required" >> "$SIGN_FIXTURE_LOG"; exit 93;; esac
 done
@@ -96,15 +162,21 @@ case "$op:$*" in
   scp:*"/receipt.txt"*) printf '%s\n' '--- verification' 'fixture only' > "$last";;
 esac
 `
-	for _, op := range []string{"ssh", "scp", "rsync"} {
-		write(filepath.Join(bin, op), transport, 0o700)
-	}
-	write(filepath.Join(bin, "codesign"), `#!/bin/sh
+	shims := map[string]string{"ssh": transport, "scp": transport, "rsync": transport}
+	shims["id"] = "#!/bin/sh\ncase \"$1\" in -un) echo fixture-user;; -u) echo 501;; *) exit 97;; esac\n"
+	shims["hostname"] = "#!/bin/sh\n[ \"$1\" = -s ] || exit 97\necho fixture-host\n"
+	shims["codesign"] = `#!/bin/sh
 if [ "$1" = -dvv ]; then
   if [ "$SIGN_FIXTURE_MODE" = bad-team ]; then echo 'TeamIdentifier=FOREIGN' >&2
   else printf '%s\n' 'TeamIdentifier=9D382WV988' 'Authority=Developer ID Application: Sirsi Technologies Inc. (9D382WV988)' >&2; fi
 fi
-`, 0o700)
+`
+	for _, name := range []string{"productsign", "xcrun", "spctl", "pkgutil", "security", "notarytool", "stapler"} {
+		shims[name] = "#!/bin/sh\necho 'unexpected fixture tool' >&2\nexit 97\n"
+	}
+	for name, contents := range shims {
+		write(filepath.Join(bin, name), contents, 0o700)
+	}
 	client := filepath.Join(root, "sirsi-sign")
 	write(client, string(source), 0o700)
 	log := filepath.Join(root, "transport.log")
@@ -116,11 +188,20 @@ fi
 	if err := os.MkdirAll(filepath.Join(remote, "sirsi-sign", "inbox"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := verifyFixtureShims(bin, shims); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyFixtureUtilities(bin, utilities); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixtureStartupFilesAbsent(fixtureZshStartupPaths); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(zsh, "-f", client, input)
 	// A closed fixture environment prevents inherited real signing host or
 	// transport configuration from crossing the test boundary.
 	cmd.Env = []string{
-		"PATH=" + bin + ":/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR=" + root,
+		"PATH=" + bin, "TMPDIR=" + root,
 		"HOME=" + root, "ZDOTDIR=" + root,
 		"SIRSI_SIGN_TIMEOUT=5", "SIRSI_SIGN_TRANSFER_TIMEOUT=3",
 		"SIRSI_SIGN_JOB_ID=" + jobID,
@@ -276,6 +357,9 @@ func TestAllSigningTransportPhasesArePinnedAndNoninteractive(t *testing.T) {
 			out, log, signed, err := signingFixture(t, source, app, "ok")
 			if err != nil || strings.Contains(log, "UNSAFE_TRANSPORT") {
 				t.Fatalf("transport failed: %v\n%s\n%s", err, out, log)
+			}
+			if !strings.Contains(log, "FIXTURE_CALLER_OK") || strings.Contains(log, "INVALID_FIXTURE_CALLER") {
+				t.Fatalf("fixture caller was not safely captured: %s", log)
 			}
 			if _, err := os.Stat(signed); err != nil {
 				t.Fatal("verified fixture result not returned", err)

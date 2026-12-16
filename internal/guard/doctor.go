@@ -77,6 +77,9 @@ type DiagnosticFinding struct {
 	// tells every surface whether to guide the user through Ma'at review or to
 	// render the finding as informational.
 	Fix string `json:"fix,omitempty"`
+	// Unverified means the observation is incomplete, not evidence of a
+	// condition that may be repaired automatically.
+	Unverified bool `json:"unverified,omitempty"`
 	// FixKind tells a surface how HONEST to be about the Fix button — so it never
 	// promises an instant cure for a historical record (the "I clicked Fix and the
 	// status stayed the same" trap). See the FixKind constants.
@@ -124,6 +127,9 @@ const (
 // remediationKind classifies a finding's Fix so surfaces label it honestly.
 // Kept in lockstep with remediationCommand: same Check cases, same gate.
 func remediationKind(f DiagnosticFinding) FixKind {
+	if f.Unverified {
+		return ""
+	}
 	switch f.Check {
 	case "binary-drift":
 		return FixInstant // self-update replaces the drifted binary
@@ -152,6 +158,9 @@ func remediationKind(f DiagnosticFinding) FixKind {
 // finding (or "" if it is informational). One mapping, read by every surface, so
 // no finding dead-ends at "here's a problem" with no way to act.
 func remediationCommand(f DiagnosticFinding) string {
+	if f.Unverified {
+		return ""
+	}
 	warn := f.Severity >= SeverityWarn
 	switch f.Check {
 	case "binary-drift":
@@ -239,6 +248,9 @@ func remediationCommand(f DiagnosticFinding) string {
 // status. Safe repairs remain first choice; conditions that cannot be changed
 // safely by a one-click command receive Ma'at's retained-evidence review path.
 func resolutionRoute(f DiagnosticFinding) ResolutionRoute {
+	if f.Unverified {
+		return ResolutionMaatReview
+	}
 	if f.Severity < SeverityWarn {
 		return ResolutionInfo
 	}
