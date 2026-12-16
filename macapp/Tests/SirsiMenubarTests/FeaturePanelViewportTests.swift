@@ -7,6 +7,27 @@ final class FeaturePanelViewportTests: XCTestCase {
     private let panelSize = NSSize(width: 560, height: 460)
 
     @MainActor
+    func testScanSourcePreviewWhenExplicitlyRequested() throws {
+        guard let path = ProcessInfo.processInfo.environment["PANTHEON_TEST_SCAN_PREVIEW_PNG"] else {
+            throw XCTSkip("Opt-in synthetic Scan view preview; no installed-app claim")
+        }
+        XCTAssertTrue(path.hasPrefix("/"))
+        _ = NSApplication.shared
+        let view = ScanCleanView(engine: SirsiEngine())
+            .environmentObject(Nav())
+            .environment(\.snapshotMode, true)
+            .environment(\.colorScheme, .dark)
+            .frame(width: 1000, height: 650)
+            .background(.black)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.nsImage)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+    }
+
+    @MainActor
     func testScanNowNativeButtonStartsInertScan() async throws {
         let oracle = independentAccessibilityOracle()
         guard oracle.available else {
