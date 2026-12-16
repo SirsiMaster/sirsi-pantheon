@@ -2,6 +2,7 @@ package rules
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -38,5 +39,33 @@ esac
 				t.Fatalf("failure %q: active=%v, want %v", tc.failure, got, tc.active)
 			}
 		})
+	}
+}
+
+func TestActiveDevRepoSeesUntrackedFilesWhenConfigHidesThem(t *testing.T) {
+	repo := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(gitTestEnv(), "GIT_AUTHOR_DATE=2001-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2001-01-01T00:00:00Z")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.name", "Fixture")
+	run("config", "user.email", "fixture@example.invalid")
+	run("commit", "--allow-empty", "-m", "fixture")
+	run("config", "branch.main.remote", ".")
+	run("config", "branch.main.merge", "refs/heads/main")
+	run("config", "status.showUntrackedFiles", "no")
+	if isActiveDevRepo(repo) {
+		t.Fatal("old, clean, fully observed checkout should be inactive")
+	}
+	if err := os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("work"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !isActiveDevRepo(repo) {
+		t.Fatal("untracked work must not be hidden by status.showUntrackedFiles=no")
 	}
 }

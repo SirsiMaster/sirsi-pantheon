@@ -151,7 +151,7 @@ func isActiveDevRepo(repo string) bool {
 		return true
 	}
 
-	status, err := gitCmd(repo, "status", "--porcelain")
+	status, err := gitCmd(repo, "status", "--porcelain", "--untracked-files=all")
 	if err != nil || status != "" {
 		return true
 	}

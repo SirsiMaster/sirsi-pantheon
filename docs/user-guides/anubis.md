@@ -12,9 +12,10 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
-For repository-size recommendations, a failed Git status or upstream check is
-treated as unknown activity, so Pantheon suppresses that recommendation. A clean
-result alone does not establish who owns a checkout or authorize its removal.
+For repository-size recommendations, Pantheon checks untracked files even when
+Git configuration hides them by default. A failed Git status or upstream check
+is treated as unknown activity, so Pantheon suppresses that recommendation. A
+clean result alone does not establish who owns a checkout or authorize removal.
 
 In the Pantheon app, choose **Anubis → Scan & Clean → Scan**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
 
