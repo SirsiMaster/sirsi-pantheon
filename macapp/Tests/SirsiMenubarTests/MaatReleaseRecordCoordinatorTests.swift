@@ -261,6 +261,23 @@ final class MaatReleaseRecordCoordinatorTests: XCTestCase {
         XCTAssertEqual(try restarted.retained().count, 1)
     }
 
+    func testPreparedSourceRecoveryUsesRetainedBinding() async throws {
+        let directory = try fixture()
+        let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
+        let intent = try store.prepare(root: directory.path, reviewDigest: digest)
+        var received: [String] = []
+        let model = MaatReleaseRecordCoordinator(store: store, run: { args in
+            received = args
+            return SirsiEngine.JSONCommandRead(data: (try? self.receipt(args)) ?? Data(), exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        await model.reconcile(intent, recoverPrepared: true)
+        XCTAssertTrue(received.contains("--recover-prepared"))
+        XCTAssertTrue(received.contains(intent.root))
+        XCTAssertTrue(received.contains(intent.attemptID))
+        XCTAssertTrue(received.contains(intent.reviewDigest))
+        XCTAssertTrue(model.isConfirmed(attemptID: intent.attemptID, root: intent.root, digest: digest))
+    }
+
     func testExistingAttemptRequiresExplicitReconciliation() async throws {
         let directory = try fixture()
         let store = MaatReleasePendingIntentStore(directory: directory, anchor: directory.deletingLastPathComponent().appendingPathComponent("anchor"))
