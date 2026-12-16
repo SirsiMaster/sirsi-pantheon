@@ -99,3 +99,10 @@ use their SQLite store. Transport lifetime does not replace resource locking.
 
 `TestMCPConcurrentClients` exercises all root/legacy command pairs, checks
 handshake and tools listing, and proves one client survives the other's EOF.
+
+## Router send outcomes
+
+The router submission tools preserve a known committed or deduplicated item ID
+when local audit projection fails and advise reconciliation instead of retrying.
+Errors without an ID can have an unknown outcome; they are not labeled as a
+definite refusal. This does not make a lost MCP response observable to a client.

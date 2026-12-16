@@ -1416,7 +1416,7 @@ func handleRouterSubmit(args map[string]interface{}) (*ToolResult, error) {
 
 	res, err := f.Send(author, addressedTo, title, docType, content)
 	if err != nil {
-		return textResult(fmt.Sprintf("Dispatch refused: %v", err), true), nil
+		return textResult(dispatch.SendFailure(res, err), true), nil
 	}
 	if res.Deduped {
 		return textResult(fmt.Sprintf("Deduped: an identical %s to %s already exists this window (ID: %s). Nothing was appended.", docType, addressedTo, res.ID), false), nil
