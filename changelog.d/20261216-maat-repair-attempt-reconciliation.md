@@ -1,1 +1,0 @@
-- Ma'at can reconcile an existing reviewed release or credential attempt after one verified journal repair using independently retained transition evidence, without rerunning the observation or appending a duplicate decision. The reconciliation observation is not proof that later history was never truncated or that the repair call returned successfully.

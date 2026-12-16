@@ -1,1 +1,0 @@
-Count distinct router probe replies, preserve timeout and cancellation failures, and report unresolved cleanup. Duplicate detection covers replies observed through the final cleanup read; it does not guarantee that no later reply exists.
