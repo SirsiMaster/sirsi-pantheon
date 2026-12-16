@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,5 +137,55 @@ func TestScanAttentionSurvivesRefreshAndRenderOrdering(t *testing.T) {
 	state.renderTitle(func(title, _ string) { titles <- title }, func() bool { return true })
 	if title := <-titles; title != "☥ Ready" {
 		t.Fatalf("recovery = %q", title)
+	}
+}
+
+func TestRescanSaveOutcomesRemainOrdered(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		firstFails, secondFails bool
+	}{
+		{"success then failure", false, true}, {"failure then success", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &menubarState{}
+			entered, release, secondEntered := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			done := make(chan error, 2)
+			injected := errors.New("save failed")
+			go func() {
+				done <- s.persistRescan(&jackal.ScanResult{}, 0, func(*jackal.ScanResult, time.Duration) error {
+					close(entered)
+					<-release
+					if tc.firstFails {
+						return injected
+					}
+					return nil
+				})
+			}()
+			<-entered
+			go func() {
+				done <- s.persistRescan(&jackal.ScanResult{}, 0, func(*jackal.ScanResult, time.Duration) error {
+					close(secondEntered)
+					if tc.secondFails {
+						return injected
+					}
+					return nil
+				})
+			}()
+			select {
+			case <-secondEntered:
+				t.Fatal("second save entered early")
+			case <-time.After(100 * time.Millisecond):
+			}
+			close(release)
+			<-done
+			<-done
+			s.mu.RLock()
+			got := s.scanSaveError
+			s.mu.RUnlock()
+			if got != tc.secondFails {
+				t.Fatalf("attention=%v; want %v", got, tc.secondFails)
+			}
+		})
 	}
 }

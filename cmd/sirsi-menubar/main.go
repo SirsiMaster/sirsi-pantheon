@@ -615,6 +615,7 @@ func runAppleScript(label, script string) {
 // menubarState tracks the current state for the menubar title.
 type menubarState struct {
 	renderMu      sync.Mutex
+	saveMu        sync.Mutex
 	mu            sync.RWMutex
 	wasteBytes    int64
 	wasteLabel    string
@@ -705,24 +706,26 @@ func rescanWaste(ctx context.Context) {
 		return
 	}
 	jackal.EnrichAdvisory(res)
-	if err := jackal.Persist(res, time.Since(start)); err != nil {
+	if err := liveState.persistRescan(res, time.Since(start), jackal.Persist); err != nil {
 		fmt.Fprintf(os.Stderr, "scan persistence: %v\n", err)
-		liveState.mu.Lock()
-		liveState.scanSaveError = true
-		liveState.mu.Unlock()
-		liveState.updateTitle()
-		return
 	}
-	liveState.mu.Lock()
-	liveState.scanSaveError = false
-	// Show RECLAIMABLE waste, not the full inventory: warning-tier findings (AI
-	// model weights, data) are protected from one-click clean, so counting them
-	// would put a scary 67 GB of Gemma weights in the title that the cleaner will
-	// never remove (the false "76 GB waste" alarm). ReclaimableSize = safe+caution.
-	liveState.wasteBytes = res.ReclaimableSize
-	liveState.wasteLabel = jackal.FormatSize(res.ReclaimableSize) + " waste"
-	liveState.mu.Unlock()
+
 	liveState.updateTitle()
+}
+
+// persistRescan keeps each save and its visible result in the same order.
+func (s *menubarState) persistRescan(res *jackal.ScanResult, elapsed time.Duration, persist func(*jackal.ScanResult, time.Duration) error) error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	err := persist(res, elapsed)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanSaveError = err != nil
+	if err == nil {
+		s.wasteBytes = res.ReclaimableSize
+		s.wasteLabel = jackal.FormatSize(res.ReclaimableSize) + " waste"
+	}
+	return err
 }
 
 // startPeriodicScan scans on launch, then every 4 hours. (Clean triggers an
