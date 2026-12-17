@@ -1464,7 +1464,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				lastError = fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
 					"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), shown)
 				log.Printf("wake-loop %s: %s — last output: %s", agentID, lastError, run.tail)
-				if err := terminateConsumer(run.pid); err != nil {
+				if err := terminateConsumer(run.pid, run.startedAt); err != nil {
 					log.Printf("wake-loop %s: terminate stale consumer pid %d: %v", agentID, run.pid, err)
 				}
 			}
@@ -1648,7 +1648,8 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				// #642: durable marker so a restarted loop adopts this child
 				// instead of duplicating it. Best-effort here (see
 				// writeConsumerPIDFile); admitConsumer is the fail-closed variant.
-				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, getPIDStartFn()(run.pid))
+				run.startedAt = getPIDStartFn()(run.pid) // identity for a later terminateConsumer
+				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, run.startedAt)
 				go func(r *consumerRun) {
 					<-r.done
 					clearConsumerPIDFile(routerRoot, agentID)

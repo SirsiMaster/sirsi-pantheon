@@ -295,7 +295,7 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	startedAt := getPIDStartFn()(run.pid)
 	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
-		if terr := terminateConsumer(run.pid); terr != nil {
+		if terr := terminateConsumer(run.pid, startedAt); terr != nil {
 			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
 		}
 		<-run.done
