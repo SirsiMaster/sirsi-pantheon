@@ -69,6 +69,35 @@ func TestTaskOutcomeUnsupportedProtocolNeverFailureFallback(t *testing.T) {
 		}
 	}
 }
+
+// Each refusal names its own cause and says the lease is kept, so a lane that
+// passed a valid-looking wait is not sent to a failure release (a retry burn).
+func TestTaskOutcomeRefusalNamesItsCause(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    TaskAttemptOutcome
+		want string
+	}{
+		{"wait with reason", TaskAttemptOutcome{Disposition: "external-wait", EvidenceRef: "r", Dependency: "d", FailureReason: "why"}, "--reason is only for a failure release"},
+		{"clean with reason", TaskAttemptOutcome{Disposition: "clean", EvidenceRef: "r", FailureReason: "why"}, "--reason is only for a failure release"},
+		{"clean no evidence", TaskAttemptOutcome{Disposition: "clean"}, "--evidence is required"},
+		{"wait no evidence", TaskAttemptOutcome{Disposition: "external-wait", Dependency: "d"}, "--evidence is required"},
+		{"clean with dependency", TaskAttemptOutcome{Disposition: "clean", EvidenceRef: "r", Dependency: "d"}, "clean yield cannot carry --dependency"},
+		{"wait no dependency", TaskAttemptOutcome{Disposition: "external-wait", EvidenceRef: "r"}, "external-wait requires --dependency"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &outcomeFake{p: TaskYieldProtocol{1, true, true, true, true}}
+			e := SettleTaskAttempt(f, "ra", "t", "fence", c.o)
+			if e == nil || !strings.Contains(e.Error(), c.want) || !strings.Contains(e.Error(), "lease retained") {
+				t.Fatalf("got %v, want %q and lease retained", e, c.want)
+			}
+			if f.caps+f.yields+f.failures != 0 {
+				t.Fatal("store called on refusal", f)
+			}
+		})
+	}
+}
+
 func TestTaskOutcomeRealCallerResumesSameOriginal(t *testing.T) {
 	s := newTestStore(t)
 	if e := s.AddTask(Task{Agent: "ra", TaskID: "original", Subject: "phase"}); e != nil {

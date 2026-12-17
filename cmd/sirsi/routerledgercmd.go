@@ -692,7 +692,7 @@ func init() {
 	_ = routerTaskCompleteCmd.Flags().MarkDeprecated("result-ref", "use --receipt; only a verifiable receipt completes a task")
 	routerTaskRecheckReceiptsCmd.Flags().DurationVar(&taskRecheckOlderThan, "older-than", 24*time.Hour, "Re-verify receipts last checked longer ago than this")
 	routerTaskRecheckReceiptsCmd.Flags().BoolVar(&ledgerJSON, "json", false, "Emit JSON")
-	routerTaskReleaseCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Recoverable failure reason")
+	routerTaskReleaseCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Recoverable failure reason; only for a failure release (refused with clean/external-wait: put the explanation in --evidence)")
 	routerTaskReclaimExpiredCmd.Flags().BoolVar(&taskReclaimDryRun, "dry-run", false, "Report what would be reclaimed without writing")
 	routerTaskReclaimExpiredCmd.Flags().BoolVar(&ledgerJSON, "json", false, "Emit JSON")
 	routerTaskWithdrawCmd.Flags().StringVar(&taskWithdrawSupersededBy, "superseded-by", "", "<agent>/<task-id> of the task that carries this work (required)")
@@ -731,6 +731,6 @@ var taskReleaseDisposition, taskReleaseEvidence, taskReleaseDependency string
 
 func init() {
 	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseDisposition, "disposition", "failure", "Explicit failure (legacy default), clean or external-wait")
-	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseEvidence, "evidence", "", "Required partial-result reference for clean/wait")
-	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseDependency, "dependency", "", "Required external-wait blocker")
+	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseEvidence, "evidence", "", "Required for clean/external-wait: partial-result reference, non-empty, at most 4096 bytes; not accepted with failure")
+	routerTaskReleaseCmd.Flags().StringVar(&taskReleaseDependency, "dependency", "", "Required for external-wait, refused with clean; at most 4096 bytes")
 }
