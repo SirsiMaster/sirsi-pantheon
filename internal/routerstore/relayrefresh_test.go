@@ -13,7 +13,7 @@ import (
 )
 
 // Owned fixtures only: a temp "installed executable" stands in for the binary,
-// the interval is milliseconds, and no process or service is ever signalled.
+// the interval is milliseconds, and no process or service is ever signaled.
 
 const refreshTick = 15 * time.Millisecond
 
@@ -77,7 +77,7 @@ func TestRelayRefreshReplacedExecutableDrainsAndExits(t *testing.T) {
 		t.Fatalf("exited with an admitted request still in flight: %v", err)
 	case <-time.After(20 * refreshTick):
 	}
-	// The held request must not have been cancelled or replayed.
+	// The held request must not have been canceled or replayed.
 	if _, err := os.Stat(filepath.Join(spool, "lane", "inflight", "held.json")); err != nil {
 		t.Fatalf("in-flight custody lost during drain: %v", err)
 	}

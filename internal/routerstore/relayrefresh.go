@@ -13,7 +13,7 @@ import (
 // image running until something restarts it. ServeRefreshing makes the serving
 // relay notice that replacement, drain through the same prepareDrain the root
 // refresh endpoint uses (admitted requests finish and publish; nothing is
-// cancelled or replayed), then exit non-zero so launchd (KeepAlive=true or
+// canceled or replayed), then exit non-zero so launchd (KeepAlive=true or
 // SuccessfulExit=false) starts the new image. See ROOT_RELAY_REFRESH.md.
 
 // RelayRefreshEnv set to "0" turns the self-refresh off (rollback lever).
