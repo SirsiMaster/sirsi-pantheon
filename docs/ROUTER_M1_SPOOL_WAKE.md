@@ -72,4 +72,32 @@ The relay daemon and the client both ship in the `sirsi` binary, so W1-W3 run af
 
 ## Results
 
-(none yet)
+Run 2026-12-16 (ET) on released v0.24.186, client and relay daemon both updated on M1, M5 and Studio. **Overall: FAIL.** W1 fails on two of three hosts and W2 misses its line by 2 ms. The tests were not rerun to look for a pass.
+
+### W1: carrier floor per host — FAIL
+
+50 calls per host, 0 errors. The direct figure is M0's; it was not re-measured.
+
+| Host | Direct p50 (M0) | Relay p50 | Relay minus direct (line: 50) | Relay p95 (line: 150) | Verdict |
+|---|---|---|---|---|---|
+| M1 | 43.3 ms | 108.9 ms | 65.6 ms | 166.8 ms | FAIL, both lines |
+| M5 | 45.5 ms | 93.5 ms | 48.0 ms | 106.2 ms | PASS |
+| Studio | 42.5 ms | 93.2 ms | 50.65 ms (unrounded) | 104.4 ms | FAIL by 0.65 ms |
+
+The hypothesis said relay p50 under 100 ms on every host. It held on M5 and Studio, not on M1.
+
+### W1-NC: negative control — NOT RUN AS REGISTERED
+
+The registered control turns the wake off in both the relay and the client. Only the client side was turned off, because changing the relay daemon needs root. With the client wake off, p50 was about 153 ms on all three hosts (20 calls each), so the probe does see the client-side poll. The relay-side wait has no control.
+
+### W2: cross-host round trip — FAIL
+
+M1 to M5, 25 of 25 received, loss 0, duplicates 0, 0 left open. p50 652.3 ms against a 650 ms line, p95 2436 ms. M0's p50 was 1.30 s.
+
+### W3: burst — PASS
+
+M1 to M5 with `--burst`, run `mxr03e27`: 25 of 25 received, loss 0, duplicates 0, 0 send errors, 0 left open. Reported, not gated: send rate 3.30 items/s against M0's 1.58; burst drained in 19.0 s; per-item p50 7.4 s, p95 10.8 s.
+
+### What this shows
+
+Compared with M0, relay p50 fell from 306 ms to 93-109 ms, the cross-host round trip halved, and the burst send rate doubled. The registered lines were still missed, so the change is an improvement that did not meet its own target. Not explained yet: the extra relay time and p95 tail on M1, and the W2 p95.
