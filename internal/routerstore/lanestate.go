@@ -83,25 +83,42 @@ func (s *SQLiteStore) ClassifyLane(agent string, wakeRoutable bool, recentWithin
 		return LaneOperationalState{}, fmt.Errorf("routerstore: classify completion integrity: %w", err)
 	}
 
-	switch {
-	case out.RecentMutation:
-		out.Classification = LaneWorking
-	case out.LiveLeases > 0:
-		out.Classification = LaneAssigned
-	case out.CompletionIntegrityFailures > 0:
-		out.Classification = LaneBlocked
-	case runnable.Runnable && (!wakeRoutable || out.UnresolvedWakeFailures > 0):
-		out.Classification = LaneUnroutable
-	case runnable.Runnable:
-		out.Classification = LaneIdleWithWork
-	case out.UnresolvedWakeFailures > 0 || out.CompletionIntegrityFailures > 0:
-		out.Classification = LaneBlocked
-	case out.BlockedWork > 0:
-		out.Classification = LaneBlocked
-	default:
-		out.Classification = LaneComplete
-	}
+	out.Classification = out.classify()
 	return out, nil
+}
+
+func (l LaneOperationalState) classify() string {
+	switch {
+	case l.RecentMutation:
+		return LaneWorking
+	case l.LiveLeases > 0:
+		return LaneAssigned
+	case l.CompletionIntegrityFailures > 0:
+		return LaneBlocked
+	case l.Runnable.Runnable && (!l.WakeRoutable || l.UnresolvedWakeFailures > 0):
+		return LaneUnroutable
+	case l.Runnable.Runnable:
+		return LaneIdleWithWork
+	case l.UnresolvedWakeFailures > 0 || l.CompletionIntegrityFailures > 0:
+		return LaneBlocked
+	case l.BlockedWork > 0:
+		return LaneBlocked
+	default:
+		return LaneComplete
+	}
+}
+
+// WithoutLedgerWork is the lane as seen by a one-pass worker (ADR-079 D3),
+// which never starts ledger tasks: they cannot make it runnable, so a lane whose
+// only work is ledger tasks is not IDLE_WITH_WORK for wake purposes. Use it for
+// "can a worker start" decisions only; the stored state, boards and the
+// completion gate keep the full ledger.
+func (l LaneOperationalState) WithoutLedgerWork() LaneOperationalState {
+	r := &l.Runnable
+	r.ActionableLedgerTasks = 0
+	r.Runnable = r.OpenRouterItems > 0 || r.UnmetRequirements > 0 || r.RequirementAuditNeeded
+	l.Classification = l.classify()
+	return l
 }
 
 // laneWakeFailures preserves every historical failure while requiring

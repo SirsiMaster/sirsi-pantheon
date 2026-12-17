@@ -318,14 +318,21 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		}
 		status.Operational = reconcile.State
 		status.Reconcile = reconcile.ReconcileCounters
-		if status.Operational.Runnable.Runnable {
+		// work is what a worker can start on: a one-pass lane's ledger tasks are not
+		// that (see dispatchLoad), so they must not read as idle-with-work here.
+		// status.Operational keeps the full ledger for display.
+		work := status.Operational
+		if cfg.Consumer.OnePass {
+			work = work.WithoutLedgerWork()
+		}
+		if work.Runnable.Runnable {
 			runnableTotal++
 		}
 		// An armed lane (same definition WakePass uses) already has a loop that
 		// polls on its own. Invoking the adapter would `kickstart -k` it, killing the
 		// loop and wiping its back-off/no-progress state; and claiming an event we
 		// will not act on would burn a lease attempt toward terminal_failed.
-		if status.Operational.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready && !armed[id] {
+		if work.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready && !armed[id] {
 			event, claimErr := durable.Store().ClaimWakeEventFor(id, DefaultWakeRetryAfter)
 			switch {
 			case claimErr == nil:
@@ -348,7 +355,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 			}
 		}
 		switch {
-		case status.Operational.Classification == routerstore.LaneUnroutable:
+		case work.Classification == routerstore.LaneUnroutable:
 			status.Status = SupervisorStatusBlocked
 		case len(status.LiveThreads) > 0:
 			// A live session/thread is already consuming this agent's inbox, so it
