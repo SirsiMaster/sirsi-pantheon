@@ -858,6 +858,7 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		}
 	}()
 	nextObservation := rl.now()
+	rl.loadNotices() // before recoverInflight publishes its first response
 	rl.recoverInflight()
 	// Wake on directory change, with the poll as backstop. Registration happens
 	// BEFORE the first discovery pass: EV_CLEAR keeps an event raised between a

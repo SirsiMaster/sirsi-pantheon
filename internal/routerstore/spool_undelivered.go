@@ -52,9 +52,10 @@ func (rl *Relay) clock() time.Time {
 	return time.Now()
 }
 
-// recordUndelivered remembers that a held request was refused. ponytail: notices
-// live in memory only, so a relay restart forgets them; the envelope stays in
-// failed/ and the ERROR line stays in the relay log. Persist if that proves too weak.
+// recordUndelivered remembers that a held request was refused. Callers run it
+// only AFTER the envelope is parked in failed/ (crash order: a crash between the
+// two loses the notice, never invents one). The lane's live notices are then
+// saved to disk (spool_undelivered_store.go); a failed save is logged only.
 func (rl *Relay) recordUndelivered(agent, id string, req spoolRequest, status int) {
 	n := UndeliveredNotice{ID: cleanNoticeText(id), Method: cleanNoticeText(req.Method), At: rl.clock().UTC(), Status: status}
 	if req.Method == "SendGuarded" {
@@ -74,6 +75,9 @@ func (rl *Relay) recordUndelivered(agent, id string, req spoolRequest, status in
 		list = list[len(list)-undeliveredMax:]
 	}
 	rl.notices[agent] = list
+	if err := rl.saveNotices(agent, list); err != nil && rl.Log != nil {
+		rl.Log.Warn("relay: undelivered notice kept in memory only; could not be saved", "lane", agent, "err", err)
+	}
 }
 
 func (rl *Relay) liveNoticesLocked(agent string) []UndeliveredNotice {
