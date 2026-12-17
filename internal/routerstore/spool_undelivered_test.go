@@ -99,10 +99,10 @@ func TestUndeliveredNoticesAreBoundedAndExpire(t *testing.T) {
 	}
 }
 
-func TestUndeliveredNoticeTextIsSanitised(t *testing.T) {
+func TestUndeliveredNoticeTextIsSanitized(t *testing.T) {
 	rl, _, _ := honestRelay(t, &statusTransport{})
 	title := "\x1b[31mred\r\nline\x07" + strings.Repeat("é", 300)
-	body, _ := json.Marshal(map[string]any{"args": []any{map[string]string{"To": "a\x1bb‮", "Title": title}}})
+	body, _ := json.Marshal(map[string]any{"args": []any{map[string]string{"To": "a\x1bb\u202e", "Title": title}}})
 	rl.recordUndelivered("x", "id", spoolRequest{Method: "SendGuarded", Body: body}, 401)
 	n := rl.noticesFor("x")[0]
 	for _, s := range []string{n.To, n.Title} {
@@ -113,7 +113,7 @@ func TestUndeliveredNoticeTextIsSanitised(t *testing.T) {
 		}
 	}
 	if n.To != "ab" || len([]rune(n.Title)) != 120 || !strings.HasPrefix(n.Title, "[31mredline") {
-		t.Fatalf("sanitised wrong: to=%q title=%q", n.To, n.Title)
+		t.Fatalf("sanitized wrong: to=%q title=%q", n.To, n.Title)
 	}
 }
 

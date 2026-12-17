@@ -2,12 +2,13 @@ package main
 
 import (
 	"bytes"
-	"github.com/spf13/cobra"
 	"io"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
