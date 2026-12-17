@@ -89,13 +89,36 @@ class ShellWhitespaceTests(unittest.TestCase):
         for agent, prompt in prompts.items():
             with self.subTest(agent=agent):
                 self.assertIn(dispatcher, prompt)
-                self.assertIn(coordination, prompt)
                 self.assertIn(source_read, prompt)
-                self.assertIn('Never pass the dispatcher binding as --thread.', prompt)
-                self.assertIn(payload, prompt)
+                expected_payload = payload.replace("--timeout 300", "--timeout 7200") if agent == "claude-m5-compasspoint" else payload
+                self.assertIn(expected_payload, prompt)
                 self.assertNotIn('your worker thread is {{thread}}', prompt)
-                self.assertNotIn('--thread {{thread}}', prompt)
                 self.assertIn('No account/security changes', prompt)
+        # codex-compasspoint-contract: the old rule, unchanged.
+        codex = prompts['codex-compasspoint-contract']
+        self.assertIn(coordination, codex)
+        self.assertIn('Never pass the dispatcher binding as --thread.', codex)
+        self.assertNotIn('--thread {{thread}}', codex)
+        # claude-m5-compasspoint: a `claude --print` child cannot register a thread
+        # (ephemeralWorkerSkip), its router session is already bound to {{thread}}
+        # (bindConsumerThread), so only the router task claim may use it. This reverses
+        # part of #1246 for this one lane.
+        claude = prompts['claude-m5-compasspoint']
+        self.assertNotIn('Never pass the dispatcher binding as --thread.', claude)
+        self.assertNotIn(coordination, claude)
+        self.assertIn('Never pass the dispatcher binding to sirsi-maat-run; payload jobs use --register-executor.', claude)
+        self.assertIn('Router task claims are the one exception', claude)
+        self.assertIn('so claim with --thread {{thread}}.', claude)
+        self.assertIn('task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}', claude)
+        self.assertEqual(claude.count('--thread {{thread}}'), 2)
+        self.assertNotIn('task claim {{agent}} --worker {{agent}} --thread {{thread}}', claude)
+        self.assertIn('task list {{agent}} --json', claude)
+        self.assertIn('task why {{agent}} <exact-task-id> --json', claude)
+        import re
+        for sentence in re.split(r'(?<=[.;])\s', claude):
+            if 'sirsi-maat-run' in sentence:
+                self.assertNotIn('{{thread}}', sentence.replace(dispatcher, '').replace(
+                    'Never pass the dispatcher binding to sirsi-maat-run', ''))
         codex_prompt = prompts['codex-compasspoint-contract']
         self.assertIn('Local payload work still uses ~/.local/bin/sirsi-maat-run.', codex_prompt)
         for native_fact in (
@@ -106,6 +129,19 @@ class ShellWhitespaceTests(unittest.TestCase):
         ):
             self.assertIn(native_fact, codex_prompt)
         self.assertIn('already-authorized', prompts['claude-m5-compasspoint'])
+
+    def test_selected_task_control_calls_are_not_payload_identity_grants(self):
+        # Classify inert command strings only; actual service authorization/fences remain separate.
+        for call in (
+            ' router task list claude-m5-compasspoint --json',
+            ' router task why claude-m5-compasspoint synthetic-task --json',
+            ' router task claim-id claude-m5-compasspoint synthetic-task --worker claude-m5-compasspoint --thread thr-synthetic-controller',
+        ):
+            with self.subTest(call=call):
+                self.assertIsNone(self.denied(str(gate.CLI) + call))
+        # A coordination verb does not admit an appended workload or background payload.
+        self.assertIsNotNone(self.denied(str(gate.CLI) + ' router task list claude-m5-compasspoint --json; python3 workload.py'))
+        self.assertIsNotNone(self.denied(self.front, run_in_background=True))
 
     def test_exact_compasspoint_null_stderr_source_read(self):
         command = 'cat /Users/thekryptodragon/Development/compasspoint/.thoth/memory.yaml 2>/dev/null | head -150'
@@ -152,6 +188,49 @@ class ShellWhitespaceTests(unittest.TestCase):
             with self.subTest(command=repr(command)):
                 self.assertIsNotNone(self.denied(command))
         self.assertIsNone(self.denied("cat 'name\rwith-data'"))
+    # Decision table frozen from origin/main before the message change: the hint
+    # may only change the text, never allow/deny. True = allowed. Second field
+    # says whether the refusal text must carry the shell-syntax hint.
+    DECISIONS = [
+        ('sirsi router pull X', True, False),
+        ('sirsi router acknowledge 1', True, False),
+        ('sirsi router pull X | head -50', True, False),
+        ('sirsi router pull X 2>/dev/null | head -50', True, False),
+        ('sirsi router pull X && sirsi router show 1', True, False),
+        (front, True, False),
+        ('sirsi router pull SECRETWORD 2>&1 | head -50', False, True),
+        ('sirsi router pull X > /tmp/o', False, True),
+        ('sirsi router pull X || true', False, True),
+        ('sirsi router pull X &', False, True),
+        ('sirsi router pull X < /dev/null', False, True),
+        ('sirsi router pull $(echo X)', True, False),
+        ('sirsi router pull $(go SECRETWORD)', False, True),
+        ('sirsi router pull `date`', False, True),
+        (front + ' 2>&1 | head -40', False, True),
+        (front + ' && true', False, True),
+        (front + ' $HOME', False, True),
+        ('cat <<EOF\nx\nEOF', False, True),
+        ('go build ./...', False, False),
+        ('go build 2>&1 | head', False, False),
+        ('python3 SECRETWORD.py | cat', False, False),
+    ]
+
+    def test_syntax_hint_never_changes_a_decision_and_never_echoes_the_command(self):
+        for command, allowed, hinted in self.DECISIONS:
+            with self.subTest(command=command):
+                reason = self.denied(command)
+                self.assertEqual(reason is None, allowed)
+                if reason is None:
+                    continue
+                self.assertTrue(reason.startswith(gate.REASON))
+                self.assertEqual(gate.SYNTAX_HINT in reason, hinted)
+                self.assertNotIn('SECRETWORD', reason)
+                self.assertNotIn('/tmp/o', reason)
+        self.assertIn('single command with no pipes or redirects', gate.SYNTAX_HINT)
+        self.assertIn('Write tool', gate.SYNTAX_HINT)
+        self.assertIn('sirsi-maat-run', gate.SYNTAX_HINT)
+        # Background refusal is not a syntax problem.
+        self.assertNotIn(gate.SYNTAX_HINT, self.denied(self.front, run_in_background=True))
 
 
 if __name__ == '__main__':

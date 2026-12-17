@@ -11,13 +11,9 @@ import (
 )
 
 // The child belongs to this test; only it is stopped by cleanup. No live
-// service or shared registry is modified. Changing time.Local is test-process
-// local and must not be run in parallel with another time.Local test.
+// service or shared registry is modified. time.Local is never assigned: the
+// recorded start is rendered in a zone one hour off the process's local zone.
 func TestRealOwnedProcessLegacyTimezoneAndExit(t *testing.T) {
-	chicago, err := time.LoadLocation("America/Chicago")
-	if err != nil {
-		t.Fatal(err)
-	}
 	child := exec.Command("/bin/sleep", "10")
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -27,10 +23,9 @@ func TestRealOwnedProcessLegacyTimezoneAndExit(t *testing.T) {
 	if err != nil || info == nil || int(info.Proc.P_pid) != child.Process.Pid {
 		t.Fatalf("owned PID start unavailable: %v", err)
 	}
-	recorded := time.Unix(info.Proc.P_starttime.Sec, 0).In(chicago).Format(time.ANSIC)
-	savedLocal := time.Local
-	time.Local = time.UTC
-	defer func() { time.Local = savedLocal }()
+	start := time.Unix(info.Proc.P_starttime.Sec, 0)
+	_, offset := start.Zone()
+	recorded := start.In(time.FixedZone("other", offset-3600)).Format(time.ANSIC)
 	if got := PIDStateOf(child.Process.Pid, recorded); got != PIDUnknown {
 		t.Fatalf("live owned process with ambiguous timezone: got %s, want unknown", got)
 	}

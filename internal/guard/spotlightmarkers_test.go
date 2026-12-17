@@ -3,8 +3,31 @@ package guard
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// hermeticPlan returns PlanIndexMarkers(home, dev) restricted to entries inside
+// home or dev. IndexChurnPaths includes fixed system paths (e.g. /private/tmp);
+// applying or removing markers there would mutate the real host's Spotlight
+// config. Any test that writes or deletes markers must plan through this.
+func hermeticPlan(t *testing.T, home, dev string) []MarkerState {
+	t.Helper()
+	inside := func(root, p string) bool {
+		rel, err := filepath.Rel(root, p)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	var plan []MarkerState
+	for _, st := range PlanIndexMarkers(home, dev) {
+		if inside(home, st.Path) || inside(dev, st.Path) {
+			plan = append(plan, st)
+		}
+	}
+	if len(plan) == 0 {
+		t.Fatal("hermetic plan is empty — the test would pass vacuously")
+	}
+	return plan
+}
 
 // The value this guards is idempotence and blast radius: the plan must be
 // identical whether or not a marker already exists, and it must never reach
@@ -35,7 +58,7 @@ func TestPlanAndApplyIndexMarkers(t *testing.T) {
 		}
 	}
 
-	plan := PlanIndexMarkers(home, dev)
+	plan := hermeticPlan(t, home, dev)
 
 	byPath := map[string]MarkerState{}
 	for _, st := range plan {
@@ -76,7 +99,7 @@ func TestPlanAndApplyIndexMarkers(t *testing.T) {
 	}
 
 	// Idempotence: a second apply must write nothing at all.
-	again, err := ApplyIndexMarkers(PlanIndexMarkers(home, dev))
+	again, err := ApplyIndexMarkers(hermeticPlan(t, home, dev))
 	if err != nil {
 		t.Fatalf("second apply: %v", err)
 	}
@@ -176,7 +199,7 @@ func TestApplyRefusesPathChangedAfterPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan := PlanIndexMarkers(home, dev)
+	plan := hermeticPlan(t, home, dev)
 
 	// Swap the previewed directory for a different one at the same path.
 	elsewhere := filepath.Join(home, "elsewhere")
@@ -222,14 +245,14 @@ func TestRemoveIndexMarkers(t *testing.T) {
 	if err := os.MkdirAll(mod, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ApplyIndexMarkers(PlanIndexMarkers(home, dev)); err != nil {
+	if _, err := ApplyIndexMarkers(hermeticPlan(t, home, dev)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(mod, MarkerFile)); err != nil {
 		t.Fatalf("setup did not mark: %v", err)
 	}
 
-	removed, err := RemoveIndexMarkers(PlanIndexMarkers(home, dev))
+	removed, err := RemoveIndexMarkers(hermeticPlan(t, home, dev))
 	if err != nil {
 		t.Fatalf("remove: %v", err)
 	}
@@ -246,7 +269,7 @@ func TestRemoveIndexMarkers(t *testing.T) {
 		t.Errorf("marker survived removal: %v", statErr)
 	}
 
-	again, err := RemoveIndexMarkers(PlanIndexMarkers(home, dev))
+	again, err := RemoveIndexMarkers(hermeticPlan(t, home, dev))
 	if err != nil {
 		t.Fatalf("second remove: %v", err)
 	}

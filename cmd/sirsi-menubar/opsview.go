@@ -39,6 +39,9 @@ func opsLeadRowAt(s dashboard.OpsSummary, now time.Time) string {
 	if s.HasDriftOrAuthIssue {
 		lead += " · ⚠ drift/auth"
 	}
+	if s.AuthUnverified {
+		lead += " · auth unverified"
+	}
 	generated, err := time.Parse(time.RFC3339, s.GeneratedAt)
 	if err != nil || generated.IsZero() {
 		lead += " · age unknown"
@@ -83,7 +86,7 @@ func opsUnavailableReason(err error) string {
 
 // opsAgentRows renders one indented row per bounded agent, matching the menubar's
 // existing "  <icon> <name> — <state>" style, plus a final overflow row when the
-// summary collapsed agents (MoreAgents > 0). Icon precedence: needs-login (🔑) >
+// summary collapsed agents (MoreAgents > 0). Icon precedence: auth failure (🔑) >
 // healthy (🟢). Stale (old-session) registrations are shown in the state text
 // but never alarm — they're cruft, not a current problem.
 func opsAgentRows(s dashboard.OpsSummary) []string {
@@ -93,7 +96,7 @@ func opsAgentRows(s dashboard.OpsSummary) []string {
 		var state string
 		switch {
 		case a.NeedsLogin:
-			icon, state = "🔑", "needs login"
+			icon, state = "🔑", "authentication unavailable"
 		default:
 			state = fmt.Sprintf("%d live", a.LiveThreads)
 			if a.StaleThreads > 0 {

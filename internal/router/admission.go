@@ -210,6 +210,15 @@ func noteConsumerDispatched(agentID string, now time.Time) {
 // so the equivalence test can observe the call without signaling a process.
 var stallTerminateFn = terminateConsumer
 
+// noteIncompleteQueueRead forgets the stall clock of a running consumer when this
+// pass could not read the whole queue: time without a complete observation
+// cannot count toward a stall. Shared by RunWakeLoop and the informer.
+func noteIncompleteQueueRead(run *consumerRun, queueErr error) {
+	if run != nil && run.running() && queueErr != nil {
+		run.progressAt = time.Time{}
+	}
+}
+
 // applyConsumerStall is the ONE stall policy for a RUNNING consumer (SHA
 // 2026-09-14), shared by RunWakeLoop and the informer: a live process that
 // produces no durable router action within threshold is terminated ONCE (its
@@ -218,12 +227,18 @@ var stallTerminateFn = terminateConsumer
 // log prefix ("wake-loop <agent>" / "informer <agent>"). threshold is passed in
 // (callers pass wakeLoopConsumerStall) so it stays the single tunable.
 //
+// queueErr is the combined inbox AND ledger read error: an incomplete read does
+// nothing here (callers first call noteIncompleteQueueRead). shown is the inbox
+// depth the logs and boards report (parked items included), not the dispatch
+// depth. The kill carries the run's recorded start identity (run.startedAt), so
+// terminateConsumer refuses a pid that has since been reused.
+//
 // It observes the run, so callers must not observe it again on the same pass.
 // Returns "" unless THIS call stalled the consumer. Never add a copy of this
 // logic to a caller — TestStallPolicyIsShared fails if one appears.
 func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tload TaskLoad,
-	lerr error, depth int, now time.Time, threshold time.Duration) string {
-	if run == nil || lerr != nil || !run.running() {
+	queueErr error, shown int, now time.Time, threshold time.Duration) string {
+	if run == nil || queueErr != nil || !run.running() {
 		return ""
 	}
 	run.observe(items, tload)
@@ -234,9 +249,9 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 	case !run.stalled && now.Sub(run.progressAt) >= threshold:
 		run.stalled = true
 		lastError := fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
-			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), depth)
+			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), shown)
 		log.Printf("%s: %s — last output: %s", prefix, lastError, run.tail)
-		if err := stallTerminateFn(run.pid); err != nil {
+		if err := stallTerminateFn(run.pid, run.startedAt); err != nil {
 			log.Printf("%s: terminate stale consumer pid %d: %v", prefix, run.pid, err)
 		}
 		return lastError
@@ -337,7 +352,7 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	startedAt := getPIDStartFn()(run.pid)
 	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
-		if terr := terminateConsumer(run.pid); terr != nil {
+		if terr := terminateConsumer(run.pid, startedAt); terr != nil {
 			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
 		}
 		<-run.done

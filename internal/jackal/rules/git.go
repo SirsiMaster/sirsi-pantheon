@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/cleaner"
@@ -141,22 +142,22 @@ func isActiveDevRepo(repo string) bool {
 	if err != nil {
 		return true
 	}
-	if recent != "" {
-		var ts int64
-		_, _ = fmt.Sscanf(recent, "%d", &ts)
-		if ts > 0 {
-			ageSeconds := nowUnix() - ts
-			if ageSeconds < int64(activeDevRepoMaxAgeDays)*24*60*60 {
-				return true
-			}
-		}
+	ts, err := strconv.ParseInt(recent, 10, 64)
+	if err != nil || ts <= 0 {
+		return true
 	}
-
-	if status, _ := gitCmd(repo, "status", "--porcelain"); status != "" {
+	ageSeconds := nowUnix() - ts
+	if ageSeconds < int64(activeDevRepoMaxAgeDays)*24*60*60 {
 		return true
 	}
 
-	if ahead, _ := gitCmd(repo, "rev-list", "--count", "@{u}..HEAD"); ahead != "" && ahead != "0" {
+	status, err := gitCmd(repo, "status", "--porcelain", "--untracked-files=all")
+	if err != nil || status != "" {
+		return true
+	}
+
+	ahead, err := gitCmd(repo, "rev-list", "--count", "@{u}..HEAD")
+	if err != nil || ahead != "0" {
 		return true
 	}
 

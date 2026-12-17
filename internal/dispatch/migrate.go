@@ -1,30 +1,31 @@
 package dispatch
 
-// Router v2 Phase 4 — the one-shot migration importer (PRD /goal #4: every
-// existing items/*.md lands in the store with zero data loss, count-in ==
-// count-out, spot-checked bodies). Idempotent: the store upserts by id, so
-// re-running after new sends just refreshes rows.
+// Router v2 Phase 4 — import legacy items into the store. Local re-imports
+// overwrite existing rows and require a coordinated file-authority boundary.
 
 import (
 	"fmt"
 	"strings"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
-// MigrateReport is the importer's verification evidence (Rule A14: the
-// zero-data-loss claim ships with the numbers that prove it).
+// MigrateReport records counts and limited sample checks, not proof that every
+// source field was preserved or that the source snapshot was exclusive.
 type MigrateReport struct {
+	BatchID     string
 	FilesSeen   int
 	Inserted    int
 	Updated     int
+	Unchanged   int
 	SpotChecked int
 	Errors      []string
 }
 
 // CountOut is the number of items that verifiably landed in the store.
-func (r MigrateReport) CountOut() int { return r.Inserted + r.Updated }
+func (r MigrateReport) CountOut() int { return r.Inserted + r.Updated + r.Unchanged }
 
 // adaptWorkItem projects a canonical file item into its store row —
 // field-for-field (the pairing routerstore's reflection test enforces).
@@ -40,6 +41,7 @@ func adaptWorkItem(w work.Item) routerstore.Item {
 		Closed:       w.Closed,
 		Instructions: w.Instructions,
 		Result:       w.Result,
+		BlockedBy:    w.BlockedBy,
 
 		WakeStatus:      w.WakeStatus,
 		WakeAttemptedAt: w.WakeAttemptedAt,
@@ -49,42 +51,76 @@ func adaptWorkItem(w work.Item) routerstore.Item {
 	}
 }
 
-// Migrate imports every canonical items/*.md into the store and verifies the
-// round trip: count-in == count-out, and a sample of migrated rows is read
-// back and compared field-by-field against its source file.
-func (f *Facade) Migrate() (MigrateReport, error) {
-	fileItems, err := work.ListAll(f.root)
+// PrepareMigration captures the ordered source rows for a remote import.
+func (f *Facade) PrepareMigration() ([]routerstore.Item, error) {
+	fileItems, err := work.ListAllStrict(f.root)
 	if err != nil {
-		return MigrateReport{}, fmt.Errorf("dispatch: migrate: list items: %w", err)
+		return nil, fmt.Errorf("dispatch: migrate: list items: %w", err)
 	}
-	rep := MigrateReport{FilesSeen: len(fileItems)}
-
 	adapted := make([]routerstore.Item, 0, len(fileItems))
 	for _, w := range fileItems {
 		adapted = append(adapted, adaptWorkItem(w))
 	}
-	bf, err := f.store.Backfill(adapted)
+	return adapted, nil
+}
+
+// Migrate retains the historical local migration behavior. Remote callers must
+// supply a retained batch and snapshot through MigrateWithBatch.
+func (f *Facade) Migrate() (MigrateReport, error) {
+	// The local backfill overwrites existing rows. Once this process observes
+	// store cutover, the legacy files are not an authority for those rows.
+	// This process-local guard is not a cross-process cutover fence: callers
+	// that override the configuration or race a cutover still need coordination.
+	if routercfg.StoreWake() {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: local legacy import refused after store cutover; use the supported receipt-backed remote import or reconcile authority")
+	}
+	items, err := f.PrepareMigration()
+	if err != nil {
+		return MigrateReport{}, err
+	}
+	return f.migrate("", "", items)
+}
+
+// MigrateWithBatch imports the caller-retained snapshot under its retained ID.
+func (f *Facade) MigrateWithBatch(batchID, authorityID string, items []routerstore.Item) (MigrateReport, error) {
+	if strings.TrimSpace(batchID) == "" || strings.TrimSpace(authorityID) == "" {
+		return MigrateReport{}, fmt.Errorf("dispatch: migrate: batch and authority IDs are required")
+	}
+	return f.migrate(batchID, authorityID, items)
+}
+
+func (f *Facade) migrate(batchID, authorityID string, items []routerstore.Item) (MigrateReport, error) {
+	rep := MigrateReport{FilesSeen: len(items), BatchID: batchID}
+	var bf routerstore.BackfillReport
+	var err error
+	if batchID == "" {
+		bf, err = f.store.Backfill(items)
+	} else if importer, ok := f.store.(interface {
+		BackfillWithBatch(string, string, []routerstore.Item) (routerstore.BackfillReport, error)
+	}); ok {
+		bf, err = importer.BackfillWithBatch(batchID, authorityID, items)
+	} else {
+		return rep, fmt.Errorf("dispatch: migrate: store does not support receipt-backed remote import")
+	}
 	if err != nil {
 		return rep, fmt.Errorf("dispatch: migrate: backfill: %w", err)
 	}
-	rep.Inserted, rep.Updated = bf.Inserted, bf.Updated
+	rep.BatchID, rep.Inserted, rep.Updated, rep.Unchanged = bf.BatchID, bf.Inserted, bf.Updated, bf.Unchanged
 	rep.Errors = append(rep.Errors, bf.Errors...)
-
-	// Spot-check first, middle, and last migrated items: the store row must
-	// carry the file's exact fields (not a lossy or truncated projection).
-	for _, idx := range spotIndices(len(fileItems)) {
-		w := fileItems[idx]
+	// These are sample checks, not a proof that every source item is unchanged.
+	for _, idx := range spotIndices(len(items)) {
+		w := items[idx]
 		row, gerr := f.store.Get(w.ID)
 		if gerr != nil {
 			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: %v", w.ID, gerr))
 			continue
 		}
 		if row.Instructions != strings.TrimSpace(w.Instructions) && row.Instructions != w.Instructions {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: instructions differ between file and store", w.ID))
+			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: instructions differ between snapshot and store", w.ID))
 			continue
 		}
-		if row.Title != w.Title || row.Status != w.Status || row.From != w.From || row.To != w.To {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: frontmatter differs between file and store", w.ID))
+		if row.Title != w.Title || row.Status != w.Status || row.From != w.From || row.To != w.To || row.BlockedBy != w.BlockedBy {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("spot-check %s: fields differ between snapshot and store", w.ID))
 			continue
 		}
 		rep.SpotChecked++

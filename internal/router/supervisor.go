@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
@@ -78,6 +79,10 @@ type SuperviseReport struct {
 	LiveThreadCount  int                  `json:"live_thread_count"`
 	StaleThreadCount int                  `json:"stale_thread_count"`
 	Agents           []AgentSurfaceStatus `json:"agents"`
+	// LegacyImport is present when this pass imported pre-cutover files. The
+	// count includes item failures and failed sample checks, without exposing
+	// item contents or database errors in the shared board.
+	LegacyImport *SupervisorLegacyImport `json:"legacy_import,omitempty"`
 	// Duties are the folded single-backstop passes (dispatch pump, sweep,
 	// registry police) this tick ran, skipped, or failed — see supervisorduties.go.
 	Duties []DutyResult `json:"duties,omitempty"`
@@ -88,6 +93,14 @@ type SuperviseReport struct {
 	// board.json (menubar, TUI, wake-loops, CTR) sees the same board without
 	// re-aggregating. A compute error leaves it nil — the pass never fails on it.
 	WorkBoard *WorkBoard `json:"work_board,omitempty"`
+}
+
+type SupervisorLegacyImport struct {
+	FilesSeen  int `json:"files_seen"`
+	Inserted   int `json:"inserted"`
+	Updated    int `json:"updated"`
+	Unchanged  int `json:"unchanged"`
+	ErrorCount int `json:"error_count"`
 }
 
 type AgentSurfaceStatus struct {
@@ -221,17 +234,22 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 	}
 	opts.ThreadID = supThreadID
 
-	// One durable store for the pass. Migrate is idempotent and keeps the
-	// pre-cutover file corpus represented in the same authority the runnable
-	// predicate reads; otherwise an open legacy item could disappear from the
-	// operational classification while still appearing in the old board.
+	// One durable store for the pass. Before cutover, keep the file corpus in
+	// the authority the runnable predicate reads. After cutover the store alone
+	// is authoritative and the files are frozen; importing them on every tick
+	// can replay stale state and remote migration requires an explicit receipt.
 	durable, err := dispatch.Open(repoRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open operational store: %w", err)
 	}
 	defer durable.Close()
-	if _, migrateErr := durable.Migrate(); migrateErr != nil {
-		return nil, fmt.Errorf("migrate operational sources: %w", migrateErr)
+	var legacyImport *SupervisorLegacyImport
+	if !routercfg.StoreWake() {
+		migration, migrateErr := durable.Migrate()
+		if migrateErr != nil {
+			return nil, fmt.Errorf("migrate operational sources: %w", migrateErr)
+		}
+		legacyImport = &SupervisorLegacyImport{FilesSeen: migration.FilesSeen, Inserted: migration.Inserted, Updated: migration.Updated, Unchanged: migration.Unchanged, ErrorCount: len(migration.Errors)}
 	}
 	durableAgents, err := durable.Store().OperationalAgents()
 	if err != nil {
@@ -408,6 +426,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		LiveThreadCount:  liveCount,
 		StaleThreadCount: staleCount,
 		Agents:           agents,
+		LegacyImport:     legacyImport,
 		Duties:           duties,
 	}
 	// Broadcast the full work board on every pass (best-effort — never fail the

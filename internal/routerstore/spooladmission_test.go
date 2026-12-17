@@ -199,7 +199,11 @@ func TestSpoolAdmissionAndResponseShareOneCallBudget(t *testing.T) {
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	publicationDeadline := started.Add(350 * time.Millisecond)
+	// Admission re-checks the marker every spoolPoll (150 ms), so publication
+	// lands at the first poll after +180 ms (~+300 ms). Allow the whole call
+	// budget rather than a fixed +350 ms, which left only ~50 ms of slack on a
+	// loaded runner; the elapsed check below still catches a reset budget.
+	publicationDeadline := started.Add(tr.wait)
 	var published []string
 	for time.Now().Before(publicationDeadline) {
 		published, _ = filepath.Glob(filepath.Join(dir, "budget-lane", "req", "*.json"))
@@ -309,7 +313,12 @@ func TestSpoolAdmissionActualInflightSettlesBeforeExclusive(t *testing.T) {
 	if !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatal(e)
 	}
-	if e := os.WriteFile(filepath.Join(dir, "own", "res", id), []byte(`{"status":200,"body":"e30="}`), 0600); e != nil {
+	// Atomic publish, as the relay does: the client wakes on the first res/ event.
+	resFile := filepath.Join(dir, "own", "res", id)
+	if e := os.WriteFile(resFile+".tmp", []byte(`{"status":200,"body":"e30="}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Rename(resFile+".tmp", resFile); e != nil {
 		t.Fatal(e)
 	}
 	if e := <-done; e != nil {

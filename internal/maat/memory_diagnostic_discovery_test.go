@@ -16,7 +16,6 @@ func TestDiagnosticDiscovery129CompletedRecordsAndLostReplyBeyondFirstPage(t *te
 	s, m, _, j, _ := diagnosticRecordFixture(t)
 	for i := 0; i < 130; i++ {
 		m.Observation.SourceSHA256 = fmt.Sprintf("%064x", i+100)
-		m.Observation.ObservedAtUTC = time.Now().UTC()
 		requestID := fmt.Sprintf("%08x-0000-4000-8000-%012x", i+1, i+1)
 		if i == 129 {
 			requestID = diagnosticRequestTestID
@@ -29,6 +28,9 @@ func TestDiagnosticDiscovery129CompletedRecordsAndLostReplyBeyondFirstPage(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
+		// This pagination fixture synthesizes the observation at the record
+		// boundary; request preparation is not part of its observation age.
+		m.Observation.ObservedAtUTC = time.Now().UTC()
 		_, recordErr := r.Record(m.Observation, j, func() error { return nil })
 		closeErr := r.Close()
 		if closeErr != nil {

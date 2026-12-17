@@ -16,6 +16,7 @@ import (
 // backend and an HTTP client behind the same interface. No production code
 // may depend on the concrete type.
 type Store interface {
+	ObserveSessionThread(context.Context) (SessionThreadObservation, error)
 	LaneClaimBarrier(context.Context, LaneClaimBarrierRequest) (LaneClaimBarrierResult, error)
 	TaskYieldCapabilities(agent string) (TaskYieldProtocol, error)
 	YieldTaskLease(agent, taskID, token, disposition, evidenceRef, dependency string) error
@@ -38,6 +39,10 @@ type Store interface {
 	AddTask(t Task) error
 	AllocateIdentifier(namespace, title, owner string) (Identifier, error)
 	Backfill(items []Item) (BackfillReport, error)
+	// ImportAuthorityID identifies the logical ledger for a remote import.
+	ImportAuthorityID() (string, error)
+	// ImportReceiptPage returns a bounded page of an import's recorded decisions.
+	ImportReceiptPage(batchID string, from, limit int) (ImportReceiptPage, error)
 	BindItemSession(id, session string) error
 	BindTaskSession(agent, taskID, session string) error
 	Block(id, token, reason string) error
@@ -78,6 +83,10 @@ type Store interface {
 	WithdrawTask(agent, taskID, supersededBy, actor, reason string) error
 	// WithdrawTaskLease uses the authenticated holder's unexpired task fence.
 	WithdrawTaskLease(agent, taskID, token, supersededBy, actor, reason string) error
+	// LaneCancelTask ends the lane's own task with no successor (terminal canceled, reason required; never done).
+	LaneCancelTask(agent, taskID, actor, reason string) error
+	// LaneCancelTaskLease cancels under the authenticated holder's unexpired task fence.
+	LaneCancelTaskLease(agent, taskID, token, actor, reason string) error
 	Counters() (DispatchCounters, error)
 	// DeleteThreadCAS retires the exact ordinary row to a retained pruned key
 	// with empty user payload. Existing fences remain unchanged. True means

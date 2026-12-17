@@ -94,6 +94,45 @@ func TestWakeLoopReadFailurePublishesDurableBlocker(t *testing.T) {
 	}
 }
 
+func TestWakeLoopTaskReadFailureHoldsDispatch(t *testing.T) {
+	src, err := os.ReadFile("wake.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		"shown, lastError := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)",
+		"_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)",
+		"InboxErr: queueErr",
+		"!run.running() && !scored && queueErr == nil",
+		// The stall clock's reset and the stall itself moved into the shared policy
+		// (admission.go) so the informer applies the same guards; the loop must
+		// still call them with the combined queueErr.
+		"noteIncompleteQueueRead(run, queueErr)",
+		`applyConsumerStall("wake-loop "+agentID, run, items, tload, queueErr, shown, now, wakeLoopConsumerStall)`,
+	} {
+		if !strings.Contains(string(src), guard) {
+			t.Errorf("wake loop does not apply task-read failure guard %q", guard)
+		}
+	}
+	shared, err := os.ReadFile("admission.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guard := range []string{
+		"run != nil && run.running() && queueErr != nil",
+		"run == nil || queueErr != nil || !run.running()",
+	} {
+		if !strings.Contains(string(shared), guard) {
+			t.Errorf("shared stall policy does not apply task-read failure guard %q", guard)
+		}
+	}
+	readErr := errors.New("ledger task read failed: store unavailable")
+	status, depth, detail := wakeLoopInboxState(3, readErr)
+	if status != ThreadStatusBlocked || depth != -1 || !strings.Contains(detail, readErr.Error()) {
+		t.Fatalf("incomplete queue read = (%q, %d, %q), want blocked with unknown depth and ledger error", status, depth, detail)
+	}
+}
+
 // A running loop must be distinguishable from a wedged one in its own log.
 //
 // The first version logged only on inbox-depth CHANGE. At a constant depth that

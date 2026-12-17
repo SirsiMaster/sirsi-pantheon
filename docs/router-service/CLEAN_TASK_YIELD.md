@@ -54,7 +54,10 @@ Parent clean-yield-retry-accounting-20261024 remains open until those outcomes.
 or `--disposition external-wait`, together with `--evidence` (and a wait's
 `--dependency`), now dispatch through `SettleTaskAttempt`. `router task yield`
 uses the same dispatch. Failure reasons are never classified. Unknown intent,
-expiry, or mixed failure/clean fields refuse rather than refund.
+expiry, or mixed failure/clean fields refuse rather than refund. Each refusal
+names its own cause (`--reason` supplied, `--evidence` missing, a dependency on
+`clean`, no dependency on `external-wait`) and says the lease is retained;
+`--reason` belongs to failure releases only, so explain a wait in `--evidence`.
 
 The real Codex Apollo consumer backstop prompt now uses that explicit clean
 handoff only for its own already-held live lease when the attended owner takes

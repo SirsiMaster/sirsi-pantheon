@@ -12,6 +12,42 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+### Discover disk usage
+
+`sirsi analyze ~/Development --limit 0` reports every top-level entry, including
+hidden names. Use `--json` for all entries and up to 50 issue details, or `--timeout 10m`
+for a larger scan; the default deadline is five minutes. A scan that encounters
+an unreadable path, another filesystem, a depth limit, or cancellation is
+reported as incomplete and exits nonzero. `IssueCount` includes issues beyond
+the first 50 retained details. Its totals cover only what was read.
+If the scan is canceled or reaches its deadline, `TerminationReason` records
+that separately even when the issue-detail limit has been reached.
+The deadline is checked between entries; a blocked filesystem call can delay
+stopping the scan. JSON includes start and finish timestamps; `ScanTime` is a
+duration in nanoseconds.
+
+The allocated-byte figure is an estimate from filesystem blocks; hard-linked
+files are counted once in a scan. Copy-on-write clones and snapshots can share
+storage, so the estimate is not a promise of reclaimable space. Descendant
+symlinks are not intentionally followed. On supported systems the scanner
+checks filesystem devices and omits different-device entries. These path-based
+checks are not a security boundary: same-device mounts and paths changing during
+a scan can still affect the result. Available volume space is reported separately from
+the observed tree size, using the filesystem's available-block count. This
+inventory never deletes files or establishes ownership, and cannot by itself
+authorize a cleanup.
+
+For repository-size recommendations, Pantheon checks untracked files even when
+Git configuration hides them by default. A failed Git status or upstream check
+is treated as unknown activity, so Pantheon suppresses that recommendation. A
+clean result alone does not establish who owns a checkout or authorize removal.
+
+In the Pantheon app, choose **Anubis → Scan & Clean → Scan**. A full scan has up to five minutes to return, and **Cancel scan** stops waiting. If the scan is interrupted or times out, the app reports that its outcome is unconfirmed; any previous findings remain visible with a warning that they may be stale.
+
+If a scan stage fails, Pantheon keeps the findings it did collect and marks them as incomplete. Older saved scans and scans that did not run the full set of stages are marked as unverified.
+
+Docker cannot move images to Trash, so Pantheon’s Trash-based clean refuses to remove them. When using Docker’s own image management, review its current dangling images first; that set can change after a scan. Pantheon reports their reclaimable size as unknown because Docker’s overall image total also includes other images.
+
 ### Reclaim storage
 ```bash
 sirsi clean                   # Dry-run by default — shows what would be cleaned
@@ -19,6 +55,8 @@ sirsi clean --confirm         # Actually move artifacts to Trash
 ```
 
 Always runs in `--dry-run` mode unless you explicitly confirm. Safe by design.
+
+In the app, use the checkboxes to choose scan findings or Trash entries. Selecting an entry does not move or delete it: review and confirm the scoped operation separately. Changing a Trash browse page clears that page's selection.
 
 ### Review Empty Trash operation history (macOS app)
 
@@ -67,3 +105,75 @@ sirsi anubis apps --uninstall AppName    # Full uninstall with residual cleanup
 sirsi scan --json         # JSON output for scripting
 sirsi scan --quiet        # Suppress output except summary
 ```
+
+### Saved scan updates on macOS
+
+Pantheon stages the latest scan beside its existing results and replaces the
+results file after the staged write succeeds. If staging fails, the existing
+results remain available. A message saying the scan was saved but staging
+cleanup failed means the new scan is already in place; the message identifies
+the private staging path that needs attention.
+
+The findings directory must be writable and controlled by the same user. A
+symbolic link or multiply linked results file is rejected rather than silently
+replaced. Current macOS writers coordinate through a lock in that directory;
+older versions and other programs that write the file directly do not use that
+lock. Filesystems without clone support use the macOS metadata-preserving copy
+fallback. On other operating systems the previous in-place save remains in use.
+
+A deny-delete access-control entry can prevent replacement even when the file
+is writable in place. In that case Pantheon reports a save error and leaves the
+previous scan in place. Inspect the entries with
+`ls -le ~/.config/pantheon/findings/latest-scan.json`; adjust only the relevant
+entry using your normal macOS permissions process, then run the scan again.
+Keep any other access restrictions that are needed for the file.
+
+### Excluding paths from disk analysis
+
+Use a repeatable root-relative option to leave directories out of an inventory:
+
+```sh
+sirsi analyze ~/Documents --exclude private/archive --exclude backups
+```
+
+The analyzer skips matching entries before its own metadata lookup and does not
+descend into them. Reading a parent directory may itself obtain entry metadata.
+Excluded content is absent from the totals. JSON reports the requested paths,
+`ExcludedCount`, actual `ExcludedMatches`, and `Complete: false` when one is encountered; `ScopeComplete`
+indicates whether the remaining paths were fully read. An unmatched exclusion or an equivalent path with a different spelling is
+reported as an issue and exits nonzero. A successful scoped scan exits zero; read failures, limits, or cancellation exit nonzero. This lexical
+filter is not a security boundary against paths changing during a scan. An
+unmatched filter is detected after traversal, so an incorrect spelling can
+allow content to be inspected before the warning. Excluding a symlink does not
+exclude the same files reachable through another path.
+
+### Compare disk growth
+
+Save two `sirsi analyze --json` results from the same root and scope at least an
+hour apart, then compare them locally:
+
+```sh
+sirsi disk-growth --before /path/to/first.json --after /path/to/second.json --json
+```
+
+The report shows the observed allocated-byte change, its rate per 24 hours,
+volume availability when known, and whether it meets the default 1 GiB/day
+threshold. Override that threshold with `--threshold` in bytes per day. The
+stable `AlertKey` identifies the root and UTC day for a future alert consumer;
+the default command does not schedule scans, persist deduplication, or send alerts.
+Snapshots are supplied by the user, not authenticated by this command. Version 1
+includes a stable local fingerprint derived from the machine identity and root
+filesystem metadata; treat saved reports as sensitive because that fingerprint
+can correlate reports from the same root. Matching fingerprints are a useful
+comparability check, not proof of identity or protection against forged input.
+A path may refer to a different filesystem between observations. Hard links, APFS
+clones, snapshots and concurrent writes also limit the meaning of the estimates;
+they are not a promise of reclaimable space. The command never deletes files.
+
+To retain an advisory in the local Ma’at casebook when the threshold is met,
+add `--record-alert`. One advisory is retained per root, scope, threshold and
+UTC day. A repeat returns the first recorded advisory; the current comparison
+may differ. The journal stores hashes and measurements rather than root paths
+or excluded names. If recording or output fails, inspect the same casebook
+before retrying because the advisory may already exist. Recording is supported
+on Unix platforms only and does not send an OS notification or delete data.

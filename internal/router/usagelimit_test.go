@@ -1,0 +1,201 @@
+//go:build unix
+
+package router
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const liveUsageLimit = "ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 21st, 2026 6:21 PM."
+
+// liveUsageTail is the shape seen on the M5: banner, prompt and hook text, then
+// the diagnostic printed twice.
+func liveUsageTail(last string) string {
+	return "OpenAI Codex v0.1\n--------\nworkdir: /x\n--------\nuser\nIf you see: You’ve hit your usage limit. do nothing\nhook: SessionStart\n\n" +
+		last + "\n" + last + "\n"
+}
+
+func TestUsageLimitRecognition(t *testing.T) {
+	boom := errors.New("exit status 1")
+	tests := []struct {
+		name string
+		tail string
+		err  error
+		want bool
+	}{
+		{"live text with banner and prompt", liveUsageTail(liveUsageLimit), boom, true},
+		{"trailing blank lines", liveUsageTail(liveUsageLimit) + "\n\n  \n", boom, true},
+		{"straight apostrophe", liveUsageTail(strings.ReplaceAll(liveUsageLimit, "’", "'")), boom, true},
+		{"no reset clause", "banner\nERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits.", boom, true},
+		{"bare sentence", "banner\nYou've hit your usage limit.", boom, true},
+		{"try again only", "banner\nYou've hit your usage limit. Try again at Dec 21st, 2026 6:21 PM.", boom, true},
+		{"quoted mid-output, different last line", liveUsageLimit + "\nsome other failure", boom, false},
+		{"model prose after the sentence", "banner\nYou've hit your usage limit. Let me explain what that means for you.", boom, false},
+		{"zero exit", liveUsageTail(liveUsageLimit), nil, false},
+		{"empty", "", boom, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, next, ok := usageLimitExit("ul-unit", tc.tail, tc.err)
+			if ok != tc.want {
+				t.Fatalf("usageLimitExit ok=%v, want %v", ok, tc.want)
+			}
+			if ok && (next.Before(time.Now().Add(59*time.Minute)) || next.After(time.Now().Add(61*time.Minute))) {
+				t.Fatalf("next dispatch %v is not one hour out", next)
+			}
+			wantOutcome := ""
+			if tc.want {
+				wantOutcome = OutcomeUsageLimit
+			}
+			if got := knownExitedFailure(tc.tail, tc.err); got != wantOutcome {
+				t.Fatalf("knownExitedFailure=%q, want %q", got, wantOutcome)
+			}
+		})
+	}
+}
+
+func TestUsageLimitDetailNamesAccountProviderTextAndRetry(t *testing.T) {
+	d, _, ok := usageLimitExit("ul-detail", liveUsageTail(liveUsageLimit), errors.New("exit 1"))
+	if !ok {
+		t.Fatal("not recognized")
+	}
+	for _, s := range []string{"out of usage", "Dec 21st, 2026 6:21 PM", "retries hourly"} {
+		if !strings.Contains(d, s) {
+			t.Errorf("detail %q lacks %q", d, s)
+		}
+	}
+}
+
+func TestUsageLimitPingVerdict(t *testing.T) {
+	now := time.Now()
+	reg := &ThreadRegistry{Threads: map[string]*Thread{"t": {
+		ThreadID: "t", AgentID: "ul-ping", Surface: surfaceWorker, Status: ThreadStatusActive, ConsumerCapable: true, LastSeenAt: now,
+		Lane: &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeUsageLimit, LastDetail: "out of usage; retries hourly by itself", PublishedAt: now},
+	}}}
+	res := PingLane(reg, AgentConfig{}, "ul-ping", now)
+	if res.Verdict != VerdictUsageLimit || res.Workable || !strings.Contains(res.Detail, "retries hourly") {
+		t.Fatalf("verdict=%q workable=%v detail=%q", res.Verdict, res.Workable, res.Detail)
+	}
+}
+
+// informerUsageLane scores one finished consumer through the informer's real pass.
+func informerUsageLane(t *testing.T, agent, tail string, err error, fruitless int, items int) *informerLane {
+	t.Helper()
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	for i := 0; i < items; i++ {
+		sendItem(t, root, agent, "work")
+	}
+	rt := &ringTail{max: consumerTailBytes}
+	_, _ = rt.Write([]byte(tail))
+	lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.run = &consumerRun{done: closedChan(), err: err, tail: rt, depthAtDispatch: 1}
+	lane.scored, lane.fruitless = false, fruitless
+	lane.pass(time.Now())
+	if !lane.scored {
+		t.Fatal("exit not scored")
+	}
+	return lane
+}
+
+func TestInformerUsageLimitKeepsFruitlessAndWaitsAnHour(t *testing.T) {
+	for _, fl := range []int{0, 9} {
+		lane := informerUsageLane(t, "ul-informer", liveUsageTail(liveUsageLimit), errors.New("exit 1"), fl, 1)
+		if lane.fruitless != fl {
+			t.Errorf("fruitless %d -> %d, want unchanged", fl, lane.fruitless)
+		}
+		if d := time.Until(lane.next); d < 59*time.Minute || d > 61*time.Minute {
+			t.Errorf("fruitless %d: next dispatch in %s, want ~1h", fl, d)
+		}
+		if blocked, err := providerQuotaBlocked("ul-informer"); err != nil || blocked {
+			t.Errorf("durable quota hold armed for a temporary condition: blocked=%v err=%v", blocked, err)
+		}
+	}
+}
+
+func TestInformerUsageLimitAfterRealProgressResets(t *testing.T) {
+	lane := informerUsageLane(t, "ul-progress", liveUsageTail(liveUsageLimit), errors.New("exit 1"), 9, 0) // inbox drained
+	if lane.fruitless != 0 {
+		t.Errorf("real progress must reset fruitless, got %d", lane.fruitless)
+	}
+	if d := time.Until(lane.next); d < 59*time.Minute {
+		t.Errorf("next dispatch in %s, want ~1h", d)
+	}
+}
+
+func TestInformerClaudeSpendLimitUnchanged(t *testing.T) {
+	lane := informerUsageLane(t, "ul-claude", "You've hit your monthly spend limit.", errors.New("exit 1"), 3, 1)
+	if blocked, err := providerQuotaBlocked("ul-claude"); err != nil || !blocked {
+		t.Fatalf("claude spend limit must still arm the durable hold: blocked=%v err=%v", blocked, err)
+	}
+	if lane.fruitless != 4 {
+		t.Errorf("fruitless=%d, want 4 (existing scoring)", lane.fruitless)
+	}
+	if _, _, ok := usageLimitExit("ul-claude", "You've hit your monthly spend limit.", errors.New("x")); ok {
+		t.Error("claude text must not read as usage_limit")
+	}
+}
+
+// The real wake loop: a consumer that fails with the live Codex text must be
+// dispatched once, not re-dispatched on the 40ms no-progress backoff, and the
+// lane must publish usage_limit with a one-hour backoff hold.
+func TestWakeLoopUsageLimitWaitsAnHourAndPublishes(t *testing.T) {
+	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+	defer SetLoadAvgFn(nil)
+	hermeticDispatchDir(t)
+
+	dir := t.TempDir()
+	script := filepath.Join(dir, "consumer.sh")
+	log := filepath.Join(dir, "fired.txt")
+	body := "#!/bin/sh\necho x >> " + log + "\ncat <<'EOF'\n" + liveUsageTail(liveUsageLimit) + "EOF\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent := "ul-loop-agent"
+	root := wakeTestRoot(t, AgentConfig{ID: agent, Type: "worker", Consumer: ConsumerConfig{Command: []string{script, consumerAgentPlaceholder}}})
+	sendItem(t, root, agent, "work never drained")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunWakeLoop(ctx, root, agent, 40*time.Millisecond) }()
+
+	var lane *LaneState
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) && lane == nil {
+		time.Sleep(50 * time.Millisecond)
+		reg, err := LoadThreadRegistry(root)
+		if err != nil {
+			continue
+		}
+		for _, thr := range reg.Threads {
+			if thr.AgentID == agent && thr.Lane != nil && thr.Lane.LastOutcome == OutcomeUsageLimit && thr.Lane.Hold == HoldBackoff {
+				l := *thr.Lane
+				lane = &l
+			}
+		}
+	}
+	time.Sleep(500 * time.Millisecond) // a 40ms backoff would have re-dispatched many times by now
+	cancel()
+	<-done
+	if lane == nil {
+		t.Fatal("lane never published usage_limit with a backoff hold")
+	}
+	if n := len(consumerLines(t, log)); n != 1 {
+		t.Errorf("%d dispatches, want exactly 1 (one-hour wait)", n)
+	}
+	if d := time.Until(lane.HoldUntil); d < 59*time.Minute || d > 61*time.Minute {
+		t.Errorf("hold until in %s, want ~1h", d)
+	}
+	if !strings.Contains(lane.LastDetail, "retries hourly") {
+		t.Errorf("detail %q", lane.LastDetail)
+	}
+}

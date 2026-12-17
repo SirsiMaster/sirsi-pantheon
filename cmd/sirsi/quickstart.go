@@ -41,7 +41,9 @@ func runQuickstart(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("scan failed: %w", err)
 	}
 	jackal.EnrichAdvisory(res)
-	_ = jackal.Persist(res, elapsed)
+	if err := jackal.Persist(res, elapsed); err != nil {
+		return fmt.Errorf("scan persistence: %w", err)
+	}
 
 	if len(res.Findings) == 0 {
 		fmt.Println(green.Render("  Your machine is clean. No waste found."))

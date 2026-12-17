@@ -77,6 +77,16 @@ import (
 // (see the comment above).
 const spoolTrustGroupEnv = "SIRSI_RELAY_TRUST_GROUP"
 
+// sleepCtx sleeps d or until ctx is done, whichever comes first.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
 func laneModesFromRoot(st os.FileInfo) (dirMode, fileMode os.FileMode, trustGID int) {
 	if st.Mode().Perm()&0o020 == 0 {
 		return 0o700, 0o600, -1
@@ -282,10 +292,13 @@ type spoolRequest struct {
 
 // spoolResponse is one file in <spool>/<agent>/res/.
 type spoolResponse struct {
-	Status         int    `json:"status"`
-	Body           []byte `json:"body"`
+	Status int    `json:"status"`
+	Body   []byte `json:"body"`
+	// Undelivered carries THIS lane's own refused-held-write notices (optional;
+	// old clients ignore it, old relays never set it).
+	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
 	outcomeUnknown bool
-	unsentMaatRead bool
+	unsentRead     string // method name of a pure read that provably never reached the service
 }
 
 // SpoolDir returns the spool directory named by a spool:// URL, or "" when the
@@ -306,6 +319,14 @@ type spoolTransport struct {
 	now   func() time.Time
 	seqMu sync.Mutex
 	seq   uint64
+	poll  time.Duration // response poll backstop; zero means spoolPoll (tests only)
+}
+
+func (t *spoolTransport) pollInterval() time.Duration {
+	if t.poll > 0 {
+		return t.poll
+	}
+	return spoolPoll
 }
 
 type spoolResponseBody struct {
@@ -463,6 +484,12 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return fmt.Errorf("spool: %s id %s: OUTCOME UNKNOWN — a relay consumed the request but no response arrived (%s); re-query before retrying a mutation", method, id, cause)
 	}
+	// Watch res/ BEFORE the first response check: EV_CLEAR keeps an event that
+	// lands between that check and the wait queued, so no arrival is lost. A
+	// waker error or a missing directory only costs the poll backstop.
+	waker, _ := newDirWaker()
+	defer waker.close()
+	_ = waker.add("res", filepath.Join(t.root, resDir))
 	for {
 		if err := callCtx.Err(); err != nil {
 			return nil, uncertain(err.Error())
@@ -489,14 +516,13 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, unknownResp(fmt.Sprintf("body over %d bytes", spoolMaxResponse))
 			}
 			rootTransferred = true
+			NoteUndelivered(sr.Undelivered)
 			return &http.Response{StatusCode: sr.Status, Status: http.StatusText(sr.Status), Header: http.Header{"Content-Type": {"application/json"}},
 				Body: &spoolResponseBody{root: root, path: resPath, reader: bytes.NewReader(sr.Body)}, ContentLength: int64(len(sr.Body)), Request: r}, nil
 		}
-		select {
-		case <-callCtx.Done():
-			return nil, uncertain(callCtx.Err().Error())
-		case <-time.After(spoolPoll):
-		}
+		// Returns on a res/ change, the poll backstop, or the call deadline;
+		// the loop top re-checks the context and the response file.
+		waker.wait(callCtx, t.pollInterval())
 	}
 }
 
@@ -677,6 +703,10 @@ type Relay struct {
 	Client *http.Client
 	Log    *slog.Logger
 	now    func() time.Time
+	tally  forwardTally // routine successes, summarized once a minute (relaylog.go)
+
+	noticeMu sync.Mutex
+	notices  map[string][]UndeliveredNotice // per lane; see spool_undelivered.go
 
 	// TrustGroup opts into CheckSpoolDirTrustingGroup instead of the default
 	// single-UID CheckSpoolDir — for a relay deployed under a dedicated service
@@ -699,7 +729,9 @@ type Relay struct {
 	drainPaused      bool
 	unreadable       map[string]bool // lane dirs already reported as not readable by this uid
 	handled          atomic.Int32
-	scans            atomic.Int32 // discovery passes (tests assert no spin under backlog)
+	scans            atomic.Int32  // discovery passes (tests assert no spin under backlog)
+	poll             time.Duration // discovery poll backstop; zero means spoolPoll (tests only)
+	waker            *dirWaker     // owned by the serve goroutine; nil means pure polling
 	// Per-instance deterministic scheduler probe; nil uses real discovery.
 	discoverFn func(context.Context) int
 	// Per-instance directory failure fixture; nil uses the OS reader.
@@ -827,11 +859,22 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 	}()
 	nextObservation := rl.now()
 	rl.recoverInflight()
+	// Wake on directory change, with the poll as backstop. Registration happens
+	// BEFORE the first discovery pass: EV_CLEAR keeps an event raised between a
+	// scan and the wait queued, so an arrival is never lost to that gap.
+	waker, wakeErr := newDirWaker()
+	if wakeErr != nil {
+		rl.Log.Warn("relay: wake-on-arrival unavailable; polling only", "err", wakeErr)
+	}
+	defer waker.close()
+	rl.waker = waker
+	_ = waker.add("", rl.Spool)
 	discover := func(ctx context.Context) int { return rl.discoverTracked(ctx, duties) }
 	if rl.discoverFn != nil {
 		discover = rl.discoverFn
 	}
 	lastSweep := rl.now()
+	defer rl.flushForwardSummary()
 	for {
 		select {
 		case <-ctx.Done():
@@ -852,21 +895,24 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		}
 		if rl.now().Sub(lastSweep) > time.Minute {
 			rl.sweep()
+			rl.flushForwardSummary()
 			lastSweep = rl.now()
 		}
 		// A delivered wake is not proof the request file was claimed yet:
 		// its worker can consume the wake before the forward goroutine runs.
 		// Bound EVERY discovery pass, including continuous fresh wakes, while
 		// independent lane workers keep draining without this polling delay.
-		select {
-		case <-ctx.Done():
-			if waitWorkers {
-				rl.workers.Wait()
-			}
-			return rl.settlementError()
-		case <-time.After(spoolPoll):
-		}
+		// Wakes on a spool-root or lane change, else after the poll; the loop top
+		// handles ctx.Done, so cancellation latency stays at most one poll.
+		waker.wait(ctx, rl.pollInterval())
 	}
+}
+
+func (rl *Relay) pollInterval() time.Duration {
+	if rl.poll > 0 {
+		return rl.poll
+	}
+	return spoolPoll
 }
 
 func (rl *Relay) settlementError() error {
@@ -965,6 +1011,13 @@ func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) in
 	}
 	if lanes, _ := readDir(rl.Spool); lanes != nil {
 		for _, lane := range lanes {
+			// Register BEFORE listing req/ (see serve): the lane dir catches a
+			// req/ created later, req/ catches arrivals. Both are skipped
+			// silently when absent; the poll backstop covers them.
+			if lane.IsDir() {
+				_ = rl.waker.add(lane.Name(), filepath.Join(rl.Spool, lane.Name()))
+				_ = rl.waker.add(lane.Name()+"/req", filepath.Join(rl.Spool, lane.Name(), "req"))
+			}
 			entries, err := readDir(filepath.Join(rl.Spool, lane.Name(), "req"))
 			if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
 				unreadable[lane.Name()] = err
@@ -1138,10 +1191,15 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 	}
 	rl.handled.Add(1)
 	sr := rl.forward(agent, id, inflight)
-	if sr.Status == statusHoldForRetry && sr.unsentMaatRead {
-		// Only initial, provably unsent reads fail without queueing; existing
-		// outbox entries keep their existing retry custody.
-		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: "relay: Ma'at read unavailable; service not reached and read not queued"}})
+	if sr.Status == statusHoldForRetry && sr.unsentRead != "" {
+		// Only initial, provably unsent pure reads fail without queueing: a read
+		// held for minutes is useless (the caller is gone, its signature expired).
+		// Not reached, not queued, safe to retry.
+		what := "relay: " + sr.unsentRead
+		if sr.unsentRead == "MaatRead" {
+			what = "relay: Ma'at read"
+		}
+		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: what + " unavailable; service not reached and read not queued"}})
 		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
 	}
 	if sr.Status == statusHoldForRetry {
@@ -1286,7 +1344,33 @@ const (
 	// committed, so the record is neither re-forwarded (double-commit) nor
 	// dropped: it is parked in failed/ for audit and re-query.
 	outboxUnknown
+	// outboxRejected: the service answered with a non-2xx status, so it did NOT
+	// accept the request. The envelope is parked in failed/ (never re-forwarded,
+	// never called delivered). Settled: the drain continues with later items.
+	outboxRejected
+	// outboxDiscarded: a pure read left in outbox/ by an older relay. Useless
+	// (its caller is gone and its signature expired); removed, settled.
+	outboxDiscarded
 )
+
+// heldRequest returns a held envelope, or the zero value if it cannot be read
+// or parsed (such an item then takes the normal path).
+func heldRequest(path string) spoolRequest {
+	f, err := os.Open(path)
+	if err != nil {
+		return spoolRequest{}
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, spoolMaxEnvelope+1))
+	if err != nil || len(raw) > spoolMaxEnvelope {
+		return spoolRequest{}
+	}
+	var req spoolRequest
+	if json.Unmarshal(raw, &req) != nil {
+		return spoolRequest{}
+	}
+	return req
+}
 
 // retryOutboxOne re-forwards one held request (ADR-069). Three outcomes (SSA
 // #794, 2026-09-27): a held request is removed ONLY on a positively confirmed
@@ -1303,6 +1387,16 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 	}
 	defer rl.endDuty()
 	id := strings.TrimSuffix(filepath.Base(f), ".json")
+	held := heldRequest(f)
+	method := held.Method
+	if isPureRead(method) {
+		// A pure read held by an older relay: its caller is long gone and its
+		// signature expired, so forwarding it only earns a 401. Settled discard.
+		if err := os.Remove(f); err != nil {
+			return outboxHeld
+		}
+		return outboxDiscarded
+	}
 	inflight := filepath.Join(rl.Spool, agent, "inflight", id+".json")
 	if err := os.MkdirAll(filepath.Dir(inflight), 0o700); err != nil {
 		return outboxHeld // could not stage — leave it in the outbox, stop the drain
@@ -1341,12 +1435,24 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.Log.Error("relay: could not park unknown outbox outcome; retained inflight and refused retry", "agent", agent, "id", id, "err", parkErr)
 		}
 		return outboxUnknown
-	default:
+	case sr.Status >= 200 && sr.Status < 300:
 		if !rl.removeSettledInflight(inflight) {
 			return outboxUnknown
 		}
 		rl.Log.Info("relay: held request delivered on retry", "agent", agent, "id", id, "status", sr.Status)
 		return outboxDelivered
+	default:
+		// The service answered and did NOT accept it (a stale signature is a 401).
+		// The client was told it was queued, so keep the envelope in failed/ for
+		// audit; never delete it, never re-forward it, never call it delivered.
+		if _, parkErr := rl.parkInflightInFailed(agent, id); parkErr != nil {
+			rl.settlementFailed.Store(true)
+			rl.Log.Error("relay: could not park rejected outbox request; retained inflight and refused retry", "agent", agent, "id", id, "method", method, "status", sr.Status, "err", parkErr)
+			return outboxUnknown
+		}
+		rl.Log.Error("relay: held request REJECTED on retry — NOT delivered, kept in failed custody", "agent", agent, "id", id, "method", method, "status", sr.Status)
+		rl.recordUndelivered(agent, id, held, sr.Status)
+		return outboxRejected
 	}
 }
 
@@ -1359,8 +1465,22 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 func (rl *Relay) drainOutbox(ctx context.Context, agent string) int {
 	held, _ := filepath.Glob(filepath.Join(rl.Spool, agent, "outbox", "*.json"))
 	sort.Strings(held)
+	discarded := 0
+	defer func() {
+		if discarded > 0 {
+			rl.Log.Info("relay: discarded held pure reads from outbox", "agent", agent, "count", discarded)
+		}
+	}()
 	for i, f := range held {
-		if ctx.Err() != nil || rl.retryOutboxOne(ctx, agent, f) != outboxDelivered {
+		if ctx.Err() != nil {
+			return len(held) - i
+		}
+		out := rl.retryOutboxOne(ctx, agent, f)
+		if out == outboxDiscarded {
+			discarded++
+		}
+		// Delivered, rejected and discarded items are settled; later items go on.
+		if out != outboxDelivered && out != outboxRejected && out != outboxDiscarded {
 			// Stop at the frontier. Count the rest as unresolved so the caller
 			// schedules a backed-off re-wake to drain from here next time.
 			return len(held) - i
@@ -1424,6 +1544,10 @@ func (rl *Relay) serveOnce() int {
 // publish writes the response file atomically.
 func (rl *Relay) publish(agent, id string, sr spoolResponse) error {
 	resPath := filepath.Join(rl.Spool, agent, "res", id+".json")
+	// Only this lane's notices, and never on a response near the size ceiling.
+	if len(sr.Body) < spoolMaxResponse/2 {
+		sr.Undelivered = rl.noticesFor(agent)
+	}
 	fileMode := os.FileMode(0o600)
 	if rl.TrustGroup != "" {
 		fileMode = 0o640
@@ -1608,11 +1732,12 @@ var outboxRetryBackoff = 30 * time.Second
 
 // queuedForRetryResponse is what a client sees when its message was durably held
 // because the service was unreachable: not an error, not OUTCOME UNKNOWN —
-// accepted, will deliver in order when the cloud is reachable (ADR-069 §2.3).
+// held, delivered in order if the service returns inside its 60 s signature
+// window (ADR-069 §2.3, and its "Known gap" section for what happens after).
 func queuedForRetryResponse(id string) spoolResponse {
 	b, _ := json.Marshal(wireResponse{Error: &wireError{
 		Name:    "queued",
-		Message: "relay: " + id + " QUEUED_FOR_RETRY — service unreachable; held durably and will deliver in order when the cloud is reachable",
+		Message: "relay: " + id + " QUEUED_FOR_RETRY — service unreachable; held on this host and delivered in order only if the service returns within about a minute; after that the service refuses it (its signature expires), it is kept in failed/ on this host and NOT delivered, so check before relying on it",
 	}})
 	return spoolResponse{Status: http.StatusAccepted, Body: b}
 }
@@ -1696,6 +1821,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	forwardClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	t0 := time.Now()
 	resp, err := forwardClient.Do(httpReq)
 	// rs-30 SAFE re-dial (ADR-062 relay trust boundary): if the first attempt
 	// PROVABLY never reached the service (neverReachedService — a dial/DNS-phase
@@ -1725,7 +1851,11 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 			// Every attempted forward was classified never sent. The caller
 			// decides whether to hold the request or return a read failure.
 			rl.Log.Warn("relay: service unreachable before request was sent", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
-			return spoolResponse{Status: statusHoldForRetry, unsentMaatRead: req.Method == "MaatRead"}
+			sr := spoolResponse{Status: statusHoldForRetry}
+			if !queued && isPureRead(req.Method) {
+				sr.unsentRead = req.Method
+			}
+			return sr
 		}
 		return unknown("service unreachable or connection lost: " + err.Error())
 	}
@@ -1737,7 +1867,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	if len(body) > spoolMaxResponse {
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
-	rl.Log.Info("relay: forwarded", "agent", agent, "method", req.Method, "id", id, "status", resp.StatusCode)
+	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: resp.StatusCode == http.StatusBadGateway}
 }
 

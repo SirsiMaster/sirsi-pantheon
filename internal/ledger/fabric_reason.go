@@ -64,6 +64,8 @@ func FabricLaneReason(state string, r FabricReach, rt *routerstore.LaneOperation
 		return "the lane's consumer cannot log in; needs a person to sign in"
 	case router.VerdictUnreachable:
 		return "its worker stopped reporting"
+	case router.VerdictUsageLimit:
+		return "the provider account on this Mac is out of usage; the lane retries hourly by itself"
 	case "PROVIDER_QUOTA":
 		return "provider quota reached; waiting for it to clear"
 	case router.VerdictLive, router.VerdictWakeable:

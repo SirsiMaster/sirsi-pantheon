@@ -10,6 +10,8 @@ import (
 
 // PersistedScan is a ScanResult with metadata for disk storage.
 type PersistedScan struct {
+	Coverage   string                       `json:"coverage"`
+	Incomplete []string                     `json:"incomplete_stages,omitempty"`
 	Timestamp  time.Time                    `json:"timestamp"`
 	DurationMs int64                        `json:"duration_ms"`
 	TotalSize  int64                        `json:"total_size"`
@@ -63,6 +65,17 @@ func Persist(result *ScanResult, duration time.Duration) error {
 		RulesHit:   result.RulesWithFindings,
 		ByCategory: result.ByCategory,
 	}
+	// Callers that do not run the full orchestration cannot attest full coverage.
+	ps.Coverage = "unverified"
+	if result.FullScan {
+		ps.Coverage = "no_reported_errors"
+	}
+	if len(result.Errors) > 0 {
+		ps.Coverage = "partial"
+		for _, ruleErr := range result.Errors {
+			ps.Incomplete = append(ps.Incomplete, ruleErr.RuleName)
+		}
+	}
 
 	for _, f := range result.Findings {
 		pf := PersistedFinding{
@@ -95,7 +108,7 @@ func Persist(result *ScanResult, duration time.Duration) error {
 		return fmt.Errorf("marshal findings: %w", err)
 	}
 
-	return os.WriteFile(LatestScanPath(), data, 0644)
+	return saveScan(LatestScanPath(), data)
 }
 
 // LoadLatest reads the most recent persisted scan from disk.

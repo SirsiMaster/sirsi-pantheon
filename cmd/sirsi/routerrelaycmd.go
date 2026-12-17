@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -59,12 +60,18 @@ by default: leaving it empty preserves exact single-UID behavior.`,
 			home, _ := os.UserHomeDir()
 			spool = filepath.Join(home, ".sirsi", "relay")
 		}
+		var logOut io.Writer = cmd.ErrOrStderr()
+		logNote := ""
+		if logOut == io.Writer(os.Stderr) { // launchd holds stderr's file open in append mode
+			home, _ := os.UserHomeDir()
+			logOut, logNote = routerstore.OpenRelayLog(os.Stderr, routerstore.RelayLogCandidates(home, spool)...)
+		}
 		rl := &routerstore.Relay{
 			Spool:      spool,
 			Base:       base,
 			Token:      tok,
 			TrustGroup: strings.TrimSpace(os.Getenv("SIRSI_RELAY_TRUST_GROUP")),
-			Log:        slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)),
+			Log:        slog.New(slog.NewTextHandler(logOut, nil)),
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -72,7 +79,13 @@ by default: leaving it empty preserves exact single-UID behavior.`,
 		if rl.TrustGroup != "" {
 			trustNote = fmt.Sprintf(" (trusting group %q)", rl.TrustGroup)
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "router relay: spool %s → %s (token held here only)%s\n", spool, base, trustNote)
+		fmt.Fprintf(logOut, "router relay: spool %s → %s (token held here only)%s\n", spool, base, trustNote)
+		if logNote != "" {
+			fmt.Fprintf(logOut, "router relay: %s\n", logNote)
+		}
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			return rl.ServeRefreshing(ctx, exe, 0, 0)
+		}
 		return rl.Serve(ctx)
 	},
 }

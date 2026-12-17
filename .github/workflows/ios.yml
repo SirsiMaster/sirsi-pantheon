@@ -41,7 +41,7 @@ jobs:
         run: make ios-framework
 
       - name: Install xcodegen
-        run: brew install xcodegen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: Generate Xcode project
         working-directory: ios
@@ -91,7 +91,7 @@ jobs:
 
       - name: Install tools
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           gem install fastlane
 
       - name: Build xcframework

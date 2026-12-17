@@ -144,7 +144,13 @@ final class TrashReceiptTests: XCTestCase {
         let read = CommandExecution(stdout: try JSONEncoder().encode(page), exitCode: 0, childState: .exitConfirmed)
         await workflow.loadInitial { read }
         XCTAssertEqual(workflow.phase, .browsing); XCTAssertNil(workflow.approval)
-        workflow.toggle(entries[0])
+        workflow.setSelected(entries[0], selected: true)
+        workflow.setSelected(entries[0], selected: true)
+        XCTAssertEqual(workflow.selected, [entries[0].path], "repeated checkbox state must not toggle it off")
+        workflow.setSelected(entries[0], selected: false)
+        workflow.setSelected(entries[0], selected: false)
+        XCTAssertTrue(workflow.selected.isEmpty, "repeated deselection must stay deselected")
+        workflow.setSelected(entries[0], selected: true)
         let chosen = TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [entries[0]])
         let ready = try preview(chosen)
         var selectionReads = 0
@@ -157,6 +163,9 @@ final class TrashReceiptTests: XCTestCase {
         }
         XCTAssertEqual(selectionReads, 1); XCTAssertEqual(workflow.phase, .ready)
         workflow.prepareApproval(); XCTAssertNotNil(workflow.approval)
+        workflow.setSelected(entries[0], selected: false)
+        XCTAssertEqual(workflow.selected, [entries[0].path], "reviewed selection cannot change outside browsing")
+        XCTAssertNotNil(workflow.approval)
         // A cursor is browse metadata, not consent; page navigation invalidates
         // the reviewed manifest and never calls an apply closure.
         await workflow.loadPage { read }
@@ -184,7 +193,8 @@ final class TrashReceiptTests: XCTestCase {
         await workflow.loadInitial { CommandExecution(stdout: try! JSONEncoder().encode(blocked), exitCode: 0, childState: .exitConfirmed) }
         XCTAssertEqual(workflow.phase, .browsing)
         XCTAssertEqual(workflow.page?.next, cursor)
-        workflow.toggle(base.entries[0]); XCTAssertTrue(workflow.selected.isEmpty)
+        workflow.setSelected(base.entries[0], selected: true)
+        XCTAssertTrue(workflow.selected.isEmpty, "stale checkbox callback must not select an entry absent from the current page")
         workflow.prepareApproval(); XCTAssertNil(workflow.approval)
         workflow.showPage(); XCTAssertEqual(workflow.phase, .browsing)
         let later = TrashPage(schema: blocked.schema, status: "page", uid: base.uid, root: base.root,

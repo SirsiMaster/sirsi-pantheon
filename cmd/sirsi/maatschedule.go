@@ -288,7 +288,7 @@ resources) or resource=PID (one). Multi-resource does not combine with
 // printFloorGrant prints a bounded floor-share grant: a grant, not a
 // refusal, so it exits 0 (owner directive 2026-09-26: never a lockout).
 func printFloorGrant(r *schedule.Reservation) {
-	fmt.Printf("𓆄 granted FLOOR: %d cores on %s (%s)\n", r.Cores, r.Resource, r.Reason)
+	fmt.Printf("𓆄 granted FLOOR: %d cores on %s (%s)  (id %s)\n", r.Cores, r.Resource, r.Reason, r.ID)
 	if len(r.PendingCedes) > 0 {
 		fmt.Println("    open cede requests — answer to get more than the floor:")
 		for _, id := range r.PendingCedes {

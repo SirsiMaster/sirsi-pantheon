@@ -32,6 +32,8 @@ def bullets(b):
                 out.append('\n'.join(cur));cur=[];plain=False
             elif cur:
                 cur.append(line)
+        elif cur and line.startswith('Refs:'):
+            cur.append('  '+line)
         elif cur and line.startswith('  '):
             cur.append(line)
         elif plain:

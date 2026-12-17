@@ -1,0 +1,1 @@
+- Include hidden entries in disk analysis, report incomplete scans, and show estimated allocated space alongside logical size.

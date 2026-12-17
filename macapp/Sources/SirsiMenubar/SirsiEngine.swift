@@ -30,9 +30,18 @@ struct ScanResult: Decodable {
     let totalSize: Int64
     let timestamp: String
     let findings: [Finding]
+    let coverage: String?
+
+    var coverageWarning: String? {
+        switch coverage {
+        case "no_reported_errors": return nil
+        case "partial": return "Some scan stages failed. These findings are incomplete."
+        default: return "The completeness of these saved findings is unverified."
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case timestamp, findings
+        case timestamp, findings, coverage
         case totalSize = "total_size"
     }
 }
@@ -153,11 +162,9 @@ struct CommandResult: Decodable {
 // both sources. The surface only RENDERS what Go already decided; it never
 // re-aggregates fabric state.
 
-// RBAgentHealth mirrors agent_health[]. The three auth outcomes are distinct on
-// purpose (honest-auth, ADR-026): only needsLogin is an ACTIONABLE blocker the
-// operator can clear by re-authing. degraded is an inconclusive probe (a cold CLI
-// start that timed out) — informational, never an alarm. authOk==false alone is
-// ambiguous, so the surface branches on needsLogin / degraded, never authOk.
+// RBAgentHealth mirrors agent_health[]. Metadata-only node status reports
+// authentication as unverified; an explicitly supplied diagnostic can report
+// success or an authentication failure. authOk==false alone is ambiguous.
 struct RBAgentHealth: Decodable, Identifiable {
     var id: String { agentType }
     let agentType: String
@@ -739,8 +746,12 @@ final class SirsiEngine: ObservableObject {
     @Published var findings: [Finding] = []
     @Published var totalSize: Int64 = 0
     @Published var scannedAt: String = ""
+    @Published var scanCoverageWarning: String?
     @Published var busy = false
     @Published var lastError: String?
+    @Published var lastScanError: String?
+    @Published private(set) var scanInProgress = false
+    private var scanTask: Task<Void, Never>?
 
     // Whether the app currently holds Full Disk Access. Drives whether the
     // "Grant Full Disk Access…" row is shown — once granted, the nag disappears.
@@ -1427,8 +1438,8 @@ final class SirsiEngine: ObservableObject {
 
     // SAFE = the only set the one-click surface ever trashes (regenerable,
     // trash-first). CAUTION is shown for transparency but never one-click cleaned.
-    var safe: [Finding] { findings.filter { $0.severity == "safe" }.sorted { $0.sizeBytes > $1.sizeBytes } }
-    var caution: [Finding] { findings.filter { $0.severity == "caution" }.sorted { $0.sizeBytes > $1.sizeBytes } }
+    var safe: [Finding] { findings.filter { $0.severity == "safe" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
+    var caution: [Finding] { findings.filter { $0.severity == "caution" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
     var safeBytes: Int64 { safe.reduce(0) { $0 + $1.sizeBytes } }
     var cautionBytes: Int64 { caution.reduce(0) { $0 + $1.sizeBytes } }
 
@@ -1446,6 +1457,7 @@ final class SirsiEngine: ObservableObject {
         findings = res.findings
         totalSize = res.totalSize
         scannedAt = Self.prettyDate(res.timestamp)
+        scanCoverageWarning = res.coverageWarning
         onTitle?(titleLabel())
     }
 
@@ -1468,15 +1480,39 @@ final class SirsiEngine: ObservableObject {
     // healthy until the first diagnose populates healthStatus.
     var titleStatus: String { healthStatus.isEmpty ? "green" : healthStatus }
 
-    // rescan runs a fresh `sirsi scan`, then reloads.
-    func rescan() async {
-        busy = true; lastError = nil
-        let receipt = await Self.runCaptured(args: ["scan"])
-        if !(receipt.complete && receipt.exitCode == 0) {
-            lastError = Self.firstMeaningful(receipt.issue ?? Self.stripANSI(receipt.stderr + receipt.stdout))
+    // The engine owns the task so navigation cannot create another scan or
+    // lose the cancellation control while the original scan is still running.
+    func startScan(operation: (@MainActor () async -> Void)? = nil) {
+        guard !scanInProgress else { return }
+        scanInProgress = true
+        scanTask = Task {
+            if let operation { await operation() } else { await rescan() }
+            scanInProgress = false
+            scanTask = nil
         }
+    }
+
+    func cancelScan() { scanTask?.cancel() }
+
+    // rescan runs a fresh `sirsi scan`, then reloads.
+    private func rescan() async {
+        busy = true; lastError = nil; lastScanError = nil
+        // A full scan can traverse large development trees. It needs a longer
+        // budget than ordinary short reads, while capture remains cancellable.
+        let receipt = await Self.runCaptured(args: ["scan"], timeout: 300)
+        applyScanReceipt(receipt)
         busy = false
         refresh()
+    }
+
+    func applyScanReceipt(_ receipt: CommandExecution) {
+        if !(receipt.complete && receipt.exitCode == 0) {
+            lastError = Self.firstMeaningful(receipt.issue ?? Self.stripANSI(receipt.stderr + receipt.stdout))
+            lastScanError = lastError
+        } else {
+            lastScanError = nil
+            lastError = nil
+        }
     }
 
     // cleanSafe applies the SAFE-only clean via the Go CLI (no --include-caution),

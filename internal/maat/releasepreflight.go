@@ -3,6 +3,7 @@ package maat
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ type ReleaseContractPreflight struct {
 	SchemaVersion int                  `json:"schema_version"`
 	Root          string               `json:"root"`
 	Fingerprint   string               `json:"fingerprint"`
+	ReviewDigest  string               `json:"review_digest"`
 	Files         []ObservedSourceFile `json:"files"`
 	Verdict       MaatVerdict          `json:"verdict"`
 }
@@ -129,6 +131,43 @@ var releaseContractRequirements = []releaseContractRequirement{
 		Hint: "Publish the cask through the one canonical render, readback, and verify route; remove every mutable duplicate publisher.",
 	},
 	{
+		// Presence checks only: they do not prove workflow ordering or that
+		// the helper was executed. Artifact and fixture evidence is separate.
+		ID: "cask-custody-workflow", Path: ".github/workflows/release.yml",
+		Needles: []string{
+			`name: pantheon-release-custody-${{ github.run_id }}`,
+			`[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] ||`,
+			`CLI="$(python3 -B scripts/prepare-cask-cli.py`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release render`,
+			`"${PANTHEON_CASK_CLI:?}" cask-release verify`,
+		},
+		Hint: "Restore same-run custody and the verified bundled CLI for Cask render and readback, then re-run this source preflight.",
+	},
+	{
+		ID: "cask-custody-verification", Path: "scripts/prepare-cask-cli.py",
+		Needles: []string{
+			`record.get('commit') != commit or record.get('version') != version`,
+			`custody.sha(regular(source / name)) != expected`,
+			`custody.sha(regular(public_dmg)) != record['sha256'][names[0]]`,
+			`custody.inspect_app_archive(archive)`,
+			`info.get('CFBundleIdentifier') != 'ai.sirsi.pantheon'`,
+			`info.get('CFBundleShortVersionString') != version`,
+			`certificate leaf[subject.OU] = "9D382WV988"`,
+			`(app, 'ai.sirsi.pantheon'), (cli, 'sirsi')`,
+			`'/usr/bin/codesign', '--verify', '--strict', '--deep', '-R', requirement`,
+		},
+		Hint: "Restore source, public artifact, archive, bundle and signer identity checks before using the custody CLI.",
+	},
+	{
+		ID: "cask-custody-archive", Path: "scripts/release-custody.py",
+		Needles: []string{
+			`def sha(path):`, `h = hashlib.sha256()`, `def inspect_app_archive(path):`,
+			`raise RuntimeError('app archive entry traverses symlink')`,
+			`raise RuntimeError('app archive symlink escapes app')`,
+		},
+		Hint: "Restore the shared custody digest and bounded app archive inspection used by the Cask helper.",
+	},
+	{
 		ID: "make-target-separation", Path: "Makefile",
 		Needles: []string{"dmg-dev:", "pkg-dev:", "release-dmg:", "release-pkg:", "macapp/Package.swift", "StackLab"},
 		Hint:    "Keep local and commercial targets separate while composing the native menubar, CLI, and Stack Lab payload together.",
@@ -197,9 +236,17 @@ var releaseContractRequirements = []releaseContractRequirement{
 // A failed observation returns a block verdict with an evidence-linked repair
 // hint rather than leaving an operator with an unexplained status.
 func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
+	return preflightReleaseContract(root, observeReleaseSource)
+}
+
+func preflightReleaseContract(root string, observe func(string, string) observedReleaseSource) (ReleaseContractPreflight, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: resolve root: %w", err)
+	}
+	resolvedRoot, err = filepath.Abs(resolvedRoot)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: absolute root: %w", err)
 	}
 	info, err := os.Stat(resolvedRoot)
 	if err != nil {
@@ -210,10 +257,15 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	}
 
 	observed := make(map[string]ObservedSourceFile, len(releaseContractRequirements))
+	snapshots := make(map[string]observedReleaseSource, len(releaseContractRequirements))
 	checks := make([]FloorCheck, 0, len(releaseContractRequirements))
 	findings := make([]ScreenFinding, 0)
 	for _, requirement := range releaseContractRequirements {
-		snapshot := observeReleaseSource(resolvedRoot, requirement.Path)
+		snapshot, ok := snapshots[requirement.Path]
+		if !ok {
+			snapshot = observe(resolvedRoot, requirement.Path)
+			snapshots[requirement.Path] = snapshot
+		}
 		file := snapshot.File
 		observed[requirement.Path] = file
 		if file.Error != "" {
@@ -264,13 +316,34 @@ func PreflightReleaseContract(root string) (ReleaseContractPreflight, error) {
 	if err != nil {
 		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: construct verdict: %w", err)
 	}
-	return ReleaseContractPreflight{
+	result := ReleaseContractPreflight{
 		SchemaVersion: SystemOneSchemaVersion,
 		Root:          resolvedRoot,
 		Fingerprint:   "sha256=" + fingerprint,
 		Files:         files,
 		Verdict:       verdict,
-	}, nil
+	}
+	result.ReviewDigest, err = releaseReviewDigest(result)
+	if err != nil {
+		return ReleaseContractPreflight{}, fmt.Errorf("maat release preflight: review digest: %w", err)
+	}
+	return result, nil
+}
+
+// releaseReviewDigest binds the resolved root, observed files and exact verdict
+// to a versioned review identity. It is not an atomic filesystem snapshot.
+func releaseReviewDigest(p ReleaseContractPreflight) (string, error) {
+	raw, err := json.Marshal(struct {
+		Domain      string      `json:"domain"`
+		Root        string      `json:"root"`
+		Fingerprint string      `json:"fingerprint"`
+		Verdict     MaatVerdict `json:"verdict"`
+	}{"sirsi.maat.release-review.v1", p.Root, p.Fingerprint, p.Verdict})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return "sha256=" + hex.EncodeToString(sum[:]), nil
 }
 
 type observedReleaseSource struct {

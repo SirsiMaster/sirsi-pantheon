@@ -64,3 +64,5 @@ then use supported selected lifecycle adoption at a real child-free boundary,
 preserving unrelated sessions and existing holds. Observe a genuine original
 queue item/result before calling the incident resolved. Rollback retains the
 previous exact source and selected prompt; no history or evidence is deleted.
+
+Dec 16 exception (claude-m5-compasspoint only, narrows the #1246 rule): a `claude --print` child cannot register a thread of its own (`ephemeralWorkerSkip` makes `thread register` a no-op) and `bindConsumerThread` already binds its router session to `{{thread}}`, which `taskClaimBindingRefusal` requires of `--thread`. Its prompt therefore claims with `--thread {{thread}}`; the dispatcher binding is still never passed to `sirsi-maat-run`, and Codex lanes keep the original rule.

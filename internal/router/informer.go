@@ -53,6 +53,10 @@ var informerGateFn = dispatchGatesOpen
 // negative control); TestStallPolicyIsShared pins it to applyConsumerStall.
 var informerStallFn = applyConsumerStall
 
+// informerTaskLoadFn reads the lane's ledger load; a var ONLY as a test seam so a
+// ledger-only read failure can be exercised with a readable inbox.
+var informerTaskLoadFn = LaneTaskLoad
+
 // informerLaneThreadFn finds the lane's registered thread; a var ONLY as a test
 // seam (negative control: an empty ThreadID publishes nowhere).
 var informerLaneThreadFn = laneThreadID
@@ -145,6 +149,14 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 		return nil
 	}
 
+	// Serving at least one lane: publish the pidfile (A32 load-bearing
+	// recognition). The no-lane path above returned without writing anything.
+	if cleanup, perr := writeInformerPidFile(); perr != nil {
+		log.Printf("informer: pidfile not written (not load-bearing-protected): %v", perr)
+	} else {
+		defer cleanup()
+	}
+
 	var wg sync.WaitGroup
 	for _, l := range lanes {
 		events, err := subscribe(ctx, l.agentID)
@@ -206,11 +218,20 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 // — everything decisive lives in admission.go.
 func (l *informerLane) pass(now time.Time) {
 	items, lerr := OpenItems(l.routerRoot, l.agentID)
-	tload, terr := LaneTaskLoad(l.routerRoot, l.agentID)
+	tload, terr := informerTaskLoadFn(l.routerRoot, l.agentID)
+	// A dispatch, a score and a stall all require a complete queue read, exactly as
+	// in RunWakeLoop: inbox AND ledger task errors combine into one queueErr.
+	var queueErr error
+	if lerr != nil {
+		queueErr = fmt.Errorf("inbox read failed: %w", lerr)
+	}
 	if terr != nil {
 		tload = TaskLoad{}
+		queueErr = errors.Join(queueErr, fmt.Errorf("ledger task read failed: %w", terr))
 	}
-	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), lerr)
+	_, shown, _ := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)
+	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
+	noteIncompleteQueueRead(l.run, queueErr)
 
 	quotaBlocked, qerr := providerQuotaBlocked(l.agentID)
 	if qerr != nil {
@@ -221,24 +242,31 @@ func (l *informerLane) pass(now time.Time) {
 	// Stall-kill: the wake loop's exact policy (shared applyConsumerStall). l.run
 	// is only ever a consumer this lane spawned or adopted from its own marker.
 	// The stall reason is not persisted: the informer owns no thread record.
-	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, lerr, depth, now, wakeLoopConsumerStall)
-	if l.run != nil && !l.run.running() && !l.scored {
-		l.scored = true
+	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, queueErr, shown, now, wakeLoopConsumerStall)
+	// An exit is scored only against a complete queue read (unknown is not "no
+	// work"); an incomplete pass leaves it unscored for the next one.
+	if l.run != nil && !l.run.running() && !l.scored && queueErr == nil {
 		tail := ""
 		if l.run.tail != nil {
 			tail = l.run.tail.String()
 		}
-		if lerr == nil {
-			l.run.observe(items, tload)
-		}
+		l.run.observe(items, tload)
 		blocked, perr := observeProviderQuotaExit(l.agentID, tail, l.run.err)
 		if perr != nil {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
 			return
 		}
+		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
+		// The informer publishes no lane state; the log line is its record.
+		_, ulNext, usageLimited := usageLimitExit(l.agentID, tail, l.run.err)
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
+			if usageLimited {
+				l.next = ulNext
+			}
+		} else if usageLimited {
+			l.next = ulNext // fruitless unchanged
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
@@ -258,7 +286,7 @@ func (l *informerLane) pass(now time.Time) {
 		}
 	}
 	if d := informerGateFn(dispatchGateInput{
-		RouterRoot: l.routerRoot, AgentID: l.agentID, ThreadID: threadID, Depth: depth, InboxErr: lerr,
+		RouterRoot: l.routerRoot, AgentID: l.agentID, ThreadID: threadID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
 		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
 	}, &l.latch); !d.Open {
@@ -269,6 +297,7 @@ func (l *informerLane) pass(now time.Time) {
 	if err != nil {
 		l.next = now.Add(dispatchFailureBackoff)
 		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
+		recordInformerPush(l.agentID, fmt.Errorf("admission: %w", err))
 		return
 	}
 	l.run, l.scored = run, false
@@ -285,7 +314,7 @@ func (l *informerLane) pass(now time.Time) {
 	}(run)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
-	markDeliveryAttempted(l.routerRoot, l.agentID)
+	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
 }
 
 // markDeliveryAttempted records the informer's push as a DELIVERY-ATTEMPT only
@@ -293,12 +322,14 @@ func (l *informerLane) pass(now time.Time) {
 // "informer", via the same SetWake WakePass uses. It marks only items that have
 // no wake status yet, so it never overwrites another adapter's record, and it
 // never writes acked_at or read_at — `router acknowledge` is their only writer.
-// A marking failure is logged and swallowed: the dispatch already happened.
-func markDeliveryAttempted(routerRoot, agentID string) {
+// A marking failure is logged and returned (never retried or fatal: the dispatch
+// already happened); the caller publishes it so the doctor shows the lane as
+// unreachable rather than delivered.
+func markDeliveryAttempted(routerRoot, agentID string) error {
 	items, err := OpenItems(routerRoot, agentID)
 	if err != nil {
 		log.Printf("informer %s: delivery-attempt mark: inbox read failed: %v", agentID, err)
-		return
+		return fmt.Errorf("mark: inbox read: %w", err)
 	}
 	var todo []work.Item
 	for _, it := range items {
@@ -307,18 +338,21 @@ func markDeliveryAttempted(routerRoot, agentID string) {
 		}
 	}
 	if len(todo) == 0 {
-		return
+		return nil
 	}
 	f, ferr := dispatch.OpenRoot(routerRoot)
 	if ferr != nil {
 		log.Printf("informer %s: delivery-attempt mark: open store: %v", agentID, ferr)
-		return
+		return fmt.Errorf("mark: open store: %w", ferr)
 	}
 	defer func() { _ = f.Close() }()
 	ann := work.WakeAnnotation{Status: WakeStatusAttempted, AttemptedAt: time.Now().UTC().Format(time.RFC3339), Adapter: "informer"}
+	var errs []error
 	for _, it := range todo {
 		if werr := f.SetWake(it.ID, ann); werr != nil {
 			log.Printf("informer %s: delivery-attempt mark failed for %s: %v", agentID, it.ID, werr)
+			errs = append(errs, fmt.Errorf("mark %s: %w", it.ID, werr))
 		}
 	}
+	return errors.Join(errs...)
 }

@@ -52,7 +52,6 @@ class TransportPlan(unittest.TestCase):
     def test_ambiguous_or_unsupported_proxy_settings_fail_closed(self):
         for env in ({'HTTPS_PROXY': 'https://proxy.invalid:443'},
                     {'ALL_PROXY': 'socks5://127.0.0.1:19001', 'all_proxy': 'socks5://127.0.0.1:19002'},
-                    {'ALL_PROXY': 'socks5://127.0.0.1:19001', 'HTTP_PROXY': 'http://proxy.invalid:80'},
                     {'ALL_PROXY': 'socks5://127.0.0.1:0'},
                     {'ALL_PROXY': 'socks5://127.0.0.1:65536'},
                     {'ALL_PROXY': 'socks5://127.0.0.1:999999999999999999999999'}):
@@ -61,6 +60,29 @@ class TransportPlan(unittest.TestCase):
                 self.assertEqual(result.returncode, 78, result.stderr)
                 self.assertNotIn('PLAN_ONLY', result.stdout)
                 self.assertNotIn('19001', result.stderr)
+
+    def test_codex_http_proxy_on_other_port_does_not_conflict_with_socks(self):
+        env = {'ALL_PROXY': 'socks5h://127.0.0.1:19001',
+               'HTTP_PROXY': 'http://127.0.0.1:19002', 'HTTPS_PROXY': 'http://127.0.0.1:19002'}
+        result = self.run_plan(proxy_env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.selected_transport(result.stdout), 'socks')
+        self.assertNotIn('conflicting', result.stderr)
+
+    def test_all_proxy_case_variants_still_conflict(self):
+        result = self.run_plan(proxy_env={'ALL_PROXY': 'socks5h://127.0.0.1:19001',
+                                          'all_proxy': 'socks5h://127.0.0.1:19002'})
+        self.assertEqual(result.returncode, 78)
+        self.assertIn('conflicting runtime proxy settings', result.stderr)
+
+    def test_http_only_proxy_cannot_be_bypassed_or_used_as_socks(self):
+        env = {'HTTP_PROXY': 'http://127.0.0.1:19002'}
+        direct = self.run_plan('--transport', 'direct', proxy_env=env)
+        self.assertEqual(direct.returncode, 78)
+        self.assertIn('must not be bypassed', direct.stderr)
+        auto = self.run_plan(proxy_env=env)
+        self.assertEqual(auto.returncode, 78)
+        self.assertIn('supported runtime SOCKS proxy required', auto.stderr)
 
     def test_explicit_socks_requires_proxy_and_explicit_direct_rejects_http(self):
         self.assertEqual(self.run_plan('--transport', 'socks').returncode, 78)

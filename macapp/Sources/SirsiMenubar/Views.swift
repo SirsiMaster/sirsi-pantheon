@@ -1910,28 +1910,6 @@ struct FleetTile: View {
 // alarm — nothing the user clicks would clear it, so it must not read red
 // (feedback_surfaces_current_actionable_only). A healthy fabric reads calm green.
 
-// openAgentSignIn launches an installed, interactive agent application rather
-// than ejecting an operator into Terminal. Authentication stays user-owned, but
-// Pantheon owns the recovery path: it opens the right app and verifies the
-// fabric again when the person returns.
-@MainActor
-func openAgentSignIn(_ agentType: String) -> Bool {
-    let type = agentType.lowercased()
-    let bundleID: String?
-    if type.contains("claude") {
-        bundleID = "com.anthropic.claudefordesktop"
-    } else if type.contains("codex") || type.contains("openai") {
-        bundleID = "com.openai.codex"
-    } else {
-        bundleID = nil
-    }
-    guard let bundleID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-        return false
-    }
-    NSWorkspace.shared.open(url)
-    return true
-}
-
 // Some evidence views expose a copy affordance for immutable references. This
 // is separate from the retired Terminal workflow: the user remains in the app
 // and can paste a receipt or identifier wherever they choose.
@@ -2219,14 +2197,14 @@ struct RaFabricView: View {
 
                     // ── Inconclusive probes (plain info, never an alarm) ────
                     if !engine.routerDegraded.isEmpty {
-                        SectionLabel("PROBE INCONCLUSIVE — INFORMATIONAL")
+                        SectionLabel("AUTHENTICATION — UNVERIFIED")
                         ForEach(engine.routerDegraded) { h in
                             HStack(alignment: .top, spacing: 8) {
                                 Text("🛈").sirsiFont(.callout)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(h.agentType) — auth check inconclusive")
+                                    Text("\(h.agentType) — authentication not verified")
                                         .sirsiFont(12, weight: .medium)
-                                    Text("The CLI didn't answer in time (a cold start), so we can't confirm login. This is not a logout — it clears on its own and blocks nothing.")
+                                    Text("The agent is present, but this observation does not establish whether authentication works. No login failure is inferred.")
                                         .sirsiFont(.caption).foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -2483,16 +2461,19 @@ struct SectionLabel: View {
     }
 }
 
-// AuthBlockerCard surfaces a REAL logout (needs_login) with an in-app recovery
-// route. Pantheon opens the installed interactive agent, then verifies the Ra
-// fabric when the operator returns; it never turns the problem into a shell
-// command the user must reconstruct.
+func agentAuthRefreshMessage(refreshed: Bool) -> String {
+    refreshed
+        ? "Status refreshed. Authentication may still be unverified; review the current evidence."
+        : "Status could not be refreshed. The previous observation may be stale."
+}
+
+// An explicit authentication failure is distinct from an unverified status.
+// Refreshing the board does not itself prove that the route is repaired.
 struct AuthBlockerCard: View {
     @ObservedObject var engine: SirsiEngine
     let health: RBAgentHealth
     @State private var rechecking = false
     @State private var recheckResult: String?
-    @State private var agentLaunchResult: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2501,55 +2482,35 @@ struct AuthBlockerCard: View {
                     .sirsiFont(16)
                     .foregroundStyle(gold)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(health.agentType) needs re-login")
+                    Text("\(health.agentType) authentication unavailable")
                         .sirsiFont(14, weight: .semibold)
                     Text(blockedNote).sirsiFont(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            Text("Pantheon can open the installed \(health.agentType) app for sign-in. Complete sign-in there, return here, and Pantheon will verify the live fabric.")
+            Text("The configured agent authentication route needs attention. Review the current evidence in Ma'at.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button {
-                    agentLaunchResult = openAgentSignIn(health.agentType)
-                        ? "Opened \(health.agentType). Finish its sign-in, then recheck this fabric."
-                        : "Pantheon could not locate a compatible installed \(health.agentType) app. Open Ma'at for a guided local resolution instead."
-                } label: {
-                    Label("Open \(health.agentType)", systemImage: "arrow.up.forward.app")
-                }.buttonStyle(.borderedProminent).tint(gold)
-                NavLink { MaatWorkspaceView(engine: engine) } label: {
-                    Label("Guided resolution", systemImage: "checkmark.seal")
-                }.buttonStyle(.bordered)
-            }
+            NavLink { MaatWorkspaceView(engine: engine) } label: {
+                Label("Review in Ma'at", systemImage: "checkmark.seal")
+            }.buttonStyle(.bordered)
             Button {
                 rechecking = true
                 recheckResult = nil
                 Task {
-                    await engine.loadRouterBoard()
-                    let stillBlocked = engine.routerAuthBlockers.contains { $0.id == health.id }
-                    recheckResult = stillBlocked
-                        ? "\(health.agentType) is still waiting for its sign-in to finish. Complete the sign-in in the app Pantheon opened, then recheck this fabric here."
-                        : "Rechecked the live fabric — this sign-in blocker is cleared."
+                    let refreshed = await engine.loadRouterBoard(force: true)
+                    recheckResult = agentAuthRefreshMessage(refreshed: refreshed)
                     rechecking = false
                 }
             } label: {
-                Label(rechecking ? "Checking fabric…" : "I've signed in — recheck", systemImage: "arrow.clockwise")
+                Label(rechecking ? "Checking fabric…" : "Refresh status", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(gold)
+            .buttonStyle(.bordered)
             .disabled(rechecking)
-            if let agentLaunchResult {
-                Label(agentLaunchResult, systemImage: agentLaunchResult.hasPrefix("Opened") ? "arrow.up.forward.app.fill" : "checkmark.seal")
-                    .sirsiFont(.caption)
-                    .foregroundStyle(agentLaunchResult.hasPrefix("Opened") ? Color.secondary : Color.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             if let recheckResult {
-                Label(recheckResult, systemImage: recheckResult.hasPrefix("Rechecked") ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                Label(recheckResult, systemImage: "info.circle")
                     .sirsiFont(.caption)
-                    .foregroundStyle(recheckResult.hasPrefix("Rechecked") ? .green : .secondary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -2561,7 +2522,7 @@ struct AuthBlockerCard: View {
 
     private var blockedNote: String {
         let n = health.blockedItems ?? 0
-        return n > 0 ? "blocking \(n) item\(n == 1 ? "" : "s")" : "some work can't dispatch"
+        return n > 0 ? "blocking \(n) item\(n == 1 ? "" : "s")" : "authentication needs attention"
     }
 }
 
@@ -2823,36 +2784,7 @@ struct AnubisView: View {
                     }
                     .padding(.top, 6)
 
-                    // ONE unified flow (was two split, confusing buttons): scan
-                    // with visible progress → review every item → clean the ones
-                    // you pick. ScanCleanView owns the whole workflow.
-                    NavLink { ScanCleanView(engine: engine) } label: {
-                        ActionCard(
-                            glyph: "🧹",
-                            title: engine.safe.isEmpty
-                                ? "Scan & Clean Waste"
-                                : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
-                            sub: engine.safe.isEmpty
-                                ? "Find waste, review every item, move what you choose to Trash"
-                                : "Pantheon can move the regenerable items to Trash here; choose review-required items individually."
-                        )
-                    }.buttonStyle(.plain)
-
-                    // A real structured screen — the list of leftover apps and what
-                    // to do — not a terminal transcript dumped into the popover.
-                    NavLink { GhostsView(engine: engine) } label: {
-                        ActionCard(glyph: "👻", title: "Find Leftover Apps",
-                                   sub: "Remnants of apps you've uninstalled (Ka)")
-                    }.buttonStyle(.plain)
-
-                    // The Trash is where every OTHER clean path leaves things —
-                    // recoverable by design. This is the one screen that can make
-                    // that permanent, so it is its own drill-down with its own
-                    // confirmation, never folded into the one-click clean.
-                    NavLink { EmptyTrashView(engine: engine) } label: {
-                        ActionCard(glyph: "🗑", title: "Empty Trash",
-                                   sub: "Permanently delete what Sirsi (and you) moved to Trash — no undo")
-                    }.buttonStyle(.plain)
+                    HygieneActionsView(engine: engine)
 
                     // Legible, plain-English note about what's held back (was tiny).
                     if engine.cautionBytes > 0 {
@@ -2863,6 +2795,42 @@ struct AnubisView: View {
             }
         }
         .navigationTitle("Anubis")
+    }
+}
+
+// The landing-page controls stay separate from the scroll container so their
+// labels and warning can also be rendered with an inert synthetic engine.
+struct HygieneActionsView: View {
+    @ObservedObject var engine: SirsiEngine
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            NavLink { ScanCleanView(engine: engine) } label: {
+                Label(engine.safe.isEmpty
+                      ? "Scan & Clean Waste"
+                      : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
+                      systemImage: "sparkles")
+            }.buttonStyle(.bordered)
+            Text(engine.safe.isEmpty
+                 ? "Find waste, review every item, move what you choose to Trash"
+                 : "Pantheon can move the regenerable items to Trash here; choose review-required items individually.")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            NavLink { GhostsView(engine: engine) } label: {
+                Label("Find Leftover Apps", systemImage: "magnifyingglass")
+            }.buttonStyle(.bordered)
+            Text("Remnants of apps you've uninstalled (Ka)")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            NavLink { EmptyTrashView(engine: engine) } label: {
+                Label("Empty Trash", systemImage: "trash")
+            }.buttonStyle(.bordered)
+            Text("Permanently delete what Sirsi (and you) moved to Trash — no undo")
+                .sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -2884,10 +2852,13 @@ struct AnubisView: View {
     // return must preserve the explicit-retry fence, never create new intent.
     @ObservedObject var workflow: TrashWorkflow
     @State private var historyExpanded = false
+    private let initialBrowse: @MainActor () async -> CommandExecution
 
-    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil) {
+    init(engine: SirsiEngine, workflow: TrashWorkflow? = nil, initialBrowse: (@MainActor () async -> CommandExecution)? = nil) {
         self.engine = engine
-        self.workflow = workflow ?? TrashWorkflow()
+        let resolved = workflow ?? TrashWorkflow()
+        self.workflow = resolved
+        self.initialBrowse = initialBrowse ?? { await engine.trashList(browser: resolved.browser) }
     }
 
     var body: some View {
@@ -2938,10 +2909,13 @@ struct AnubisView: View {
                         if page.directory != "." { Button("Browse parent folder") { browseParent(page) } }
                         ForEach(page.entries, id: \.path) { member in
                             HStack(alignment: .top) {
-                                Button { workflow.toggle(member) } label: {
-                                    Label(member.path, systemImage: workflow.selected.contains(member.path) ? "checkmark.square" : "square")
-                                        .sirsiFont(12).fixedSize(horizontal: false, vertical: true)
-                                }.buttonStyle(.plain)
+                                Toggle(isOn: Binding(
+                                    get: { workflow.selected.contains(member.path) },
+                                    set: { workflow.setSelected(member, selected: $0) }
+                                )) {
+                                    Text(member.path).sirsiFont(12).fixedSize(horizontal: false, vertical: true)
+                                }
+                                .toggleStyle(.checkbox)
                                 if member.identity.type == "directory" {
                                     Button("Open folder") {
                                         let request = TrashBrowseRequest(directory: member.path, root: page.root)
@@ -3136,7 +3110,7 @@ struct AnubisView: View {
             }
         }
         .task {
-            await workflow.loadInitial { await engine.trashList(browser: workflow.browser) }
+            await workflow.loadInitial(capture: initialBrowse)
         }
         .onAppear { workflow.activateBrowse() }
         .onDisappear { workflow.cancelBrowse(); workflow.cancelHistoryRead() }
@@ -3340,6 +3314,9 @@ struct ExclusionNote: View {
 // exactly what you picked (Go `--only`, intersection-only).
 struct ScanCleanView: View {
     @ObservedObject var engine: SirsiEngine
+    // Tests can supply an inert scan operation while exercising the real button
+    // and the engine's single-flight state. Production uses the normal scan.
+    var scanOperation: (@MainActor () async -> Void)? = nil
     @EnvironmentObject private var nav: Nav
     @State private var selected: Set<String> = []
     @State private var resultLine: String?
@@ -3350,7 +3327,6 @@ struct ScanCleanView: View {
     // impersonate a destructive cleanup here. This screen owns its own visible
     // operation state so an unrelated background read cannot trap someone on
     // “Moving selected items to Trash…”.
-    @State private var isScanning = false
     @State private var isCleaning = false
 
     private var selectedSafe: [Finding] { engine.safe.filter { selected.contains($0.path) } }
@@ -3366,12 +3342,15 @@ struct ScanCleanView: View {
         }
         .navigationTitle("Scan & Clean")
         .task { if !didInit { didInit = true; syncSelection() } }
+        .onChange(of: engine.scanInProgress) { running in
+            if !running && engine.lastScanError == nil { syncSelection() }
+        }
     }
 
     @ViewBuilder private var content: some View {
         if let resultLine {
             resultState(resultLine)
-        } else if isScanning || isCleaning {
+        } else if engine.scanInProgress || isCleaning {
             progressState
         } else if engine.safe.isEmpty && engine.caution.isEmpty {
             emptyState
@@ -3388,6 +3367,10 @@ struct ScanCleanView: View {
             ProgressView()
             Text(isCleaning ? "Moving selected items to Trash…" : "Scanning your Mac for waste…")
                 .sirsiFont(.callout).foregroundStyle(.secondary)
+            if engine.scanInProgress {
+                Button("Cancel scan") { engine.cancelScan() }
+                    .buttonStyle(.bordered).sirsiFont(.callout)
+            }
         }
         .frame(maxWidth: .infinity).padding(.top, 60)
     }
@@ -3402,23 +3385,22 @@ struct ScanCleanView: View {
                  ? "Scan your Mac to find reclaimable waste."
                  : "Nothing reclaimable to review right now.")
                 .sirsiFont(.callout).multilineTextAlignment(.center)
-            if let error = engine.lastError {
+            if let error = engine.lastScanError {
                 Text("Scan failed: \(error)")
                     .sirsiFont(.caption).foregroundStyle(.red)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
+            if let warning = engine.scanCoverageWarning {
+                Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+            }
             Button {
-                Task {
-                    isScanning = true
-                    await engine.rescan()
-                    syncSelection()
-                    isScanning = false
-                }
+                startScan()
             } label: {
-                Label(engine.lastError == nil ? "Scan now" : "Try again", systemImage: "magnifyingglass")
+                Label(engine.lastScanError == nil ? "Scan now" : "Try again", systemImage: "magnifyingglass")
             }
             .buttonStyle(.borderedProminent).controlSize(.large).tint(gold)
-            .disabled(isScanning)
+            .disabled(engine.scanInProgress)
         }
         .frame(maxWidth: .infinity).padding(24)
     }
@@ -3439,6 +3421,18 @@ struct ScanCleanView: View {
 
     private var reviewList: some View {
         MaybeList {
+            if let warning = engine.scanCoverageWarning {
+                Section {
+                    Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
+                }
+            }
+            if let error = engine.lastScanError {
+                Section {
+                    Text("The latest scan did not complete: \(error) Previous results may be stale.")
+                        .sirsiFont(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    Button("Try scan again") { startScan() }.buttonStyle(.bordered).sirsiFont(.callout)
+                }
+            }
             Section {
                 ForEach(engine.safe) { f in
                     itemRow(f, toggleable: true)
@@ -3470,16 +3464,17 @@ struct ScanCleanView: View {
     private func itemRow(_ f: Finding, toggleable: Bool) -> some View {
         HStack(spacing: 8) {
             if toggleable {
-                Button { toggle(f.path) } label: {
-                    // 15pt glyph in a padded region — a bare icon toggle was a
-                    // ~15pt target you had to poke at (same class as BackBar).
-                    Image(systemName: selected.contains(f.path) ? "checkmark.circle.fill" : "circle")
-                        .sirsiFont(15)
-                        .foregroundStyle(selected.contains(f.path) ? gold : Color.secondary)
-                        .sirsiFrame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Toggle("Select \(f.description): \(f.path)", isOn: Binding(
+                    get: { selected.contains(f.path) },
+                    set: { shouldSelect in
+                        if shouldSelect { selected.insert(f.path) } else { selected.remove(f.path) }
+                    }
+                ))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .accessibilityLabel("Select \(f.description): \(f.path)")
+                .sirsiFrame(width: 34, height: 34)
+                .contentShape(Rectangle())
             }
             NavLink { ItemDetailView(engine: engine, finding: f) } label: {
                 HStack(spacing: 8) {
@@ -3532,8 +3527,8 @@ struct ScanCleanView: View {
         }
     }
 
-    private func toggle(_ path: String) {
-        if selected.contains(path) { selected.remove(path) } else { selected.insert(path) }
+    private func startScan() {
+        engine.startScan(operation: scanOperation)
     }
 
     private func cleanSelection(includeCaution: Bool = false) async {

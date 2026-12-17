@@ -112,6 +112,24 @@ The M5 ran `probe echo --agent ra-probe`. The M1 ran `probe run --from ra-probe-
 - **Negative control (02:26Z, run `mxcnfagi`).** It ran with no echo, `--count 2`: loss 2, non-zero exit. **PASS.** It left its 2 requests open (`leftover_open=2`): the sender may not close an item addressed to the probe lane. Ra closed both as the recipient. The probe's cleanup is fixed in this same change.
 - **Reading.** The round trip crosses four relay hops (M1 send, M5 wait, M5 respond, M1 poll). Its p50 is about 4.3 × the T1 relay p50, which fits the spool poll dominating here too.
 
-### T3: burst
+### T3: burst (03:21Z): PASS
 
-Pending. It runs in a separate hour because of the per-pair send cap.
+The M5 ran `probe echo --agent ra-probe`. The M1 ran `probe run --from ra-probe-src --to ra-probe --count 25 --burst --timeout 30s` (run `mxcpeqos`). Every round trip was timed on the M1 clock.
+
+| sent | received | loss | dup | left open | send rate | last reply after | p50 | p95 | max |
+|---|---|---|---|---|---|---|---|---|---|
+| 25 | 25 | 0 | 0 | 0 | 1.58 items/s | 33.45 s | 13083.9 ms | 16582.7 ms | 17212.9 ms |
+
+- **Pass lines.** Loss 0, duplicates 0 and 0 left open all hold. **PASS.** Both inboxes (`ra-probe`, `ra-probe-src`) were confirmed empty afterwards.
+- **Hypothesis not supported.** The plan predicted the drain would be bounded by the echo's serial respond loop. It was bounded by the *send* side instead. The burst issued only 1.58 sends/s, about 630 ms per send, which is two spool polls on the M1 relay. Most of the 33 s drain is the M1 relay serialising the sends, not the store or the echo.
+- **Send cap.** T3 started 54 minutes after T2 but in a different clock hour, and it hit no send errors. That fits a per-clock-hour window, as the amendment assumed.
+
+### Summary: the M0 wall
+
+| test | verdict | what limited it |
+|---|---|---|
+| T1 | FAIL (M1, Studio) | spool relay poll, 150 ms steps, on top of a ~45 ms HTTPS round trip |
+| T2 | PASS | four relay hops, p50 1.30 s |
+| T3 | PASS (no loss or duplicates) | sender-side relay serialisation, ~630 ms per send |
+
+All three point to the same carrier: the spool relay's 150 ms poll. Replacing that poll with notify-on-arrival is the first M1 target. It is measured, not assumed, and has its own pre-registered test.

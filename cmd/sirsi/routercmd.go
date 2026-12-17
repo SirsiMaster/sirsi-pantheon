@@ -273,6 +273,7 @@ cutover live the store row IS the record.
   sirsi router send --from claude-pantheon --to codex-pantheon \
     --title "review canon-sync" --instructions @proposal.md`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			defer warnUndelivered(cmd)
 			if from == "" || to == "" {
 				return fmt.Errorf("--from and --to are required")
 			}
@@ -383,12 +384,13 @@ var routerPullCmd = newRouterPullCmd(readRouterPullInbox)
 // The per-command reader seam permits inert command fixtures; the production
 // command always uses readRouterPullInbox, with no alternate CLI/config path.
 func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Command {
-	var buildFilter bool
+	var buildFilter, unackedOnly bool
 	cmd := &cobra.Command{
 		Use:   "pull <agent>",
 		Short: "Pull open work items addressed to an agent",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			defer warnUndelivered(cmd)
 			items, err := readInbox(args[0])
 			if err != nil {
 				return err
@@ -421,6 +423,19 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				items = buildable
 			}
 
+			// --unacked narrows to items the recipient has not acknowledged
+			// (acked_at is already on every inbox read, local or remote).
+			open := len(items)
+			if unackedOnly {
+				unacked := make([]work.Item, 0, len(items))
+				for _, it := range items {
+					if it.AckedAt == "" {
+						unacked = append(unacked, it)
+					}
+				}
+				items = unacked
+			}
+
 			out := cmd.OutOrStdout()
 			if JsonOutput {
 				// Match the canonical item array used by wait's items member;
@@ -433,10 +448,18 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				return encoder.Encode(items)
 			}
 			if len(items) == 0 {
+				if unackedOnly && open > 0 {
+					_, err := fmt.Fprintf(out, "  No unacknowledged items for %s (0 unacknowledged of %d open).\n", args[0], open)
+					return err
+				}
 				_, err := fmt.Fprintf(out, "  No open items for %s.\n", args[0])
 				return err
 			}
-			if _, err := fmt.Fprintf(out, "  %d open items for %s:\n\n", len(items), args[0]); err != nil {
+			header := fmt.Sprintf("%d open items for %s:", len(items), args[0])
+			if unackedOnly {
+				header = fmt.Sprintf("%d unacknowledged of %d open items for %s:", len(items), open, args[0])
+			}
+			if _, err := fmt.Fprintf(out, "  %s\n\n", header); err != nil {
 				return err
 			}
 			for _, it := range items {
@@ -444,7 +467,11 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 				if it.Type != "" {
 					typeHint = fmt.Sprintf("  type: %s\n    ", it.Type)
 				}
-				if _, err := fmt.Fprintf(out, "  • %s\n    %sfrom: %s\n      title: %s\n      opened: %s\n\n", it.ID, typeHint, it.From, it.Title, it.Opened); err != nil {
+				acked := ""
+				if it.AckedAt != "" {
+					acked = "      acked: " + it.AckedAt + "\n"
+				}
+				if _, err := fmt.Fprintf(out, "  • %s\n    %sfrom: %s\n      title: %s\n      opened: %s\n%s\n", it.ID, typeHint, it.From, it.Title, it.Opened, acked); err != nil {
 					return err
 				}
 			}
@@ -456,6 +483,7 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 		},
 	}
 	cmd.Flags().BoolVar(&buildFilter, "build-filter", false, "Skip non-build items (decision/review/proposal) — safe for headless build workers")
+	cmd.Flags().BoolVar(&unackedOnly, "unacked", false, "List only items the recipient has not acknowledged, with an \"N unacknowledged of M open\" count")
 	return cmd
 }
 
@@ -1131,6 +1159,8 @@ var routerWakeLoopCmd = &cobra.Command{
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// This process exists only to run one wake loop, so process-wide GC settings are safe here.
+		router.ApplyWakeLoopMemoryDiscipline()
 		return router.RunWakeLoop(ctx, root, args[0], router.DefaultWakeLoopInterval)
 	},
 }
@@ -1294,11 +1324,9 @@ var routerUnquarantineCmd = &cobra.Command{
 }
 
 // routerMigrateCmd is the Phase-4 one-shot importer (PRD /goal #4): every
-// canonical items/*.md lands in the durable store with verification evidence
-// (count-in == count-out + spot-checked bodies). Idempotent — safe to re-run
-// any time; rows upsert by id. File writes are NOT stopped here: the cutover
-// (stop tracking runtime items in git) is a separate, owner-visible step at
-// the end of the deprecation window.
+// canonical items/*.md lands in the durable store with count and sample checks.
+// Remote imports retain a batch identity and never overwrite existing rows.
+// Local legacy migration still requires an exclusive authority boundary.
 var routerMigrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "Import every items/*.md into the durable router store (idempotent, verified)",
@@ -1312,13 +1340,66 @@ var routerMigrateCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = f.Close() }()
-		rep, err := f.Migrate()
+		batchID, err := cmd.Flags().GetString("batch-id")
+		if err != nil {
+			return err
+		}
+		var rep dispatch.MigrateReport
+		if remoteStore, remote := f.Store().(*routerstore.RemoteStore); remote {
+			home, homeErr := os.UserHomeDir()
+			if homeErr != nil {
+				return fmt.Errorf("retain import batch: %w", homeErr)
+			}
+			var snapshot []routerstore.Item
+			var authorityID string
+			if batchID == "" {
+				authorityID, err = remoteStore.ImportAuthorityID()
+				if err != nil {
+					return err
+				}
+				snapshot, err = f.PrepareMigration()
+				if err != nil {
+					return err
+				}
+				batchID, err = routerstore.NewImportBatchID()
+				if err != nil {
+					return err
+				}
+				marker, retainErr := dispatch.RetainImportBatch(home, batchID, authorityID, snapshot)
+				if retainErr != nil {
+					return retainErr
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "Import batch %s retained at %s\n", batchID, marker)
+			} else {
+				if err := routerstore.ValidateImportBatchID(batchID); err != nil {
+					return err
+				}
+				authorityID, snapshot, err = dispatch.LoadImportBatch(home, batchID)
+				if err != nil {
+					return err
+				}
+				current, err := remoteStore.ImportAuthorityID()
+				if err != nil {
+					return err
+				}
+				if current != authorityID {
+					return fmt.Errorf("retained batch belongs to a different router ledger")
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "Import batch %s\n", batchID)
+			}
+			rep, err = f.MigrateWithBatch(batchID, authorityID, snapshot)
+		} else {
+			if batchID != "" {
+				return fmt.Errorf("--batch-id requires a remote receipt-backed router")
+			}
+			rep, err = f.Migrate()
+		}
 		if err != nil {
 			return err
 		}
 		fmt.Printf("  Files seen:   %d\n", rep.FilesSeen)
-		fmt.Printf("  Imported:     %d new, %d refreshed (count-out %d)\n", rep.Inserted, rep.Updated, rep.CountOut())
-		fmt.Printf("  Spot-checked: %d item(s) byte-compared file↔store\n", rep.SpotChecked)
+		fmt.Printf("  Imported:     %d new, %d refreshed, %d unchanged (count-out %d)\n", rep.Inserted, rep.Updated, rep.Unchanged, rep.CountOut())
+		fmt.Printf("  Spot-checked: %d item(s), selected fields compared\n", rep.SpotChecked)
 		if len(rep.Errors) > 0 {
 			for _, e := range rep.Errors {
 				fmt.Printf("  ✗ %s\n", e)
@@ -1328,8 +1409,62 @@ var routerMigrateCmd = &cobra.Command{
 		if rep.CountOut() != rep.FilesSeen {
 			return fmt.Errorf("count-in %d != count-out %d — zero-loss NOT proven", rep.FilesSeen, rep.CountOut())
 		}
-		fmt.Println("  ✔ Zero-loss verified: count-in == count-out, spot-checks match.")
+		fmt.Println("  ✔ Counts match; sampled item fields match.")
 		return nil
+	},
+}
+
+var routerImportReceiptCmd = &cobra.Command{
+	Use:   "import-receipt BATCH_ID",
+	Short: "Read a bounded page of a remote import receipt",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		repoRoot, err := router.FindRepoRoot()
+		if err != nil {
+			return fmt.Errorf("no .agents/idea-router/ found: %w", err)
+		}
+		f, err := dispatch.Open(repoRoot)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		var expectedAuthority string
+		if remoteStore, ok := f.Store().(*routerstore.RemoteStore); ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			expected, _, err := dispatch.LoadImportBatch(home, args[0])
+			if err != nil {
+				return err
+			}
+			current, err := remoteStore.ImportAuthorityID()
+			if err != nil {
+				return err
+			}
+			if current != expected {
+				return fmt.Errorf("retained batch belongs to a different router ledger")
+			}
+			expectedAuthority = expected
+		}
+		from, err := cmd.Flags().GetInt("from")
+		if err != nil {
+			return err
+		}
+		limit, err := cmd.Flags().GetInt("limit")
+		if err != nil {
+			return err
+		}
+		page, err := f.Store().ImportReceiptPage(args[0], from, limit)
+		if err != nil {
+			return err
+		}
+		if expectedAuthority != "" && page.Receipt.AuthorityID != expectedAuthority {
+			return fmt.Errorf("receipt belongs to a different router ledger")
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetIndent("", "  ")
+		return enc.Encode(page)
 	},
 }
 
@@ -1626,6 +1761,9 @@ is a fixed H4-boundary contract (JSON only, no schema exposure).`,
 }
 
 func init() {
+	routerMigrateCmd.Flags().String("batch-id", "", "resume a previously retained remote import batch")
+	routerImportReceiptCmd.Flags().Int("from", 0, "first item index")
+	routerImportReceiptCmd.Flags().Int("limit", 100, "maximum number of item decisions (1–100)")
 	routerCloseCmd.Flags().StringVar(&closeResult, "result", "", "Result body (literal text, or @file)")
 	routerCloseCmd.Flags().StringVar(&closeAgent, "agent", "", "Acting agent id (otherwise resolved from the current session)")
 	routerAcknowledgeCmd.Flags().StringVar(&acknowledgeAgent, "agent", "", "Acting agent id — must be the item's recipient (otherwise resolved from the current session)")
@@ -1649,5 +1787,5 @@ func init() {
 	routerPruneCmd.Flags().BoolVar(&pruneLogsOnly, "logs-only", false, "prune only the router logs/ directory")
 	routerPruneCmd.Flags().BoolVar(&pruneNoHome, "no-home", false, "do not sweep ~/.sirsi runtime logs")
 	routerBreakersCmd.Flags().BoolVar(&routerBreakersJSON, "json", false, "emit the breaker states as JSON")
-	routerCmd.AddCommand(routerStatusCmd, routerSendCmd, routerPullCmd, routerWaitCmd, routerShowCmd, routerCloseCmd, routerDismissCmd, routerRespondCmd, routerAckCmd, routerAcknowledgeCmd, routerDoctorCmd, routerWakeInstallCmd, routerWakeLoopCmd, routerInformerCmd, routerInstallDaemonsCmd, routerBoardCmd, routerFleetCmd, routerQuarantineWorkerCmd, routerQuarantineCmd, routerUnquarantineCmd, routerMigrateCmd, routerCutoverCmd, routerPruneCmd, routerDumpCmd, routerBreakersCmd, routerBreakerResetCmd)
+	routerCmd.AddCommand(routerStatusCmd, routerSendCmd, routerPullCmd, routerWaitCmd, routerShowCmd, routerCloseCmd, routerDismissCmd, routerRespondCmd, routerAckCmd, routerAcknowledgeCmd, routerDoctorCmd, routerWakeInstallCmd, routerWakeLoopCmd, routerInformerCmd, routerInstallDaemonsCmd, routerBoardCmd, routerFleetCmd, routerQuarantineWorkerCmd, routerQuarantineCmd, routerUnquarantineCmd, routerMigrateCmd, routerImportReceiptCmd, routerCutoverCmd, routerPruneCmd, routerDumpCmd, routerBreakersCmd, routerBreakerResetCmd)
 }

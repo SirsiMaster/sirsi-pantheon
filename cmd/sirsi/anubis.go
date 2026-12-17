@@ -150,6 +150,18 @@ func init() {
 	anubisCmd.AddCommand(anubisAppsCmd)
 }
 
+func markFullScanCoverage(res *jackal.ScanResult, scanErr, ghostErr, contextErr error) {
+	for _, stage := range []struct {
+		name string
+		err  error
+	}{{"scan engine", scanErr}, {"ghost scan", ghostErr}, {"scan interrupted", contextErr}} {
+		if stage.err != nil {
+			res.Errors = append(res.Errors, jackal.RuleError{RuleName: stage.name, Err: stage.err})
+		}
+	}
+	res.FullScan = true
+}
+
 func runWeigh(ctx context.Context) error {
 	start := time.Now()
 
@@ -164,6 +176,9 @@ func runWeigh(ctx context.Context) error {
 	stopSpin := output.Spinner("Scanning for infrastructure waste...")
 	res, scanErr := engine.Scan(ctx, jackal.ScanOptions{})
 	stopSpin()
+	if res == nil {
+		return fmt.Errorf("scan returned no findings: %v", scanErr)
+	}
 	if scanErr != nil {
 		output.Warn("Scan error (partial results may follow): %v", scanErr)
 	}
@@ -176,6 +191,7 @@ func runWeigh(ctx context.Context) error {
 	if ghostErr != nil {
 		output.Warn("Ghost scan error: %v", ghostErr)
 	}
+	markFullScanCoverage(res, scanErr, ghostErr, ctx.Err())
 	ghostFindings := 0
 	for _, g := range ghosts {
 		// Add ghost findings to the scan result so they appear in persisted output.
@@ -214,7 +230,10 @@ func runWeigh(ctx context.Context) error {
 
 	// Persist findings to disk so dashboard/judge can read them.
 	if err := jackal.Persist(res, elapsed); err != nil {
-		output.Warn("Could not persist findings: %v", err)
+		return fmt.Errorf("scan persistence: %w", err)
+	}
+	if len(res.Errors) > 0 {
+		output.Warn("Scan is incomplete: %d stage(s) failed; findings are partial", len(res.Errors))
 	}
 
 	// Inscribe to Stele for dashboard awareness.
@@ -334,6 +353,11 @@ func runWeigh(ctx context.Context) error {
 func selectCleanTargets(findings []jackal.Finding, includeCaution bool) []jackal.Finding {
 	var safe, caution []jackal.Finding
 	for _, f := range findings {
+		// Docker cannot move images to Trash. Exclude even old saved findings
+		// from both the Trash preview and apply path.
+		if f.RuleName == "docker_dangling_images" {
+			continue
+		}
 		switch f.Severity {
 		case jackal.SeveritySafe:
 			safe = append(safe, f)

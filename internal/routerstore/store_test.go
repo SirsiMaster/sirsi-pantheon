@@ -192,7 +192,6 @@ func TestGetNotFound(t *testing.T) {
 }
 
 func TestSendValidation(t *testing.T) {
-	s := newTestStore(t)
 	tests := []struct {
 		name           string
 		from, to, mtyp string
@@ -211,6 +210,7 @@ func TestSendValidation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
 			_, err := s.Send(tc.from, tc.to, "title", tc.mtyp, "instr")
 			if (err != nil) != tc.wantErr {
 				t.Errorf("Send err = %v, wantErr %v", err, tc.wantErr)

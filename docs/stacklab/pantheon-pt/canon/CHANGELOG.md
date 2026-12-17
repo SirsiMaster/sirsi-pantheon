@@ -1,5 +1,41 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-16 — v0.24.186 release candidate
+
+- On macOS, save the latest scan with an atomic replacement to preserve previous results when staging fails.
+- Add a host-credential-bound session-thread observation using a consistent read snapshot without reserving the SQLite writer. A token holder can name a same-host sibling; the read neither proves process ownership nor fences later operations.
+- Explain task lease limits and renewal in the router task claim help.
+- Ma’at Submit checks wrapper thread identity and status against the store and verifies its local process anchor. Remote stores use a host-credential-bound session observation, including legacy payloads without a machine ID when the token has an adopted ID; local SQLite is a trusted operator-selected boundary. This does not attest physical identity or fence a later decision, and the server capability must be deployed before dependent clients.
+- Print the reservation ID in Ma’at floor-share grants so operators can release the granted reservation without switching to JSON.
+- On supported relay log paths, rotate at a 50 MiB threshold when rotation succeeds and periodically summarize routine forwards when there is activity. Rotation failures and a single large write can leave the file above the threshold; the relay warns when a regular stderr file uses an unsupported path and keeps forwarding if logging fails. Spool files are unchanged.
+- Give full Mac scans a longer, cancellable capture window and show an incomplete-scan warning alongside any previous results.
+- Scan completeness: preserve available findings and show incomplete or unverified coverage; see the root changelog for details.
+- Count distinct router probe replies, preserve timeout and cancellation failures, and report unresolved cleanup. Duplicate detection covers replies observed through the final cleanup read; it does not guarantee that no later reply exists.
+- Release train inspects named checks and their latest actual job attempts on the reviewed PR head and exact merge, then deploys and tags that verified merge. Existing local release branches and worktrees are preserved for reconciliation. Server-enforced check coverage remains unverified.
+- Release publication waits through normal workflow discovery delays, bounds individual GitHub observations, and reports the existing tag and run for reconciliation on failure or timeout; CI runs the release-binding and publication-wait fixtures.
+- Open Ma’at release preflight from Review readiness even when Casebook history is unavailable. Bind reviewed source and credential observations to retained attempts so an uncertain recording can be reconciled without a duplicate, and distinguish replay from a fresh observation. Local intent recovery remains bounded by retained-store capacity and does not qualify a signed release. Refs: ADR-004 and Pantheon PT certification canon.
+- Allow explicit recovery of an exact prepared release or credential review when its retained v2 intent and journal binding verify. Repair retains the locked parent and checks the backup and installed journal identities and bytes. These checks do not prove a signed release, installed runtime, or automatic recovery after a journal replacement.
+- Make both MCP router send tools report known committed or deduplicated item IDs on audit-view failure and avoid describing an unknown send outcome as a refusal. Refs: ADR-036, ADR-068.
+- Ma'at can reconcile an existing reviewed release or credential attempt after one verified journal repair using independently retained transition evidence, without rerunning the observation or appending a duplicate decision. The reconciliation observation is not proof that later history was never truncated or that the repair call returned successfully.
+- Retain a versioned repair manifest and a pre-publication transition observation after verifying the journal, backup and replacement. The observation does not prove that the repair call returned successfully or authorize recovery after a journal replacement; interrupted and legacy repairs still need separate reconciliation.
+- Refuse local legacy item migration when the invoking process observes store cutover, so a routine import cannot overwrite newer store-only closures with old files. Pre-cutover file refresh and receipt-backed remote import remain available; cross-process cutover fencing remains separate.
+
+## 2026-12-14 — v0.24.185 release candidate
+
+- Record the 0.24.185 source changes and distinguish changes present in v0.24.184 tagged source first documented in this release's public notes. See the root changelog for details.
+- Qualification, signing, notarization, publication, and installed-runtime verification remain separate from this source preparation.
+- Correct router migration reporting to describe its limited field sampling accurately.
+- A wake-loop lane quarantined for consecutive no-progress dispatches now gets exactly one trial dispatch when its consumer command or prompt in `agents.json` changes (the thread id substituted into the prompt is ignored). A trial that makes no progress re-quarantines the lane, and the same unchanged config never earns a second trial. A config load error, or a missing or resident consumer, never counts as a change. Quota holds, the hourly spawn ceiling, fabric quarantine and the attended and measurement-window gates still apply. The informer keeps its startup consumer and does not reload config, so it is unchanged.
+- fix(maat): `sirsi maat submit` accepts a wrapper-registered thread after ancestry verification.
+- `sirsi router task cancel <agent> <task-id> --reason "<text>"` ends a lane's own task that will simply not be done, with no successor. It sets the terminal status `canceled` (never counts as done, never claimable, not counted open), requires a non-empty reason, and follows the same own-lane, lease and fencing rules and audit entry as `withdraw` (`--lease` takes the fence token). Served over the router API and the remote client as `LaneCancelTask` and `LaneCancelTaskLease`; the owner-only board `CancelTask` is unchanged.
+- The CompassPoint builder lane (`claude-m5-compasspoint`) dispatch prompt now bounds one wake to at most three durable steps (ack/close an item, or claim one task and record progress). The $1 headless session previously spent its whole budget reading the ~95-item queue and ~345-task ledger before any durable step, so the wake loop scored it as no progress and quarantined the lane.
+- Preserve the correct request identity when cede-ledger retention removes old terminal rows.
+- Compare an app update with the verified installed app version, so a signed updater started from the candidate image can update an older installation while same-version installs and downgrades remain refused.
+
+## 2026-12-07 — v0.24.184 release candidate
+
+- Release Cask publication reuses the same-run, source-bound and Developer ID-verified bundled CLI for canonical Cask rendering and verification.
+
 ## 2026-11-29 — v0.24.183 release candidate
 
 - Build the macOS app's bundled CLI for the app's declared macOS 13 minimum and reject a bundle when its executable declares a different minimum. This applies to release and developer app builds. Refs: `cmd/sirsi-menubar/bundle/Info.plist`, `macapp/Package.swift`.
@@ -28,6 +64,15 @@
 - Route commercial builds through the enrolled signing service without importing credentials into release jobs; require cached private dependencies and verify the signer before reserving a draft. Signing and notarization require the qualified release run. Refs: `docs/stacklab/pantheon-pt/canon/CERTIFICATION.md`.
 - router: refuse to write the host token to a non-loopback plist without a valid TLS pin.
 - Lanes answer messages but never close them, so inboxes saturate at `RecipientHaltAt`. `SendGuarded` now closes, after a fresh (not deduped, not refused) send from X, the open `proposal`/`review`/`decision` items addressed to X that the new title or body cites: by full item id or `YYYYMMDD-HHMMSS` prefix (any recipient), or by the bare `HHMMSS` stamp (only when the message is addressed to the item's sender and the item is older). Result: `auto-closed: answered by <new id>`. Never closes owner-addressed items, untyped work requests, items not addressed to the sender, or more than 50 per send; a failed close is logged and never fails the send. Lives in the shared store, so a router service deploy activates it with no Mac client release.
+- router: experimental node-side informer loop and delivery marker, default off (rs-37 part B, PR 2 of 6).
+- router: informer census row, load-bearing pidfile and doctor check (rs-37 part B, PR 5 of 6).
+- Keep changelog reference lines attached to the changes they document during release preparation, rather than counting them as separate release notes.
+- `sirsi router probe` cleanup now closes its leftover probe requests as their recipient. It closed them as the sender, which the router refuses, so on the live service the requests stayed open (`leftover_open=2`). The test fake now enforces the recipient-only close rule, so this class cannot hide behind a permissive double.
+- router: token mint no longer revokes a good token when Secret Manager answers with the project number.
+- router: consumer admission and dispatch gates extracted into a shared layer (rs-37 part B, PR 1 of 6; internal refactor, no behaviour change).
+- router: `sirsi router probe floor|echo|run`, the measurement probe for M0 tests T1-T3.
+- Admit pull requests authored by the `sirsi-fleet[bot]` GitHub App to the CI private-SDK gate. Fleet lanes open PRs through that App, whose author association is NONE, so every CI job on those PRs was refused with exit 77. The gate still refuses forks first and matches the bot login exactly; look-alike logins and other non-collaborators stay refused. Owner-approved 2026-12-06.
+- The CI private-SDK fixture script no longer inherits the real pull request's `CI_AUTHOR_LOGIN`, `CI_AUTHOR_ASSOCIATION`, `CI_HEAD_REPO`, `GITHUB_EVENT_NAME` or `GITHUB_REPOSITORY`. On App-authored PRs the job env leaked `sirsi-fleet[bot]` into cases that expect refusal (exit 77), so they were admitted and Lint failed on every such PR. Each fixture now sets what it relies on explicitly.
 
 ## 2026-11-29 — v0.24.182 release candidate
 

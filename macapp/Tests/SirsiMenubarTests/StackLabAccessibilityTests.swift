@@ -29,6 +29,25 @@ final class StackLabAccessibilityTests: XCTestCase {
         XCTAssertTrue(observed.contains(entry.sourcePath))
     }
 
+    @MainActor func testReleasePreflightRemainsVisibleWhenHistoryIsUnavailable() async throws {
+        try requireIndependentAXOracle()
+        let history = MaatHistoryRefreshStore(read: { _ in
+            SirsiEngine.JSONCommandRead(data: Data(), exitStatus: 1, timedOut: false, launchError: nil)
+        })
+        await history.refresh(scope: "system-one")
+        XCTAssertNotNil(history.state.error)
+        let nav = Nav()
+        let view = MaatWorkspaceView(engine: SirsiEngine(), opensReleasePreflight: true,
+                                     systemOneHistory: history, decisionHistory: history)
+            .environmentObject(nav)
+        let window = try host(view)
+        defer { window.close() }
+        let observed = try inspect(window, nav: nil, buttons: [])
+        XCTAssertTrue(observed.contains("Preflight the release contract"),
+                      "Release preflight must remain available when history is unavailable")
+        XCTAssertTrue(observed.contains("System One evidence is unavailable"))
+    }
+
     @MainActor func testShortWingDetailStillExposesText() throws {
         try requireIndependentAXOracle()
         let data = Data(#"{"id":"stacklab.wing.fixture","kind":"wing","source_path":"contracts/stacklab/fixture-wing.json","purpose":"Local wing contract fixture","next_action":"Review the local source"}"#.utf8)
@@ -46,8 +65,14 @@ final class StackLabAccessibilityTests: XCTestCase {
         let window = try host(MaybeScroll { StackLabComponentCard(component: component) })
         defer { window.close() }
         let observed = try inspect(window, nav: nil, buttons: [])
-        for text in [component.id, "Source", "Tests", "Inputs", "Outputs", "Upgrade recipe"]
-            + component.source + component.tests + component.inputs + component.outputs + component.writes + component.upgradeRecipe {
+        var expected = [component.id, "Source", "Tests", "Inputs", "Outputs", "Upgrade recipe"]
+        expected.append(contentsOf: component.source)
+        expected.append(contentsOf: component.tests)
+        expected.append(contentsOf: component.inputs)
+        expected.append(contentsOf: component.outputs)
+        expected.append(contentsOf: component.writes)
+        expected.append(contentsOf: component.upgradeRecipe)
+        for text in expected {
             XCTAssertTrue(observed.contains(text), "Missing native AX component field: \(text)")
         }
     }

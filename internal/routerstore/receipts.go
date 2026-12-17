@@ -397,7 +397,23 @@ func (s *SQLiteStore) CancelTask(agent, taskID, actor, reason string) error {
 // The audit trail is the result_ref (superseded:<agent/task>), the reason, and
 // a timeline entry naming the actor (over the wire, the authenticated session).
 func (s *SQLiteStore) WithdrawTask(agent, taskID, supersededBy, actor, reason string) error {
-	return s.withdrawTask(agent, taskID, "", supersededBy, actor, reason, false)
+	return s.withdrawTask(agent, taskID, "", supersededBy, actor, reason, false, false)
+}
+
+// LaneCancelTask is a lane ending its own task that will simply not be done,
+// with no successor. Same authorization, lease rules and audit as WithdrawTask;
+// the terminal status is canceled and the reason is required. It never counts
+// as done. (CancelTask above is the owner-only board route.)
+func (s *SQLiteStore) LaneCancelTask(agent, taskID, actor, reason string) error {
+	return s.withdrawTask(agent, taskID, "", "", actor, reason, false, true)
+}
+
+// LaneCancelTaskLease cancels under the caller's live task fence.
+func (s *SQLiteStore) LaneCancelTaskLease(agent, taskID, token, actor, reason string) error {
+	if token == "" {
+		return ErrLeaseInvalid
+	}
+	return s.withdrawTask(agent, taskID, token, "", actor, reason, true, true)
 }
 
 // WithdrawTaskLease withdraws under the caller's live task fence. Unlike an
@@ -406,16 +422,22 @@ func (s *SQLiteStore) WithdrawTaskLease(agent, taskID, token, supersededBy, acto
 	if token == "" {
 		return ErrLeaseInvalid
 	}
-	return s.withdrawTask(agent, taskID, token, supersededBy, actor, reason, true)
+	return s.withdrawTask(agent, taskID, token, supersededBy, actor, reason, true, false)
 }
 
-func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, reason string, fenced bool) error {
+// withdrawTask retires a lane's own task. With cancel it ends the task with no
+// successor (status canceled); otherwise it needs a live successor (withdrawn).
+func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, reason string, fenced, cancel bool) error {
 	actor, reason, supersededBy = strings.TrimSpace(actor), strings.TrimSpace(reason), strings.TrimSpace(supersededBy)
+	verb, status := "withdraw", "withdrawn"
+	if cancel {
+		verb, status = "cancel", "canceled"
+	}
 	if actor == "" || reason == "" {
-		return fmt.Errorf("%w: withdraw needs an actor and a reason", ErrReasonRequired)
+		return fmt.Errorf("%w: %s needs an actor and a reason", ErrReasonRequired, verb)
 	}
 	toAgent, toTask, ok := strings.Cut(supersededBy, "/")
-	if !ok || toAgent == "" || toTask == "" || (toAgent == agent && toTask == taskID) {
+	if !cancel && (!ok || toAgent == "" || toTask == "" || (toAgent == agent && toTask == taskID)) {
 		return fmt.Errorf("%w: withdraw needs --superseded-by <agent>/<task-id> naming another task", ErrInvalidInput)
 	}
 	tx, err := s.beginImmediate()
@@ -431,7 +453,10 @@ func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, re
 		}
 	}
 	type taskKey struct{ agent, id string }
-	keys := []taskKey{{agent, taskID}, {toAgent, toTask}}
+	keys := []taskKey{{agent, taskID}}
+	if !cancel {
+		keys = append(keys, taskKey{toAgent, toTask})
+	}
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].agent != keys[j].agent {
 			return keys[i].agent < keys[j].agent
@@ -456,24 +481,30 @@ func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, re
 		}
 		rows[key] = row
 	}
-	successor := rows[taskKey{toAgent, toTask}]
-	if successor.Status == "withdrawn" || successor.Status == "canceled" {
-		return fmt.Errorf("%w: superseding task %s is itself %s", ErrInvalidInput, supersededBy, successor.Status)
+	if !cancel {
+		successor := rows[taskKey{toAgent, toTask}]
+		if successor.Status == "withdrawn" || successor.Status == "canceled" {
+			return fmt.Errorf("%w: superseding task %s is itself %s", ErrInvalidInput, supersededBy, successor.Status)
+		}
 	}
 	t := rows[taskKey{agent, taskID}]
 	if terminalTaskStatus(t.Status) {
 		return fmt.Errorf("%w: %s/%s is already %s", ErrNotFound, agent, taskID, t.Status)
 	}
 	now := s.clock().UTC()
-	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: actor, Label: "withdrawn, superseded by " + supersededBy + ": " + reason})
+	label, resultRef := "withdrawn, superseded by "+supersededBy+": "+reason, "superseded:"+supersededBy
+	if cancel {
+		label, resultRef = "canceled by lane: "+reason, "canceled:"+actor
+	}
+	t.Timeline = append(t.Timeline, TimelineEntry{Day: now.Format("2006-01-02"), Owner: actor, Label: label})
 	timeline, err := json.Marshal(t.Timeline)
 	if err != nil {
 		return err
 	}
 	// Read the clock after lock acquisition so waiting cannot extend a fence.
 	nowS := now.Format(time.RFC3339)
-	query := `UPDATE tasks SET status='withdrawn',result_ref=?,failure_reason=?,timeline=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=? AND status=?`
-	args := []any{"superseded:" + supersededBy, reason, string(timeline), nowS, agent, taskID, t.Status}
+	query := `UPDATE tasks SET status=?,result_ref=?,failure_reason=?,timeline=?,lease_token='',lease_expires='',claimed_by='',thread_id='',updated=? WHERE agent=? AND task_id=? AND status=?`
+	args := []any{status, resultRef, reason, string(timeline), nowS, agent, taskID, t.Status}
 	// A process can be paused after reading the host clock. The database must
 	// independently check its wall clock at the mutation, after row locks.
 	dbNow := `strftime('%Y-%m-%dT%H:%M:%SZ','now')`
@@ -489,7 +520,7 @@ func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, re
 	}
 	res, err := tx.Exec(query+`;`, args...)
 	if err != nil {
-		return fmt.Errorf("routerstore: withdraw %s/%s: %w", agent, taskID, err)
+		return fmt.Errorf("routerstore: %s %s/%s: %w", verb, agent, taskID, err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		if fenced {
@@ -497,9 +528,9 @@ func (s *SQLiteStore) withdrawTask(agent, taskID, token, supersededBy, actor, re
 		}
 		var holder, expires string
 		if tx.QueryRow(`SELECT claimed_by,lease_expires FROM tasks WHERE agent=? AND task_id=? AND lease_token<>'' AND (lease_expires>? OR lease_expires>`+dbNow+`);`, agent, taskID, nowS).Scan(&holder, &expires) == nil {
-			return fmt.Errorf("%w: %s/%s is leased to %q until %s; withdraw refused while a worker holds it", ErrLeaseHeld, agent, taskID, holder, expires)
+			return fmt.Errorf("%w: %s/%s is leased to %q until %s; %s refused while a worker holds it", ErrLeaseHeld, agent, taskID, holder, expires, verb)
 		}
-		return fmt.Errorf("%w: %s/%s changed while withdrawing; retry", ErrNotFound, agent, taskID)
+		return fmt.Errorf("%w: %s/%s changed while %sing; retry", ErrNotFound, agent, taskID, verb)
 	}
 	return tx.Commit()
 }

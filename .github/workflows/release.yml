@@ -335,10 +335,11 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
-      - name: Setup Go for cached cask tooling
-        uses: actions/setup-go@v5
+      - name: Download same-run release custody
+        uses: actions/download-artifact@v4
         with:
-          go-version-file: go.mod
+          name: pantheon-release-custody-${{ github.run_id }}
+          path: ${{ runner.temp }}/pantheon-cask-custody-${{ github.run_id }}
 
       - name: Extract version from tag
         id: version
@@ -357,15 +358,28 @@ jobs:
           SHA=$(sha256sum "SirsiPantheon-${VERSION}-arm64.dmg" | awk '{print $1}')
           echo "SHA256=${SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify custody and signed Cask CLI
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION }}
+        run: |
+          set -euo pipefail
+          COMMIT="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo 'checkout commit mismatch' >&2; exit 1; }
+          OUTPUT="$(mktemp -d "$RUNNER_TEMP/pantheon-cask-cli-${GITHUB_RUN_ID}.XXXXXXXX")"
+          CLI="$(python3 -B scripts/prepare-cask-cli.py \
+            "$RUNNER_TEMP/pantheon-cask-custody-${GITHUB_RUN_ID}" "$OUTPUT" \
+            "$VERSION" "$COMMIT" "SirsiPantheon-${VERSION}-arm64.dmg")"
+          echo "PANTHEON_CASK_CLI=$CLI" >> "$GITHUB_ENV"
+
       - name: Render and verify the canonical cask bytes
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
           SHA256: ${{ steps.sha.outputs.SHA256 }}
         run: |
           set -euo pipefail
-          bash scripts/ci-private-sdk.sh go run ./cmd/sirsi cask-release render \
+          "${PANTHEON_CASK_CLI:?}" cask-release render \
             --version "$VERSION" --dmg-sha256 "$SHA256" > sirsi-pantheon.rb
-          bash scripts/ci-private-sdk.sh go run ./cmd/sirsi cask-release verify \
+          "${PANTHEON_CASK_CLI:?}" cask-release verify \
             --version "$VERSION" --dmg-sha256 "$SHA256" --file sirsi-pantheon.rb
 
       - name: Publish and read back Casks/sirsi-pantheon.rb in homebrew-tools
@@ -389,7 +403,7 @@ jobs:
             -f sha="${BLOB_SHA}"
 
           gh api "repos/${REPO}/contents/${CASK_PATH}" --jq '.content' | base64 --decode > published-cask.rb
-          bash scripts/ci-private-sdk.sh go run ./cmd/sirsi cask-release verify \
+          "${PANTHEON_CASK_CLI:?}" cask-release verify \
             --version "$VERSION" --dmg-sha256 "$SHA256" --file published-cask.rb
 
   publish-npm:

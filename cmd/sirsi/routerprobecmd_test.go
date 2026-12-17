@@ -109,6 +109,350 @@ func fastOpts(count int) runOpts {
 	return runOpts{From: "ra", To: "ra-probe", Count: count, Timeout: 60 * time.Millisecond, Poll: time.Millisecond, Settle: time.Millisecond}
 }
 
+type transientReplyCloseBus struct {
+	*fakeBus
+	failed bool
+}
+
+func (b *transientReplyCloseBus) Close(actor, id, result string) error {
+	item, err := b.Get(id)
+	if err != nil {
+		return err
+	}
+	if !b.failed && strings.HasPrefix(item.Title, probeReplyPrefix) {
+		b.failed = true
+		return errors.New("injected transient close failure")
+	}
+	return b.fakeBus.Close(actor, id, result)
+}
+
+func TestProbeDoesNotCountRepeatedReadAsDuplicate(t *testing.T) {
+	bus := &transientReplyCloseBus{fakeBus: newFakeBus(1)}
+	report := runProbe(context.Background(), bus, fastOpts(2))
+	if !bus.failed || report.failed() || report.Received != 2 || report.Duplicates != 0 || bus.open() != 0 {
+		t.Fatalf("repeated read was counted as a duplicate: %+v", report)
+	}
+}
+
+type cleanupReadErrorBus struct{ *fakeBus }
+
+func (b cleanupReadErrorBus) Get(string) (work.Item, error) {
+	return work.Item{}, errors.New("injected read error")
+}
+
+func TestProbeFailsWhenCleanupCannotReadRequest(t *testing.T) {
+	bus := cleanupReadErrorBus{newFakeBus(1)}
+	report := runProbe(context.Background(), bus, fastOpts(1))
+	if report.Received != 1 || !report.failed() || !strings.Contains(report.Error, "cleanup could not read") {
+		t.Fatalf("unknown cleanup was reported as success: %+v", report)
+	}
+}
+
+type conflictingReplyBus struct{ *fakeBus }
+
+func (b conflictingReplyBus) Inbox(agent string) ([]work.Item, error) {
+	items, err := b.fakeBus.Inbox(agent)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		if reply, run, _, ok := parseProbeTitle(it.Title); ok && reply {
+			conflict := it
+			conflict.Title = fmt.Sprintf("%s%s:%d", probeReplyPrefix, run, 99)
+			return append(items, conflict), nil
+		}
+	}
+	return items, nil
+}
+
+func TestProbeRejectsConflictingReplyIdentity(t *testing.T) {
+	report := runProbe(context.Background(), conflictingReplyBus{newFakeBus(1)}, fastOpts(1))
+	if !report.failed() || !strings.Contains(report.Error, "conflicting metadata") {
+		t.Fatalf("conflicting identity was accepted: %+v", report)
+	}
+}
+
+type cleanupLateReplyBus struct {
+	*fakeBus
+	reads int
+}
+
+func (b *cleanupLateReplyBus) Inbox(agent string) ([]work.Item, error) {
+	if agent == "ra" {
+		b.reads++
+		if b.reads == 3 {
+			b.mu.Lock()
+			for _, it := range b.items {
+				if strings.HasPrefix(it.Title, probeReplyPrefix) {
+					b.add(it.From, it.To, it.Title, it.Instructions)
+					break
+				}
+			}
+			b.mu.Unlock()
+		}
+	}
+	return b.fakeBus.Inbox(agent)
+}
+
+func TestProbeCountsDistinctReplySeenDuringCleanup(t *testing.T) {
+	report := runProbe(context.Background(), &cleanupLateReplyBus{fakeBus: newFakeBus(1)}, fastOpts(1))
+	if report.Duplicates != 1 || !report.failed() {
+		t.Fatalf("late duplicate missed: %+v", report)
+	}
+}
+
+type cleanupOnlyReplyBus struct {
+	*fakeBus
+	cleanup bool
+}
+
+func (b *cleanupOnlyReplyBus) Get(id string) (work.Item, error) {
+	b.cleanup = true
+	return b.fakeBus.Get(id)
+}
+
+func (b *cleanupOnlyReplyBus) Inbox(agent string) ([]work.Item, error) {
+	items, err := b.fakeBus.Inbox(agent)
+	if err != nil || agent != "ra" || b.cleanup {
+		return items, err
+	}
+	var filtered []work.Item
+	for _, it := range items {
+		if !strings.HasPrefix(it.Title, probeReplyPrefix) {
+			filtered = append(filtered, it)
+		}
+	}
+	return filtered, nil
+}
+
+func TestBurstLateCleanupReplyRemainsLossAndCountsDuplicates(t *testing.T) {
+	for _, replies := range []int{1, 2} {
+		t.Run(fmt.Sprint(replies), func(t *testing.T) {
+			bus := &cleanupOnlyReplyBus{fakeBus: newFakeBus(replies)}
+			opts := fastOpts(1)
+			opts.Burst = true
+			report := runProbe(context.Background(), bus, opts)
+			if report.Loss != 1 || report.Received != 0 || report.Duplicates != replies-1 || !report.failed() || bus.open() != 0 {
+				t.Fatalf("late cleanup replies changed deadline result: %+v", report)
+			}
+		})
+	}
+}
+
+type slowReplyReadBus struct {
+	*fakeBus
+	delayed bool
+}
+
+func (b *slowReplyReadBus) Inbox(agent string) ([]work.Item, error) {
+	if agent == "ra" && !b.delayed {
+		b.delayed = true
+		time.Sleep(50 * time.Millisecond)
+	}
+	return b.fakeBus.Inbox(agent)
+}
+
+func TestProbeReadCrossingDeadlineRemainsLoss(t *testing.T) {
+	for _, burst := range []bool{false, true} {
+		t.Run(fmt.Sprint(burst), func(t *testing.T) {
+			bus := &slowReplyReadBus{fakeBus: newFakeBus(1)}
+			opts := fastOpts(1)
+			opts.Burst = burst
+			opts.Timeout = 10 * time.Millisecond
+			report := runProbe(context.Background(), bus, opts)
+			if report.Loss != 1 || report.Received != 0 || !report.failed() || bus.open() != 0 {
+				t.Fatalf("late read counted as timely: %+v", report)
+			}
+		})
+	}
+}
+
+type cancelAfterSendBus struct {
+	*fakeBus
+	cancel context.CancelFunc
+}
+
+func (b *cancelAfterSendBus) Send(from, to, title, body string) (string, error) {
+	id, err := b.fakeBus.Send(from, to, title, body)
+	b.cancel()
+	return id, err
+}
+
+func TestBurstCancellationCannotReportSuccess(t *testing.T) {
+	opts := fastOpts(2)
+	opts.Burst = true
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if report := runProbe(ctx, newFakeBus(1), opts); !report.failed() || !strings.Contains(report.Error, "canceled") || report.Sent != 0 {
+		t.Fatalf("canceled before send: %+v", report)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	bus := &cancelAfterSendBus{fakeBus: newFakeBus(1), cancel: cancel}
+	if report := runProbe(ctx, bus, opts); !report.failed() || !strings.Contains(report.Error, "canceled") || report.Sent != 1 {
+		t.Fatalf("canceled after send: %+v", report)
+	}
+}
+
+func TestSequentialCanceledBeforeSendDoesNotSend(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	bus := newFakeBus(1)
+	report := runProbe(ctx, bus, fastOpts(1))
+	if !report.failed() || !strings.Contains(report.Error, "canceled") || report.Sent != 0 || bus.open() != 0 {
+		t.Fatalf("canceled sequential run sent work: %+v", report)
+	}
+}
+
+type cancelAfterReplyCloseBus struct {
+	*fakeBus
+	cancel    context.CancelFunc
+	scheduled bool
+}
+
+func (b *cancelAfterReplyCloseBus) Close(actor, id, result string) error {
+	it, err := b.Get(id)
+	if err != nil {
+		return err
+	}
+	err = b.fakeBus.Close(actor, id, result)
+	if err == nil && !b.scheduled && strings.HasPrefix(it.Title, probeReplyPrefix) {
+		b.scheduled = true
+		time.AfterFunc(10*time.Millisecond, b.cancel)
+	}
+	return err
+}
+
+func TestProbeCancellationDuringSettleIsReported(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := &cancelAfterReplyCloseBus{fakeBus: newFakeBus(1), cancel: cancel}
+	opts := fastOpts(1)
+	opts.Settle = 100 * time.Millisecond
+	report := runProbe(ctx, bus, opts)
+	if report.Received != 1 || !report.failed() || !strings.Contains(report.Error, "canceled") {
+		t.Fatalf("settle cancellation lost: %+v", report)
+	}
+}
+
+type slowFirstReplyCloseBus struct {
+	*fakeBus
+	released bool
+}
+
+func (b *slowFirstReplyCloseBus) Inbox(agent string) ([]work.Item, error) {
+	items, err := b.fakeBus.Inbox(agent)
+	if err != nil || agent != "ra" || b.released {
+		return items, err
+	}
+	var filtered []work.Item
+	for _, it := range items {
+		if reply, _, seq, ok := parseProbeTitle(it.Title); ok && reply && seq == 2 {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	return filtered, nil
+}
+
+func (b *slowFirstReplyCloseBus) Close(actor, id, result string) error {
+	it, err := b.Get(id)
+	if err != nil {
+		return err
+	}
+	if reply, _, seq, ok := parseProbeTitle(it.Title); ok && reply && seq == 1 && !b.released {
+		time.Sleep(50 * time.Millisecond)
+		b.released = true
+	}
+	return b.fakeBus.Close(actor, id, result)
+}
+
+func TestBurstSlowCloseDoesNotExtendObservationDeadline(t *testing.T) {
+	bus := &slowFirstReplyCloseBus{fakeBus: newFakeBus(1)}
+	opts := fastOpts(2)
+	opts.Burst = true
+	opts.Timeout = 10 * time.Millisecond
+	report := runProbe(context.Background(), bus, opts)
+	if report.Received != 1 || report.Loss != 1 || !report.failed() || bus.open() != 0 {
+		t.Fatalf("slow close extended deadline: %+v", report)
+	}
+}
+
+type cancelDuringReadBus struct {
+	*fakeBus
+	cancel   context.CancelFunc
+	canceled bool
+}
+
+func (b *cancelDuringReadBus) Inbox(agent string) ([]work.Item, error) {
+	items, err := b.fakeBus.Inbox(agent)
+	if agent == "ra" && !b.canceled {
+		b.canceled = true
+		b.cancel()
+	}
+	return items, err
+}
+
+func TestProbeCancellationDuringFinalReadIsReported(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := &cancelDuringReadBus{fakeBus: newFakeBus(1), cancel: cancel}
+	if report := runProbe(ctx, bus, fastOpts(1)); !report.failed() || !strings.Contains(report.Error, "canceled") {
+		t.Fatalf("canceled read accepted: %+v", report)
+	}
+}
+
+type nonterminalCleanupBus struct {
+	*fakeBus
+	status string
+}
+
+func (b nonterminalCleanupBus) Get(id string) (work.Item, error) {
+	it, err := b.fakeBus.Get(id)
+	if err == nil && it.To == "ra-probe" {
+		it.Status = b.status
+	}
+	return it, err
+}
+
+func TestProbeRejectsNonterminalRequestAtCleanup(t *testing.T) {
+	for _, status := range []string{"claimed", "unknown"} {
+		t.Run(status, func(t *testing.T) {
+			report := runProbe(context.Background(), nonterminalCleanupBus{newFakeBus(1), status}, fastOpts(1))
+			if !report.failed() || report.Leftover != 1 {
+				t.Fatalf("nonterminal request accepted: %+v", report)
+			}
+		})
+	}
+}
+
+type committedCloseErrorBus struct {
+	*fakeBus
+	failed bool
+}
+
+func (b *committedCloseErrorBus) Close(actor, id, result string) error {
+	it, err := b.Get(id)
+	if err != nil {
+		return err
+	}
+	if !b.failed && strings.HasPrefix(it.Title, probeReplyPrefix) {
+		b.failed = true
+		if err := b.fakeBus.Close(actor, id, result); err != nil {
+			return err
+		}
+		return errors.New("injected lost close response")
+	}
+	return b.fakeBus.Close(actor, id, result)
+}
+
+func TestProbeAcceptsClosedReadbackAfterLostCloseResponse(t *testing.T) {
+	bus := &committedCloseErrorBus{fakeBus: newFakeBus(1)}
+	report := runProbe(context.Background(), bus, fastOpts(1))
+	if !bus.failed || report.failed() || report.Leftover != 0 {
+		t.Fatalf("closed readback not reconciled: %+v", report)
+	}
+}
+
 func TestProbeStatsEdges(t *testing.T) {
 	ms := time.Millisecond
 	for _, tc := range []struct {

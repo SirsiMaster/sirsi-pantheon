@@ -17,6 +17,10 @@ type TaskLoad struct {
 	Dispatchable int
 	Leased       int
 	Actionable   int
+	// Parked counts open inbox items the lane acknowledged whose own task row no new
+	// run can claim (RunnableState.ParkedOpenItems). 0 from an older service, which
+	// is the previous behavior: every item counts.
+	Parked int
 }
 
 // LaneTaskLoad reads agent's task load from the durable store through the shared
@@ -36,12 +40,22 @@ func LaneTaskLoad(routerRoot, agent string) (TaskLoad, error) {
 	if err != nil {
 		return TaskLoad{}, fmt.Errorf("router: task load for %s: %w", agent, err)
 	}
-	return TaskLoad{Dispatchable: st.DispatchableLedgerTasks, Leased: st.LeasedLedgerTasks, Actionable: st.ActionableLedgerTasks}, nil
+	return TaskLoad{Dispatchable: st.DispatchableLedgerTasks, Leased: st.LeasedLedgerTasks, Actionable: st.ActionableLedgerTasks, Parked: st.ParkedOpenItems}, nil
 }
 
+// shownDepth is the inbox depth every log, heartbeat status and board reports.
+// Parked items are still open work and stay in it.
+func shownDepth(items int, tl TaskLoad) int { return items + tl.Dispatchable }
+
 // dispatchDepth is the number a wake loop compares against zero to decide whether
-// to start a worker, and against the previous value to score progress.
-func dispatchDepth(items int, tl TaskLoad) int { return items + tl.Dispatchable }
+// to start a worker, and against the previous value to score progress. Parked
+// items (acknowledged, row no new run can claim) would only produce another empty
+// run, so they leave the item count; a parked row is never dispatchable, so it is
+// not also counted as a task. The items and the parked count come from two reads,
+// so the subtraction clamps: depth is never negative (negative means unknown).
+func dispatchDepth(items int, tl TaskLoad) int {
+	return max(items-tl.Parked, 0) + tl.Dispatchable
+}
 
 // taskMark folds the task counts into the progress fingerprint. A consumer that
 // claims a task (dispatchable→leased) or finishes one (actionable drops) has

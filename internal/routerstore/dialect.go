@@ -30,6 +30,10 @@ type dialect struct {
 	// transaction. Postgres: FOR UPDATE SKIP LOCKED so two claimants pick two
 	// rows instead of racing on one; SQLite: nothing, one writer connection.
 	claimLock string
+	// forUpdate / forShare lock one host_tokens row so a session mint and DiscardMintedToken
+	// serialize (Postgres READ COMMITTED would otherwise let them interleave); SQLite: nothing,
+	// its single writer already serializes the two.
+	forUpdate, forShare string
 	// hasPragmas is true only for SQLite; migrate()/schema-version reads are
 	// skipped on engines whose schema is owned by an external migrator.
 	hasPragmas bool
@@ -48,6 +52,8 @@ var postgresDialect = &dialect{
 	rewrite:    rewriteForPostgres,
 	retryable:  isPostgresRetryable,
 	claimLock:  " FOR UPDATE SKIP LOCKED",
+	forUpdate:  " FOR UPDATE",
+	forShare:   " FOR SHARE",
 	hasPragmas: false,
 }
 
