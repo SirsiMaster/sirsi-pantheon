@@ -49,6 +49,14 @@ var informerBackstop = DefaultWakeLoopInterval
 // dispatchGatesOpen.
 var informerGateFn = dispatchGatesOpen
 
+// informerStallFn is the stall-kill entry point: a var ONLY as a test seam (the
+// negative control); TestStallPolicyIsShared pins it to applyConsumerStall.
+var informerStallFn = applyConsumerStall
+
+// informerTaskLoadFn reads the lane's ledger load; a var ONLY as a test seam so a
+// ledger-only read failure can be exercised with a readable inbox.
+var informerTaskLoadFn = LaneTaskLoad
+
 // informerOptedIn reports whether cfg explicitly selects the informer.
 // DeliveryStrategyFor derives HOW from type/session-mode and has no "informer"
 // value, so selection is the explicit delivery.informer flag.
@@ -183,11 +191,20 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 // — everything decisive lives in admission.go.
 func (l *informerLane) pass(now time.Time) {
 	items, lerr := OpenItems(l.routerRoot, l.agentID)
-	tload, terr := LaneTaskLoad(l.routerRoot, l.agentID)
+	tload, terr := informerTaskLoadFn(l.routerRoot, l.agentID)
+	// A dispatch, a score and a stall all require a complete queue read, exactly as
+	// in RunWakeLoop: inbox AND ledger task errors combine into one queueErr.
+	var queueErr error
+	if lerr != nil {
+		queueErr = fmt.Errorf("inbox read failed: %w", lerr)
+	}
 	if terr != nil {
 		tload = TaskLoad{}
+		queueErr = errors.Join(queueErr, fmt.Errorf("ledger task read failed: %w", terr))
 	}
-	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), lerr)
+	_, shown, _ := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)
+	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
+	noteIncompleteQueueRead(l.run, queueErr)
 
 	quotaBlocked, qerr := providerQuotaBlocked(l.agentID)
 	if qerr != nil {
@@ -195,18 +212,18 @@ func (l *informerLane) pass(now time.Time) {
 		return
 	}
 
-	if l.run != nil && lerr == nil && l.run.running() {
-		l.run.observe(items, tload)
-	}
-	// ponytail: no stall-kill here (the wake loop owns it); PR 3 adds it if the informer ever serves a lane alone.
-	if l.run != nil && !l.run.running() && !l.scored {
+	// Stall-kill: the wake loop's exact policy (shared applyConsumerStall). l.run
+	// is only ever a consumer this lane spawned or adopted from its own marker.
+	// The stall reason is not persisted: the informer owns no thread record.
+	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, queueErr, shown, now, wakeLoopConsumerStall)
+	// An exit is scored only against a complete queue read (unknown is not "no
+	// work"); an incomplete pass leaves it unscored for the next one.
+	if l.run != nil && !l.run.running() && !l.scored && queueErr == nil {
 		tail := ""
 		if l.run.tail != nil {
 			tail = l.run.tail.String()
 		}
-		if lerr == nil {
-			l.run.observe(items, tload)
-		}
+		l.run.observe(items, tload)
 		blocked, perr := observeProviderQuotaExit(l.agentID, tail, l.run.err)
 		if perr != nil {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
@@ -232,10 +249,13 @@ func (l *informerLane) pass(now time.Time) {
 		}
 	}
 
-	// ThreadID is empty: the informer registers no thread, so the gate's
-	// quarantine heartbeat is a logged no-op here. PR 3 revisits that.
+	// ThreadID is empty: the informer owns no thread record and publishes to none
+	// (an attended session's or a wake loop's is not ours; a heartbeat would also
+	// refresh last_seen_at of a dead one). A quarantine is therefore LOGGED ONLY —
+	// the gate's once-per-episode "QUARANTINED" line. Durable visibility is rs-37
+	// part C (the informer's own census row).
 	if d := informerGateFn(dispatchGateInput{
-		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: lerr,
+		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
 		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
 	}, &l.latch); !d.Open {
