@@ -146,7 +146,11 @@ func FormatUndelivered(ns []UndeliveredNotice) string {
 		if n.To != "" || n.Title != "" {
 			fmt.Fprintf(&b, " to %s %q", n.To, n.Title)
 		}
-		fmt.Fprintf(&b, " (id %s)\n", n.ID)
+		fmt.Fprintf(&b, " (id %s)", n.ID)
+		if n.Status != 0 {
+			fmt.Fprintf(&b, " refused with HTTP %d", n.Status)
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("Check, then send again.\n")
 	return b.String()

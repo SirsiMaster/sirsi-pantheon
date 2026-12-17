@@ -99,3 +99,56 @@ func TestWakePullChildCarriesTheOptOut(t *testing.T) {
 		}
 	}
 }
+
+// A late re-send is reported on stderr in place of the warning; stdout and the
+// exit status of the command that triggered it do not change.
+func TestLateResendLeavesStdoutAndExitCodeUnchanged(t *testing.T) {
+	old := resendHeldFn
+	t.Cleanup(func() { resendHeldFn = old })
+	items := []work.Item{{ID: "i1", From: "f", To: "lane", Status: "open", Title: "t", Opened: "2026-10-25T00:00:00Z"}}
+	run := func(notice bool) (string, string) {
+		routerstore.TakeUndeliveredNotices()
+		var out, warn bytes.Buffer
+		cmd := routerPullFixtureCommand(t, func(string) ([]work.Item, error) {
+			if notice {
+				seedUndelivered("late-" + t.Name())
+			}
+			return items, nil
+		}, &out, &warn)
+		cmd.SetArgs([]string{"pull", "lane", "--json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), warn.String()
+	}
+	resendHeldFn = func(ns []routerstore.UndeliveredNotice) ([]routerstore.UndeliveredNotice, []string) {
+		return nil, []string{"delivered late: to codex \"ship it\" (new item X)"}
+	}
+	cleanOut, _ := run(false)
+	out, warn := run(true)
+	if out != cleanOut {
+		t.Fatalf("stdout changed:\n%q\n%q", out, cleanOut)
+	}
+	if !strings.Contains(warn, "delivered late") || strings.Contains(warn, "NOT delivered") {
+		t.Fatalf("stderr = %q", warn)
+	}
+}
+
+// SIRSI_UNDELIVERED_NOTICE=0 also disables the re-send: those callers cannot see its report.
+func TestUndeliveredOptOutAlsoDisablesResend(t *testing.T) {
+	old := resendHeldFn
+	t.Cleanup(func() { resendHeldFn = old })
+	called := false
+	resendHeldFn = func(ns []routerstore.UndeliveredNotice) ([]routerstore.UndeliveredNotice, []string) {
+		called = true
+		return ns, nil
+	}
+	t.Setenv(undeliveredNoticeEnv, "0")
+	seedUndelivered("quiet-2")
+	cmd := &cobra.Command{Use: "x"}
+	cmd.SetErr(&bytes.Buffer{})
+	warnUndelivered(cmd)
+	if called {
+		t.Fatal("opt-out must not re-send")
+	}
+}
