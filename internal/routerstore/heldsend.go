@@ -68,16 +68,16 @@ func (rs *RemoteStore) heldDir() string {
 }
 
 // holdCopy saves the lane's own copy of a queued SendGuarded. A failure only
-// warns: the call behaves exactly as before.
-func (rs *RemoteStore) holdCopy(args []any, msg string) {
+// warns: the call behaves exactly as before. It reports whether a copy was saved.
+func (rs *RemoteStore) holdCopy(args []any, msg string) bool {
 	dir := rs.heldDir()
 	m := queuedIDRe.FindStringSubmatch(msg)
 	if len(args) != 1 || dir == "" || m == nil || !heldIDRe.MatchString(m[1]) {
-		return
+		return false
 	}
 	req, ok := args[0].(SendReq)
 	if !ok {
-		return
+		return false
 	}
 	h := heldSend{ID: m[1], Agent: rs.agent, Saved: rs.now(), Req: req}
 	b, _ := json.Marshal(h)
@@ -92,20 +92,39 @@ func (rs *RemoteStore) holdCopy(args []any, msg string) {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not keep a copy of held message %s for late delivery: %v\n", h.ID, err)
-		return
+		return false
 	}
 	sweepHeld(dir, rs.now())
+	return true
 }
 
-// sweepHeld removes copies past their useful life and keeps at most heldMax files.
+// heldCopyNote is appended, client side only, to the queued error when a copy
+// was really saved, so a lane does not send the message again by hand.
+func heldCopyNote() string {
+	s := " | A copy is kept on this lane and will be re-sent automatically on a later router command (pull, send or task list) if the relay reports it expired, so do not send it again; a NOT delivered or OUTCOME UNKNOWN line will say if you must act."
+	if os.Getenv("SIRSI_UNDELIVERED_NOTICE") == "0" {
+		s += " (Automatic re-send does not run in a process with SIRSI_UNDELIVERED_NOTICE=0; a later command without it does.)"
+	}
+	return s
+}
+
+// removeHeld is a seam so tests can fail the removal of a claimed .json.
+var removeHeld = os.Remove
+
+// sweepHeld removes copies past their useful life and keeps at most heldMax
+// files. Over the cap it evicts in the order that costs least: a held .json
+// (only today's warning is lost), then .refused/.expired, then .done (a false
+// NOT delivered warning returns), and a .claimed last (it is the record of an
+// unknown outcome). A .claimed is never removed while its .json still exists.
 func sweepHeld(dir string, now time.Time) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	type f struct {
-		p string
-		t time.Time
+		p    string
+		t    time.Time
+		rank int
 	}
 	var keep []f
 	for _, e := range ents {
@@ -113,19 +132,28 @@ func sweepHeld(dir string, now time.Time) {
 		if err != nil {
 			continue
 		}
-		p := filepath.Join(dir, e.Name())
-		ext := filepath.Ext(e.Name())
+		name := e.Name()
+		p := filepath.Join(dir, name)
+		ext := filepath.Ext(name)
 		age := now.Sub(fi.ModTime())
+		rank := map[string]int{".tmp": 0, ".json": 1, ".refused": 2, ".expired": 2, ".done": 3, ".claimed": 4}[ext]
+		_, jerr := os.Stat(strings.TrimSuffix(p, ext) + ".json")
 		switch {
 		case ext == ".json" && age > heldTTL, ext == ".done" && age > heldTTL, ext == ".tmp" && age > time.Hour,
-			(ext == ".refused" || ext == ".expired") && age > 7*heldTTL:
+			(ext == ".refused" || ext == ".expired") && age > 7*heldTTL,
+			ext == ".claimed" && age > 7*heldTTL && jerr != nil:
 			_ = os.Remove(p)
 		default:
-			keep = append(keep, f{p, fi.ModTime()})
+			keep = append(keep, f{p, fi.ModTime(), rank})
 		}
 	}
-	sort.Slice(keep, func(i, j int) bool { return keep[i].t.After(keep[j].t) })
-	for i := heldMax; i < len(keep); i++ {
+	sort.Slice(keep, func(i, j int) bool {
+		if keep[i].rank != keep[j].rank {
+			return keep[i].rank < keep[j].rank
+		}
+		return keep[i].t.Before(keep[j].t)
+	})
+	for i := 0; i < len(keep)-heldMax; i++ {
 		_ = os.Remove(keep[i].p)
 	}
 }
@@ -165,7 +193,13 @@ func (rs *RemoteStore) ResendHeld(ctx context.Context, ns []UndeliveredNotice) (
 			}
 			continue
 		}
-		_ = os.Remove(base + ".json")
+		if err := removeHeld(base + ".json"); err != nil {
+			// Both files exist: a later eviction of .claimed must not make the copy
+			// sendable again, so do not send. The .claimed stays as the record.
+			warn = append(warn, n)
+			lines = append(lines, fmt.Sprintf("message %s: could not finish claiming its saved copy (%v); not re-sent, check before sending again (copy at %s.claimed)", n.ID, err, base))
+			continue
+		}
 		var h heldSend
 		b, err := os.ReadFile(base + ".claimed")
 		if err != nil || json.Unmarshal(b, &h) != nil || h.ID != n.ID || h.Agent != rs.agent || h.Req.From != rs.agent {

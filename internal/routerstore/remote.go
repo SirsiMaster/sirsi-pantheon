@@ -708,7 +708,9 @@ func (rs *RemoteStore) do(ctx context.Context, method string, args []any, sess *
 			return fmt.Errorf("%w: %s", ErrServiceUnavailable, wr.Error.Message)
 		}
 		if method == "SendGuarded" && resp.StatusCode == http.StatusAccepted && wr.Error.Name == "queued" {
-			rs.holdCopy(args, wr.Error.Message)
+			if rs.holdCopy(args, wr.Error.Message) {
+				return fmt.Errorf("routerstore: remote %s: HTTP %d: %s%s", method, resp.StatusCode, wr.Error.Message, heldCopyNote())
+			}
 		}
 		// Session errors arrive as 401 text; classify them so callCtx can re-mint.
 		msg := wr.Error.Message

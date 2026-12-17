@@ -3,6 +3,8 @@ package routerstore
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -366,5 +368,206 @@ func TestHeldSendSaveFailureBehavesAsBefore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.home, ".sirsi", "held-sends"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e.queue(rs) // still the queued error, nothing else
+	e.mode.Store("hold")
+	_, _, err := rs.SendGuarded(heldReq())
+	if err == nil || !strings.Contains(err.Error(), "QUEUED_FOR_RETRY") || strings.Contains(err.Error(), "copy is kept") {
+		t.Fatalf("no copy saved: want today's queued text without the promise, got %v", err)
+	}
+}
+
+// The error tells the lane not to send again, only when a copy was really saved.
+func TestHeldSendErrorSaysCopyIsKept(t *testing.T) {
+	e := newHeldEnv(t)
+	rs := e.lane("claude-m1")
+	e.mode.Store("hold")
+	_, _, err := rs.SendGuarded(heldReq())
+	if err == nil {
+		t.Fatal("want queued error")
+	}
+	for _, want := range []string{"QUEUED_FOR_RETRY", "relay: 1001-1-ab ", "A copy is kept", "pull, send or task list", "do not send it again", "NOT delivered or OUTCOME UNKNOWN"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "SIRSI_UNDELIVERED_NOTICE") {
+		t.Fatalf("opt-out text without the opt-out: %v", err)
+	}
+	t.Setenv("SIRSI_UNDELIVERED_NOTICE", "0")
+	_, _, err = rs.SendGuarded(heldReq())
+	if err == nil || !strings.Contains(err.Error(), "does not run in a process with SIRSI_UNDELIVERED_NOTICE=0") {
+		t.Fatalf("opt-out must be stated: %v", err)
+	}
+}
+
+// If the .json cannot be removed after the claim, nothing is sent and the
+// .claimed stays, even through a cap eviction.
+func TestHeldSendFailedRemoveAfterClaimDoesNotSend(t *testing.T) {
+	e := newHeldEnv(t)
+	rs := e.lane("claude-m1")
+	id := e.queue(rs)
+	old := removeHeld
+	removeHeld = func(p string) error { return fmt.Errorf("injected: %s", p) }
+	t.Cleanup(func() { removeHeld = old })
+	warn, out := resend(t, rs, notice(id, 401))
+	removeHeld = old
+	base := filepath.Join(rs.heldDir(), id)
+	if len(warn) != 1 || e.sends.Load() != 0 || !strings.Contains(out, "not re-sent") || !exists(base+".claimed") || !exists(base+".json") {
+		t.Fatalf("warn=%v out=%q sends=%d", warn, out, e.sends.Load())
+	}
+	// Cap pressure from many held copies must not evict the claimed record.
+	for i := 0; i < 30; i++ {
+		if err := writeAtomic(filepath.Join(rs.heldDir(), fmt.Sprintf("%d-9-ab.json", i)), heldSend{}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweepHeld(rs.heldDir(), time.Now())
+	if !exists(base + ".claimed") {
+		t.Fatal("claimed record evicted while its .json existed")
+	}
+	// And a later notice still does not send it.
+	resend(t, rs, notice(id, 401))
+	if e.sends.Load() != 0 {
+		t.Fatal("sent after a failed claim")
+	}
+}
+
+// Over the cap, a held .json goes first; .claimed and .done survive; the count stays bounded.
+func TestHeldSendCapEvictsSafestFirst(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name string, age time.Duration) {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := time.Now().Add(-age)
+		_ = os.Chtimes(p, ts, ts)
+	}
+	mk("1-1-aa.claimed", 3*time.Hour) // oldest of all
+	mk("2-1-aa.done", 2*time.Hour)
+	mk("3-1-aa.refused", time.Hour)
+	for i := 0; i < 20; i++ {
+		mk(fmt.Sprintf("%d-2-aa.json", 10+i), time.Duration(i)*time.Minute)
+	}
+	sweepHeld(dir, time.Now())
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != heldMax {
+		t.Fatalf("want %d files, got %d", heldMax, len(ents))
+	}
+	for _, n := range []string{"1-1-aa.claimed", "2-1-aa.done", "3-1-aa.refused"} {
+		if !exists(filepath.Join(dir, n)) {
+			t.Fatalf("%s evicted while held copies remained", n)
+		}
+	}
+	// A claimed record has its own age limit (7 days) when no .json remains.
+	mk("4-1-aa.claimed", 8*24*time.Hour)
+	mk("5-1-aa.claimed", 8*24*time.Hour)
+	mk("5-1-aa.json", time.Minute)
+	sweepHeld(dir, time.Now())
+	if exists(filepath.Join(dir, "4-1-aa.claimed")) || !exists(filepath.Join(dir, "5-1-aa.claimed")) {
+		t.Fatal("claimed age limit must apply only without its .json")
+	}
+}
+
+// Real Relay, real service handler, injected service clock: unreachable service,
+// queued answer, copy saved, signature expires, service back, relay retry gets
+// 401, notice rides the next response, one re-send, exactly one item.
+func TestHeldSendThroughRealRelayAndService(t *testing.T) {
+	backend := openBackendStore(t, filepath.Join(t.TempDir(), "router.db"))
+	t.Cleanup(func() { _ = backend.Close() })
+	backend.notifyDir = t.TempDir()
+	plain, _, err := backend.MintHostToken("m1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offset atomic.Int64 // injected service clock offset, ns
+	h, err := Handler(backend, ServerOptions{Token: "boot", now: func() time.Time { return time.Now().UTC().Add(time.Duration(offset.Load())) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	oldBackoff := outboxRetryBackoff
+	outboxRetryBackoff = 100 * time.Millisecond
+	t.Cleanup(func() { outboxRetryBackoff = oldBackoff })
+	edge := &liveRetryEdge{down: true, upstream: http.DefaultTransport}
+	spool := t.TempDir()
+	rl := &Relay{Spool: spool, Base: srv.URL, Token: plain, Client: &http.Client{Transport: edge}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- rl.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("relay failed to stop")
+		}
+	})
+
+	t.Setenv("SIRSI_AGENT_ID", "claude-m1")
+	t.Setenv("SIRSI_THREAD_ID", "")
+	t.Setenv("HOME", t.TempDir())
+	rs := NewRemoteStore("spool://"+spool, "")
+	rs.host = "m1"
+	TakeUndeliveredNotices()
+	if _, err := rs.Inbox("claude-m1"); err != nil { // session minted while the service is reachable
+		t.Fatal(err)
+	}
+	// Service unreachable for SendGuarded: held, copy saved.
+	_, _, err = rs.SendGuarded(heldReq())
+	if err == nil || !strings.Contains(err.Error(), "QUEUED_FOR_RETRY") || !strings.Contains(err.Error(), "do not send it again") {
+		t.Fatalf("want queued error with the kept-copy note, got %v", err)
+	}
+	copies, _ := filepath.Glob(filepath.Join(rs.heldDir(), "*.json"))
+	if len(copies) != 1 {
+		t.Fatalf("want one saved copy, got %v", copies)
+	}
+	id := strings.TrimSuffix(filepath.Base(copies[0]), ".json")
+	// The service comes back more than 60 s later (its clock): the held signature is stale.
+	offset.Store(int64(2 * time.Minute))
+	edge.mu.Lock()
+	edge.down = false
+	edge.mu.Unlock()
+	// Any request wakes the lane worker, whose drain retries the held one. The
+	// lane signs this wake-up call on the service's clock so it is fresh; the held
+	// one, signed two minutes earlier, is not.
+	rs.now = func() time.Time { return time.Now().UTC().Add(2 * time.Minute) }
+	if _, err := rs.Inbox("claude-m1"); err != nil {
+		t.Fatal(err)
+	}
+	ns := TakeUndeliveredNotices()
+	failed := filepath.Join(spool, "claude-m1", "failed", id+".json")
+	for i := 0; i < 200 && !exists(failed); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !exists(failed) {
+		t.Fatal("relay never parked the expired request (no 401)")
+	}
+	if n, _ := backend.Inbox("codex-x"); len(n) != 0 {
+		t.Fatal("the expired request must not have been delivered")
+	}
+	// Clocks agree again; the next response to this lane carries the notice.
+	offset.Store(0)
+	rs.now = func() time.Time { return time.Now().UTC() }
+	if _, err := rs.Inbox("claude-m1"); err != nil {
+		t.Fatal(err)
+	}
+	ns = append(ns, TakeUndeliveredNotices()...)
+	if len(ns) != 1 || ns[0].ID != id || ns[0].Status != 401 || !ResendCandidate(ns[0]) {
+		t.Fatalf("notice: %+v (want id %s, 401)", ns, id)
+	}
+	warn, out := resend(t, rs, ns...)
+	if len(warn) != 0 || !strings.Contains(out, "delivered late") {
+		t.Fatalf("warn=%v out=%q", warn, out)
+	}
+	items, err := backend.Inbox("codex-x")
+	if err != nil || len(items) != 1 || items[0].Title != "ship it" {
+		t.Fatalf("want exactly one item, got %d (%v)", len(items), err)
+	}
+	// A repeat of the notice sends nothing more.
+	resend(t, rs, ns...)
+	if items, _ := backend.Inbox("codex-x"); len(items) != 1 {
+		t.Fatalf("second send: %d items", len(items))
+	}
 }
