@@ -56,6 +56,22 @@ func TestRootRelaySpoolOrdinaryEmptyLanes(t *testing.T) {
 	}
 }
 
+// The relay's saved undelivered notices (failed/.undelivered-notices, 0600) are
+// not a lane entry, a forwarding source or a quiescence blocker.
+func TestRootRelaySpoolIgnoresUndeliveredNoticeFile(t *testing.T) {
+	root := relaySpoolFixture(t)
+	for _, queue := range []string{"req", "res", "inflight", "outbox", "failed", "slots"} {
+		relaySpoolQueue(t, root, queue)
+	}
+	notices := filepath.Join(root, "codex-pantheon", "failed", ".undelivered-notices")
+	if err := os.WriteFile(notices, []byte(`{"notices":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootRelaySpoolQuiescentAt(context.Background(), root, nil); err != nil {
+		t.Fatalf("notice file blocked quiescence: %v", err)
+	}
+}
+
 func TestRootRelaySpoolForwardMarkersRefusedWithoutOpeningBodies(t *testing.T) {
 	for _, queue := range []string{"req", "outbox", "inflight"} {
 		t.Run(queue, func(t *testing.T) {

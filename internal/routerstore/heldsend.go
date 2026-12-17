@@ -101,7 +101,7 @@ func (rs *RemoteStore) holdCopy(args []any, msg string) bool {
 // heldCopyNote is appended, client side only, to the queued error when a copy
 // was really saved, so a lane does not send the message again by hand.
 func heldCopyNote() string {
-	s := " | A copy is kept on this lane and is re-sent automatically on a later router command (pull, send or task list) if the relay reports it expired, so do not send it again right away. There may be no report at all (the relay forgets reports when it restarts, and an ordinary late delivery prints nothing): if it matters and you have seen no \"delivered late\" line, check whether the recipient has it before sending again."
+	s := " | A copy is kept on this lane and is re-sent automatically on a later router command (pull, send or task list) if the relay reports it expired, so do not send it again right away. There may be no report at all (a report can be missing, for example after a crash, and an ordinary late delivery prints nothing): if it matters and you have seen no \"delivered late\" line, check whether the recipient has it before sending again."
 	if os.Getenv("SIRSI_UNDELIVERED_NOTICE") == "0" {
 		s += " (Automatic re-send does not run in a process with SIRSI_UNDELIVERED_NOTICE=0; a later command without it does.)"
 	}

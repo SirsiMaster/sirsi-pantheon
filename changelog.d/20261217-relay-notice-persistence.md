@@ -1,0 +1,2 @@
+### Fixed
+- The spool relay now keeps each lane's "NOT delivered" notices on disk (`failed/.undelivered-notices`, relay-private, notice fields only) and reloads them at startup, so a relay restart no longer forgets that a held message was refused and the lane's automatic late re-send still happens. The file is untrusted on load: unsafe, corrupt, oversized, stale or excess entries are dropped and logged, and never stop the relay.
