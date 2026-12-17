@@ -295,7 +295,7 @@ type spoolResponse struct {
 	Status         int    `json:"status"`
 	Body           []byte `json:"body"`
 	outcomeUnknown bool
-	unsentMaatRead bool
+	unsentRead     string // method name of a pure read that provably never reached the service
 }
 
 // SpoolDir returns the spool directory named by a spool:// URL, or "" when the
@@ -1184,10 +1184,15 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 	}
 	rl.handled.Add(1)
 	sr := rl.forward(agent, id, inflight)
-	if sr.Status == statusHoldForRetry && sr.unsentMaatRead {
-		// Only initial, provably unsent reads fail without queueing; existing
-		// outbox entries keep their existing retry custody.
-		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: "relay: Ma'at read unavailable; service not reached and read not queued"}})
+	if sr.Status == statusHoldForRetry && sr.unsentRead != "" {
+		// Only initial, provably unsent pure reads fail without queueing: a read
+		// held for minutes is useless (the caller is gone, its signature expired).
+		// Not reached, not queued, safe to retry.
+		what := "relay: " + sr.unsentRead
+		if sr.unsentRead == "MaatRead" {
+			what = "relay: Ma'at read"
+		}
+		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: what + " unavailable; service not reached and read not queued"}})
 		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
 	}
 	if sr.Status == statusHoldForRetry {
@@ -1332,7 +1337,33 @@ const (
 	// committed, so the record is neither re-forwarded (double-commit) nor
 	// dropped: it is parked in failed/ for audit and re-query.
 	outboxUnknown
+	// outboxRejected: the service answered with a non-2xx status, so it did NOT
+	// accept the request. The envelope is parked in failed/ (never re-forwarded,
+	// never called delivered). Settled: the drain continues with later items.
+	outboxRejected
+	// outboxDiscarded: a pure read left in outbox/ by an older relay. Useless
+	// (its caller is gone and its signature expired); removed, settled.
+	outboxDiscarded
 )
+
+// heldMethod returns the method named by a held envelope, or "" if it cannot be
+// read or parsed (such an item then takes the normal path).
+func heldMethod(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, spoolMaxEnvelope+1))
+	if err != nil || len(raw) > spoolMaxEnvelope {
+		return ""
+	}
+	var req spoolRequest
+	if json.Unmarshal(raw, &req) != nil {
+		return ""
+	}
+	return req.Method
+}
 
 // retryOutboxOne re-forwards one held request (ADR-069). Three outcomes (SSA
 // #794, 2026-09-27): a held request is removed ONLY on a positively confirmed
@@ -1349,6 +1380,15 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 	}
 	defer rl.endDuty()
 	id := strings.TrimSuffix(filepath.Base(f), ".json")
+	method := heldMethod(f)
+	if isPureRead(method) {
+		// A pure read held by an older relay: its caller is long gone and its
+		// signature expired, so forwarding it only earns a 401. Settled discard.
+		if err := os.Remove(f); err != nil {
+			return outboxHeld
+		}
+		return outboxDiscarded
+	}
 	inflight := filepath.Join(rl.Spool, agent, "inflight", id+".json")
 	if err := os.MkdirAll(filepath.Dir(inflight), 0o700); err != nil {
 		return outboxHeld // could not stage — leave it in the outbox, stop the drain
@@ -1387,12 +1427,23 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.Log.Error("relay: could not park unknown outbox outcome; retained inflight and refused retry", "agent", agent, "id", id, "err", parkErr)
 		}
 		return outboxUnknown
-	default:
+	case sr.Status >= 200 && sr.Status < 300:
 		if !rl.removeSettledInflight(inflight) {
 			return outboxUnknown
 		}
 		rl.Log.Info("relay: held request delivered on retry", "agent", agent, "id", id, "status", sr.Status)
 		return outboxDelivered
+	default:
+		// The service answered and did NOT accept it (a stale signature is a 401).
+		// The client was told it was queued, so keep the envelope in failed/ for
+		// audit; never delete it, never re-forward it, never call it delivered.
+		if _, parkErr := rl.parkInflightInFailed(agent, id); parkErr != nil {
+			rl.settlementFailed.Store(true)
+			rl.Log.Error("relay: could not park rejected outbox request; retained inflight and refused retry", "agent", agent, "id", id, "method", method, "status", sr.Status, "err", parkErr)
+			return outboxUnknown
+		}
+		rl.Log.Error("relay: held request REJECTED on retry — NOT delivered, kept in failed custody", "agent", agent, "id", id, "method", method, "status", sr.Status)
+		return outboxRejected
 	}
 }
 
@@ -1405,8 +1456,22 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 func (rl *Relay) drainOutbox(ctx context.Context, agent string) int {
 	held, _ := filepath.Glob(filepath.Join(rl.Spool, agent, "outbox", "*.json"))
 	sort.Strings(held)
+	discarded := 0
+	defer func() {
+		if discarded > 0 {
+			rl.Log.Info("relay: discarded held pure reads from outbox", "agent", agent, "count", discarded)
+		}
+	}()
 	for i, f := range held {
-		if ctx.Err() != nil || rl.retryOutboxOne(ctx, agent, f) != outboxDelivered {
+		if ctx.Err() != nil {
+			return len(held) - i
+		}
+		out := rl.retryOutboxOne(ctx, agent, f)
+		if out == outboxDiscarded {
+			discarded++
+		}
+		// Delivered, rejected and discarded items are settled; later items go on.
+		if out != outboxDelivered && out != outboxRejected && out != outboxDiscarded {
 			// Stop at the frontier. Count the rest as unresolved so the caller
 			// schedules a backed-off re-wake to drain from here next time.
 			return len(held) - i
@@ -1654,11 +1719,12 @@ var outboxRetryBackoff = 30 * time.Second
 
 // queuedForRetryResponse is what a client sees when its message was durably held
 // because the service was unreachable: not an error, not OUTCOME UNKNOWN —
-// accepted, will deliver in order when the cloud is reachable (ADR-069 §2.3).
+// held, delivered in order if the service returns inside its 60 s signature
+// window (ADR-069 §2.3, and its "Known gap" section for what happens after).
 func queuedForRetryResponse(id string) spoolResponse {
 	b, _ := json.Marshal(wireResponse{Error: &wireError{
 		Name:    "queued",
-		Message: "relay: " + id + " QUEUED_FOR_RETRY — service unreachable; held durably and will deliver in order when the cloud is reachable",
+		Message: "relay: " + id + " QUEUED_FOR_RETRY — service unreachable; held on this host and delivered in order only if the service returns within about a minute; after that the service refuses it (its signature expires), it is kept in failed/ on this host and NOT delivered, so check before relying on it",
 	}})
 	return spoolResponse{Status: http.StatusAccepted, Body: b}
 }
@@ -1772,7 +1838,11 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 			// Every attempted forward was classified never sent. The caller
 			// decides whether to hold the request or return a read failure.
 			rl.Log.Warn("relay: service unreachable before request was sent", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
-			return spoolResponse{Status: statusHoldForRetry, unsentMaatRead: req.Method == "MaatRead"}
+			sr := spoolResponse{Status: statusHoldForRetry}
+			if !queued && isPureRead(req.Method) {
+				sr.unsentRead = req.Method
+			}
+			return sr
 		}
 		return unknown("service unreachable or connection lost: " + err.Error())
 	}
