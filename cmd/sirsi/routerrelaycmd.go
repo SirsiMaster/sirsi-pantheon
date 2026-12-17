@@ -83,6 +83,9 @@ by default: leaving it empty preserves exact single-UID behavior.`,
 		if logNote != "" {
 			fmt.Fprintf(logOut, "router relay: %s\n", logNote)
 		}
+		if exe, exeErr := os.Executable(); exeErr == nil {
+			return rl.ServeRefreshing(ctx, exe, 0, 0)
+		}
 		return rl.Serve(ctx)
 	},
 }
