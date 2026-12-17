@@ -32,10 +32,12 @@ perms=$(ls -ld "$KEY_FILE" | cut -c2-10)
 [ "$perms" = "rw-------" ] || [ "$perms" = "r--------" ] || die "key file perms must be 0600 or tighter (got $perms): $KEY_FILE"
 
 now=$(date +%s)
-# Cache line: "<mint-epoch> <token>". Installation tokens live 3600s; reuse while >10min left.
+# Cache line: "<mint-epoch> <token>". Installation tokens live 3600s. git fetches its credential
+# BEFORE the pre-push hook runs, and the deep gate takes ~20 min (limits 900s suite + 1500s front
+# door), so reuse only while >=30 min remain (age < 1800s); a 10-min margin expired mid-push.
 if [ -f "$CACHE" ]; then
   read -r t tok < "$CACHE" || true
-  if [ -n "${tok:-}" ] && [ "$((now - t))" -lt 3000 ] 2>/dev/null; then
+  if [ -n "${tok:-}" ] && [ "$((now - t))" -lt 1800 ] 2>/dev/null; then
     printf '%s\n' "$tok"; exit 0
   fi
 fi

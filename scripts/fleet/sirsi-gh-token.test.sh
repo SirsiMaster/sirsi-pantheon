@@ -41,6 +41,14 @@ out=$(printf 'protocol=https\nhost=example.com\n\n' | sh "$S" git-credential get
 [ -z "$out" ] || fail "emitted creds for other host"
 echo "PASS: git-credential github.com only"
 
+# --- cache margin: reuse under 1800s old, re-mint at 1900s (fake token, temp HOME) ---
+mkdir -p "$T/.sirsi/cache"
+printf '%s ghs_CACHED\n' "$(( $(date +%s) - 1700 ))" > "$T/.sirsi/cache/fleet-gh-token"
+[ "$(sh "$S")" = ghs_CACHED ] || fail "1700s-old cache not reused"
+printf '%s ghs_CACHED\n' "$(( $(date +%s) - 1900 ))" > "$T/.sirsi/cache/fleet-gh-token"
+[ "$(sh "$S")" = ghs_FAKE ] || fail "1900s-old cache reused (under 30 min left)"
+echo "PASS: cache reused at 1700s, re-minted at 1900s"
+
 # --- install.sh (fresh HOME so the earlier fixtures stay untouched) ---
 I="$here/install.sh"
 H=$(mktemp -d); trap 'rm -rf "$T" "$H"' EXIT
