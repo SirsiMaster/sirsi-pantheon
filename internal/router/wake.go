@@ -1500,12 +1500,19 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				return fmt.Errorf("persist provider quota hold: %w", providerErr)
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
+			ulDetail, ulNext, usageLimited := usageLimitExit(agentID, tailText, run.err)
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
 				if providerBlocked {
 					lane.LastOutcome, lane.LastDetail = OutcomeProviderQuota, strings.TrimSpace(tailText)
 				}
+				if usageLimited {
+					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
+				}
+			} else if usageLimited {
+				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
+				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
 			} else {
 				switch k := knownExitedFailure(tailText, run.err); {
 				case k != "":

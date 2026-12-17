@@ -9,6 +9,7 @@ import (
 // Last-consumer outcomes a wake loop publishes (LaneState.LastOutcome).
 const (
 	OutcomeProviderQuota = "provider_quota" // provider explicitly refused more paid work
+	OutcomeUsageLimit    = "usage_limit"    // the account on this Mac is out of usage; temporary, retried hourly
 	OutcomeOK            = "ok"             // the last consumer drained or reduced the inbox
 	OutcomeNoProgress    = "no_progress"    // it ran and changed nothing
 	OutcomeAuthRequired  = "auth_required"  // the consumer cannot log in
@@ -55,6 +56,9 @@ func KnownFailure(tail string) string {
 	if providerQuotaFailure(tail) {
 		return OutcomeProviderQuota
 	}
+	if _, ok := usageLimitLine(tail); ok {
+		return OutcomeUsageLimit
+	}
 	t := strings.ToLower(tail)
 	switch {
 	case strings.Contains(t, "not logged in"), strings.Contains(t, "please run /login"),
@@ -73,6 +77,7 @@ const (
 	VerdictWakeable     = "WAKEABLE"      // a worker loop with a working consumer; it will start one
 	VerdictHeld         = "HELD"          // would work, but is gated right now
 	VerdictAuthRequired = "AUTH_REQUIRED" // the consumer cannot log in
+	VerdictUsageLimit   = "USAGE_LIMIT"   // the provider account is out of usage; the lane retries hourly by itself
 	VerdictWatchOnly    = "WATCH_ONLY"    // a loop exists but declares no consumer
 	VerdictUnstaffed    = "UNSTAFFED"     // no worker path at all
 	VerdictUnreachable  = "UNREACHABLE"   // a worker existed but has stopped reporting
@@ -183,6 +188,9 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 		case l != nil && l.LastOutcome == OutcomeProviderQuota:
 			res.Verdict = "PROVIDER_QUOTA"
 			res.Detail = "provider quota blocked; explicit availability evidence required before retry"
+		case l != nil && l.LastOutcome == OutcomeUsageLimit:
+			res.Verdict = VerdictUsageLimit
+			res.Detail = l.LastDetail
 		case l != nil && l.LastOutcome == OutcomeAuthRequired:
 			res.Verdict = VerdictAuthRequired
 			res.Detail = "the consumer cannot log in: " + trimDetail(l.LastDetail)
