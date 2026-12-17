@@ -448,43 +448,7 @@ func WakePassFiltered(routerRoot string, now time.Time, allow func(work.Item) bo
 	// IsInboxConsumer is the honest predicate: agent-session surfaces count (they
 	// are the consumer), observer/worker surfaces must have resolved a declared
 	// consumer capability.
-	armed := map[string]bool{}
-	thisMachine := MachineID()
-	for _, t := range threadReg.SortedThreads() {
-		if t.Status.IsTerminal() || t.Status == ThreadStatusQuarantined || t.IsStale(now, DefaultThreadStaleAfter) {
-			continue
-		}
-		// Two independent ways a thread can be fresh-looking and still not be
-		// draining its inbox. Both must demote, so this is a UNION of the two
-		// fixes that landed either side of this merge — taking one would have
-		// silently dropped the other's guarantee.
-
-		// (1) A watcher that never dispatches is not armed. RunWakeLoop used to
-		// heartbeat beside an inbox forever without consuming it, and that
-		// heartbeat marked the agent armed — the loop manufactured the evidence
-		// that suppressed its own rescue.
-		if !t.IsInboxConsumer() {
-			continue
-		}
-
-		// (2) HEARTBEAT FRESHNESS IS NOT LIVENESS when the process is PROVABLY
-		// gone. A record keeps its last heartbeat for the whole stale window, so
-		// a worker that died mid-window still reads "armed" and its inbox is
-		// never woken. Observed live 2026-08-03: the claude-pantheon worker died
-		// at 21:21Z, 24 launchd jobs sat down ~15 hours, and CTR reported the
-		// lane heartbeat-fresh the entire time.
-		//
-		// Same asymmetry ReapDeadThreads and ReconcileExits already use: ONLY a
-		// gone/defunct pid demotes. PIDUnknown (unreadable table, EPERM) and
-		// foreign-machine records keep the old heartbeat behavior rather than
-		// stranding a lane on a probe failure, and a record with no pid at all —
-		// the normal shape for an app-hosted session — is untouched.
-		if t.PID > 0 && SameMachine(t.MachineID, thisMachine) &&
-			getPIDStateFn()(t.PID) == PIDGone {
-			continue // provably dead: not armed, so its inbox gets woken
-		}
-		armed[t.AgentID] = true
-	}
+	armed := armedAgents(threadReg, now)
 
 	// Post-cutover (ADR-036/037) open items live only as store rows, and a
 	// store-only item has no file to annotate — so both the READ (which items are
@@ -599,6 +563,52 @@ func WakePassFiltered(routerRoot string, now time.Time, allow func(work.Item) bo
 		rep.Attempted = append(rep.Attempted, WakeOutcome{ItemID: item.ID, AgentID: agentID, Adapter: health.Adapter})
 	}
 	return rep, nil
+}
+
+// armedAgents returns the agents whose inbox something will drain: a fresh,
+// non-terminal, non-quarantined thread that IsInboxConsumer and whose process is
+// not provably gone. Shared by WakePassFiltered and SuperviseOnce so the two
+// can never disagree about which lane is already running (the supervisor's
+// `launchctl kickstart -k` kills a live loop and wipes its in-memory back-off).
+func armedAgents(threadReg *ThreadRegistry, now time.Time) map[string]bool {
+	armed := map[string]bool{}
+	thisMachine := MachineID()
+	for _, t := range threadReg.SortedThreads() {
+		if t.Status.IsTerminal() || t.Status == ThreadStatusQuarantined || t.IsStale(now, DefaultThreadStaleAfter) {
+			continue
+		}
+		// Two independent ways a thread can be fresh-looking and still not be
+		// draining its inbox. Both must demote, so this is a UNION of the two
+		// fixes that landed either side of this merge — taking one would have
+		// silently dropped the other's guarantee.
+
+		// (1) A watcher that never dispatches is not armed. RunWakeLoop used to
+		// heartbeat beside an inbox forever without consuming it, and that
+		// heartbeat marked the agent armed — the loop manufactured the evidence
+		// that suppressed its own rescue.
+		if !t.IsInboxConsumer() {
+			continue
+		}
+
+		// (2) HEARTBEAT FRESHNESS IS NOT LIVENESS when the process is PROVABLY
+		// gone. A record keeps its last heartbeat for the whole stale window, so
+		// a worker that died mid-window still reads "armed" and its inbox is
+		// never woken. Observed live 2026-08-03: the claude-pantheon worker died
+		// at 21:21Z, 24 launchd jobs sat down ~15 hours, and CTR reported the
+		// lane heartbeat-fresh the entire time.
+		//
+		// Same asymmetry ReapDeadThreads and ReconcileExits already use: ONLY a
+		// gone/defunct pid demotes. PIDUnknown (unreadable table, EPERM) and
+		// foreign-machine records keep the old heartbeat behavior rather than
+		// stranding a lane on a probe failure, and a record with no pid at all —
+		// the normal shape for an app-hosted session — is untouched.
+		if t.PID > 0 && SameMachine(t.MachineID, thisMachine) &&
+			getPIDStateFn()(t.PID) == PIDGone {
+			continue // provably dead: not armed, so its inbox gets woken
+		}
+		armed[t.AgentID] = true
+	}
+	return armed
 }
 
 // DefaultWakeLoopInterval is the pull-loop heartbeat cadence (A27 bounded ≥60s).

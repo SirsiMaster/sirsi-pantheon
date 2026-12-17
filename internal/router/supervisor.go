@@ -269,6 +269,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		now = time.Now().UTC()
 	}
 
+	armed := armedAgents(threadReg, now)
 	agents := make([]AgentSurfaceStatus, 0, len(agentIDs))
 	pendingTotal := 0
 	runnableTotal := 0
@@ -320,7 +321,11 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		if status.Operational.Runnable.Runnable {
 			runnableTotal++
 		}
-		if status.Operational.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready {
+		// An armed lane (same definition WakePass uses) already has a loop that
+		// polls on its own. Invoking the adapter would `kickstart -k` it, killing the
+		// loop and wiping its back-off/no-progress state; and claiming an event we
+		// will not act on would burn a lease attempt toward terminal_failed.
+		if status.Operational.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready && !armed[id] {
 			event, claimErr := durable.Store().ClaimWakeEventFor(id, DefaultWakeRetryAfter)
 			switch {
 			case claimErr == nil:
