@@ -214,8 +214,15 @@ func (l *informerLane) pass(now time.Time) {
 		}
 		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
+		// The informer publishes no lane state; the log line is its record.
+		_, ulNext, usageLimited := usageLimitExit(l.agentID, tail, l.run.err)
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
+			if usageLimited {
+				l.next = ulNext
+			}
+		} else if usageLimited {
+			l.next = ulNext // fruitless unchanged
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)

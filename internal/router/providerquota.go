@@ -3,8 +3,10 @@ package router
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -32,9 +34,38 @@ func providerQuotaFailure(tail string) bool {
 	return false
 }
 
+// usageLimitWait is the fixed pause after a Codex usage-limit exit. The reset
+// date in the provider's text is shown, never parsed for control: a refused
+// launch costs nothing, and an hourly try notices credits bought early.
+const usageLimitWait = time.Hour
+
+var usageLimitRE = regexp.MustCompile(`^(?:error: )?you['’]ve hit your usage limit\.(?: visit \S+ to purchase more credits\.?)?(?: (?:or )?try again (?:at|in) .+)?$`)
+
+// usageLimitLine returns the provider's diagnostic only when it is the LAST
+// non-empty line of the output; the same words earlier in a prompt, item body or
+// model prose do not match. Callers must also require a failed exit.
+func usageLimitLine(tail string) (string, bool) {
+	lines := strings.Split(strings.TrimRight(tail, " \t\r\n"), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	return last, usageLimitRE.MatchString(strings.ToLower(last))
+}
+
+// usageLimitExit is the one shared scorer for both dispatch paths. When the
+// consumer failed with the usage-limit line it returns the lane detail and the
+// next allowed dispatch time, and logs one line. It never touches the fruitless
+// count or the durable quota hold; the callers keep them.
+func usageLimitExit(agent, tail string, exitErr error) (detail string, next time.Time, ok bool) {
+	line, ok := usageLimitLine(tail)
+	if !ok || exitErr == nil {
+		return "", time.Time{}, false
+	}
+	log.Printf("lane %s: provider usage limit hit: %s; not counted as fruitless; next dispatch in %s", agent, line, usageLimitWait)
+	return "the account on this Mac is out of usage; provider says: " + line + "; this lane retries hourly by itself", time.Now().Add(usageLimitWait), true
+}
+
 func knownExitedFailure(tail string, exitErr error) string {
 	k := KnownFailure(tail)
-	if k == OutcomeProviderQuota && exitErr == nil {
+	if (k == OutcomeProviderQuota || k == OutcomeUsageLimit) && exitErr == nil {
 		return ""
 	}
 	return k

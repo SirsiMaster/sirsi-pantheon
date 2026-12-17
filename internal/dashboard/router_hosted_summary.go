@@ -34,7 +34,7 @@ type hostedRouterQueue struct {
 
 func hostedRouterVerdict(value string) bool {
 	switch value {
-	case "LIVE", "WAKEABLE", "HELD", "AUTH_REQUIRED", "WATCH_ONLY", "UNSTAFFED", "UNREACHABLE", "PROVIDER_QUOTA":
+	case "LIVE", "WAKEABLE", "HELD", "AUTH_REQUIRED", "WATCH_ONLY", "UNSTAFFED", "UNREACHABLE", "PROVIDER_QUOTA", "USAGE_LIMIT":
 		return true
 	default:
 		return false
