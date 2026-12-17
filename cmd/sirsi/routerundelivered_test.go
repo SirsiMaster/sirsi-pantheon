@@ -1,0 +1,65 @@
+package main
+
+import (
+	"bytes"
+	"github.com/spf13/cobra"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
+)
+
+// The warning goes to stderr only; --json stdout is byte-for-byte the same.
+func TestRouterPullUndeliveredWarningIsStderrOnly(t *testing.T) {
+	items := []work.Item{{ID: "i1", From: "f", To: "lane", Status: "open", Title: "t", Opened: "2026-10-25T00:00:00Z"}}
+	run := func(notice bool) (string, string) {
+		routerstore.TakeUndeliveredNotices()
+		var out, warn bytes.Buffer
+		cmd := routerPullFixtureCommand(t, func(string) ([]work.Item, error) {
+			if notice {
+				routerstore.NoteUndelivered([]routerstore.UndeliveredNotice{{ID: "n-" + t.Name(), Method: "SendGuarded", At: time.Now(), Status: 401, To: "codex", Title: "ship it"}})
+			}
+			return items, nil
+		}, &out, &warn)
+		cmd.SetArgs([]string{"pull", "lane", "--json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), warn.String()
+	}
+	cleanOut, cleanWarn := run(false)
+	out, warn := run(true)
+	if out != cleanOut || cleanWarn != "" {
+		t.Fatalf("stdout changed or noisy without notice:\n%q\n%q", out, cleanOut)
+	}
+	for _, want := range []string{"1 message(s) from this lane were NOT delivered", "SendGuarded to codex \"ship it\"", "(id n-", "Check, then send again."} {
+		if !strings.Contains(warn, want) {
+			t.Fatalf("stderr missing %q: %q", want, warn)
+		}
+	}
+	if strings.Contains(out, "NOT delivered") {
+		t.Fatal("warning leaked into stdout")
+	}
+}
+
+// A daemon or wake loop runs these commands with stderr on a pipe or file: no warning.
+func TestUndeliveredWarningIsQuietWhenStderrIsNotATerminal(t *testing.T) {
+	routerstore.TakeUndeliveredNotices()
+	routerstore.NoteUndelivered([]routerstore.UndeliveredNotice{{ID: "quiet-1", Method: "Send", At: time.Now()}})
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{Use: "x"}
+	cmd.SetErr(w)
+	warnUndelivered(cmd)
+	_ = w.Close()
+	b, _ := io.ReadAll(r)
+	if len(b) != 0 {
+		t.Fatalf("printed to a non-terminal stderr: %q", b)
+	}
+}

@@ -273,6 +273,7 @@ cutover live the store row IS the record.
   sirsi router send --from claude-pantheon --to codex-pantheon \
     --title "review canon-sync" --instructions @proposal.md`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			defer warnUndelivered(cmd)
 			if from == "" || to == "" {
 				return fmt.Errorf("--from and --to are required")
 			}
@@ -389,6 +390,7 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 		Short: "Pull open work items addressed to an agent",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			defer warnUndelivered(cmd)
 			items, err := readInbox(args[0])
 			if err != nil {
 				return err

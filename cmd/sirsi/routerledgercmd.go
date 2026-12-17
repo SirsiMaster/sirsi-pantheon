@@ -584,6 +584,7 @@ var routerTaskListCmd = &cobra.Command{
 With either flag each task is one line: id, status, blocked_by ("-" if none;
 "claimable" under --claimable), subject cut to 120 characters.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		defer warnUndelivered(cmd)
 		agent := ""
 		if len(args) == 1 {
 			agent = args[0]
