@@ -49,8 +49,17 @@ func SettleTaskAttempt(s taskOutcomeStore, agent, task, token string, o TaskAtte
 		}
 		return s.ReleaseTaskLease(agent, task, token, o.FailureReason)
 	case "clean", "external-wait":
-		if o.FailureReason != "" || o.EvidenceRef == "" || o.Disposition == "clean" && o.Dependency != "" || o.Disposition == "external-wait" && o.Dependency == "" {
-			return fmt.Errorf("task outcome: explicit clean/wait evidence and matching dependency required")
+		// One message per cause, so a lane is not told to fix the wrong flag
+		// and fall back to a failure release that burns a retry attempt.
+		switch {
+		case o.FailureReason != "":
+			return fmt.Errorf("task outcome: --reason is only for a failure release; put the explanation in --evidence for %s; lease retained", o.Disposition)
+		case o.EvidenceRef == "":
+			return fmt.Errorf("task outcome: --evidence is required for %s (a non-empty reference, at most 4096 bytes after trimming spaces); lease retained", o.Disposition)
+		case o.Disposition == "clean" && o.Dependency != "":
+			return fmt.Errorf("task outcome: clean yield cannot carry --dependency; use external-wait to record a dependency; lease retained")
+		case o.Disposition == "external-wait" && o.Dependency == "":
+			return fmt.Errorf("task outcome: external-wait requires --dependency (the blocker, at most 4096 bytes after trimming spaces); lease retained")
 		}
 		p, err := s.TaskYieldCapabilities(agent)
 		if err != nil {
