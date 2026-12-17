@@ -57,33 +57,6 @@ var informerStallFn = applyConsumerStall
 // ledger-only read failure can be exercised with a readable inbox.
 var informerTaskLoadFn = LaneTaskLoad
 
-// informerLaneThreadFn finds the lane's registered thread; a var ONLY as a test
-// seam (negative control: an empty ThreadID publishes nowhere).
-var informerLaneThreadFn = laneThreadID
-
-// laneThreadID returns the most recently seen live thread registered for agentID
-// (its wake loop or session), or "" when there is none. It registers nothing.
-func laneThreadID(routerRoot, agentID string) string {
-	reg, err := LoadThreadRegistryReadOnly(routerRoot)
-	if err != nil {
-		log.Printf("informer %s: read thread registry: %v", agentID, err)
-		return ""
-	}
-	var best *Thread
-	for _, t := range reg.Threads {
-		if t.AgentID != agentID || t.Status.IsTerminal() || t.Status == ThreadStatusSuspended {
-			continue
-		}
-		if best == nil || t.LastSeenAt.After(best.LastSeenAt) {
-			best = t
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return best.ThreadID
-}
-
 // informerOptedIn reports whether cfg explicitly selects the informer.
 // DeliveryStrategyFor derives HOW from type/session-mode and has no "informer"
 // value, so selection is the explicit delivery.informer flag.
@@ -276,17 +249,13 @@ func (l *informerLane) pass(now time.Time) {
 		}
 	}
 
-	// The informer registers no thread of its own. The gate's quarantine
-	// heartbeat is published to the lane's EXISTING registered thread (its wake
-	// loop or session), looked up only when a quarantine is about to be announced.
-	threadID := ""
-	if l.fruitless >= wakeLoopFruitlessQuarantine && !l.latch.quarantineLogged {
-		if threadID = informerLaneThreadFn(l.routerRoot, l.agentID); threadID == "" {
-			log.Printf("informer %s: quarantined; no registered thread to publish to", l.agentID)
-		}
-	}
+	// ThreadID is empty: the informer owns no thread record and publishes to none
+	// (an attended session's or a wake loop's is not ours; a heartbeat would also
+	// refresh last_seen_at of a dead one). A quarantine is therefore LOGGED ONLY —
+	// the gate's once-per-episode "QUARANTINED" line. Durable visibility is rs-37
+	// part C (the informer's own census row).
 	if d := informerGateFn(dispatchGateInput{
-		RouterRoot: l.routerRoot, AgentID: l.agentID, ThreadID: threadID, Depth: depth, InboxErr: queueErr,
+		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
 		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
 	}, &l.latch); !d.Open {

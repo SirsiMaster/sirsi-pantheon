@@ -4,6 +4,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -232,82 +233,117 @@ func TestInformer_NeverKillsAPidItDidNotStart(t *testing.T) {
 	}
 }
 
-// Quarantine is published to the lane's EXISTING registered thread. Negative
-// control: with an empty ThreadID (the old behavior) nothing is published.
-func TestInformer_QuarantinePublishesToRegisteredLaneThread(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		emptyID   bool
-		wantState ThreadStatus
-	}{
-		{"registered thread receives blocked", false, ThreadStatusBlocked},
-		{"negative control: empty ThreadID publishes nowhere", true, ThreadStatusActive},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := informerEnv(t)
-			rc, _ := loggingConsumer(t)
-			writeItem(t, root, "20261207-000011-q", "owner", "quar-agent", "open", "open", time.Now().UTC(), time.Time{})
-			thr, err := RegisterThread(root, &Thread{
-				ThreadID: NewThreadID(), AgentID: "quar-agent", Surface: surfaceWorker,
-				WakeMechanism: WakeLaunchAgent, PID: 1, Status: ThreadStatusActive,
-			})
-			if err != nil {
-				t.Fatalf("register lane thread: %v", err)
-			}
-			if tc.emptyID {
-				old := informerLaneThreadFn
-				informerLaneThreadFn = func(string, string) string { return "" }
-				defer func() { informerLaneThreadFn = old }()
-			}
-			buf := captureLog(t)
-			lane := newInformerLane(root, "quar-agent", rc)
-			lane.fruitless = wakeLoopFruitlessQuarantine
-			lane.pass(time.Now())
-
-			reg, err := LoadThreadRegistry(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := reg.Threads[thr.ThreadID].Status; got != tc.wantState {
-				t.Fatalf("lane thread status = %q, want %q", got, tc.wantState)
-			}
-			if tc.wantState == ThreadStatusBlocked && reg.Threads[thr.ThreadID].LastError == "" {
-				t.Fatal("blocked status carries no reason")
-			}
-			if len(reg.Threads) != 1 {
-				t.Fatalf("informer registered a thread: %d threads", len(reg.Threads))
-			}
-			if got := strings.Contains(buf.String(), "no registered thread to publish to"); got != tc.emptyID {
-				t.Fatalf("explicit no-thread log present=%v, want %v", got, tc.emptyID)
-			}
-		})
+// The informer owns no thread record, so a quarantine is LOGGED ONLY: it must
+// change neither an attended session's thread nor a wake loop's worker thread
+// for the same agent (status, last_error and last_seen_at all untouched), log the
+// gate's QUARANTINED line once per episode, and spawn nothing. Publishing to
+// either thread (a heartbeat) fails this test; it would also refresh last_seen_at
+// of a dead one. Regression for the #1558 review (2026-12-17).
+func TestInformer_QuarantineIsLogOnlyAndTouchesNoThread(t *testing.T) {
+	informerEnv(t)
+	surface := ""
+	for _, s := range []string{"claude", "claude-code", "codex"} {
+		if IsAttendedSurface(s) {
+			surface = s
+			break
+		}
 	}
-}
+	if surface == "" {
+		t.Fatal("no attended surface to register")
+	}
+	worker := attendedThread("quar-agent", surfaceWorker, 30*time.Second)
+	worker.ThreadID, worker.WakeMechanism, worker.PID = "thr-worker", WakeLaunchAgent, 1
+	session := attendedThread("quar-agent", surface, 2*time.Second) // the freshest: the old lookup's pick
+	session.ThreadID, session.SessionID = "thr-attended-session", "sess-1"
+	root := writeThreads(t, worker, session)
+	snap := func() map[string]Thread {
+		reg, err := LoadThreadRegistry(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]Thread{}
+		for id, th := range reg.Threads {
+			out[id] = *th
+		}
+		return out
+	}
+	before := snap()
 
-// No registered thread: explicit log line, nothing else happens (no thread is
-// created, no spawn).
-func TestInformer_QuarantineWithNoThreadLogsAndDoesNothingElse(t *testing.T) {
-	root := informerEnv(t)
 	rc, logPath := loggingConsumer(t)
-	writeItem(t, root, "20261207-000012-n", "owner", "lone-agent", "open", "open", time.Now().UTC(), time.Time{})
+	writeItem(t, root, "20261217-000099-q", "owner", "quar-agent", "open", "open", time.Now().UTC(), time.Time{})
 	buf := captureLog(t)
-	lane := newInformerLane(root, "lone-agent", rc)
+	lane := newInformerLane(root, "quar-agent", rc)
 	lane.fruitless = wakeLoopFruitlessQuarantine
 	lane.pass(time.Now())
 	lane.pass(time.Now())
-	if n := strings.Count(buf.String(), "informer lone-agent: quarantined; no registered thread to publish to"); n != 1 {
-		t.Fatalf("explicit line logged %d times, want once per episode\n%s", n, buf.String())
+
+	after := snap()
+	if len(after) != len(before) {
+		t.Fatalf("thread count changed: %d -> %d", len(before), len(after))
 	}
-	reg, err := LoadThreadRegistry(root)
-	if err != nil {
-		t.Fatal(err)
+	for id, b := range before {
+		a := after[id]
+		if a.Status != b.Status || a.LastError != b.LastError || !a.LastSeenAt.Equal(b.LastSeenAt) {
+			t.Errorf("%s was written by the informer: status %q->%q last_error %q->%q last_seen %v->%v",
+				id, b.Status, a.Status, b.LastError, a.LastError, b.LastSeenAt, a.LastSeenAt)
+		}
 	}
-	if len(reg.Threads) != 0 {
-		t.Fatalf("threads were created: %d", len(reg.Threads))
+	if n := strings.Count(buf.String(), "QUARANTINED after"); n != 1 {
+		t.Fatalf("quarantine logged %d times, want once per episode\n%s", n, buf.String())
 	}
 	if n := spawnCount(logPath, 0); n != 0 {
 		t.Fatalf("a quarantined lane spawned %d consumers", n)
 	}
+}
+
+// A consumer ADOPTED from the durable marker (a previous process spawned it)
+// carries the marker's start identity into the stall kill, so terminateConsumer
+// can refuse a reused pid.
+func TestInformer_AdoptedRunCarriesStartIdentityToTheKill(t *testing.T) {
+	root := informerEnv(t)
+	proc := exec.Command("sleep", "30")
+	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := proc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proc.Process.Kill(); _ = proc.Wait() }()
+	start := PIDStartTimeOf(proc.Process.Pid)
+	if start == "" {
+		t.Skip("process start time unreadable on this host")
+	}
+	if err := writeConsumerPIDFile(root, "adopt-agent", proc.Process.Pid, start); err != nil {
+		t.Fatal(err)
+	}
+	writeItem(t, root, "20261217-000098-a", "owner", "adopt-agent", "open", "open", time.Now().UTC(), time.Time{})
+
+	oldStall := wakeLoopConsumerStall
+	wakeLoopConsumerStall = 50 * time.Millisecond
+	defer func() { wakeLoopConsumerStall = oldStall }()
+	type kill struct {
+		pid   int
+		start string
+	}
+	kills := make(chan kill, 4)
+	stallTerminateFn = func(p int, st string) error { kills <- kill{p, st}; return nil }
+	defer func() { stallTerminateFn = terminateConsumer }()
+
+	lane := newInformerLane(root, "adopt-agent", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	events := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() { lane.serve(ctx, events); close(done) }() // adopts, then passes once: sets the mark
+	time.Sleep(200 * time.Millisecond)
+	events <- struct{}{} // second pass: no durable action within the threshold
+	select {
+	case k := <-kills:
+		if k.pid != proc.Process.Pid || k.start != start || k.start == "" {
+			t.Fatalf("kill got (%d, %q), want (%d, %q)", k.pid, k.start, proc.Process.Pid, start)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("adopted stalled consumer was never killed")
+	}
+	cancel()
+	<-done
 }
 
 // Guard: the informer and the wake loop share the ONE stall function and neither
