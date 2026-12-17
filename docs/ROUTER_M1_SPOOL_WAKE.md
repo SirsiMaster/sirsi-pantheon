@@ -72,7 +72,7 @@ The relay daemon and the client both ship in the `sirsi` binary, so W1-W3 run af
 
 ## Results
 
-Run 2026-12-16 (ET) on released v0.24.186, client and relay daemon both updated on M1, M5 and Studio. **Overall: FAIL.** W1 fails on two of three hosts and W2 misses its line by 2 ms. The tests were not rerun to look for a pass.
+Run 2026-12-16 (ET). The probe client was released v0.24.186 on M1, M5 and Studio. The relay daemons were not restarted by that install: all three had been running since each Mac's reboot on Dec 14, when the installed release was v0.24.184 (inferred from process start times and the install log, not read from the process). v0.24.184 already contains the wake change (#1568), so both sides of the change were live. **Overall: FAIL.** W1 fails on two of three hosts and W2 misses its line by 2 ms. The tests were not rerun to look for a pass.
 
 ### W1: carrier floor per host — FAIL
 
@@ -101,3 +101,5 @@ M1 to M5 with `--burst`, run `mxr03e27`: 25 of 25 received, loss 0, duplicates 0
 ### What this shows
 
 Compared with M0, relay p50 fell from 306 ms to 93-109 ms, the cross-host round trip halved, and the burst send rate doubled. The registered lines were still missed, so the change is an improvement that did not meet its own target. Not explained yet: the extra relay time and p95 tail on M1, and the W2 p95.
+
+Correction, 2026-12-17: the first version of this section said the relay daemons were also on v0.24.186.
