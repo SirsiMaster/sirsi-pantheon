@@ -79,7 +79,9 @@ if [ "$total" -gt "$cap" ]; then
   removed=$(wc -l <"$tmp/del" | tr -d ' ')
   if [ "$removed" -gt 0 ]; then
     if [ "$apply" = 1 ]; then
-      awk '{ print $2 }' "$tmp/del" | tr '\n' '\0' | xargs -0 rm -f 2>/dev/null || :
+      # Re-test age at delete time (a runner may have used an entry since the scan). Gap left: find's
+      # stat to rm's unlink, inside one batch of 100 (~tens of ms, measured in the PR); a use in it still loses.
+      awk '{ print $2 }' "$tmp/del" | tr '\n' '\0' | xargs -0 -n 100 sh -c 'm=$1; shift; find "$@" -type f -mmin +"$m" -exec rm -f {} +' sh "$protect_min" 2>/dev/null || :
       scan "$tmp/after"
       after=$(stats "$tmp/after")
     else

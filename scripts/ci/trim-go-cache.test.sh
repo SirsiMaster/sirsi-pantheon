@@ -107,7 +107,28 @@ FAKE_GOCACHE=$c GO_CACHE_CAP_MB=0 GITHUB_ACTIONS=true GITHUB_REF=refs/heads/main
 [ ! -e "$c/00/d-a" ] || fail "main run did not delete"
 echo "PASS: dry-run on a PR ref, deletes on refs/heads/main"
 
+# --- an entry a build uses between scan and delete survives (the 3h guard holds at delete time) ---
+# Hook: a `sort` on PATH that, after the real sort, refreshes the mtime of $RACE_TOUCH. The script
+# sorts after its scan and before it deletes, so this is "a runner used it in between".
+REAL_SORT=$(command -v sort); export REAL_SORT
+mkdir -p "$T/hook"
+printf '#!/bin/sh\n"$REAL_SORT" "$@" || exit $?\n[ -z "${RACE_TOUCH:-}" ] || touch "$RACE_TOUCH"\n' >"$T/hook/sort"
+chmod +x "$T/hook/sort"
+case_race() {
+  fresh
+  i=1; while [ $i -le 10 ]; do ent "$c/0$((i % 2))/h$i-a" $((21 - i)); i=$((i + 1)); done
+  PATH="$T/hook:$PATH" RACE_TOUCH="$c/01/h1-a" run "$c" 6 "$1" >"$T/out"
+  [ -e "$c/01/h1-a" ] || return 1                                   # refreshed: must survive
+  [ ! -e "$c/00/h2-a" ] && [ ! -e "$c/01/h3-a" ] && [ ! -e "$c/00/h4-a" ] || return 1 # others still go
+}
+case_race "$S" || fail "an entry refreshed after the scan was deleted"
+echo "PASS: an entry whose mtime is refreshed between scan and delete survives"
+
 # --- negative control: break the guards, the same checks must go red ---
+sed 's#xargs -0 .*#xargs -0 rm -f 2>/dev/null || :#' "$S" >"$T/mut-rm.sh"
+cmp -s "$S" "$T/mut-rm.sh" && fail "negctl: mutation 0 changed nothing"
+if case_race "$T/mut-rm.sh"; then fail "negctl: race check stayed green with plain rm"; fi
+echo "PASS (negative control): with plain rm instead of the delete-time age check the refreshed entry is deleted"
 sed 's/^protect_min=180$/protect_min=0/' "$S" >"$T/mut-recent.sh"
 cmp -s "$S" "$T/mut-recent.sh" && fail "negctl: mutation 1 changed nothing"
 if case_recent "$T/mut-recent.sh"; then fail "negctl: recent-file check stayed green with the 3h guard removed"; fi
