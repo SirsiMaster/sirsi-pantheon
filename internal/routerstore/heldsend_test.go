@@ -384,7 +384,7 @@ func TestHeldSendErrorSaysCopyIsKept(t *testing.T) {
 	if err == nil {
 		t.Fatal("want queued error")
 	}
-	for _, want := range []string{"QUEUED_FOR_RETRY", "relay: 1001-1-ab ", "A copy is kept", "pull, send or task list", "do not send it again", "NOT delivered or OUTCOME UNKNOWN"} {
+	for _, want := range []string{"QUEUED_FOR_RETRY", "relay: 1001-1-ab ", "A copy is kept", "pull, send or task list", "do not send it again right away", "may be no report at all", "forgets reports when it restarts", "check whether the recipient has it"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("missing %q in %v", want, err)
 		}
