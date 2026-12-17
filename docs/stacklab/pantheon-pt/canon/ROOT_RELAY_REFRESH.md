@@ -285,6 +285,36 @@ Live host rollout and rollback evidence remain open until actually executed.
 No pricing or performance claim is made. This repairs the free operational base;
 it adds no paid vendor, model requirement or new feature scope during the freeze.
 
+## Self-refresh after an install (source successor; not installed proof)
+
+Installing a package replaces `/usr/local/libexec/sirsi-pantheon/sirsi`, but a
+relay already running keeps the old image until something restarts it (2026-12-17:
+v0.24.186 installed on three Macs, relays still from Dec 14). `sirsi router relay
+serve` now watches its own executable path. About every 30 seconds it compares
+device, inode, size and mtime with what it recorded at start. It acts only when
+the new file is a regular executable, identical on two consecutive checks (so a
+half-written install never triggers), and owned by root or the relay's own uid
+and not group/other-writable. A missing or unreadable file never triggers.
+
+On a change it logs one line, then uses the same `prepareDrain` as the
+maintenance endpoint: admission closes, every already-admitted request and held
+outbox retry finishes and publishes its outcome, nothing is cancelled or
+replayed, unknown outcomes stay parked. Only after a clean drain does it stop
+serving and exit with a non-zero error, which restarts the job under both
+`KeepAlive=true` and `KeepAlive{SuccessfulExit:false}`. If the drain is refused
+(15 second bound, settlement debt, or a root refresh already holds the drain) it
+logs that, keeps serving, and retries on the next check. It never exits dirty.
+SIGTERM shutdown is unchanged.
+
+The restarted process records the new file as its own start identity, so the same
+file cannot trigger again; only a further install can.
+
+Rollback lever: `SIRSI_RELAY_REFRESH=0` in the relay's environment turns it off.
+
+A relay older than this change has no watcher and still needs one restart or
+reboot to load it. This is source-qualified only until a release containing it is
+installed and a relay is observed refreshing itself.
+
 ## Reserved publisher metadata compatibility (released135 correction)
 
 The existing publisher installs `.relay-outbox-health-v1.json` by create-only
