@@ -182,7 +182,7 @@ func TestRelayDrainRecoveryPreservesUnpublishedUnknownOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := json.Marshal(spoolRequest{Method: "ListAll", Headers: map[string]string{"X-Sirsi-Session": "prior"}, Body: []byte(`{"args":[]}`)})
+	want, err := json.Marshal(spoolRequest{Method: "SendGuarded", Headers: map[string]string{"X-Sirsi-Session": "prior"}, Body: []byte(`{"args":[]}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +523,7 @@ func publishDrainRequest(t *testing.T, spool, queue, id, session string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeAtomic(filepath.Join(dir, id+".json"), spoolRequest{Method: "ListAll", Headers: map[string]string{"X-Sirsi-Session": session}, Body: []byte(`{"args":[]}`)}, 0o600); err != nil {
+	if err := writeAtomic(filepath.Join(dir, id+".json"), spoolRequest{Method: "SendGuarded", Headers: map[string]string{"X-Sirsi-Session": session}, Body: []byte(`{"args":[]}`)}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

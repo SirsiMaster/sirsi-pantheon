@@ -1211,7 +1211,7 @@ func TestSpoolRelayCancellationStopsOutboxAfterActiveForward(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"1-1-a", "1-2-b"} {
-		if err := writeAtomic(filepath.Join(spool, agent, "outbox", id+".json"), spoolRequest{Method: "ListAll", Headers: map[string]string{}, Body: []byte(`{"args":[]}`)}, 0o600); err != nil {
+		if err := writeAtomic(filepath.Join(spool, agent, "outbox", id+".json"), spoolRequest{Method: "SendGuarded", Headers: map[string]string{}, Body: []byte(`{"args":[]}`)}, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

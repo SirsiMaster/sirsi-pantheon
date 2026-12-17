@@ -109,3 +109,14 @@ no local full ledger or historical outcome census.
 The source integration is governed jointly by this ADR's at-most-once outcome
 rule and ADR-062's existing service/lifecycle authority. It leaves the ordinary
 `Relay.Serve` unbounded join unchanged and does not certify installed behavior.
+
+## 8. Known gap (2026-12-17): held requests are refused by the service after 60 s
+
+A held request carries the signature and nonce its lane made when it created the request, and the service accepts a nonce for only 60 s (`nonceWindow`, `serve.go`). So an outbox item re-sent more than about a minute after it was written is refused with 401. Until 2026-12-17 the relay treated any answer as "delivered" and deleted the envelope. Measured from the relay logs since October: about 128,600 held requests were answered 401 and logged "held request delivered on retry". About 99.8% were reads and heartbeats; 45 `SendGuarded` (M5) and 77 `MaatMutate` were deleted after the client had been told it was "held durably and will deliver".
+
+What the 2026-12-17 change does:
+- Only a 2xx answer counts as delivered. Any other answer (except the existing never-reached and 502 cases) keeps the envelope in `failed/`, logs an ERROR, and lets the drain continue with later items. A parked item is never re-sent.
+- Pure reads are no longer queued (immediate 503, not reached, safe to retry); reads already held are discarded on drain.
+- The `QUEUED_FOR_RETRY` text says delivery happens only if the service returns within about a minute.
+
+What it does NOT do: deliver a held mutation after a longer outage. The lane's signature has expired, and the relay must not re-sign for a lane. That needs its own design and is not decided here. Until then, a mutation held through an outage longer than a minute ends in `failed/` on that host and must be re-issued by its owner.

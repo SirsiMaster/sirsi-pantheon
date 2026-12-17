@@ -72,7 +72,9 @@ func TestMaatReadNeverReachedIsNotQueued(t *testing.T) {
 	}
 }
 
-func TestLegacyQueuedMaatReadRemainsHeldOnOutage(t *testing.T) {
+// A MaatRead an older relay left in outbox/ is a pure read: it is discarded on
+// retry, never forwarded and never parked (see spool_reads.go).
+func TestLegacyQueuedMaatReadIsDiscardedOnRetry(t *testing.T) {
 	root, lane, id := t.TempDir(), "fixture-lane", "fixture-old"
 	for _, dir := range []string{"outbox", "inflight"} {
 		if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
@@ -83,15 +85,17 @@ func TestLegacyQueuedMaatReadRemainsHeldOnOutage(t *testing.T) {
 	if err := writeAtomic(path, spoolRequest{Method: "MaatRead", Body: []byte(`{"args":[]}`)}, 0600); err != nil {
 		t.Fatal(err)
 	}
+	calls := 0
 	rl := &Relay{Spool: root, Base: "http://fixture.invalid", Token: "fixture", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Client: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			calls++
 			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 		})}}
-	if got := rl.retryOutboxOne(context.Background(), lane, path); got != outboxHeld {
-		t.Fatalf("outcome=%v, want held", got)
+	if got := rl.retryOutboxOne(context.Background(), lane, path); got != outboxDiscarded {
+		t.Fatalf("outcome=%v, want discarded", got)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("original held request lost: %v", err)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || calls != 0 {
+		t.Fatalf("held read must be removed without forwarding: err=%v calls=%d", err, calls)
 	}
 }
 
@@ -118,7 +122,7 @@ func TestLegacyQueuedMaatReadAmbiguousErrorStaysHeldOnSecondWake(t *testing.T) {
 			first := filepath.Join(root, lane, "outbox", "001.json")
 			later := filepath.Join(root, lane, "outbox", "002.json")
 			for _, path := range []string{first, later} {
-				if err := writeAtomic(path, spoolRequest{Method: "MaatRead", Body: []byte(`{"args":[]}`)}, 0600); err != nil {
+				if err := writeAtomic(path, spoolRequest{Method: "MaatMutate", Body: []byte(`{"args":[]}`)}, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -151,9 +155,9 @@ func TestLegacyQueuedMaatReadAmbiguousErrorStaysHeldOnSecondWake(t *testing.T) {
 	}
 }
 
-// Characterizes the unchanged mutation-custody defect; this is not an
-// approval to discard rejected mutations or a release qualification.
-func TestReadRepairDoesNotChangeQueuedMutationRefusalBehavior(t *testing.T) {
+// A held mutation the service refuses is no longer deleted as "delivered": it is
+// parked in failed/ (this test used to characterize the deletion defect).
+func TestQueuedMutationRefusalIsParkedNotDeleted(t *testing.T) {
 	root, lane, id := t.TempDir(), "fixture-lane", "fixture-mutation"
 	for _, dir := range []string{"outbox", "inflight"} {
 		if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
@@ -169,11 +173,11 @@ func TestReadRepairDoesNotChangeQueuedMutationRefusalBehavior(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header),
 				Body: io.NopCloser(strings.NewReader(`{"error":{"message":"fixture refused"}}`))}, nil
 		})}}
-	if got := router.retryOutboxOne(context.Background(), lane, path); got != outboxDelivered {
-		t.Fatalf("legacy mutation response behavior changed: %v", got)
+	if got := router.retryOutboxOne(context.Background(), lane, path); got != outboxRejected {
+		t.Fatalf("refused mutation must be rejected, not delivered: %v", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected known missing rejected-mutation custody, got %v", err)
+	if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); err != nil {
+		t.Fatalf("rejected mutation must be kept in failed/: %v", err)
 	}
 }
 
