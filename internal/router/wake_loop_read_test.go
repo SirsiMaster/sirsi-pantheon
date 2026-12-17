@@ -101,7 +101,7 @@ func TestWakeLoopTaskReadFailureHoldsDispatch(t *testing.T) {
 	}
 	for _, guard := range []string{
 		"shown, lastError := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)",
-		"_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)",
+		"_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), dispatchLoad(tload, consumer)), queueErr)",
 		"InboxErr: queueErr",
 		"!run.running() && !scored && queueErr == nil",
 		// The stall clock's reset and the stall itself moved into the shared policy

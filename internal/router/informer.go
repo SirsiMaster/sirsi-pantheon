@@ -210,7 +210,7 @@ func (l *informerLane) pass(now time.Time) {
 		queueErr = errors.Join(queueErr, fmt.Errorf("ledger task read failed: %w", terr))
 	}
 	_, shown, _ := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)
-	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
+	_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), dispatchLoad(tload, l.consumer)), queueErr)
 	noteIncompleteQueueRead(l.run, queueErr)
 
 	quotaBlocked, qerr := providerQuotaBlocked(l.agentID)

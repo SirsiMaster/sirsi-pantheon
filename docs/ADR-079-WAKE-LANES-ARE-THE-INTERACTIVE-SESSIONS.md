@@ -56,6 +56,7 @@ The interactive session **is** the lane. A headless worker is a job the lane run
 - Replace the "work as a LOOP / empty inbox is not completion" prompt on every lane with a one-pass contract: claim the items you were dispatched for, finish them with evidence, then **exit**.
 - The wake loop's existing completion gate already stops it re-dispatching while a worker is running. With one-pass workers, the 30-minute stall kill becomes a backstop, not the normal way a worker ends.
 - A worker answers router items only where the lead lane has granted `worker_answers` (unchanged rule from 2026-10-18).
+- A one-pass lane sets `consumer.one_pass: true` (kept equal to the prompt's "ONE-PASS job" by a registry test): its ledger tasks no longer count toward starting a worker, since the worker may not touch them; inbox items still do, and the ledger count stays in the logs and boards. Measured before the fix on `claude-finalwishes-m1`: 132 starts in 7 days, about 100 scored no progress, the depth being one ledger task.
 
 **D4. No interactive session means needs-owner, not a spawn.**
 - For a lane with `attended: true` and no live session, the wake is reported as `needs-owner` (CTR "wake-unavailable").
