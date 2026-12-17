@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -180,29 +183,55 @@ func TestRelayRefreshKillSwitch(t *testing.T) {
 	r.stillServing(t, "kill switch set")
 }
 
+// countRefusals is a slog handler counting the "refresh drain refused" records.
+type countRefusals struct{ n atomic.Int32 }
+
+func (*countRefusals) Enabled(context.Context, slog.Level) bool { return true }
+func (c *countRefusals) Handle(_ context.Context, r slog.Record) error {
+	if strings.Contains(r.Message, "refresh drain refused") {
+		c.n.Add(1)
+	}
+	return nil
+}
+func (c *countRefusals) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *countRefusals) WithGroup(string) slog.Handler      { return c }
+
 func TestRelayRefreshDrainTimeoutKeepsServing(t *testing.T) {
 	rl, spool, entered, release := newHeldDrainRelay(t, false)
 	exe := filepath.Join(t.TempDir(), "sirsi")
 	writeExe(t, exe, "v1", 0o755)
-	r := startRefreshing(t, rl, exe, 30*time.Millisecond) // held request outlives the bound
+	refusals := &countRefusals{}
+	rl.Log = slog.New(refusals)
+	// Held request outlives the 30 ms bound; the backoff is 10 checks = 150 ms.
+	r := startRefreshing(t, rl, exe, 30*time.Millisecond)
 	awaitDrainEntry(t, entered)
 	writeExe(t, exe, "version-two", 0o755)
-	r.stillServing(t, "drain bound exceeded")
+	for end := time.Now().Add(3 * time.Second); refusals.n.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("drain was never attempted")
+		}
+	}
+	// Backoff window (150 ms; sample 100 ms of it): no second attempt, and
+	// admission stays open on every sample, not just between retries.
+	for end := time.Now().Add(100 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if !rl.beginDuty() {
+			t.Fatal("admission closed during the backoff window")
+		}
+		rl.endDuty()
+	}
+	if n := refusals.n.Load(); n != 1 {
+		t.Fatalf("%d drain attempts during the backoff window, want 1", n)
+	}
+	select {
+	case err := <-r.done:
+		t.Fatalf("relay exited during backoff: %v", err)
+	default:
+	}
 	if _, err := os.Stat(filepath.Join(spool, "lane", "inflight", "held.json")); err != nil {
 		t.Fatalf("refused drain lost the in-flight request: %v", err)
 	}
-	// Between retries admission is open again (a retry holds it closed only
-	// while it waits); sample until we see it open.
-	open := false
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && !open; time.Sleep(time.Millisecond) {
-		if open = rl.beginDuty(); open {
-			rl.endDuty()
-		}
-	}
-	if !open {
-		t.Fatal("refused drain left admission closed")
-	}
-	// Once the request settles, the retry succeeds and the relay exits cleanly.
+	// Once the request settles and the backoff elapses, the retry succeeds and
+	// the relay exits cleanly.
 	release()
 	select {
 	case err := <-r.done:

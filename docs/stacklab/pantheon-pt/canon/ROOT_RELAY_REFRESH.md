@@ -303,11 +303,19 @@ replayed, unknown outcomes stay parked. Only after a clean drain does it stop
 serving and exit with a non-zero error, which restarts the job under both
 `KeepAlive=true` and `KeepAlive{SuccessfulExit:false}`. If the drain is refused
 (15 second bound, settlement debt, or a root refresh already holds the drain) it
-logs that, keeps serving, and retries on the next check. It never exits dirty.
+logs that, keeps serving normally, and makes no further attempt for 5 minutes
+(10 checks; a fixed backoff, because each attempt closes admission for up to the
+15 second bound, longer than a struggling relay should spend paused). A newer
+image arriving meanwhile is picked up at the next attempt, still after two
+identical checks. It never exits dirty.
 SIGTERM shutdown is unchanged.
 
 The restarted process records the new file as its own start identity, so the same
 file cannot trigger again; only a further install can.
+
+Checked read-only on 2026-12-17: launchd reports the keepalive and runatload
+properties for `ai.sirsi.router.relay` on M1, M5 and Studio, so a non-zero exit
+is restarted there.
 
 Rollback lever: `SIRSI_RELAY_REFRESH=0` in the relay's environment turns it off.
 

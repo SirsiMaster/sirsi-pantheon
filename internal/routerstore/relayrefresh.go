@@ -25,6 +25,9 @@ var ErrRelayImageReplaced = errors.New("relay: installed executable was replaced
 const (
 	relayRefreshInterval = 30 * time.Second
 	relayRefreshDrain    = 15 * time.Second // same bound as the maintenance endpoint
+	// After a refused drain, wait this many checks (10 x 30 s = 5 min) before
+	// trying again; a newer image seen meanwhile is picked up at that attempt.
+	relayRefreshBackoffChecks = 10
 )
 
 // relayImage identifies an executable file without hashing it.
@@ -83,6 +86,7 @@ func (rl *Relay) ServeRefreshing(ctx context.Context, exe string, interval, drai
 func (rl *Relay) watchImage(ctx context.Context, exe string, start relayImage, interval, drainTimeout time.Duration) bool {
 	var prev *relayImage
 	var warned relayImage
+	wait := 0 // checks left before the next drain attempt
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -90,6 +94,9 @@ func (rl *Relay) watchImage(ctx context.Context, exe string, start relayImage, i
 		case <-ctx.Done():
 			return false
 		case <-t.C:
+		}
+		if wait > 0 {
+			wait--
 		}
 		cur, regular, trusted := relayImageStat(exe)
 		// Missing, unreadable, non-executable or unchanged: nothing to act on.
@@ -111,6 +118,9 @@ func (rl *Relay) watchImage(ctx context.Context, exe string, start relayImage, i
 			}
 			continue
 		}
+		if wait > 0 {
+			continue // backing off after a refused drain; keep serving normally
+		}
 		rl.Log.Warn("relay: installed executable replaced; draining before exit", "path", exe)
 		dctx, cancel := context.WithTimeout(ctx, drainTimeout)
 		err := rl.prepareDrain(dctx)
@@ -118,7 +128,11 @@ func (rl *Relay) watchImage(ctx context.Context, exe string, start relayImage, i
 		if err != nil {
 			// prepareDrain already reopened admission on every failure it owns;
 			// a drain someone else prepared is left untouched.
-			rl.Log.Warn("relay: refresh drain refused; still serving, will retry", "err", err)
+			// Each attempt closes admission for up to drainTimeout, so retrying
+			// every check would pause a struggling relay (service outage, sticky
+			// settlement debt) for a large share of its time. Back off instead.
+			wait = relayRefreshBackoffChecks
+			rl.Log.Warn("relay: refresh drain refused; still serving, next attempt after the backoff", "err", err, "backoff", time.Duration(wait)*interval)
 			continue
 		}
 		return true
