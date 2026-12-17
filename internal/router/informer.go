@@ -159,6 +159,9 @@ type informerLane struct {
 	fruitless int
 	next      time.Time
 	latch     dispatchGateLatch
+	// quarantinedAt is when this process first saw the gate quarantine the lane;
+	// zero when not quarantined. In memory like fruitless, so a restart starts clean.
+	quarantinedAt time.Time
 }
 
 func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informerLane {
@@ -166,6 +169,10 @@ func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informer
 }
 
 func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
+	// fruitless is in memory, so this process starts unquarantined: a record left by
+	// a previous process is stale and must not read as current. If the lane is still
+	// wedged it is re-recorded after another run of no-progress dispatches.
+	setInformerQuarantine(l.agentID, "")
 	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
@@ -251,14 +258,26 @@ func (l *informerLane) pass(now time.Time) {
 
 	// ThreadID is empty: the informer owns no thread record and publishes to none
 	// (an attended session's or a wake loop's is not ours; a heartbeat would also
-	// refresh last_seen_at of a dead one). A quarantine is therefore LOGGED ONLY —
-	// the gate's once-per-episode "QUARANTINED" line. Durable visibility is rs-37
-	// part C (the informer's own census row).
-	if d := informerGateFn(dispatchGateInput{
+	// refresh last_seen_at of a dead one). A quarantine is therefore logged (the
+	// gate's once-per-episode "QUARANTINED" line) and recorded in the informer's
+	// OWN status file (rs-37 part C), read by `router doctor`. The gate's own
+	// verdict (d.Gate) says whether the lane is quarantined; no threshold here.
+	d := informerGateFn(dispatchGateInput{
 		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
 		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
-	}, &l.latch); !d.Open {
+	}, &l.latch)
+	switch {
+	case !d.Open && d.Gate == gateFruitlessQuarantine:
+		if l.quarantinedAt.IsZero() {
+			l.quarantinedAt = now
+			setInformerQuarantine(l.agentID, now.UTC().Format(time.RFC3339))
+		}
+	case !l.quarantinedAt.IsZero(): // the gate no longer quarantines: recovered
+		l.quarantinedAt = time.Time{}
+		setInformerQuarantine(l.agentID, "")
+	}
+	if !d.Open {
 		return
 	}
 
