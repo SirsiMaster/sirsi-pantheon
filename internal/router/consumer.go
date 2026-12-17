@@ -172,6 +172,13 @@ type ConsumerConfig struct {
 	// reviewer is never starved by the lanes whose work it reviews. The host total
 	// can exceed the cap by at most one, however many lanes carry the flag.
 	ReservedSlot bool `json:"reserved_slot,omitempty"`
+
+	// OnePass marks a worker whose prompt is a ONE-PASS job (ADR-079 D3): it
+	// handles the inbox items it was woken for and does not start ledger tasks (the
+	// lane's interactive session owns the ledger). Ledger tasks therefore do not
+	// count toward starting it; inbox items still do. Must agree with the prompt
+	// (TestOnePassFlagAgreesWithPrompt). Older binaries ignore the key.
+	OnePass bool `json:"one_pass,omitempty"`
 }
 
 // ResolvedConsumer is a validated, ready-to-dispatch draining invocation.
@@ -181,6 +188,7 @@ type ResolvedConsumer struct {
 	Cwd         string
 	Resident    bool
 	HealthCheck []string
+	OnePass     bool // ConsumerConfig.OnePass: ledger tasks do not start this worker
 }
 
 // ResolveConsumer validates cfg's declared consumer and substitutes the router
@@ -278,7 +286,7 @@ func ResolveConsumer(cfg AgentConfig, routerRoot string) (*ResolvedConsumer, str
 		}
 	}
 
-	return &ResolvedConsumer{Argv: argv, Env: env, Cwd: cfg.Cwd}, ""
+	return &ResolvedConsumer{Argv: argv, Env: env, Cwd: cfg.Cwd, OnePass: c.OnePass}, ""
 }
 
 // residentConsumerThreadFn resolves whether the resident agent has PUBLISHED a

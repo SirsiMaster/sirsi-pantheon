@@ -891,6 +891,7 @@
         "claude"
       ],
       "consumer": {
+        "one_pass": true,
         "command": [
           "claude",
           "--print",
@@ -954,6 +955,7 @@
         "mechanism": "launchagent"
       },
       "consumer": {
+        "one_pass": true,
         "command": [
           "claude",
           "--print",
@@ -1133,6 +1135,7 @@
         "mechanism": "session-message"
       },
       "consumer": {
+        "one_pass": true,
         "mode": "command",
         "command": [
           "env",

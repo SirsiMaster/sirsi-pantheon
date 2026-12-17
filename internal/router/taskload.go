@@ -57,6 +57,19 @@ func dispatchDepth(items int, tl TaskLoad) int {
 	return max(items-tl.Parked, 0) + tl.Dispatchable
 }
 
+// dispatchLoad is the task load the dispatch decision, progress scoring and drain
+// rule see. A one-pass worker (ADR-079 D3) must not touch ledger tasks, so they
+// cannot justify starting it: the worker would exit unable to act, score NO
+// PROGRESS and back off, over and over. Inbox items still count. Display
+// (shownDepth), taskMark and run.observe keep the full load, so the ledger work
+// stays visible. Use this at BOTH dispatch and scoring so depths compare alike.
+func dispatchLoad(tl TaskLoad, rc *ResolvedConsumer) TaskLoad {
+	if rc != nil && rc.OnePass {
+		tl.Dispatchable = 0
+	}
+	return tl
+}
+
 // taskMark folds the task counts into the progress fingerprint. A consumer that
 // claims a task (dispatchable→leased) or finishes one (actionable drops) has
 // taken a durable action even though no inbox item changed, so it must not be

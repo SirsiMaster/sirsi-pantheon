@@ -1340,20 +1340,25 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				log.Printf("wake-loop %s: ledger task read FAILED: %v", agentID, terr)
 			}
 		} else if tload.Dispatchable != lastTasks {
-			log.Printf("wake-loop %s: %d dispatchable ledger task(s) now count toward dispatch (was %d; %d leased, %d actionable)",
-				agentID, tload.Dispatchable, lastTasks, tload.Leased, tload.Actionable)
+			if consumer != nil && consumer.OnePass {
+				log.Printf("wake-loop %s: %d dispatchable ledger task(s) left to the interactive session (one-pass worker; they do not start it; was %d; %d leased, %d actionable)",
+					agentID, tload.Dispatchable, lastTasks, tload.Leased, tload.Actionable)
+			} else {
+				log.Printf("wake-loop %s: %d dispatchable ledger task(s) now count toward dispatch (was %d; %d leased, %d actionable)",
+					agentID, tload.Dispatchable, lastTasks, tload.Leased, tload.Actionable)
+			}
 			lastTasks = tload.Dispatchable
 		}
 		taskReadLogged = terr != nil
 		if terr == nil && tload.Parked != lastParked {
 			log.Printf("wake-loop %s: %d acknowledged item(s) parked (task row blocked or out of retries), not counted toward dispatch (was %d; inbox depth shown %d, dispatch depth %d)",
-				agentID, tload.Parked, lastParked, shownDepth(len(items), tload), dispatchDepth(len(items), tload))
+				agentID, tload.Parked, lastParked, shownDepth(len(items), tload), dispatchDepth(len(items), dispatchLoad(tload, consumer)))
 			lastParked = tload.Parked
 		}
 		// shown is what logs, the heartbeat status and boards report: parked items
 		// stay in it. depth is what dispatch, progress scoring and the drain rule use.
 		status, shown, lastError := wakeLoopInboxState(shownDepth(len(items), tload), queueErr)
-		_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), tload), queueErr)
+		_, depth, _ := wakeLoopInboxState(dispatchDepth(len(items), dispatchLoad(tload, consumer)), queueErr)
 		if lerr != nil {
 			log.Printf("wake-loop %s: inbox read FAILED: %v", agentID, lerr)
 		}
