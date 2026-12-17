@@ -174,6 +174,9 @@ jobs:
           # Hermetic guards; the normal binder fixture doubles gh/sirsi/openssl (no keys/network).
           for t in a34-fail-closed router-rejection router-rejection-bind; do bash "scripts/bind/$t.test.sh"; done
 
+      - name: Go build cache cap script (fake cache only)
+        run: sh scripts/ci/trim-go-cache.test.sh
+
   # The Go suite runs as four parallel shards (owner 2026-11-27: PR checks took
   # 15-19 min, almost all of it one serial `go test ./...`). The three slowest
   # packages each get their own job; everything else shares the fourth. The
@@ -208,6 +211,12 @@ jobs:
           go-version-file: go.mod
           # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
           cache: false
+
+      # The four runners on a Mac share one GOCACHE; Go only trims after 5 idle days. Caps it
+      # (deletes only on a push to main; any other run just reports). Never fails the job.
+      - name: Cap shared Go build cache
+        if: runner.environment == 'self-hosted'
+        run: sh scripts/ci/trim-go-cache.sh
 
       - name: Run tests (${{ matrix.shard }})
         env:
@@ -271,6 +280,10 @@ jobs:
           go-version-file: go.mod
           # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
           cache: false
+
+      - name: Cap shared Go build cache
+        if: runner.environment == 'self-hosted'
+        run: sh scripts/ci/trim-go-cache.sh
 
       - name: Ma'at supervisor reliability (model-free)
         run: python3 -B -m unittest discover -s scripts/maat -p 'test*.py' -v
@@ -474,6 +487,10 @@ jobs:
           go-version-file: go.mod
           # Self-hosted: GOCACHE/GOMODCACHE persist on self-hosted runners; restoring the hosted cache over them fails.
           cache: false
+
+      - name: Cap shared Go build cache
+        if: runner.environment == 'self-hosted'
+        run: sh scripts/ci/trim-go-cache.sh
 
       - name: Build sirsi
         run: bash scripts/ci-private-sdk.sh go build -o sirsi ./cmd/sirsi/
