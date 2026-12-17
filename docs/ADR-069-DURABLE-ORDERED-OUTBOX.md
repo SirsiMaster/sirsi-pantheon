@@ -120,3 +120,5 @@ What the 2026-12-17 change does:
 - The `QUEUED_FOR_RETRY` text says delivery happens only if the service returns within about a minute.
 
 What it does NOT do: deliver a held mutation after a longer outage. The lane's signature has expired, and the relay must not re-sign for a lane. That needs its own design and is not decided here. Until then, a mutation held through an outage longer than a minute ends in `failed/` on that host and must be re-issued by its owner.
+
+2026-12-17 follow-up: the relay now keeps an in-memory notice (newest 20 per lane, 24 h) for each held write it parks as rejected and attaches the lane's own notices to its responses; the lane CLI prints them once per process to stderr (SIRSI_UNDELIVERED_NOTICE=0 silences it for machine callers). Notification only, lost on relay restart; delivery after a long outage is still not provided.

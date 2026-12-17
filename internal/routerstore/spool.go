@@ -292,8 +292,11 @@ type spoolRequest struct {
 
 // spoolResponse is one file in <spool>/<agent>/res/.
 type spoolResponse struct {
-	Status         int    `json:"status"`
-	Body           []byte `json:"body"`
+	Status int    `json:"status"`
+	Body   []byte `json:"body"`
+	// Undelivered carries THIS lane's own refused-held-write notices (optional;
+	// old clients ignore it, old relays never set it).
+	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
 	outcomeUnknown bool
 	unsentRead     string // method name of a pure read that provably never reached the service
 }
@@ -513,6 +516,7 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, unknownResp(fmt.Sprintf("body over %d bytes", spoolMaxResponse))
 			}
 			rootTransferred = true
+			NoteUndelivered(sr.Undelivered)
 			return &http.Response{StatusCode: sr.Status, Status: http.StatusText(sr.Status), Header: http.Header{"Content-Type": {"application/json"}},
 				Body: &spoolResponseBody{root: root, path: resPath, reader: bytes.NewReader(sr.Body)}, ContentLength: int64(len(sr.Body)), Request: r}, nil
 		}
@@ -700,6 +704,9 @@ type Relay struct {
 	Log    *slog.Logger
 	now    func() time.Time
 	tally  forwardTally // routine successes, summarized once a minute (relaylog.go)
+
+	noticeMu sync.Mutex
+	notices  map[string][]UndeliveredNotice // per lane; see spool_undelivered.go
 
 	// TrustGroup opts into CheckSpoolDirTrustingGroup instead of the default
 	// single-UID CheckSpoolDir — for a relay deployed under a dedicated service
@@ -1346,23 +1353,23 @@ const (
 	outboxDiscarded
 )
 
-// heldMethod returns the method named by a held envelope, or "" if it cannot be
-// read or parsed (such an item then takes the normal path).
-func heldMethod(path string) string {
+// heldRequest returns a held envelope, or the zero value if it cannot be read
+// or parsed (such an item then takes the normal path).
+func heldRequest(path string) spoolRequest {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return spoolRequest{}
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, spoolMaxEnvelope+1))
 	if err != nil || len(raw) > spoolMaxEnvelope {
-		return ""
+		return spoolRequest{}
 	}
 	var req spoolRequest
 	if json.Unmarshal(raw, &req) != nil {
-		return ""
+		return spoolRequest{}
 	}
-	return req.Method
+	return req
 }
 
 // retryOutboxOne re-forwards one held request (ADR-069). Three outcomes (SSA
@@ -1380,7 +1387,8 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 	}
 	defer rl.endDuty()
 	id := strings.TrimSuffix(filepath.Base(f), ".json")
-	method := heldMethod(f)
+	held := heldRequest(f)
+	method := held.Method
 	if isPureRead(method) {
 		// A pure read held by an older relay: its caller is long gone and its
 		// signature expired, so forwarding it only earns a 401. Settled discard.
@@ -1443,6 +1451,7 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			return outboxUnknown
 		}
 		rl.Log.Error("relay: held request REJECTED on retry — NOT delivered, kept in failed custody", "agent", agent, "id", id, "method", method, "status", sr.Status)
+		rl.recordUndelivered(agent, id, held, sr.Status)
 		return outboxRejected
 	}
 }
@@ -1535,6 +1544,10 @@ func (rl *Relay) serveOnce() int {
 // publish writes the response file atomically.
 func (rl *Relay) publish(agent, id string, sr spoolResponse) error {
 	resPath := filepath.Join(rl.Spool, agent, "res", id+".json")
+	// Only this lane's notices, and never on a response near the size ceiling.
+	if len(sr.Body) < spoolMaxResponse/2 {
+		sr.Undelivered = rl.noticesFor(agent)
+	}
 	fileMode := os.FileMode(0o600)
 	if rl.TrustGroup != "" {
 		fileMode = 0o640

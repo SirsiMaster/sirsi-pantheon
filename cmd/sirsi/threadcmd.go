@@ -633,7 +633,7 @@ var threadWatchRouterCmd = &cobra.Command{
 							if !sleepCtx(ctx, watchDrainPoll) {
 								return
 							}
-							p := exec.CommandContext(ctx, self, "router", "pull", watchAgentID)
+							p := newQuietPullCmd(ctx, self, watchAgentID)
 							p.Dir = repoDir
 							pout, _ := p.CombinedOutput()
 							if !strings.Contains(string(pout), "• ") {
@@ -678,7 +678,7 @@ func handleRouterEvent(threadID, agentID, routerRoot string) {
 		return
 	}
 	// Pull this agent's inbox via sirsi router pull.
-	out, err := exec.Command(self, "router", "pull", agentID).CombinedOutput()
+	out, err := newQuietPullCmd(context.Background(), self, agentID).CombinedOutput()
 	if err != nil {
 		return
 	}
