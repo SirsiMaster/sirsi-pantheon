@@ -60,6 +60,16 @@ func dispatchableTaskPredicate(alias string) string {
 	return fmt.Sprintf(`%[1]s AND (%[2]s.responsible_party IN ('','self') OR %[2]s.responsible_party=%[2]s.agent)`, claimableTaskPredicate(alias), alias)
 }
 
+// parkedItemTaskPredicate is the task-row half of a "parked" inbox item: the row
+// holds no lease and no new run can claim it: status blocked, or pending/in-progress
+// with an unresolved dependency or at the retry ceiling. Composed from the same
+// predicates claim uses, never retyped.
+func parkedItemTaskPredicate(alias string) string {
+	return fmt.Sprintf(`%[1]s.lease_token='' AND (%[1]s.status='blocked'
+		OR (%[1]s.status IN ('pending','in-progress') AND NOT %[2]s)
+		OR (%[3]s))`, alias, actionableTaskDependency(alias), exhaustedTaskPredicate(alias))
+}
+
 const requirementAuditPrefix = "requirements:audit:"
 
 // postEnforcementTaskPredicate scopes evidence admission to tasks updated on or
@@ -116,7 +126,14 @@ type RunnableState struct {
 	// ExhaustedLedgerTasks are actionable, unleased tasks at the retry ceiling:
 	// not claimable, not dispatchable, still counted in ActionableLedgerTasks so
 	// the lane never reads COMPLETE while one waits for an operator.
-	ExhaustedLedgerTasks   int  `json:"exhausted_ledger_tasks"`
+	ExhaustedLedgerTasks int `json:"exhausted_ledger_tasks"`
+	// ParkedOpenItems counts open inbox items to this agent that it acknowledged
+	// and whose own task row (same id, same agent) no new run can claim (see
+	// parkedItemTaskPredicate). The wake loop subtracts it from dispatch depth.
+	// Added 2026-12-16; an older service omits it, which reads as 0 (every item
+	// counts: the previous behavior). It is informational for every other reader:
+	// OpenRouterItems and Runnable are unchanged.
+	ParkedOpenItems        int  `json:"parked_open_items"`
 	UnmetRequirements      int  `json:"unmet_requirements"`
 	RequirementAuditNeeded bool `json:"requirement_audit_needed"`
 	Runnable               bool `json:"runnable"`
@@ -191,6 +208,12 @@ func (s *SQLiteStore) RunnableFor(agent string) (RunnableState, error) {
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM tasks t WHERE t.agent=? AND `+dispatchableTaskPredicate("t")+`;`, agent).
 		Scan(&state.DispatchableLedgerTasks); err != nil {
 		return RunnableState{}, fmt.Errorf("routerstore: runnable dispatchable ledger tasks: %w", err)
+	}
+
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM items i JOIN tasks t ON t.agent=i.to_agent AND t.task_id=i.id
+		WHERE i.to_agent=? AND i.status='open' AND i.acked_at<>'' AND `+parkedItemTaskPredicate("t")+`;`, agent).
+		Scan(&state.ParkedOpenItems); err != nil {
+		return RunnableState{}, fmt.Errorf("routerstore: runnable parked open items: %w", err)
 	}
 
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM requirements
