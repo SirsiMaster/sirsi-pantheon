@@ -12,12 +12,12 @@ import (
 // A held write the service refused is parked in failed/ (root/relay-owned) and
 // the lane is never told. The relay therefore remembers a short notice per lane
 // and attaches that lane's own notices to every response it publishes to it; the
-// lane CLI prints them once per process on a terminal. Notification only: the
+// lane CLI prints them once per process to stderr. Notification only: the
 // relay never re-signs or re-sends, and lanes get no access to failed/.
 const (
 	undeliveredMax = 20             // newest notices kept per lane
 	undeliveredTTL = 24 * time.Hour // notices older than this are dropped
-	noticeTextMax  = 120            // recipient/title are printed to a terminal
+	noticeTextMax  = 120            // recipient/title are printed by the lane CLI
 )
 
 // UndeliveredNotice describes one held request the service refused on retry.
@@ -137,7 +137,7 @@ func TakeUndeliveredNotices() []UndeliveredNotice {
 	return out
 }
 
-// FormatUndelivered renders the warning shown on a terminal's stderr.
+// FormatUndelivered renders the warning the lane CLI prints to stderr.
 func FormatUndelivered(ns []UndeliveredNotice) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "⚠ %d message(s) from this lane were NOT delivered (the router was unreachable and the request expired):\n", len(ns))

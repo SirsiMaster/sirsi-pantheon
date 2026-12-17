@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"strings"
@@ -47,10 +48,16 @@ func TestRouterPullUndeliveredWarningIsStderrOnly(t *testing.T) {
 	}
 }
 
-// A daemon or wake loop runs these commands with stderr on a pipe or file: no warning.
-func TestUndeliveredWarningIsQuietWhenStderrIsNotATerminal(t *testing.T) {
+func seedUndelivered(id string) {
 	routerstore.TakeUndeliveredNotices()
-	routerstore.NoteUndelivered([]routerstore.UndeliveredNotice{{ID: "quiet-1", Method: "Send", At: time.Now()}})
+	routerstore.NoteUndelivered([]routerstore.UndeliveredNotice{{ID: id, Method: "SendGuarded", At: time.Now(), Status: 401, To: "codex", Title: "ship it"}})
+}
+
+// Lanes are agents whose shell tools capture stderr through a pipe: the warning
+// must reach a piped stderr.
+func TestUndeliveredWarningPrintsToPipedStderr(t *testing.T) {
+	t.Setenv(undeliveredNoticeEnv, "")
+	seedUndelivered("pipe-1")
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +67,35 @@ func TestUndeliveredWarningIsQuietWhenStderrIsNotATerminal(t *testing.T) {
 	warnUndelivered(cmd)
 	_ = w.Close()
 	b, _ := io.ReadAll(r)
-	if len(b) != 0 {
-		t.Fatalf("printed to a non-terminal stderr: %q", b)
+	if !strings.Contains(string(b), "NOT delivered") || !strings.Contains(string(b), "(id pipe-1)") {
+		t.Fatalf("piped stderr did not get the warning: %q", b)
+	}
+}
+
+func TestUndeliveredWarningOptOutPrintsNothing(t *testing.T) {
+	t.Setenv(undeliveredNoticeEnv, "0")
+	seedUndelivered("quiet-1")
+	var warn bytes.Buffer
+	cmd := &cobra.Command{Use: "x"}
+	cmd.SetErr(&warn)
+	warnUndelivered(cmd)
+	if warn.Len() != 0 {
+		t.Fatalf("opt-out still printed: %q", warn.String())
+	}
+}
+
+// The wake paths parse `router pull` output: their child must carry the opt-out
+// and keep the rest of the inherited environment.
+func TestWakePullChildCarriesTheOptOut(t *testing.T) {
+	t.Setenv("SIRSI_TEST_INHERITED", "yes")
+	c := newQuietPullCmd(context.Background(), "/bin/sirsi", "lane-a")
+	if got := strings.Join(c.Args, " "); got != "/bin/sirsi router pull lane-a" {
+		t.Fatalf("args=%q", got)
+	}
+	env := strings.Join(c.Env, "\n")
+	for _, want := range []string{undeliveredNoticeEnv + "=0", "SIRSI_TEST_INHERITED=yes"} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("child env missing %q", want)
+		}
 	}
 }

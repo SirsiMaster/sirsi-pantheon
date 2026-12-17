@@ -104,7 +104,9 @@ for agent in "${AGENTS[@]}"; do
   # --- Pull-model: items/*.md with to: <agent> and status: open ---
   # Capture exit code AND stderr so a broken pull (missing sirsi, wrong cwd,
   # corrupt items dir) reports loudly instead of silently returning empty.
-  pull_out=$("$SIRSI" router pull "$agent" 2>&1)
+  # SIRSI_UNDELIVERED_NOTICE=0: the "held write NOT delivered" warning goes to
+  # stderr, which is merged here and parsed below.
+  pull_out=$(SIRSI_UNDELIVERED_NOTICE=0 "$SIRSI" router pull "$agent" 2>&1)
   pull_rc=$?
   if [ $pull_rc -ne 0 ]; then
     echo "[$(ts)] $agent ERROR: sirsi router pull exit=$pull_rc -- $(echo "$pull_out" | head -2 | tr '\n' ' ')" >> "$LOG"
