@@ -24,6 +24,12 @@
 - **Part B pending, not started:** the node-side `RunInformer`, shared admission and delivery-marker re-port from `origin/ra/rs37b-informer-host-wiring` (Phase-1 tasks 3 to 6), removal of its `RemoteStore` refusal, and the informer census and load-bearing rows (task 8). No informer runs anywhere.
 - **Condition 4, what remains:** (1) whether gating a served method on this predicate is the owner's reserved "credential surface" security decision (Ra's reading: no, since no credential or verb is added; the owner may disagree, and enabling enforcement is gated regardless); (2) multi-instance Postgres `Wait` wake across Cloud Run instances is unexamined; (3) the delivery-marker write on a remote store (task 6) is unverified. The condition is closed for the service-side predicate and open until (1) is answered and part B is built.
 
+**Status note 2026-12-17 (Ra; rs-37 part B and part C; rs-37 stays open).** Supersedes the "Part B pending, not started" line above.
+
+- **Part B merged: PRs 1, 2, 3 and 5** (#1554, #1556, #1558, #1557): the node-side informer and shared admission, the delivery marker, the shared stall policy (quarantine stays log-only toward router threads), and the informer census, pidfile and doctor check. The informer is experimental and default off (`delivery.informer`); no lane in the repo registry sets it, and the live registry was not checked.
+- **Part B PR 4 is NOT built:** the `RemoteStore` refusal (`ErrInformerRemoteBackendUnsupported`) is still in place. Replacing it is an owner security gate (credential surface). Until then **no fleet lane that uses the service backend can use the informer**, and no informer runs anywhere.
+- **Part C, durable quarantine visibility (this change):** when the shared gate quarantines an opted-in lane, the informer records `quarantined_since` in its own status file (`~/.sirsi/router-informer-status.json`) and `sirsi router doctor` reports it. Nothing is published to any router thread or heartbeat. It is cleared when the gate stops quarantining the lane, and on informer start (the no-progress count is in memory, so a stale record from a previous process is dropped; a still-wedged lane is re-recorded after another run of no-progress dispatches).
+
 ## Context
 
 On 2026-09-13, one review cycle produced four independent failures with a single shape:

@@ -81,6 +81,11 @@ type LanePushStatus struct {
 	Failures int    `json:"failures"` // cumulative since the status file was created
 	LastErr  string `json:"last_error,omitempty"`
 	At       string `json:"at"`
+	// QuarantinedSince is when the shared dispatch gate quarantined this lane
+	// (RFC3339 UTC); empty when it is not. It is NOT a push outcome: OK, Failures
+	// and LastErr are never touched by it, and At is empty on a record that holds
+	// only a quarantine.
+	QuarantinedSince string `json:"quarantined_since,omitempty"`
 }
 
 var informerStatusMu sync.Mutex
@@ -89,6 +94,32 @@ var informerStatusMu sync.Mutex
 // push (spawn + delivery marker) succeeded and clears the unreachable state. A
 // publish failure is swallowed: status is observability, never a dispatch gate.
 func recordInformerPush(agentID string, pushErr error) {
+	updateInformerStatus(agentID, func(s *LanePushStatus) bool {
+		s.OK, s.At = pushErr == nil, time.Now().UTC().Format(time.RFC3339)
+		if pushErr != nil {
+			s.Failures++
+			s.LastErr = pushErr.Error()
+		}
+		return true
+	})
+}
+
+// setInformerQuarantine records (since != "") or clears (since == "") the lane's
+// quarantine. It writes only when the stored value differs, so a steady state
+// never rewrites the file.
+func setInformerQuarantine(agentID, since string) {
+	updateInformerStatus(agentID, func(s *LanePushStatus) bool {
+		if s.QuarantinedSince == since {
+			return false
+		}
+		s.QuarantinedSince = since
+		return true
+	})
+}
+
+// updateInformerStatus applies mut to the lane's record and publishes the file
+// only if mut reports a change. A record that becomes empty is removed.
+func updateInformerStatus(agentID string, mut func(*LanePushStatus) bool) {
 	dir, err := informerSirsiDir()
 	if err != nil {
 		return
@@ -97,12 +128,14 @@ func recordInformerPush(agentID string, pushErr error) {
 	defer informerStatusMu.Unlock()
 	st := readInformerStatus(dir)
 	s := st[agentID]
-	s.OK, s.At = pushErr == nil, time.Now().UTC().Format(time.RFC3339)
-	if pushErr != nil {
-		s.Failures++
-		s.LastErr = pushErr.Error()
+	if !mut(&s) {
+		return
 	}
-	st[agentID] = s
+	if s == (LanePushStatus{}) {
+		delete(st, agentID)
+	} else {
+		st[agentID] = s
+	}
 	b, merr := json.Marshal(st)
 	if merr != nil || os.MkdirAll(dir, 0o755) != nil {
 		return
@@ -124,7 +157,8 @@ func readInformerStatus(dir string) map[string]LanePushStatus {
 // InformerFindings is the read-only doctor check (NC3 + NC4). It is silent when
 // no lane is opted in. Otherwise it reports (a) opted-in lanes with no live
 // informer process (pidfile AND OS process table must agree) and (b) opted-in
-// lanes whose last push failed. It never starts, fixes or kills anything.
+// lanes whose last push failed, and (c) opted-in lanes the shared gate has
+// quarantined (rs-37 part C). It never starts, fixes or kills anything.
 func InformerFindings(reg *Registry) []string {
 	if reg == nil {
 		return nil
@@ -150,8 +184,12 @@ func InformerFindings(reg *Registry) []string {
 	}
 	st := readInformerStatus(dir)
 	for _, id := range lanes {
-		if s, ok := st[id]; ok && !s.OK {
+		s, ok := st[id]
+		if ok && s.At != "" && !s.OK { // At == "": the record holds only a quarantine, no push
 			out = append(out, fmt.Sprintf("lane %s UNREACHABLE via informer: last push at %s failed (%d failure(s) total): %s", id, s.At, s.Failures, s.LastErr))
+		}
+		if ok && s.QuarantinedSince != "" {
+			out = append(out, fmt.Sprintf("lane %s QUARANTINED by the informer since %s: dispatching stopped after repeated no-progress consumers — it needs a human, not another spawn", id, s.QuarantinedSince))
 		}
 	}
 	return out
