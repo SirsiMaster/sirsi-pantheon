@@ -946,6 +946,13 @@ def valid(row, resource, agent, work, cpu_cores=None, regime=None):
 
 
 CONTROL_DENIAL_RE = re.compile(r"(?i)\b(?:401|403|unauthori[sz]ed|forbidden|denied|revoked|released|expired|scope|mismatch)\b|\bcaller['’]s session does not own this lease\b")
+# The spool client's own timeout/cancel/unusable-response text (internal/routerstore/spool.go
+# RoundTrip). Matched against the WHOLE stderr, ANSI-stripped: the one line, nothing else.
+SPOOL_UNCERTAIN_RE = re.compile(
+    r'\s*(?:𓁵\s+)?(?:routerstore: remote \w+: Post "[^"\n]*": )?spool: \w+ id [\w-]+'
+    r'(?: not picked up \([^\n]*\); nothing was sent — is `sirsi router relay serve` running\?'
+    r'|: OUTCOME UNKNOWN — (?:a relay consumed the request but no response arrived'
+    r'|response file unusable) \([^\n]*\); re-query before retrying a mutation)\s*')
 
 
 def registration_transport_cause(error):
@@ -1051,7 +1058,7 @@ class Native:
                            exact_error is not None)
             if unsent_read:
                 raise TransientTransport('Control transport unavailable: exact read not queued') from error
-            transient = re.search(r'(?i)(\bHTTP (502|503|504)\b|TLS handshake timeout|relay[^\n]*OUTCOME UNKNOWN)', detail)
+            transient = re.search(r'(?i)(\bHTTP (502|503|504)\b|TLS handshake timeout|relay[^\n]*OUTCOME UNKNOWN)', detail) or SPOOL_UNCERTAIN_RE.fullmatch(rendered)
             # RegisterThread saves its own row before opportunistic terminal
             # pruning. A lost prune CAS can therefore report failure AFTER our
             # exact registration committed. Resolve only our generated row;

@@ -21,7 +21,7 @@ if [[ ${PANTHEON_RELEASE_REF:-} == refs/tags/v0.24.165 || ${BUILD_VERSION:-} == 
     framework=/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9
     python="$framework/Resources/Python.app/Contents/MacOS/Python"
     cli=/usr/local/libexec/sirsi-pantheon/sirsi
-    supervisor_sha=9515e1a830147522d6e2a6a9c465b1e9ca8a6cfbf58939ea24b1ae63b939fdc0
+    supervisor_sha=cf5d68940b559e4b05b7b6eeec41160793763f53ec59182d9ace7f3b8a132850
     pin() {
         local result
         [[ -f $1 && ! -L $1 ]] || fail "not a regular pinned file: $1"

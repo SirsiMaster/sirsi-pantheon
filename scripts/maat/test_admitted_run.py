@@ -1210,10 +1210,11 @@ class RecurringTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
-    def run_native_nonqueued_read_case(self, mode):
+    def run_native_nonqueued_read_case(self, mode, stderr=None, status_failures=None):
         """Exercise Native.call and supervision with only in-memory controls."""
         clock = Clock()
-        child = FakeChild(clock, 45 if mode == 'recovery' else 1000)
+        child = FakeChild(clock, 45 if mode in ('recovery', 'single', 'heartbeat-unknown') else 1000)
+        failed = []
         native = runner.Native()
         native.executor_thread = 'thread'
         native.executor_identity = dict(agent_id='lane', thread_id='thread')
@@ -1239,14 +1240,21 @@ class RecoveryTests(unittest.TestCase):
             args = tuple(argv[1:])
             events.append((args, clock.now, native.deadline, kwargs['timeout']))
             if args[:2] == ('maat', 'reserve'):
+                if mode == 'reserve':
+                    raise subprocess.CalledProcessError(1, argv, stderr=stderr)
                 value = dict(granted=True, reservation=dict(row))
             elif args[:2] == ('maat', 'status'):
                 unavailable = mode == 'prelaunch' or (clock.now >= 30 and
-                              (mode == 'outage' or mode in ('recovery', 'revoked') and clock.now < 34))
+                              (mode == 'outage' or mode in ('recovery', 'revoked') and clock.now < 34 or
+                               mode == 'single' and len(failed) < (status_failures or 1)))
                 if unavailable:
-                    raise subprocess.CalledProcessError(1, argv, stderr=sentinel)
+                    failed.append(clock.now)
+                    raise subprocess.CalledProcessError(1, argv, stderr=stderr or sentinel)
                 value = [dict(row, status='revoked') if mode == 'revoked' and clock.now >= 34 else dict(row)]
             elif args[:2] == ('maat', 'heartbeat'):
+                if mode == 'heartbeat-unknown' and not failed:
+                    failed.append(clock.now)
+                    raise subprocess.CalledProcessError(1, argv, stderr=stderr)
                 if mode == 'queued-mutation':
                     raise subprocess.CalledProcessError(1, argv, stderr=(
                         'routerstore: remote MaatMutate: HTTP 202: relay: req-fixture '
@@ -1336,6 +1344,98 @@ class RecoveryTests(unittest.TestCase):
         spawn.assert_called_once()
         stop.assert_called_once()
         native.release.assert_called_once_with('fixture-id', 78)
+
+    SPOOL_SHAPES = {
+        'consumed': 'routerstore: remote MaatRead: Post "http://spool/v1/call/MaatRead": spool: MaatRead id '
+                    '1797534048693-1-5d82d2da: OUTCOME UNKNOWN — a relay consumed the request but no response '
+                    'arrived (context deadline exceeded); re-query before retrying a mutation\n',
+        'not-picked-up': 'routerstore: remote MaatRead: Post "http://spool/v1/call/MaatRead": spool: MaatRead id '
+                         '1797534780927-1-ae253d6c not picked up (context deadline exceeded); nothing was sent — '
+                         'is `sirsi router relay serve` running?\n',
+        'bare-canceled': 'spool: MaatRead id 1797534780927-1-ae253d6c not picked up (context canceled); '
+                         'nothing was sent — is `sirsi router relay serve` running?',
+        'unusable': 'routerstore: remote MaatRead: Post "http://spool/v1/call/MaatRead": spool: MaatRead id '
+                    '1797534048693-1-5d82d2da: OUTCOME UNKNOWN — response file unusable (malformed: unexpected '
+                    'end of JSON input); re-query before retrying a mutation\n',
+        'ansi': '\x1b[31m𓁵 routerstore: remote MaatRead: Post "http://spool/v1/call/MaatRead": spool: MaatRead id '
+                '1797534048693-1-5d82d2da: OUTCOME UNKNOWN — a relay consumed the request but no response '
+                'arrived (context deadline exceeded); re-query before retrying a mutation\x1b[0m\n',
+    }
+
+    def classify(self, stderr):
+        with mock.patch.object(runner.subprocess, 'run',
+                               side_effect=subprocess.CalledProcessError(1, 'sirsi', stderr=stderr)):
+            with self.assertRaises(runner.Refused) as error:
+                runner.Native().call('maat', 'status', '--id', 'x', '--json')
+        return isinstance(error.exception, runner.TransientTransport)
+
+    def test_spool_shapes_are_transient_and_never_look_like_a_denial(self):
+        for name, text in self.SPOOL_SHAPES.items():
+            with self.subTest(shape=name):
+                self.assertTrue(self.classify(text))
+                self.assertIsNone(runner.CONTROL_DENIAL_RE.search(text))
+
+    def test_spool_shapes_survive_one_and_several_consecutive_failures(self):
+        for name, text in self.SPOOL_SHAPES.items():
+            for failures in (1, 3):
+                with self.subTest(shape=name, failures=failures):
+                    code, record, events, clock, native, spawn, stop = self.run_native_nonqueued_read_case(
+                        'single', stderr=text, status_failures=failures)
+                    self.assertEqual(code, 0, record)
+                    self.assertGreaterEqual(record['transport_retries'], failures)
+                    spawn.assert_called_once()
+                    self.assertEqual(len([e for e in events if e[0][:2] == ('maat', 'reserve')]), 1)
+
+    def test_spool_failures_past_the_lease_still_stop_the_job(self):
+        for name in ('consumed', 'not-picked-up', 'unusable'):
+            with self.subTest(shape=name):
+                code, record, events, clock, native, spawn, stop = self.run_native_nonqueued_read_case(
+                    'outage', stderr=self.SPOOL_SHAPES[name])
+                self.assertEqual(code, 78)
+                self.assertEqual(record['stop_cause'], 'proven_lease_expired')
+                self.assertEqual(clock.now, 120)
+                self.assertFalse(any(e[0][:2] == ('maat', 'heartbeat') for e in events))
+                stop.assert_called_once()
+
+    def test_denial_text_beside_a_spool_shape_still_refuses(self):
+        shape = self.SPOOL_SHAPES['consumed']
+        for denial in ('403 forbidden\n', 'caller’s session does not own this lease\n', 'lease revoked\n'):
+            for text in (denial + shape, shape.rstrip('\n') + ' ' + denial, denial + 'x' * 5000 + '\n' + shape):
+                with self.subTest(text=text[:40]):
+                    self.assertFalse(self.classify(text))
+        code, record, events, clock, native, spawn, stop = self.run_native_nonqueued_read_case(
+            'outage', stderr='403 forbidden\n' + shape)
+        self.assertEqual((code, clock.now), (78, 30))
+        self.assertNotIn('transport_retries', record)
+
+    def test_similar_unanchored_spool_text_is_not_transient(self):
+        shape = self.SPOOL_SHAPES['consumed'].rstrip('\n')
+        for text in ('noise ' + shape, shape + '\nmore output', 'x' * 2000 + '\n' + shape,
+                     shape + ' trailing', shape.replace('re-query before retrying a mutation', 'ok'),
+                     shape.replace('spool: MaatRead id', 'spool: MaatRead'),
+                     shape.replace('1797534048693-1-5d82d2da', 'a b'),
+                     'spool: MaatRead id 1-1-ab: OUTCOME UNKNOWN — something else (context deadline exceeded)',
+                     'spool: MaatRead id 1-1-ab not picked up (x); sent anyway',
+                     'echo spool: MaatRead id 1-1-ab not picked up (x); nothing was sent — is `sirsi router relay serve` running?'):
+            with self.subTest(text=text[:60]):
+                self.assertFalse(self.classify(text))
+
+    def test_uncertain_heartbeat_with_spool_text_is_read_back_not_replayed(self):
+        code, record, events, clock, native, spawn, stop = self.run_native_nonqueued_read_case(
+            'heartbeat-unknown', stderr=self.SPOOL_SHAPES['consumed'])
+        self.assertEqual(code, 0, record)
+        names = [e[0][:2] for e in events]
+        first = names.index(('maat', 'heartbeat'))
+        second = names.index(('maat', 'heartbeat'), first + 1)
+        self.assertIn(('maat', 'status'), names[first + 1:second])
+        self.assertGreater(events[second][1], events[first][1])
+
+    def test_reserve_with_spool_text_is_never_retried(self):
+        code, record, events, clock, native, spawn, stop = self.run_native_nonqueued_read_case(
+            'reserve', stderr=self.SPOOL_SHAPES['consumed'])
+        self.assertEqual(code, 78)
+        self.assertEqual(len([e for e in events if e[0][:2] == ('maat', 'reserve')]), 1)
+        spawn.assert_not_called()
 
     def run_case(self, *, failure=None, restore=34, finish=45, renewal=None, ttl=120, timeout=300):
         clock = Clock()
