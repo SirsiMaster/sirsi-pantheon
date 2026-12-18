@@ -84,12 +84,19 @@ func (w *dirWaker) has(key string) bool {
 // whether a directory event ended it. A deleted, renamed or revoked directory
 // is dropped so a later add re-registers whatever replaced it.
 func (w *dirWaker) wait(ctx context.Context, max time.Duration) bool {
+	_, woke := w.waitKeys(ctx, max)
+	return woke
+}
+
+// waitKeys is wait that also names the registered keys whose directories fired,
+// so a caller can rescan only those instead of everything it watches.
+func (w *dirWaker) waitKeys(ctx context.Context, max time.Duration) (fired []string, woke bool) {
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
 	if w == nil {
 		sleepCtx(ctx, max)
-		return false
+		return nil, false
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		if r := time.Until(dl); r < max {
@@ -101,7 +108,7 @@ func (w *dirWaker) wait(ctx context.Context, max time.Duration) bool {
 	for {
 		left := time.Until(end)
 		if left <= 0 {
-			return false
+			return nil, false
 		}
 		ts := unix.NsecToTimespec(left.Nanoseconds())
 		n, err := unix.Kevent(w.kq, nil, evs[:], &ts)
@@ -109,9 +116,12 @@ func (w *dirWaker) wait(ctx context.Context, max time.Duration) bool {
 			continue
 		}
 		if err != nil || n == 0 {
-			return false
+			return nil, false
 		}
 		for _, e := range evs[:n] {
+			if key, ok := w.keys[int(e.Ident)]; ok {
+				fired = append(fired, key)
+			}
 			if e.Fflags&(unix.NOTE_DELETE|unix.NOTE_RENAME|unix.NOTE_REVOKE) != 0 {
 				fd := int(e.Ident)
 				if key, ok := w.keys[fd]; ok {
@@ -121,7 +131,7 @@ func (w *dirWaker) wait(ctx context.Context, max time.Duration) bool {
 				}
 			}
 		}
-		return true
+		return fired, true
 	}
 }
 

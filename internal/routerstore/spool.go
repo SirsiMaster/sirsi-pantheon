@@ -881,6 +881,11 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 	}
 	lastSweep := rl.now()
 	defer rl.flushForwardSummary()
+	// An event rescans only the lanes that fired; a full pass over every lane
+	// still runs at least once per poll, so a missed event delays a call by at
+	// most one poll and busy lanes cannot starve the backstop for quiet ones.
+	var fired []string
+	lastFull := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -890,7 +895,23 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 			return rl.settlementError()
 		default:
 		}
-		discover(ctx)
+		var only map[string]bool
+		if len(fired) > 0 && rl.discoverFn == nil && rl.now().Sub(lastFull) < rl.pollInterval() {
+			only = map[string]bool{}
+			for _, k := range fired {
+				if k == "" {
+					only = nil
+					break
+				}
+				only[strings.SplitN(k, "/", 2)[0]] = true
+			}
+		}
+		if only == nil {
+			discover(ctx)
+			lastFull = rl.now()
+		} else {
+			rl.discoverLanes(ctx, duties, only)
+		}
 		if observation != nil && !rl.now().Before(nextObservation) {
 			if err := observation.publish(observation.scan(rl.now())); err != nil {
 				rl.Log.Warn("relay outbox observation publication stopped; transport continues", "reason", err.Error())
@@ -910,7 +931,11 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		// independent lane workers keep draining without this polling delay.
 		// Wakes on a spool-root or lane change, else after the poll; the loop top
 		// handles ctx.Done, so cancellation latency stays at most one poll.
-		waker.wait(ctx, rl.pollInterval())
+		wait := rl.pollInterval() - rl.now().Sub(lastFull)
+		if wait <= 0 {
+			wait = time.Millisecond
+		}
+		fired, _ = waker.waitKeys(ctx, wait)
 	}
 }
 
@@ -999,6 +1024,11 @@ func (rl *Relay) endDuty() {
 // return value counts wakes actually DELIVERED (a worker that already holds a
 // pending signal is not counted), so a backlog never turns the loop into a spin.
 func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) int {
+	return rl.discoverLanes(ctx, duties, nil)
+}
+
+// discoverLanes is discoverTracked limited to the named lanes; nil means all.
+func (rl *Relay) discoverLanes(ctx context.Context, duties *sync.WaitGroup, only map[string]bool) int {
 	rl.dutyMu.Lock()
 	paused := rl.drainPaused
 	rl.dutyMu.Unlock()
@@ -1015,7 +1045,17 @@ func (rl *Relay) discoverTracked(ctx context.Context, duties *sync.WaitGroup) in
 	if rl.readDirFn != nil {
 		readDir = rl.readDirFn
 	}
-	if lanes, _ := readDir(rl.Spool); lanes != nil {
+	var lanes []os.DirEntry
+	if only == nil {
+		lanes, _ = readDir(rl.Spool)
+	} else {
+		for name := range only {
+			if fi, err := os.Lstat(filepath.Join(rl.Spool, name)); err == nil {
+				lanes = append(lanes, fs.FileInfoToDirEntry(fi))
+			}
+		}
+	}
+	if lanes != nil {
 		for _, lane := range lanes {
 			// Register BEFORE listing req/ (see serve): the lane dir catches a
 			// req/ created later, req/ catches arrivals. Both are skipped
