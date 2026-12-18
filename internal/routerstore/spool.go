@@ -1055,24 +1055,22 @@ func (rl *Relay) discoverLanes(ctx context.Context, duties *sync.WaitGroup, only
 			}
 		}
 	}
-	if lanes != nil {
-		for _, lane := range lanes {
-			// Register BEFORE listing req/ (see serve): the lane dir catches a
-			// req/ created later, req/ catches arrivals. Both are skipped
-			// silently when absent; the poll backstop covers them.
-			if lane.IsDir() {
-				_ = rl.waker.add(lane.Name(), filepath.Join(rl.Spool, lane.Name()))
-				_ = rl.waker.add(lane.Name()+"/req", filepath.Join(rl.Spool, lane.Name(), "req"))
-			}
-			entries, err := readDir(filepath.Join(rl.Spool, lane.Name(), "req"))
-			if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
-				unreadable[lane.Name()] = err
-			}
-			for _, entry := range entries {
-				if strings.HasSuffix(entry.Name(), ".json") {
-					seen[lane.Name()] = true
-					break
-				}
+	for _, lane := range lanes {
+		// Register BEFORE listing req/ (see serve): the lane dir catches a
+		// req/ created later, req/ catches arrivals. Both are skipped
+		// silently when absent; the poll backstop covers them.
+		if lane.IsDir() {
+			_ = rl.waker.add(lane.Name(), filepath.Join(rl.Spool, lane.Name()))
+			_ = rl.waker.add(lane.Name()+"/req", filepath.Join(rl.Spool, lane.Name(), "req"))
+		}
+		entries, err := readDir(filepath.Join(rl.Spool, lane.Name(), "req"))
+		if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
+			unreadable[lane.Name()] = err
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				seen[lane.Name()] = true
+				break
 			}
 		}
 	}
