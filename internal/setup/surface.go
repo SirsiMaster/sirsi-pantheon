@@ -252,7 +252,11 @@ func InstallMenubar() InstallResult {
 	//      the bundled executable. Falls back to signing the bare binary if
 	//      bundle creation fails (never worse than before). Failure is non-fatal.
 	target := bin
-	if bundleExec, err := installMenubarAppBundle(bin); err == nil && bundleExec != "" {
+	// The .pkg owns /Applications/Pantheon.app (same bundle id, Developer ID signed, updated
+	// with every release): point the LaunchAgent there and don't keep a second, stale copy.
+	if installed := installerMenubarExec(installerAppsDir); installed != "" {
+		target = installed
+	} else if bundleExec, err := installMenubarAppBundle(bin); err == nil && bundleExec != "" {
 		target = bundleExec
 	} else {
 		stableSignMenubarTCC(bin)
@@ -307,6 +311,19 @@ const menubarAppName = "Sirsi Menubar.app"
 func menubarAppBundlePath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Applications", menubarAppName)
+}
+
+// installerAppsDir is where the .pkg installs Pantheon.app (a var so tests can use a temp dir).
+var installerAppsDir = "/Applications"
+
+// installerMenubarExec returns the installer-owned menubar executable under appsDir, or "" when
+// Pantheon.app is absent or its sirsi-menubar is not an executable regular file.
+func installerMenubarExec(appsDir string) string {
+	p := filepath.Join(appsDir, "Pantheon.app", "Contents", "MacOS", "sirsi-menubar")
+	if info, err := os.Stat(p); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return ""
+	}
+	return p
 }
 
 // menubarAppInfoPlist is the bundle Info.plist. CFBundleIdentifier is the stable
