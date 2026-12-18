@@ -1,2 +1,0 @@
-### Fixed
-- `terminateConsumer` no longer SIGKILLs a process group that already exited. It refuses a pid whose start time differs from the recorded one, polls the group during the grace period and stops at the first ESRCH, and withholds SIGKILL if the pid has been taken over by another process. A leader that exits while its children remain still gets the SIGKILL. Refs: wake-loop stall gate, `admitConsumer` rollback.

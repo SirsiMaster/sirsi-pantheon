@@ -1,5 +1,0 @@
-### Fixed
-
-- **router: the informer now applies the wake loop's stall policy (rs-37 part B, PR 3 of 6).** A consumer the informer started or adopted can no longer hang forever: RunWakeLoop's stall-kill and its incomplete-read reset were extracted into `applyConsumerStall` and `noteIncompleteQueueRead` (admission.go), which both callers use with `wakeLoopConsumerStall` (informer logs are prefixed `informer`). Behavior is RunWakeLoop's as on main: an incomplete queue read (inbox or ledger) neither counts toward a stall nor scores an exit as no work, and the kill carries the run's recorded start identity so a reused pid is never signaled. An equivalence test against a frozen copy of main's inline code and a guard test keep the two paths from drifting. A quarantined informer lane is logged only (the gate's once-per-episode line); the informer publishes to no thread record, because it owns none and a heartbeat would overwrite a live session's status or make a dead loop look alive. Durable quarantine visibility is rs-37 part C. Still experimental and default off.
-
-Refs: ADR-065, A32, A35
