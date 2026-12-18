@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+// TestMain keeps every test off the real /Applications: a host with Pantheon.app installed would
+// otherwise change what InstallMenubar does.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "setup-apps")
+	if err != nil {
+		panic(err)
+	}
+	installerAppsDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 func TestWriteMenubarAppBundle(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "sirsi-menubar-build")
@@ -76,6 +89,30 @@ func TestWriteMenubarAppBundle_ReinstallReplacesCleanly(t *testing.T) {
 	got, _ := os.ReadFile(execPath)
 	if string(got) != "v2-newer-and-longer" {
 		t.Errorf("reinstall content = %q, want v2-newer-and-longer", got)
+	}
+}
+
+func TestInstallerMenubarExec(t *testing.T) {
+	apps := t.TempDir()
+	if got := installerMenubarExec(apps); got != "" {
+		t.Fatalf("no Pantheon.app: got %q, want empty", got)
+	}
+	macos := filepath.Join(apps, "Pantheon.app", "Contents", "MacOS")
+	if err := os.MkdirAll(macos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(macos, "sirsi-menubar")
+	if err := os.WriteFile(exe, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := installerMenubarExec(apps); got != "" {
+		t.Fatalf("non-executable menubar: got %q, want empty", got)
+	}
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := installerMenubarExec(apps); got != exe {
+		t.Fatalf("got %q, want %q", got, exe)
 	}
 }
 

@@ -945,6 +945,17 @@ func threadGlyph(status router.ThreadStatus, stale bool) string {
 	return marker
 }
 
+// loadThreadListRegistry is the read-only registry for `thread list`. Without --all the loop below drops
+// every terminal row anyway, so fetch only the non-terminal rows (the full history is ~7 MB per call over
+// the relay). Both loaders are read-only, never import legacy records, and exclude "pruned" rows (the
+// store's ListThreads and ListNonTerminalThreads both do), so the output is identical.
+func loadThreadListRegistry(routerRoot string, all bool) (*router.ThreadRegistry, error) {
+	if all {
+		return router.LoadThreadRegistryReadOnly(routerRoot)
+	}
+	return router.LoadLiveThreadRegistry(routerRoot)
+}
+
 var threadListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List registered threads (active by default)",
@@ -954,7 +965,7 @@ var threadListCmd = &cobra.Command{
 			return fmt.Errorf("no idea-router found: %w", err)
 		}
 		routerRoot := filepath.Join(repoRoot, ".agents", "idea-router")
-		reg, err := router.LoadThreadRegistryReadOnly(routerRoot)
+		reg, err := loadThreadListRegistry(routerRoot, threadListAll)
 		if err != nil {
 			return err
 		}

@@ -122,15 +122,18 @@ func TestThreadListPopulatedCanonicalAndRelayAreObservational(t *testing.T) {
 				defer mu.Unlock()
 				found := false
 				for _, method := range methods {
-					if method == "ListThreads" {
+					if method == "ListNonTerminalThreads" { // plain list reads live rows only
 						found = true
+					}
+					if method == "ListThreads" {
+						t.Errorf("plain thread list pulled the whole thread history")
 					}
 					if method == "UpsertThreadCAS" || method == "DeleteThreadCAS" || method == "ImportThreadsIfEmpty" || method == "UpsertThreads" {
 						t.Errorf("list sent mutating thread RPC %q", method)
 					}
 				}
 				if !found {
-					t.Fatalf("no ListThreads observed through relay: %v", methods)
+					t.Fatalf("no ListNonTerminalThreads observed through relay: %v", methods)
 				}
 			}
 		})
