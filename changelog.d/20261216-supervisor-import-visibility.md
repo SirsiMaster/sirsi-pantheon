@@ -1,1 +1,0 @@
-- Report pre-cutover legacy import issue counts in the supervisor board and CLI instead of silently dropping partial-import diagnostics. Other supervisor work continues; a clean report is not proof of a completed store cutover.

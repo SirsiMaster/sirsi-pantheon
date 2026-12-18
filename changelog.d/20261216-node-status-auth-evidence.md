@@ -1,1 +1,0 @@
-- Keep node-status metadata-only: CLI presence no longer runs model requests or proves authentication. Report unverified status separately from an explicitly supplied authentication failure, and avoid directing the owner to sign in for an agent.

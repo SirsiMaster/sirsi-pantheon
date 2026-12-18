@@ -1,2 +1,0 @@
-### Fixed
-- `sirsi router pull` now prints an `acked: <ts>` line on each acknowledged item and accepts `--unacked`, which lists only unacknowledged items with an "N unacknowledged of M open" count (JSON keeps its shape). The claude-m5-compasspoint consumer prompt now starts from the oldest unacknowledged item and no longer sends the worker to the full ledger dump, so repeat runs stop reopening the item they already acknowledged.

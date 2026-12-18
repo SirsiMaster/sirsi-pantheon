@@ -1,2 +1,0 @@
-### Fixed
-- `sirsi-gh-token` now reuses its cached GitHub App installation token only while it is under 1800 s old (at least 30 min left), not 3000 s. `git push` fetches its credential before the pre-push hook runs and the deep gate takes about 20 min, so a token with 10 min left could expire mid-push (HTTP 401, seen on PR #1558's branch; expiry is the likely cause, not proven). `scripts/fleet/sirsi-gh-token.test.sh` gains a boundary case (1700 s reused, 1900 s re-minted).

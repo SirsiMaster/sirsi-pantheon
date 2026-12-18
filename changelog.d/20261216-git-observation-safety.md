@@ -1,1 +1,0 @@
-- Avoid recommending Git repository compaction when status, upstream, or commit-time observations are incomplete, and detect untracked files even when Git configuration hides them by default.
