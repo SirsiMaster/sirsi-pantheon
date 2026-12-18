@@ -123,7 +123,7 @@ func matchCensus(command string) (censusMatcher, bool) {
 // kills — governance (reaping, resizing) stays with the reaper/broker.
 func RunCensus(routerRoot string, procs []CensusProc) []CensusAction {
 	var actions []CensusAction
-	reg, err := LoadThreadRegistry(routerRoot)
+	reg, err := LoadLiveThreadRegistry(routerRoot)
 	known := map[int]bool{}
 	if err == nil {
 		this := MachineID()

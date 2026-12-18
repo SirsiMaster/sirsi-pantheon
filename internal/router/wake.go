@@ -430,7 +430,7 @@ func WakePassFiltered(routerRoot string, now time.Time, allow func(work.Item) bo
 	if err != nil {
 		return rep, fmt.Errorf("load agents: %w", err)
 	}
-	threadReg, err := LoadThreadRegistry(routerRoot)
+	threadReg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return rep, fmt.Errorf("load threads: %w", err)
 	}

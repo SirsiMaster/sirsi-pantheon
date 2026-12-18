@@ -506,7 +506,16 @@ func (s *SQLiteStore) GetThreadRecordContext(ctx context.Context, threadID strin
 // ListThreads returns every non-pruned thread payload. ThreadBinding and raw
 // migration intentionally retain reserved fence identity.
 func (s *SQLiteStore) ListThreads() ([]ThreadRecord, error) {
-	rows, err := s.db.Query(`SELECT thread_id,agent,status,last_seen_at,payload,host FROM threads WHERE status<>'pruned' ORDER BY thread_id`)
+	return s.listThreads(`status<>'pruned'`)
+}
+
+// ListNonTerminalThreads is ListThreads minus closed/reaped rows (router.ThreadStatus.IsTerminal).
+func (s *SQLiteStore) ListNonTerminalThreads() ([]ThreadRecord, error) {
+	return s.listThreads(`status NOT IN ('pruned','closed','reaped')`)
+}
+
+func (s *SQLiteStore) listThreads(where string) ([]ThreadRecord, error) {
+	rows, err := s.db.Query(`SELECT thread_id,agent,status,last_seen_at,payload,host FROM threads WHERE ` + where + ` ORDER BY thread_id`)
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: list threads: %w", err)
 	}

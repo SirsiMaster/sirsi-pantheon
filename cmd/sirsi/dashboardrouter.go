@@ -49,7 +49,7 @@ func collectDashboardRouter() (result dashboard.RouterSnapshot, _ error) {
 		return snap, fmt.Errorf("registry: %w", err)
 	}
 	lap("registry")
-	threads, err := router.LoadThreadRegistry(routerRoot)
+	threads, err := router.LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return snap, fmt.Errorf("threads: %w", err)
 	}

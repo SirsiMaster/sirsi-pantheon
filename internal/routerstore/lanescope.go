@@ -46,24 +46,25 @@ var laneAPI = map[string]laneRule{
 	// token class. No foreign operator override or generic lifecycle grant.
 	"ResumeTaskClaim": {item: noItem},
 	// identity and registration
-	"MintSession":          {agents: []int{1}, item: noItem},
-	"MintSessionForThread": {agents: []int{1}, item: noItem},
-	"RegisterAgent":        {agents: []int{0}, item: noItem},
-	"Heartbeat":            {agents: []int{0}, item: noItem},
-	"ThreadBinding":        {item: noItem},
-	"ListThreads":          {item: noItem},
-	"GetThreadRecord":      {item: noItem}, // actual returned row is scope-checked before serialization
-	"ListAgents":           {item: noItem},
-	"GetAgent":             {item: noItem},
-	"OperationalAgents":    {item: noItem},
-	"LedgerSchemaVersion":  {item: noItem}, // read-only constant of the service: the app-update schema-ceiling gate
-	"ClassifyLane":         {item: noItem}, // read-only liveness of any lane: needed to see where a send will land
-	"ClassifyLanes":        {item: noItem}, // batched ClassifyLane: same read, one call
-	"RecipientLoad":        {item: noItem}, // read-only backlog counts of any lane: the sender's warn band
-	"UpsertThreadCAS":      {item: noItem, custom: threadRecordsInScope},
-	"UpsertThreads":        {item: noItem, custom: threadRecordsInScope},
-	"ResumeThreadCAS":      {item: noItem, custom: threadRecordsInScope},
-	"DeleteThreadCAS":      {item: noItem, custom: deleteThreadInScope},
+	"MintSession":            {agents: []int{1}, item: noItem},
+	"MintSessionForThread":   {agents: []int{1}, item: noItem},
+	"RegisterAgent":          {agents: []int{0}, item: noItem},
+	"Heartbeat":              {agents: []int{0}, item: noItem},
+	"ThreadBinding":          {item: noItem},
+	"ListThreads":            {item: noItem},
+	"ListNonTerminalThreads": {item: noItem},
+	"GetThreadRecord":        {item: noItem}, // actual returned row is scope-checked before serialization
+	"ListAgents":             {item: noItem},
+	"GetAgent":               {item: noItem},
+	"OperationalAgents":      {item: noItem},
+	"LedgerSchemaVersion":    {item: noItem}, // read-only constant of the service: the app-update schema-ceiling gate
+	"ClassifyLane":           {item: noItem}, // read-only liveness of any lane: needed to see where a send will land
+	"ClassifyLanes":          {item: noItem}, // batched ClassifyLane: same read, one call
+	"RecipientLoad":          {item: noItem}, // read-only backlog counts of any lane: the sender's warn band
+	"UpsertThreadCAS":        {item: noItem, custom: threadRecordsInScope},
+	"UpsertThreads":          {item: noItem, custom: threadRecordsInScope},
+	"ResumeThreadCAS":        {item: noItem, custom: threadRecordsInScope},
+	"DeleteThreadCAS":        {item: noItem, custom: deleteThreadInScope},
 	// messaging: send to anyone, read and work only what is yours
 	"Send":        {agents: []int{0}, item: noItem},
 	"SendGuarded": {item: noItem, custom: sendReqInScope},
@@ -152,7 +153,7 @@ func observerThreadView(r ThreadRecord) ThreadRecord {
 // observerReads are the whole-ledger reads an observer may make, regardless of agent. Each is a read: adding a
 // method here grants every observer token a view of it, so a new entry needs the same review as laneAPI.
 var observerReads = map[string]bool{
-	"ClassifyLane": true, "ClassifyLanes": true, "ListThreads": true, "ListActive": true, "CountClosed": true,
+	"ClassifyLane": true, "ClassifyLanes": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListActive": true, "CountClosed": true,
 	"OperationalAgents": true, "ListTasks": true, "Inbox": true,
 }
 

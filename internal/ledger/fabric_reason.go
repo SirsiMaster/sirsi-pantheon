@@ -99,7 +99,7 @@ func ReadLaneReach(repoRoot string, agents []string, now time.Time) (map[string]
 	if reg == nil {
 		return nil, fmt.Errorf("registry unavailable")
 	}
-	threads, err := router.LoadThreadRegistry(root)
+	threads, err := router.LoadLiveThreadRegistry(root)
 	if err != nil {
 		return nil, fmt.Errorf("load threads: %w", err)
 	}

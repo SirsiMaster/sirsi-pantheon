@@ -244,6 +244,7 @@ type ThreadRegistry struct {
 	Threads    map[string]*Thread `json:"threads"`
 	baseline   map[string]routerstore.ThreadRecord
 	createOnly map[string]bool
+	liveOnly   bool // loaded without terminal history (LoadLiveThreadRegistry): never saved
 }
 
 const threadsFilename = "threads.json"
@@ -263,6 +264,64 @@ func LoadThreadRegistryContext(ctx context.Context, routerRoot string) (*ThreadR
 // LoadThreadRegistryReadOnly never imports legacy records as a side effect of a read.
 func LoadThreadRegistryReadOnly(routerRoot string) (*ThreadRegistry, error) {
 	return loadThreadRegistryContext(context.Background(), routerRoot, false)
+}
+
+// LoadLiveThreadRegistry is LoadThreadRegistry without the terminal (closed/reaped) history: the periodic
+// readers (wake pass, supervisor, strand/attended checks, node status, census, work board, lane verdicts) only
+// ever skip terminal records, and the full history was ~7 MB per call over the relay. The result is READ-ONLY:
+// SaveThreadRegistry refuses it, because a save diffs the registry against its baseline and would treat the
+// absent terminal rows as deletions. It never imports legacy records.
+func LoadLiveThreadRegistry(routerRoot string) (*ThreadRegistry, error) {
+	return LoadLiveThreadRegistryContext(context.Background(), routerRoot)
+}
+
+func LoadLiveThreadRegistryContext(ctx context.Context, routerRoot string) (*ThreadRegistry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !routercfg.StoreWake() {
+		reg, err := loadLegacyThreadRegistry(routerRoot)
+		if err != nil {
+			return nil, err
+		}
+		for id, t := range reg.Threads {
+			if t != nil && t.Status.IsTerminal() {
+				delete(reg.Threads, id)
+			}
+		}
+		reg.liveOnly = true
+		return reg, nil
+	}
+	store, err := routerstore.ResolveReadOnlyLocal()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	return loadLiveThreadRegistryStoreContext(ctx, store)
+}
+
+func loadLiveThreadRegistryStoreContext(ctx context.Context, store routerstore.Store) (*ThreadRegistry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var records []routerstore.ThreadRecord
+	var err error
+	if contextual, ok := store.(interface {
+		ListNonTerminalThreadsContext(context.Context) ([]routerstore.ThreadRecord, error)
+	}); ok {
+		records, err = contextual.ListNonTerminalThreadsContext(ctx)
+	} else {
+		records, err = store.ListNonTerminalThreads()
+	}
+	if err != nil {
+		return nil, err
+	}
+	reg, err := threadRegistryFromRecords(records)
+	if err != nil {
+		return nil, err
+	}
+	reg.liveOnly = true
+	return reg, ctx.Err()
 }
 
 func loadThreadRegistryContext(ctx context.Context, routerRoot string, importLegacy bool) (*ThreadRegistry, error) {
@@ -286,12 +345,6 @@ func loadThreadRegistryContext(ctx context.Context, routerRoot string, importLeg
 	return loadLegacyThreadRegistry(routerRoot)
 }
 
-func loadThreadRegistryStore(routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
-	return loadThreadRegistryStoreContext(context.Background(), routerRoot, store)
-}
-func loadThreadRegistryStoreContext(ctx context.Context, routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
-	return loadThreadRegistryStoreContextWithImport(ctx, routerRoot, store, true)
-}
 func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {
@@ -323,6 +376,17 @@ func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot st
 			}
 		}
 	}
+	reg, err := threadRegistryFromRecords(records)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+func threadRegistryFromRecords(records []routerstore.ThreadRecord) (*ThreadRegistry, error) {
 	reg := &ThreadRegistry{Threads: make(map[string]*Thread, len(records)), baseline: make(map[string]routerstore.ThreadRecord, len(records))}
 	for _, record := range records {
 		var thread Thread
@@ -334,9 +398,6 @@ func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot st
 		}
 		reg.Threads[record.ThreadID] = &thread
 		reg.baseline[record.ThreadID] = record
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 	return reg, nil
 }
@@ -492,6 +553,9 @@ func ownsRecordHost(recordHost, selfHost string) bool {
 }
 
 func SaveThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
+	if reg.liveOnly {
+		return errors.New("thread registry: a live-only registry (no terminal history) is read-only")
+	}
 	if reg.Threads == nil {
 		reg.Threads = map[string]*Thread{}
 	}

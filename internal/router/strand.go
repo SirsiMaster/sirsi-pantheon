@@ -49,7 +49,7 @@ func threadArmedForNewest(thr *Thread, now time.Time, isNewest bool) bool {
 // missing/unreadable registry reads as unarmed (fail-closed: better to flag a
 // possible strand than to hide it).
 func AgentArmed(routerRoot, agentID string) bool {
-	reg, err := LoadThreadRegistry(routerRoot)
+	reg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return false
 	}
