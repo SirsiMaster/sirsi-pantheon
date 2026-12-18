@@ -1,9 +1,19 @@
 package router
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 )
+
+type wakeImageReplacementKey struct{}
+
+func wakeImageReplaced(ctx context.Context, image *wakeExecutable) bool {
+	if check, ok := ctx.Value(wakeImageReplacementKey{}).(func() bool); ok {
+		return check()
+	}
+	return image.replaced()
+}
 
 type wakeImageIdentity struct{ device, inode uint64 }
 
