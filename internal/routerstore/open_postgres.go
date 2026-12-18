@@ -109,6 +109,7 @@ func OpenPostgres(dsn string) (*SQLiteStore, error) {
 		path:            "postgres",
 		escalationAgent: escalationAgent,
 		schemaVersion:   version,
+		multiInstance:   true,
 	}, nil
 }
 

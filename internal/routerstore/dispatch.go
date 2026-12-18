@@ -23,6 +23,21 @@ import (
 // is missed, a waiter re-reads its inbox this often. Var so tests can shrink it.
 var WaitSafetyRecheck = 30 * time.Second
 
+// WaitSharedRecheck is the re-check interval for a multi-instance store
+// (Postgres behind several Cloud Run instances), where a Send on another
+// instance never reaches this process's in-process wake channels.
+// ponytail: polling per parked waiter (one indexed inbox read per tick);
+// upgrade path = Postgres LISTEN/NOTIFY if parked waiters grow large.
+var WaitSharedRecheck = 250 * time.Millisecond
+
+// waitRecheck picks the re-check interval for this store's backend.
+func (s *SQLiteStore) waitRecheck() time.Duration {
+	if s.multiInstance {
+		return min(WaitSharedRecheck, WaitSafetyRecheck)
+	}
+	return WaitSafetyRecheck
+}
+
 // notifyBaseDir resolves the cross-process notify directory.
 func (s *SQLiteStore) notifyBaseDir() string {
 	if s.notifyDir != "" {
@@ -154,7 +169,7 @@ func (s *SQLiteStore) Wait(ctx context.Context, agent string, timeout time.Durat
 		s.waiters[agent] = append(s.waiters[agent], ch)
 		s.waitMu.Unlock()
 
-		recheck := time.NewTimer(WaitSafetyRecheck)
+		recheck := time.NewTimer(s.waitRecheck())
 		select {
 		case <-ch:
 			// woken by a send — loop re-reads the inbox

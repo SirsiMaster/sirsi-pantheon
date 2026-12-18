@@ -177,6 +177,10 @@ type SQLiteStore struct {
 	// notifyDir overrides the cross-process FIFO directory (tests); empty
 	// means ~/.sirsi/notify.
 	notifyDir string
+	// multiInstance marks a store whose database is shared by several server
+	// processes (Postgres on Cloud Run). In-process wake cannot see a Send
+	// handled by another instance, so Wait re-reads on WaitSharedRecheck.
+	multiInstance bool
 }
 
 // OpenPath opens (creating if absent) the SQLite store at path and applies the
