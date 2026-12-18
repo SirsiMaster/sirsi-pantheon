@@ -127,7 +127,7 @@ func TestRealSamePIDInstancesBindIndependentRemoteAudiences(t *testing.T) {
 	for _, instance := range []*Server{a, b} {
 		mu.Lock()
 		delete(sessions, "/v1/call/ListSinceHeaders")
-		delete(sessions, "/v1/call/ListThreads")
+		delete(sessions, "/v1/call/ListNonTerminalThreads")
 		mu.Unlock()
 		result, err := instance.handleBoard(nil)
 		if err != nil || result == nil || result.IsError {
@@ -155,7 +155,7 @@ func TestRealSamePIDInstancesBindIndependentRemoteAudiences(t *testing.T) {
 		if !live {
 			t.Fatal("bound registry peers disappeared from actual board")
 		}
-		for _, method := range []string{"ListSinceHeaders", "ListThreads"} {
+		for _, method := range []string{"ListSinceHeaders", "ListNonTerminalThreads"} {
 			mu.Lock()
 			sid := sessions["/v1/call/"+method]
 			mu.Unlock()
