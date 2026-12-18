@@ -1171,6 +1171,7 @@ func ApplyWakeLoopMemoryDiscipline() {
 }
 
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
+	loadTasks := laneTaskLoader(ctx)
 	if interval <= 0 {
 		interval = DefaultWakeLoopInterval
 	}
@@ -1339,7 +1340,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// routed through the cutover-aware entry point.
 		items, lerr := OpenItems(routerRoot, agentID)
 		// A dispatch and its progress accounting require a complete queue read.
-		tload, terr := LaneTaskLoad(routerRoot, agentID)
+		tload, terr := loadTasks(routerRoot, agentID)
 		var queueErr error
 		if lerr != nil {
 			queueErr = fmt.Errorf("inbox read failed: %w", lerr)
@@ -1406,18 +1407,21 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 		}
 
-		if image.replaced() {
-			if wakeUpgradeReady(true, run != nil && run.running()) {
+		retiredImage := wakeImageReplaced(ctx, image)
+		if retiredImage {
+			if wakeUpgradeReady(true, run != nil && (run.running() || !scored)) {
 				log.Printf("wake-loop %s: installed executable replaced; yielding idle controller for service restart", agentID)
 				return nil
 			}
 			// Keep heartbeating above while existing work finishes, but never
 			// dispatch another consumer from the retired image or signal this one.
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-tick.C:
-				continue
+			if run != nil && run.running() {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-tick.C:
+					continue
+				}
 			}
 		}
 
@@ -1539,6 +1543,17 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
 					"backing off %s (%d consecutive)", agentID, run.depthAtDispatch, depth, wait, fruitless)
+			}
+		}
+		if retiredImage {
+			if run == nil || (!run.running() && scored) {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+				continue
 			}
 		}
 

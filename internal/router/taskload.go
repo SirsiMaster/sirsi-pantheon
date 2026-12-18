@@ -1,11 +1,21 @@
 package router
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 )
+
+type laneTaskLoaderKey struct{}
+
+func laneTaskLoader(ctx context.Context) func(string, string) (TaskLoad, error) {
+	if loader, ok := ctx.Value(laneTaskLoaderKey{}).(func(string, string) (TaskLoad, error)); ok {
+		return loader
+	}
+	return LaneTaskLoad
+}
 
 // TaskLoad is the ledger-task half of a lane's dispatch trigger. A wake loop that
 // counts only inbox items starts nobody for work that lives on the ledger — which
