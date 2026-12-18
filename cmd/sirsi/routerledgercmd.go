@@ -709,7 +709,8 @@ func init() {
 
 var taskYieldDisposition, taskYieldEvidence, taskYieldDependency string
 var routerTaskYieldCmd = &cobra.Command{
-	Use: "yield <agent> <task-id>", Args: cobra.ExactArgs(2), Short: "Cleanly yield a live task without consuming a failure retry",
+	Use: "yield <agent> <task-id>", Args: cobra.ExactArgs(2), Short: "Yield a live task with a partial outcome",
+	Long: "Yield a live task with a partial outcome. Refunded yields are bounded: after the configured limit, a yield retains its attempt and can block the task at the retry ceiling. A successful yield does not mean the task is claimable; use router task why to inspect its state.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		f, err := openTaskFacade()
 		if err != nil {
