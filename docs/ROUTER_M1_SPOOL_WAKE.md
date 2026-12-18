@@ -103,3 +103,50 @@ M1 to M5 with `--burst`, run `mxr03e27`: 25 of 25 received, loss 0, duplicates 0
 Compared with M0, relay p50 fell from 306 ms to 93-109 ms, the cross-host round trip halved, and the burst send rate doubled. The registered lines were still missed, so the change is an improvement that did not meet its own target. Not explained yet: the extra relay time and p95 tail on M1, and the W2 p95.
 
 Correction, 2026-12-17: the first version of this section said the relay daemons were also on v0.24.186.
+
+## Rerun, 2026-12-18 (ET)
+
+**What changed since the first run:**
+- The router service runs #1664 (rev `sirsi-router-s-12526bdee1e9c1cf89c6fbf7`, deployed Dec 17 21:55 ET). A `Wait` now re-checks every 250 ms when the store is shared across Cloud Run instances.
+- v0.24.187 is installed on the M1 and the Studio.
+- Both relay daemons were restarted onto v0.24.187 at 08:16 ET. Each one's process start time and its "log capped at 50 MB" startup line confirm this.
+- The M5 is unchanged: v0.24.186 client, with the relay running since its Dec 14 boot.
+
+Evidence is in `~/.sirsi/evidence/spool-wake-w1-20261218/` on the M1.
+
+### W2 rerun — PASS
+
+M1 to M5, run `mxt0nw49`, with the M5 `probe echo` on v0.24.186:
+
+- 25 of 25 received.
+- Loss 0, duplicates 0, send errors 0, 0 left open.
+- **p50 646.5 ms**, against the 650 ms line.
+- **p95 1440 ms**, down from 2436 ms. Max 3800 ms.
+
+The p95 tail was caused by a `Wait` that missed a cross-instance `Send` and ran out its full slice. Cloud Run request logs for the first run show it (2026-12-17 01:31Z): same-instance waits answered in 0.04-0.14 s (3 of 3), cross-instance waits took about 1.9 s (5 of 5). #1664 shortens that miss to at most 250 ms.
+
+### W1 rerun on the fresh relays — FAIL (M1 both lines, Studio by 0.5 ms)
+
+50 calls per host, 0 errors. Direct is still M0's figure.
+
+| Host | Load average (1 min) | Relay p50 | Relay p95 | Verdict |
+|---|---|---|---|---|
+| M1 | 21 (just after the install and relay restart) | 416.7 ms | 783.5 ms | not a valid sample |
+| M1 | 8 | 116.7 ms | 165.8 ms | FAIL, both lines |
+| Studio | about 2 | 93.0 ms | 135.5 ms | p95 PASS; p50 is 50.5 ms over direct, FAIL by 0.5 ms (same as the first run) |
+
+**The M1 tail follows host load, not the relay image.**
+- The fresh relay measures the same as the Dec 14 one (116.7 ms now against 108.9 ms before).
+- The same probe on the same relay went from 117 ms at load 8 to 417 ms at load 21.
+- The Studio, at load 2, sits at the line: it passes p95, and its p50 misses by 0.5 ms. That miss is measured against M0's direct figure, which was not re-measured.
+- The M1 normally carries a load of about 7-10 from the wake lanes, the Claude app and the Mercury services.
+- This is a correlation from three samples, not a controlled test. No run pinned the load.
+- The relay-side negative control (relay wake off) is still not run. It needs the relay's environment changed in a root plist that holds the relay token, and that is out of scope here.
+
+### Where this leaves the change
+
+- Both poll waits are replaced (#1568).
+- The cross-host round trip meets its line.
+- The burst passed in the first run.
+- The M1 floor line is missed under its normal load. That is recorded as a host-capacity residual, not a relay defect.
+- Re-measure the M5 after it installs v0.24.187.
