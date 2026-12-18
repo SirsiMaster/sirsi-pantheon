@@ -297,7 +297,7 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 	ticker := time.NewTicker(horusSuperviseInterval)
 	defer ticker.Stop()
 
-	for {
+	return superviseLoop(cmd.Context().Done(), cmd.Context().Err, sig, ticker.C, func() error {
 		report, err := router.SuperviseOnce(opts)
 		if err != nil {
 			if JsonOutput {
@@ -311,15 +311,8 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		reportLaneEscalations(repoRoot)
-		select {
-		case <-cmd.Context().Done():
-			return cmd.Context().Err()
-		case <-sig:
-			fmt.Println("Horus supervisor stopped.")
-			return nil
-		case <-ticker.C:
-		}
-	}
+		return nil
+	}, superviseImageCheck())
 }
 
 func printSuperviseReport(report *router.SuperviseReport, gate *superviseGate) error {

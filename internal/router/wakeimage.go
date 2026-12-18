@@ -45,6 +45,25 @@ func (w *wakeExecutable) replaced() bool {
 	return err == nil && identity != w.loaded
 }
 
+// WatchOwnExecutable is the wake loop's identity watch for any other resident
+// service: it pins the running image's device/inode and reports whether the
+// installer-owned name (os.Args[0]) now points at a different regular file.
+func WatchOwnExecutable() (func() bool, error) {
+	loaded, err := nativeWakeImageIdentity()
+	if err != nil {
+		return nil, err
+	}
+	path, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		return nil, err
+	}
+	image, err := watchWakeExecutable(path, loaded)
+	if err != nil {
+		return nil, err
+	}
+	return image.replaced, nil
+}
+
 func wakeUpgradeReady(replaced, consumerRunning bool) bool {
 	return replaced && !consumerRunning
 }
