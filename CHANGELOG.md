@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.190] — 2026-12-18
+
+- `sirsi thread list` (without `--all`) now reads only the non-terminal thread registry (`LoadLiveThreadRegistry`) instead of the full ~7 MB history; the menu bar polls it. `--all` still reads everything. Output is unchanged: terminal rows were already dropped, and both reads exclude `pruned` rows. `thread discover` is left on the full read (it imports legacy records as a side effect).
+
+- `sirsi setup` menubar install now points the LaunchAgent at the installer-owned `/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar` when it exists and is executable, and no longer writes a second `~/Applications/Sirsi Menubar.app` copy. Without it, the old `~/Applications` bundle behaviour is unchanged. Existing bundles are never deleted.
+
+  Refs: ADR-062, A35
+
 ## [0.24.189] — 2026-12-18
 
 - **Relay: one lane's directory event no longer rescans every lane's `req/`.** The relay's kqueue wake reported only "something changed", so each event (an arrival, or the relay's own rename of a request into `inflight/`) triggered a full discovery pass that opened every lane's `req/`. On the M1 that was about 13 opens per second per lane against a designed backstop of 6.7 per second. The waker now names the keys that fired and an event rescans only those lanes. A full pass over all lanes still runs at least once per poll (150 ms), so a missed event still costs at most one poll. `SIRSI_SPOOL_WAKE=0` (pure polling) is unchanged. Test: `internal/routerstore/spoolwake_scanrate_test.go`.
