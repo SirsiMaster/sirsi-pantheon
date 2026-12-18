@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-18 — v0.24.188 release candidate
+
+- docs(router): spool wake rerun on v0.24.187.
+- fix(router): relay sweep reclaims abandoned responses to pure reads.
+- perf(router): periodic thread readers stop fetching the full thread history.
+- Clarified that router task yield refunds are bounded and a successful yield can leave a task blocked at its retry ceiling; use `router task why` to inspect the resulting state.
+- Router wake loop: an installed-executable replacement now waits for a finished-but-unscored consumer exit to be reconciled (after a task-ledger outage recovers) before the retired controller yields, instead of handing off with the exit unscored. Adds actual-loop tests for dispatch, exit scoring and stall handling through a simulated task-read outage (re-lands codex-pantheon's #1585 on current main; the unknown-queue dispatch/score/stall gates already on main are kept).
+
 ## 2026-12-18 — v0.24.187 release candidate
 
 - `Wait` on the Postgres-backed cloud router now re-checks the inbox every 250 ms instead of 30 s, because a Send handled by another Cloud Run instance never wakes an in-process waiter. Same-instance wakes are unchanged; SQLite keeps the 30 s safety tick. This was the W2 p95 ~2.4 s tail (task `ra-spool-wake-on-arrival-20261210`).
