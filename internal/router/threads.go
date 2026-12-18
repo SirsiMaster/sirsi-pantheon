@@ -345,12 +345,6 @@ func loadThreadRegistryContext(ctx context.Context, routerRoot string, importLeg
 	return loadLegacyThreadRegistry(routerRoot)
 }
 
-func loadThreadRegistryStore(routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
-	return loadThreadRegistryStoreContext(context.Background(), routerRoot, store)
-}
-func loadThreadRegistryStoreContext(ctx context.Context, routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
-	return loadThreadRegistryStoreContextWithImport(ctx, routerRoot, store, true)
-}
 func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {
