@@ -6,6 +6,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.189] — 2026-12-18
+
+- **Relay: one lane's directory event no longer rescans every lane's `req/`.** The relay's kqueue wake reported only "something changed", so each event (an arrival, or the relay's own rename of a request into `inflight/`) triggered a full discovery pass that opened every lane's `req/`. On the M1 that was about 13 opens per second per lane against a designed backstop of 6.7 per second. The waker now names the keys that fired and an event rescans only those lanes. A full pass over all lanes still runs at least once per poll (150 ms), so a missed event still costs at most one poll. `SIRSI_SPOOL_WAKE=0` (pure polling) is unchanged. Test: `internal/routerstore/spoolwake_scanrate_test.go`.
+
+  Refs: docs/ROUTER_M1_SPOOL_WAKE.md, PANTHEON_RULES A35
+
+- **Horus supervisor relay traffic cut** (follow-up to #1668). Measured on the M1 after v0.24.188: `horus supervise` still pulled about 69 MB/min through the relay, dominated by four whole-thread-history reads per tick (10.09 MB each) and one whole-task-ledger read (21.60 MB, `ListTasks("")`, from the lane-escalation pass's `ledger.Build`). Now: the supervisor re-registers its own pinned thread from its own row (`RegisterOwnThread`, no `ListThreads`); `ledger.Build`, the escalation thread count, lane ping/doctor/ops and the thread-quarantine snapshot read the live (non-terminal) registry, which is all they ever used; and the resident loop runs the escalation pass every 10 minutes instead of every 60 s (`supervise --once` still runs it every call). No new Store method, so no service deploy is required. The `ListTasks` bound is by cadence; a server-side open-tasks filter would cut it further and would need the cloud service deployed first.
+
+  Refs: #1668, ADR-062
+
+- After the v0.24.188 .pkg replaced the binary, the resident Horus supervisor kept running the old inode for 21 hours until a manual `launchctl kickstart -k`. Each tick it now reuses the wake loop's image identity watch (`router.WatchOwnExecutable`, over `wakeimage.go`). When the installed executable was replaced it finishes the current tick, logs one line, and exits 0; the LaunchAgent's `KeepAlive=true` relaunches it on the new image. An unidentifiable image or an unreadable path never triggers a yield.
+
+- Refs: #1669 (wake-loop image yield), PANTHEON_RULES A27
+
 ## [0.24.188] — 2026-12-18
 
 - **docs(router): spool wake rerun on v0.24.187.** W2 (M1 to M5 round trip) now meets its p50 line: 646.5 ms against 650 ms. Its p95 fell from 2436 to 1440 ms in one run against one; the remaining tail is unexplained. W1 on the restarted relays: the Studio passes p95 and misses its p50 line by 0.5 ms. The M1 misses both lines. Its results are consistent with host load (p50/p95 117/166 ms at load 8, 417/783.5 ms at load 21), but the relay image is not excluded. W1 on the M5 was not rerun, and the relay-side negative control has never been run. Refs: docs/ROUTER_M1_SPOOL_WAKE.md, ADR-062, ledger task ra-spool-wake-on-arrival-20261210.

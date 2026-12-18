@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-18 — v0.24.189 release candidate
+
+- Relay: one lane's directory event no longer rescans every lane's `req/`.
+- Horus supervisor relay traffic cut
+- After the v0.24.188 .pkg replaced the binary, the resident Horus supervisor kept running the old inode for 21 hours until a manual `launchctl kickstart -k`. Each tick it now reuses the wake loop's image identity watch (`router.WatchOwnExecutable`, over `wakeimage.go`). When the installed executable was replaced it finishes the current tick, logs one line, and exits 0; the LaunchAgent's `KeepAlive=true` relaunches it on the new image. An unidentifiable image or an unreadable path never triggers a yield.
+- Refs: #1669 (wake-loop image yield), PANTHEON_RULES A27
+
 ## 2026-12-18 — v0.24.188 release candidate
 
 - docs(router): spool wake rerun on v0.24.187.
