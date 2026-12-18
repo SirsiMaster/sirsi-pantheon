@@ -232,7 +232,7 @@ var routerDoctorCmd = &cobra.Command{
 			issues++
 			fmt.Printf("⚠ %s\n\n", w)
 		}
-		threadReg, threadErr := router.LoadThreadRegistry(routerRoot)
+		threadReg, threadErr := router.LoadLiveThreadRegistry(routerRoot) // StaleActiveSupervisors reads active rows only
 		if threadErr != nil {
 			issues++
 			fmt.Printf("⚠ supervision truth UNKNOWN — cannot read thread registry: %v\n\n", threadErr)

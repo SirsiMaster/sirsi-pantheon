@@ -162,7 +162,7 @@ func collectOpsLiveSummary(repoRoot, routerRoot string) (*opsLiveSummary, error)
 		pending[item.To] = append(pending[item.To], item.ID)
 	}
 
-	threads, err := router.LoadThreadRegistry(routerRoot)
+	threads, err := router.LoadLiveThreadRegistry(routerRoot) // terminal rows are skipped below
 	if err != nil {
 		return nil, err
 	}

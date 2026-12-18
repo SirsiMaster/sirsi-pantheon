@@ -124,20 +124,23 @@ type Thread struct {
 	// EnsureCompatible is a deny-only registration intent, never persisted as
 	// authority. Occupied IDs must be exact compatible live bindings; absent
 	// targets use insert-only CAS so a raced sibling cannot be overwritten.
-	EnsureCompatible bool         `json:"-"`
-	ThreadID         string       `json:"thread_id"`
-	AgentID          string       `json:"agent_id"`
-	Surface          string       `json:"surface"`
-	Repo             string       `json:"repo,omitempty"`
-	Workstream       string       `json:"workstream,omitempty"`
-	StartedAt        time.Time    `json:"started_at"`
-	LastSeenAt       time.Time    `json:"last_seen_at"`
-	Status           ThreadStatus `json:"status"`
-	Watches          []string     `json:"watches,omitempty"`
-	WakeMechanism    string       `json:"wake_mechanism,omitempty"`
-	CurrentItem      string       `json:"current_item,omitempty"`
-	LastError        string       `json:"last_error,omitempty"`
-	PID              int          `json:"pid,omitempty"`
+	EnsureCompatible bool `json:"-"`
+	// ownRowOnly (set by RegisterOwnThread) loads just this record's own row instead of the whole
+	// registry history. Never persisted.
+	ownRowOnly    bool
+	ThreadID      string       `json:"thread_id"`
+	AgentID       string       `json:"agent_id"`
+	Surface       string       `json:"surface"`
+	Repo          string       `json:"repo,omitempty"`
+	Workstream    string       `json:"workstream,omitempty"`
+	StartedAt     time.Time    `json:"started_at"`
+	LastSeenAt    time.Time    `json:"last_seen_at"`
+	Status        ThreadStatus `json:"status"`
+	Watches       []string     `json:"watches,omitempty"`
+	WakeMechanism string       `json:"wake_mechanism,omitempty"`
+	CurrentItem   string       `json:"current_item,omitempty"`
+	LastError     string       `json:"last_error,omitempty"`
+	PID           int          `json:"pid,omitempty"`
 	// StartTime is the OS start signature of PID captured at registration
 	// (ADR-024 Amendment 1) — the generation half of the (pid, start_time)
 	// composite identity that makes reaping resistant to PID reuse. Empty on
@@ -741,7 +744,25 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t.StartTime == "" && t.PID >= minAgentPID {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
-	return registerThreadRetry(routerRoot, t, LoadThreadRegistry, SaveThreadRegistry)
+	load := LoadThreadRegistry
+	if t.ownRowOnly && t.ThreadID != "" && !t.EnsureCompatible {
+		id := t.ThreadID
+		load = func(root string) (*ThreadRegistry, error) { return loadThreadRegistryOne(root, id) }
+	}
+	return registerThreadRetry(routerRoot, t, load, SaveThreadRegistry)
+}
+
+// RegisterOwnThread is RegisterThread for a resident caller that re-registers the one thread it
+// already owns on a timer (the Horus supervisor, every tick). t.ThreadID must be set. It reads only
+// that thread's own row (GetThreadRecord) instead of the ~7 MB whole-registry history, and keeps
+// the same identity guards and CAS fence. What it skips is RegisterThread's opportunistic compaction
+// of old terminal rows, which still runs on every unpinned registration (any session start) and in
+// the prune verb. With no ThreadID it falls back to RegisterThread.
+func RegisterOwnThread(routerRoot string, t *Thread) (*Thread, error) {
+	if t != nil {
+		t.ownRowOnly = true
+	}
+	return RegisterThread(routerRoot, t)
 }
 
 // Retry only re-derived CAS mutations; never replay a previously saved delta.

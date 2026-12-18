@@ -73,7 +73,7 @@ A retired name resolves to its declared successor.
 		if err != nil {
 			return err
 		}
-		threads, err := router.LoadThreadRegistry(routerRoot)
+		threads, err := router.LoadLiveThreadRegistry(routerRoot) // PingLane skips terminal rows
 		if err != nil {
 			return err
 		}
@@ -116,7 +116,7 @@ func printSendVerdict(f *dispatch.Facade, repoRoot, to string) {
 	if err != nil {
 		return
 	}
-	threads, err := router.LoadThreadRegistry(routerRoot)
+	threads, err := router.LoadLiveThreadRegistry(routerRoot) // PingLane skips terminal rows
 	if err != nil {
 		return
 	}
