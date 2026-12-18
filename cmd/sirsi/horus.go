@@ -297,6 +297,7 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 	ticker := time.NewTicker(horusSuperviseInterval)
 	defer ticker.Stop()
 
+	var lastEscalation time.Time
 	for {
 		report, err := router.SuperviseOnce(opts)
 		if err != nil {
@@ -310,7 +311,10 @@ func runHorusSupervise(cmd *cobra.Command, _ []string) error {
 				return err
 			}
 		}
-		reportLaneEscalations(repoRoot)
+		if now := time.Now(); escalationDue(lastEscalation, now) {
+			lastEscalation = now
+			reportLaneEscalations(repoRoot)
+		}
 		select {
 		case <-cmd.Context().Done():
 			return cmd.Context().Err()

@@ -113,7 +113,8 @@ func (d ThreadQuarantineDuty) Run(routerRoot string) error {
 			parked++
 		}
 	}
-	reg, err := LoadThreadRegistry(routerRoot)
+	// The snapshot only reports quarantined/stale rows and skips terminal ones, so the live read is enough.
+	reg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return fmt.Errorf("thread-quarantine: reload: %w", err)
 	}

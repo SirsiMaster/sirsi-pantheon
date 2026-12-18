@@ -166,7 +166,13 @@ func ensureSupervisorRegistered(routerRoot string, opts SuperviseOptions, repoRo
 		pid = os.Getpid()
 	}
 	host, _ := os.Hostname()
-	thread, err := RegisterThread(routerRoot, &Thread{
+	// A resident loop carries its thread id across ticks: after the first tick re-register reads only
+	// its own row. The first tick (no id yet) takes the full path once, which also compacts old rows.
+	register := RegisterThread
+	if opts.ThreadID != "" {
+		register = RegisterOwnThread
+	}
+	thread, err := register(routerRoot, &Thread{
 		ThreadID:      opts.ThreadID,
 		AgentID:       supervisorID,
 		Surface:       SupervisorSurface,
@@ -384,7 +390,8 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		pid = os.Getpid()
 	}
 	host, _ := os.Hostname()
-	thread, err := RegisterThread(routerRoot, &Thread{
+	// opts.ThreadID was set by ensureSupervisorRegistered above, so this always re-registers its own row.
+	thread, err := RegisterOwnThread(routerRoot, &Thread{
 		ThreadID:      opts.ThreadID,
 		AgentID:       supervisorID,
 		Surface:       SupervisorSurface,

@@ -28,7 +28,7 @@ import (
 // thread state is unreadable — the safe direction for an alerting function).
 func activeThreadCountByAgent(repoRoot string, now time.Time) map[string]int {
 	routerRoot := filepath.Join(repoRoot, ".agents", "idea-router")
-	treg, err := router.LoadThreadRegistry(routerRoot)
+	treg, err := router.LoadLiveThreadRegistry(routerRoot) // only non-terminal rows are counted below
 	if err != nil {
 		return map[string]int{}
 	}
@@ -91,6 +91,17 @@ func escalateStuckLanes(repoRoot string) ([]supervision.Escalation, error) {
 		filepath.Join(repoRoot, ".agents", "idea-router"),
 		supervision.Escalations(lanes, states),
 	)
+}
+
+// laneEscalationInterval paces the resident loop's escalation pass. The pass reads the whole task
+// ledger, terminal rows included (~16 MB, 21.6 MB on the spool), and the owner card it feeds is
+// deduped by title and describes lanes stuck for hours, so a 10-minute look costs no signal but cuts
+// that read 10x. `supervise --once` always runs it.
+const laneEscalationInterval = 10 * time.Minute
+
+// escalationDue reports whether the resident loop should run its escalation pass now.
+func escalationDue(last, now time.Time) bool {
+	return last.IsZero() || now.Sub(last) >= laneEscalationInterval
 }
 
 // reportLaneEscalations runs one escalation pass and prints what it delivered.

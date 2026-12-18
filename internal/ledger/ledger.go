@@ -59,15 +59,17 @@ type Snapshot struct {
 
 // Build joins open items, terminal dependency truth, thread heartbeats/current
 // work, and the task registry. agent may be empty for a fleet-wide snapshot.
+//
+// Build reads only the live (non-terminal) threads: BuildFrom skips terminal rows, so the closed and
+// reaped history (~7 MB per call over the relay) cannot change the snapshot.
 func Build(repoRoot, agent string, now time.Time, staleAfter time.Duration) (Snapshot, error) {
-	snapshot, _, err := buildWithThreads(repoRoot, agent, now, staleAfter)
+	snapshot, _, err := buildWithThreadsContext(context.Background(), repoRoot, agent, now, staleAfter, true)
 	return snapshot, err
 }
 
-func buildWithThreads(repoRoot, agent string, now time.Time, staleAfter time.Duration) (Snapshot, *router.ThreadRegistry, error) {
-	return buildWithThreadsContext(context.Background(), repoRoot, agent, now, staleAfter)
-}
-func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now time.Time, staleAfter time.Duration) (Snapshot, *router.ThreadRegistry, error) {
+// buildWithThreadsContext also returns the registry it read. The Fabric read passes liveOnly=false
+// because its thread metadata lists every row, terminal history included.
+func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now time.Time, staleAfter time.Duration, liveOnly bool) (Snapshot, *router.ThreadRegistry, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, nil, err
 	}
@@ -109,7 +111,11 @@ func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now ti
 	}()
 	go func() {
 		defer wg.Done()
-		threads, errThreads = router.LoadThreadRegistryContext(ctx, repoRoot+"/.agents/idea-router")
+		if liveOnly {
+			threads, errThreads = router.LoadLiveThreadRegistryContext(ctx, repoRoot+"/.agents/idea-router")
+		} else {
+			threads, errThreads = router.LoadThreadRegistryContext(ctx, repoRoot+"/.agents/idea-router")
+		}
 	}()
 	wg.Wait()
 	for _, err := range []error{errAll, errTasks, errThreads} {

@@ -221,7 +221,7 @@ func ReadFabricContext(ctx context.Context, repoRoot string, now time.Time) (Fab
 	var threads *router.ThreadRegistry
 	err := FabricReadStage(ctx, FabricStageSnapshot, func() error {
 		var err error
-		snap, threads, err = buildWithThreadsContext(ctx, repoRoot, "", now, DefaultStaleAfter)
+		snap, threads, err = buildWithThreadsContext(ctx, repoRoot, "", now, DefaultStaleAfter, false)
 		return err
 	})
 	if err != nil {
