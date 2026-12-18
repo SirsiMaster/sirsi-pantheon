@@ -292,6 +292,11 @@ type spoolRequest struct {
 
 // spoolResponse is one file in <spool>/<agent>/res/.
 type spoolResponse struct {
+	// Read marks the response to a PURE READ that carries no notices: consuming
+	// it settles nothing, so sweep may age it out. It MUST stay the first field
+	// so sweep can decide from the head of a (possibly 30 MB) file. Old clients
+	// ignore it.
+	Read   bool   `json:"read,omitempty"`
 	Status int    `json:"status"`
 	Body   []byte `json:"body"`
 	// Undelivered carries THIS lane's own refused-held-write notices (optional;
@@ -1549,6 +1554,9 @@ func (rl *Relay) publish(agent, id string, sr spoolResponse) error {
 	if len(sr.Body) < spoolMaxResponse/2 {
 		sr.Undelivered = rl.noticesFor(agent)
 	}
+	if len(sr.Undelivered) > 0 {
+		sr.Read = false // notices ride this file: reading it is custody, not a no-op
+	}
 	fileMode := os.FileMode(0o600)
 	if rl.TrustGroup != "" {
 		fileMode = 0o640
@@ -1869,13 +1877,53 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
 	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
-	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: resp.StatusCode == http.StatusBadGateway}
+	unknownOutcome := resp.StatusCode == http.StatusBadGateway
+	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome}
+}
+
+// isSweepableRead reports whether path is a response the relay marked as the
+// answer to a pure read. Read-only: the file is never rewritten. Unmarked,
+// unparsable and write-method responses return false.
+func isSweepableRead(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	dec := json.NewDecoder(f)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	if k, err := dec.Token(); err != nil || k != "read" {
+		return false // unmarked: stop at the first key without scanning the body
+	}
+	var marked bool
+	if dec.Decode(&marked) != nil || !marked {
+		return false
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	var sr spoolResponse
+	return json.NewDecoder(io.LimitReader(f, spoolMaxResFile+1)).Decode(&sr) == nil && sr.Read
 }
 
 // sweep removes abandoned request/temporary files older than spoolStaleAfter.
 // Response and inflight files are outcome custody: age cannot establish
 // consumption or settlement, so only their typed lifecycle paths remove them.
+// The one exception is a response marked Read (answer to a pure read): nothing
+// is settled by consuming it, so a caller that is gone leaves only garbage.
+// spoolStaleAfter (10 min) is 20x the client's 30 s call deadline
+// (spoolTransport.wait, the only constructor), so a live waiter has long since
+// read or abandoned the file.
 func (rl *Relay) sweep() {
+	resFiles, _ := filepath.Glob(filepath.Join(rl.Spool, "*/res/*.json"))
+	for _, f := range resFiles {
+		if st, err := os.Stat(f); err == nil && rl.now().Sub(st.ModTime()) > spoolStaleAfter && isSweepableRead(f) {
+			_ = os.Remove(f)
+			rl.Log.Warn("relay: swept stale read response", "file", filepath.Base(f))
+		}
+	}
 	for _, pat := range []string{"*/req/*.json", "*/req/*.tmp", "*/res/*.tmp", "*/slots/*"} {
 		files, _ := filepath.Glob(filepath.Join(rl.Spool, pat))
 		for _, f := range files {
