@@ -137,7 +137,7 @@ This is one run against one earlier run, so the drop is not attributed with cert
 
 **The M1 result is consistent with host load. The relay image is not excluded.**
 - The fresh relay's p50 is within about 8 ms of the Dec 14 relay (116.7 ms now, 108.9 ms before). The earlier run's load is unknown.
-- The same probe on the same relay went from p50 117 ms and p95 166 ms at load 8, to p50 417 ms and p95 784 ms at load 21.
+- The same probe on the same relay went from p50 117 ms and p95 166 ms at load 8, to p50 417 ms and p95 783.5 ms at load 21.
 - The Studio, at load 2, sits at the line: it passes p95, and its p50 misses by 0.5 ms. That miss is measured against M0's direct figure, which was not re-measured.
 - The M1 normally carries a load of about 7-10 from the wake lanes, the Claude app and the Mercury services.
 - This is a correlation from three samples, not a controlled test. No run pinned the load.
