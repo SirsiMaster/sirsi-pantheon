@@ -123,7 +123,7 @@ M1 to M5, run `mxt0nw49`, with the M5 `probe echo` on v0.24.186:
 - **p50 646.5 ms**, against the 650 ms line.
 - **p95 1440 ms**, down from 2436 ms. Max 3800 ms.
 
-The p95 tail was caused by a `Wait` that missed a cross-instance `Send` and ran out its full slice. Cloud Run request logs for the first run show it (2026-12-17 01:31Z): same-instance waits answered in 0.04-0.14 s (3 of 3), cross-instance waits took about 1.9 s (5 of 5). #1664 shortens that miss to at most 250 ms.
+This is one run against one earlier run, so the drop is not attributed with certainty. Part of the first run's tail came from a `Wait` that missed a cross-instance `Send` and ran out its full slice. Cloud Run request logs for that run (2026-12-17 01:31Z) show same-instance waits answering in 0.04-0.14 s (3 of 3) and cross-instance waits taking about 1.9 s (5 of 5). #1664 shortens such a miss to at most 250 ms. That cannot explain a 1440 ms p95 or a 3800 ms max, so **the remaining tail is unexplained.**
 
 ### W1 rerun on the fresh relays — FAIL (M1 both lines, Studio by 0.5 ms)
 
@@ -133,11 +133,11 @@ The p95 tail was caused by a `Wait` that missed a cross-instance `Send` and ran 
 |---|---|---|---|---|
 | M1 | 21 (just after the install and relay restart) | 416.7 ms | 783.5 ms | not a valid sample |
 | M1 | 8 | 116.7 ms | 165.8 ms | FAIL, both lines |
-| Studio | about 2 | 93.0 ms | 135.5 ms | p95 PASS; p50 is 50.5 ms over direct, FAIL by 0.5 ms (same as the first run) |
+| Studio | about 2 | 93.0 ms | 135.5 ms | p95 PASS; p50 is 50.5 ms over direct, FAIL by 0.5 ms (same verdict as the first run, which missed by 0.65 ms) |
 
-**The M1 tail follows host load, not the relay image.**
-- The fresh relay measures the same as the Dec 14 one (116.7 ms now against 108.9 ms before).
-- The same probe on the same relay went from 117 ms at load 8 to 417 ms at load 21.
+**The M1 result is consistent with host load. The relay image is not excluded.**
+- The fresh relay's p50 is within about 8 ms of the Dec 14 relay (116.7 ms now, 108.9 ms before). The earlier run's load is unknown.
+- The same probe on the same relay went from p50 117 ms and p95 166 ms at load 8, to p50 417 ms and p95 784 ms at load 21.
 - The Studio, at load 2, sits at the line: it passes p95, and its p50 misses by 0.5 ms. That miss is measured against M0's direct figure, which was not re-measured.
 - The M1 normally carries a load of about 7-10 from the wake lanes, the Claude app and the Mercury services.
 - This is a correlation from three samples, not a controlled test. No run pinned the load.
@@ -146,7 +146,10 @@ The p95 tail was caused by a `Wait` that missed a cross-instance `Send` and ran 
 ### Where this leaves the change
 
 - Both poll waits are replaced (#1568).
-- The cross-host round trip meets its line.
+- The cross-host round trip meets its p50 line. Its p95 tail is still unexplained.
 - The burst passed in the first run.
-- The M1 floor line is missed under its normal load. That is recorded as a host-capacity residual, not a relay defect.
-- Re-measure the M5 after it installs v0.24.187.
+- W1 still fails on two hosts:
+  - The M1 misses both lines under its normal load. That is an unexplained residual, suspected to be host load.
+  - The Studio misses its p50 line by 0.5 ms.
+- W1 was not rerun on the M5. Re-measure it after the M5 installs v0.24.187.
+- The relay-side negative control has never been run.
