@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
@@ -16,16 +15,6 @@ func laneTaskLoader(ctx context.Context) func(string, string) (TaskLoad, error) 
 		return loader
 	}
 	return LaneTaskLoad
-}
-
-// laneReadError preserves unknown task state instead of treating a failed
-// ledger read as an empty queue. Both observations must succeed before a
-// consumer can be scored or another dispatched.
-func laneReadError(inboxErr, taskErr error) error {
-	if taskErr == nil {
-		return inboxErr
-	}
-	return errors.Join(inboxErr, fmt.Errorf("ledger task read failed: %w", taskErr))
 }
 
 // TaskLoad is the ledger-task half of a lane's dispatch trigger. A wake loop that

@@ -8,27 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
-
-func TestLaneReadErrorPreservesUnknownTaskState(t *testing.T) {
-	want := errors.New("ledger unavailable")
-	err := laneReadError(nil, want)
-	if !errors.Is(err, want) {
-		t.Fatalf("task failure lost: %v", err)
-	}
-	status, depth, detail := wakeLoopInboxState(4, err)
-	if status != ThreadStatusBlocked || depth != -1 || !strings.Contains(detail, "ledger unavailable") {
-		t.Fatalf("unknown observation reported as %s depth %d: %s", status, depth, detail)
-	}
-	if laneReadError(nil, nil) != nil {
-		t.Fatal("healthy observation marked unavailable")
-	}
-}
 
 func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
