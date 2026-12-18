@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.188] — 2026-12-18
+
+- **docs(router): spool wake rerun on v0.24.187.** W2 (M1 to M5 round trip) now meets its p50 line: 646.5 ms against 650 ms. Its p95 fell from 2436 to 1440 ms in one run against one; the remaining tail is unexplained. W1 on the restarted relays: the Studio passes p95 and misses its p50 line by 0.5 ms. The M1 misses both lines. Its results are consistent with host load (p50/p95 117/166 ms at load 8, 417/783.5 ms at load 21), but the relay image is not excluded. W1 on the M5 was not rerun, and the relay-side negative control has never been run. Refs: docs/ROUTER_M1_SPOOL_WAKE.md, ADR-062, ledger task ra-spool-wake-on-arrival-20261210.
+
+- **fix(router): relay sweep reclaims abandoned responses to pure reads.** The relay now marks a response to a pure-read method (`"read":true`, first field of the res file) and `sweep()` removes such files once older than the 10-minute stale window (20x the client's 30 s call deadline). Unmarked, unparsable, write-method and notice-carrying responses, and `failed/`, `inflight/` and `outbox/`, are untouched. Existing unmarked files in spools are not cleaned up here. Refs: internal/routerstore/spool.go.
+
+- **perf(router): periodic thread readers stop fetching the full thread history.** `ListThreads` returned every thread ever registered (about 7.2 MB against 0.36 MB live) and was the most frequent relay call, 26 to 41 per minute per Mac, writing 120 to 316 MB/min to the spool. New Store method `ListNonTerminalThreads` (closed/reaped omitted) backs `router.LoadLiveThreadRegistry`, a read-only registry that `SaveThreadRegistry` refuses. Switched: WakePass, supervisor status and live counts, `AgentArmed`, `AttendedSessionLive`, node status, census, work board, lane readiness/fabric reason, and the router dashboard snapshot. The service's worker-answer hold and `keepAnswerRole`, and `router respond`, now read the one thread row (`GetThreadRecord`) instead of listing the registry. Explicit history readers (`thread list --all`, prune, quarantine, reap, register, ledger snapshot) still use `ListThreads`. **Deploy the Cloud Run router service before releasing clients**: an older service has no `ListNonTerminalThreads`. Refs: ADR-062, docs/router-service/PR1151-SERVER-FIRST.md.
+
+- Clarified that router task yield refunds are bounded and a successful yield can leave a task blocked at its retry ceiling; use `router task why` to inspect the resulting state.
+
+- Router wake loop: an installed-executable replacement now waits for a finished-but-unscored consumer exit to be reconciled (after a task-ledger outage recovers) before the retired controller yields, instead of handing off with the exit unscored. Adds actual-loop tests for dispatch, exit scoring and stall handling through a simulated task-read outage (re-lands codex-pantheon's #1585 on current main; the unknown-queue dispatch/score/stall gates already on main are kept).
+
 ## [0.24.187] — 2026-12-18
 
 - `Wait` on the Postgres-backed cloud router now re-checks the inbox every 250 ms instead of 30 s, because a Send handled by another Cloud Run instance never wakes an in-process waiter. Same-instance wakes are unchanged; SQLite keeps the 30 s safety tick. This was the W2 p95 ~2.4 s tail (task `ra-spool-wake-on-arrival-20261210`).
