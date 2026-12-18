@@ -22,4 +22,8 @@ func (*dirWaker) wait(ctx context.Context, max time.Duration) bool {
 	return false
 }
 
+func (w *dirWaker) waitKeys(ctx context.Context, max time.Duration) ([]string, bool) {
+	return nil, w.wait(ctx, max)
+}
+
 func (*dirWaker) close() {}
