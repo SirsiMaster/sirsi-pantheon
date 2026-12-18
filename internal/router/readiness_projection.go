@@ -19,7 +19,7 @@ func ReadLaneRoutability(repoRoot string) (map[string]bool, error) {
 	if reg == nil {
 		return nil, fmt.Errorf("unroutable: registry loaded as nil — routability is unknown")
 	}
-	threads, err := LoadThreadRegistry(filepath.Join(repoRoot, ".agents", "idea-router"))
+	threads, err := LoadLiveThreadRegistry(filepath.Join(repoRoot, ".agents", "idea-router"))
 	if err != nil {
 		return nil, fmt.Errorf("unroutable: load live threads: %w", err)
 	}

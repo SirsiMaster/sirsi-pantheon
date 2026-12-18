@@ -149,6 +149,10 @@ type Store interface {
 	// ListThreads omits internal pruned rows; ThreadBinding and raw migration
 	// retain their ID/agent/host/status fence visibility.
 	ListThreads() ([]ThreadRecord, error)
+	// ListNonTerminalThreads is ListThreads without the terminal history (closed/reaped): the live,
+	// idle, blocked, stale, suspended and quarantined rows. Periodic readers that only care about
+	// threads that can still act use it; the full history was ~7 MB per call (relay spool churn).
+	ListNonTerminalThreads() ([]ThreadRecord, error)
 	ListWakeEvents(agent string) ([]WakeEvent, error)
 	ListenNotify(ctx context.Context, agent string) (<-chan struct{}, error)
 	LookupHostToken(plaintext string) (HostToken, error)

@@ -68,17 +68,21 @@ func (s *server) keepAnswerRole(name string, in []reflect.Value) {
 		}
 		if stored == nil {
 			stored = map[string]json.RawMessage{}
-			threads, err := s.store.ListThreads()
+		}
+		// Bounded point read per record: this ran on every thread write and listed the whole registry.
+		if _, seen := stored[recs[i].ThreadID]; !seen {
+			t, err := s.store.GetThreadRecord(recs[i].ThreadID)
+			if errors.Is(err, ErrThreadUnknown) {
+				continue
+			}
 			if err != nil {
 				return
 			}
-			for _, t := range threads {
-				var q struct {
-					AnswerRole json.RawMessage `json:"answer_role"`
-				}
-				if json.Unmarshal(t.Payload, &q) == nil && len(q.AnswerRole) > 0 {
-					stored[t.ThreadID] = q.AnswerRole
-				}
+			var q struct {
+				AnswerRole json.RawMessage `json:"answer_role"`
+			}
+			if json.Unmarshal(t.Payload, &q) == nil && len(q.AnswerRole) > 0 {
+				stored[t.ThreadID] = q.AnswerRole
 			}
 		}
 		v, ok := stored[recs[i].ThreadID]
@@ -129,8 +133,13 @@ func (s *server) workerAnswerHold(sess Session, name string, in []reflect.Value)
 	if s.horusRetiresOwnAlert(sess, name, in) {
 		return nil
 	}
-	threads, err := s.store.ListThreads()
-	if err != nil {
+	// Point read of the caller's own row (an absent row is WorkerMayAnswer's "unregistered" true).
+	var threads []ThreadRecord
+	rec, err := s.store.GetThreadRecord(sess.ThreadID)
+	switch {
+	case err == nil:
+		threads = []ThreadRecord{rec}
+	case !errors.Is(err, ErrThreadUnknown):
 		return fmt.Errorf("%w (thread lookup failed: %v)", ErrWorkerAnswers, err)
 	}
 	if !WorkerMayAnswer(threads, sess.ThreadID) {

@@ -68,7 +68,7 @@ func IsAttendedSurface(surface string) bool {
 // signal that anything is wrong. This is now the same fail-closed direction as
 // AgentArmed: an unreadable authority must surface as absence, never presence.
 func AttendedSessionLive(routerRoot, agentID string) bool {
-	reg, err := LoadThreadRegistry(routerRoot)
+	reg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return false
 	}

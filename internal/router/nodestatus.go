@@ -457,7 +457,7 @@ func CollectNodeStatusContext(ctx context.Context, repoRoot string, launchctlChe
 	// transport registry. Lifecycle writers (register, doctor --fix, session
 	// reaper) own reconciliation. We still project local OS truth below so a
 	// dead PID cannot be presented as live while it awaits that maintenance pass.
-	if treg, loadErr := LoadThreadRegistryContext(ctx, routerRoot); loadErr == nil {
+	if treg, loadErr := LoadLiveThreadRegistryContext(ctx, routerRoot); loadErr == nil {
 		now := time.Now().UTC()
 		sortedThrs := treg.SortedThreads()
 		newestByAgent := NewestActiveByAgent(sortedThrs)

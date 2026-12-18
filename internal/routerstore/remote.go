@@ -932,6 +932,11 @@ func (rs *RemoteStore) ListThreadsContext(ctx context.Context) ([]ThreadRecord, 
 	e := rs.callCtx(ctx, "ListThreads", nil, &out)
 	return out, e
 }
+func (rs *RemoteStore) ListNonTerminalThreadsContext(ctx context.Context) ([]ThreadRecord, error) {
+	var out []ThreadRecord
+	e := rs.callCtx(ctx, "ListNonTerminalThreads", nil, &out)
+	return out, e
+}
 func (rs *RemoteStore) SendGuardedContext(ctx context.Context, req SendReq) (string, bool, error) {
 	var id string
 	var deduped bool

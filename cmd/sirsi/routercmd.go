@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -818,8 +819,12 @@ var routerRespondCmd = &cobra.Command{
 		// A headless worker answers only with its lead lane's answering role. The service refuses the close;
 		// checking here too keeps the reply itself from reaching the requester before that refusal.
 		if tid := os.Getenv("SIRSI_THREAD_ID"); tid != "" {
-			threads, terr := f.Store().ListThreads()
-			if terr != nil {
+			// Point read of this thread's own row; an absent row means "unregistered" (the service refuses it).
+			var threads []routerstore.ThreadRecord
+			rec, terr := f.Store().GetThreadRecord(tid)
+			if terr == nil {
+				threads = []routerstore.ThreadRecord{rec}
+			} else if !errors.Is(terr, routerstore.ErrThreadUnknown) {
 				return fmt.Errorf("respond: cannot check this thread's answering role, nothing sent: %w", terr)
 			}
 			if !routerstore.WorkerMayAnswer(threads, tid) {

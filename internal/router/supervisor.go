@@ -211,7 +211,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		agentSet[id] = struct{}{}
 	}
 
-	threadReg, err := LoadThreadRegistry(routerRoot)
+	threadReg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return nil, fmt.Errorf("load threads: %w", err)
 	}
@@ -414,7 +414,7 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 	duties := runSupervisorDuties(routerRoot, repoRoot, now)
 
 	liveCount, staleCount := 0, 0
-	if refreshed, loadErr := LoadThreadRegistry(routerRoot); loadErr == nil {
+	if refreshed, loadErr := LoadLiveThreadRegistry(routerRoot); loadErr == nil {
 		for _, thread := range refreshed.SortedThreads() {
 			if thread.Status.IsTerminal() || thread.Status == ThreadStatusQuarantined {
 				continue

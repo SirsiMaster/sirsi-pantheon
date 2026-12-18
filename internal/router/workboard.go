@@ -9,6 +9,7 @@
 package router
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
@@ -52,7 +53,7 @@ type WorkBoard struct {
 
 // ComputeWorkBoard builds the board from the items corpus + thread registry.
 func ComputeWorkBoard(routerRoot string) (*WorkBoard, error) {
-	return computeWorkBoard(routerRoot, RecentItems, LoadThreadRegistry)
+	return computeWorkBoard(routerRoot, RecentItems, LoadLiveThreadRegistry)
 }
 
 // ComputeWorkBoardWithStore shares the original projection and backend choice,
@@ -69,7 +70,9 @@ func ComputeWorkBoardWithStore(routerRoot string, store routerstore.Store) (*Wor
 		func(root string, window time.Duration) ([]work.Item, error) {
 			return dispatch.New(root, store).ListRecent(time.Now().Add(-window))
 		},
-		func(root string) (*ThreadRegistry, error) { return loadThreadRegistryStore(root, store) })
+		func(root string) (*ThreadRegistry, error) {
+			return loadLiveThreadRegistryStoreContext(context.Background(), store)
+		})
 }
 
 func computeWorkBoard(routerRoot string, recent func(string, time.Duration) ([]work.Item, error), registry func(string) (*ThreadRegistry, error)) (*WorkBoard, error) {
