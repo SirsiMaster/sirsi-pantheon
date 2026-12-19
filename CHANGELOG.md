@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.194] — 2026-12-19
+
+- `sirsi thread reconcile` (the SessionStart hook) no longer lists the whole thread history (~10 MB per call over the relay). A new read-only store method, `ListThreadsSince`, returns every live row plus closed/reaped rows last seen inside `ReconcileReapedLookback` (24 h), which is all reconcile reads. A service that predates the method falls back to the full read on the unknown-method error only. Same lane scope as `ListNonTerminalThreads` (own agents only; observers do not get it).
+
 ## [0.24.193] — 2026-12-19
 
 - **Spool relay idles at a 1 s full-pass backstop.** When the kqueue waker is live and every lane directory and `req/` is registered with it, the relay's full pass over every lane runs once per second instead of every 150 ms, cutting idle opens and CPU (measured 2026-12-18 at 14.45% of a core on the M1 with 53 lanes). `SIRSI_SPOOL_WAKE=0`, a failed registration, a drain pause or a failed claim keep the 150 ms poll. Event latency, cancellation latency (150 ms) and the observation and sweep clocks are unchanged; a missed event is now served within about 1 s.
