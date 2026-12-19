@@ -1,5 +1,9 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-19 — v0.24.194 release candidate
+
+- `sirsi thread reconcile` (the SessionStart hook) no longer lists the whole thread history (~10 MB per call over the relay). A new read-only store method, `ListThreadsSince`, returns every live row plus closed/reaped rows last seen inside `ReconcileReapedLookback` (24 h), which is all reconcile reads. A service that predates the method falls back to the full read on the unknown-method error only. Same lane scope as `ListNonTerminalThreads` (own agents only; observers do not get it).
+
 ## 2026-12-19 — v0.24.193 release candidate
 
 - Spool relay idles at a 1 s full-pass backstop.
