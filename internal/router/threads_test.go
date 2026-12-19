@@ -430,7 +430,7 @@ func TestReapDeadThreads_PidSanityFloor(t *testing.T) {
 	}
 }
 
-func TestRegisterThread_CompactsOldTerminalRecords(t *testing.T) {
+func TestCompactTerminalThreads_RemovesOldTerminalRecords(t *testing.T) {
 	tmp := t.TempDir()
 	now := time.Now().UTC()
 	reg := &ThreadRegistry{Threads: map[string]*Thread{
@@ -454,9 +454,9 @@ func TestRegisterThread_CompactsOldTerminalRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A fresh register triggers the opportunistic compaction.
-	if _, err := RegisterThread(tmp, &Thread{AgentID: "b", Surface: "claude"}); err != nil {
-		t.Fatal(err)
+	// The compaction is a daily duty now; a registration no longer runs it (register_narrow_test.go).
+	if n, err := CompactTerminalThreads(tmp, time.Now().UTC()); err != nil || n != 1 {
+		t.Fatalf("CompactTerminalThreads = %d, %v; want 1 removed", n, err)
 	}
 
 	out, err := LoadThreadRegistry(tmp)
@@ -464,7 +464,7 @@ func TestRegisterThread_CompactsOldTerminalRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := out.Threads["thr-old-reaped"]; ok {
-		t.Error("old reaped record should be compacted on register")
+		t.Error("old reaped record should be compacted")
 	}
 	if _, ok := out.Threads["thr-recent-closed"]; !ok {
 		t.Error("recent closed record (within retention) should be kept")

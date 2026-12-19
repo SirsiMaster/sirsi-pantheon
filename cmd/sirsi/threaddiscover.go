@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/output"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
@@ -57,7 +58,9 @@ left for the operator to disambiguate in agents.json.
 		if _, reapErr := reapDeadPIDThreads(routerRoot); reapErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: OS-truth sweep incomplete (discover may show stale actives): %v\n", reapErr)
 		}
-		threads, err := router.LoadThreadRegistry(routerRoot)
+		// ReconcileDiscovery indexes live and recently reaped rows by PID; rows past TerminalRetention are
+		// what registration compaction removes, so the windowed read leaves out only those.
+		threads, err := router.LoadThreadRegistrySince(routerRoot, time.Now().Add(-router.TerminalRetention))
 		if err != nil {
 			return err
 		}

@@ -431,7 +431,13 @@ func (rs *RemoteStore) adoptActualThread(ctx context.Context) {
 	rs.adoptTried = true
 	probe := &RemoteStore{base: rs.base, token: rs.token, client: rs.client, perCall: rs.perCall,
 		host: rs.host, agent: rs.agent, runtime: rs.runtime, threadID: rs.threadID, now: rs.now, adoptTried: true}
-	recs, err := probe.ListThreadsContext(ctx)
+	// Only active/idle/blocked rows qualify below, all non-terminal, so the live read answers exactly what
+	// the whole history did (it was ~10 MB for every process that minted a session). A service that predates
+	// ListNonTerminalThreads is the only reason to fall back; any other error keeps the env thread.
+	recs, err := probe.ListNonTerminalThreadsContext(ctx)
+	if err != nil && strings.Contains(err.Error(), "no such store method") {
+		recs, err = probe.ListThreadsContext(ctx)
+	}
 	if err != nil {
 		return
 	}

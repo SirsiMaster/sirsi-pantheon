@@ -827,15 +827,65 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t.StartTime == "" && t.PID >= minAgentPID {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
-	load := LoadThreadRegistry
-	// A pinned ThreadID only ever touches its own row (the session/PID reuse scans run for unpinned
-	// registrations), so it reads that row alone. Unpinned registration keeps the full read: it is the
-	// compaction pass and the reuse scan.
-	if t.ThreadID != "" && !t.EnsureCompatible {
+	return registerThreadRetry(routerRoot, t, registerLoader(t), SaveThreadRegistry)
+}
+
+// registerLoader is the read a registration needs. A pinned ThreadID touches only its own row (the
+// cross-lane guard, the compatible-ensure check, the contention re-check), so it reads that row alone.
+// An unpinned registration runs the session/PID reuse scans, which only ever adopt a live row (terminal
+// rows are skipped and suspended ones refused), so it reads the non-terminal rows, never the history.
+func registerLoader(t *Thread) func(string) (*ThreadRegistry, error) {
+	if t.ThreadID != "" {
 		id := t.ThreadID
-		load = func(root string) (*ThreadRegistry, error) { return loadThreadRegistryOne(root, id) }
+		return func(root string) (*ThreadRegistry, error) { return loadThreadRegistryOne(root, id) }
 	}
-	return registerThreadRetry(routerRoot, t, load, SaveThreadRegistry)
+	return loadRegistrationRegistry
+}
+
+// loadRegistrationRegistry reads the non-terminal rows into a registry that SaveThreadRegistry accepts: a
+// save only upserts changed rows and only deletes baseline rows missing from Threads, and the baseline
+// holds exactly the rows loaded, so no unloaded terminal row can be touched. An empty live set falls back
+// to the full load so the one-time legacy import (store has no rows at all) is unchanged.
+func loadRegistrationRegistry(routerRoot string) (*ThreadRegistry, error) {
+	if !routercfg.StoreWake() {
+		return LoadThreadRegistry(routerRoot)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	reg, err := loadLiveThreadRegistryStoreContext(context.Background(), store)
+	if err != nil {
+		return nil, err
+	}
+	if len(reg.Threads) == 0 {
+		return loadThreadRegistryStoreContextWithImport(context.Background(), routerRoot, store, true)
+	}
+	reg.liveOnly = false
+	return reg, nil
+}
+
+// CompactTerminalThreads removes terminal (closed/reaped) records older than TerminalRetention that this
+// host owns. It is the compaction that used to ride on every unpinned registration (so every session
+// start paid a full-history read for it); the supervisor now runs it once a day. Same predicate, same
+// save path, same retirement fences: only the place and the cadence changed.
+func CompactTerminalThreads(routerRoot string, now time.Time) (int, error) {
+	reg, err := LoadThreadRegistry(routerRoot)
+	if err != nil {
+		return 0, err
+	}
+	n := reg.PruneClosed(now, TerminalRetention)
+	if n == 0 {
+		return 0, nil
+	}
+	return n, SaveThreadRegistry(routerRoot, reg)
+}
+
+// RunThreadCompactionDuty is the supervisor duty wrapper for CompactTerminalThreads.
+func RunThreadCompactionDuty(routerRoot, _ string) error {
+	_, err := CompactTerminalThreads(routerRoot, time.Now().UTC())
+	return err
 }
 
 // RegisterOwnThread is RegisterThread for a resident caller that re-registers the one thread it
@@ -885,6 +935,21 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 				return nil // exact duplicate: no overwrite, timestamp or compaction
 			}
 			reg.createOnly = map[string]bool{intent.ThreadID: true}
+		}
+		if selected != nil && reg.Threads[selected.ThreadID] == nil && routercfg.StoreWake() {
+			// A live-only load omits a row that went terminal mid-contention: read that one row so the
+			// retired/disappeared checks below see exactly what a full load showed.
+			one, oneErr := loadThreadRegistryOne(root, selected.ThreadID)
+			if oneErr != nil {
+				return oneErr
+			}
+			if row := one.Threads[selected.ThreadID]; row != nil {
+				reg.Threads[selected.ThreadID] = row
+				if reg.baseline == nil {
+					reg.baseline = map[string]routerstore.ThreadRecord{}
+				}
+				reg.baseline[selected.ThreadID] = one.baseline[selected.ThreadID]
+			}
 		}
 		if selected != nil {
 			current := reg.Threads[selected.ThreadID]
@@ -943,12 +1008,10 @@ func compatibleRegistration(existing, intent *Thread) bool {
 func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mintID, reuseID string, save func(string, *ThreadRegistry) error) (*Thread, error) {
 	now := time.Now().UTC()
 
-	// Opportunistic compaction (PR #25, A28 residue): GC terminal
-	// (closed/reaped) records older than TerminalRetention so the registry
-	// self-cleans on every register — the durable drain for terminal-record
-	// accretion. Safe by construction (only terminal records, never active
-	// or suspended per ADR-025). Codex's PID-identity refactor accidentally
-	// elided this call; restored here so the compaction test stays green.
+	// Compaction of terminal (closed/reaped) records older than TerminalRetention (PR #25, A28 residue)
+	// now runs in CompactTerminalThreads (a daily supervisor duty): an unpinned registration loads only
+	// the non-terminal rows, so there is nothing for it to compact here. The call stays for the pinned
+	// one-row path, where it keeps an expired terminal row for the pinned id out of the guards below.
 	reg.PruneClosed(now, TerminalRetention)
 
 	// Idempotent registration: if the caller did not pin a ThreadID but this

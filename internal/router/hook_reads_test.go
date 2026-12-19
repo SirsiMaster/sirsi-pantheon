@@ -136,12 +136,13 @@ func (f *hookFixture) wantFull(t *testing.T, name string, want int) {
 func TestHookReadCounts(t *testing.T) {
 	t.Run("register_unpinned_new_session", func(t *testing.T) {
 		f := newHookFixture(t)
-		// Unpinned registration is the compaction pass and the session/PID reuse scan: one full read.
+		// Unpinned registration is the session/PID reuse scan, which adopts only live rows: no history read.
+		// (Compaction of old terminal rows moved to the daily thread-compaction duty.)
 		out, err := RegisterThread(f.root, &Thread{AgentID: "lane-n", Surface: "claude", SessionID: "sess-new"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.wantFull(t, "register unpinned", 1)
+		f.wantFull(t, "register unpinned", 0)
 		if out.ThreadID == "" || f.status(t, out.ThreadID) != "active" {
 			t.Fatalf("registration did not persist: %+v", out)
 		}
