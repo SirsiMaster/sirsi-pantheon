@@ -7,10 +7,13 @@ package buildrules
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -24,9 +27,10 @@ const (
 
 // Result values. "exempt" means the rule did not apply to this range.
 const (
-	ResultOK     = "ok"
-	ResultWarn   = "warn"
-	ResultExempt = "exempt"
+	ResultOK      = "ok"
+	ResultWarn    = "warn"
+	ResultExempt  = "exempt"
+	ResultPending = "pending" // review not yet possible (the range is being pushed)
 )
 
 // Finding is one evidence line. Found never carries file contents or commit text: only
@@ -42,6 +46,14 @@ type Finding struct {
 	WouldBlock bool   `json:"would_block"`
 	Count      int    `json:"count,omitempty"`
 	Bytes      int64  `json:"bytes,omitempty"`
+	// Key names WHAT was found, stably across re-runs: the range tip, the new-file set, or the
+	// duplicate-folder group (never its size). --summary counts distinct rule+repo+key.
+	Key string `json:"key,omitempty"`
+}
+
+func shortKey(parts ...string) string {
+	h := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(h[:6])
 }
 
 type commit struct {
@@ -190,7 +202,10 @@ func identities(s string) []string {
 // evaluate applies the three commit rules. The writer is taken from Builder-Agent,
 // Builder-Model and the commit author, never from Co-Authored-By (that line names the
 // session's model even when a subagent wrote the code).
-func evaluate(cs []commit) []Finding {
+//
+// pushing: the range is being pushed, before review, so a MISSING reviewer is "pending"
+// (not a warning); a reviewer who is the writer still warns.
+func evaluate(cs []commit, pushing bool) []Finding {
 	var live []commit
 	for _, c := range cs {
 		if !exemptCommit(c) {
@@ -219,6 +234,11 @@ func evaluate(cs []commit) []Finding {
 		out = append(out, f(RuleReuse, ResultOK, fmt.Sprintf("%d new source file(s), reuse trailer present", len(newSrc)), len(newSrc)))
 	}
 
+	if len(newSrc) > 0 { // the same new files re-pushed in a longer range are one finding
+		sort.Strings(newSrc)
+		out[0].Key = shortKey(newSrc...)
+	}
+
 	if len(live) == 0 {
 		return append(out, f(RuleBuilder, ResultExempt, "range is docs/generated/release-prep only", 0),
 			f(RuleReviewer, ResultExempt, "range is docs/generated/release-prep only", 0))
@@ -232,6 +252,9 @@ func evaluate(cs []commit) []Finding {
 
 	reviewers := trailers(live, "Reviewed-by")
 	if len(reviewers) == 0 {
+		if pushing { // review happens after the push (PR, then squash merge keeps the PR's commit text)
+			return append(out, f(RuleReviewer, ResultPending, "no Reviewed-by: yet; judged on the merged commits", len(live)))
+		}
 		return append(out, f(RuleReviewer, ResultWarn, "no Reviewed-by: trailer in the range", len(live)))
 	}
 	writers := map[string]bool{}
@@ -262,7 +285,7 @@ func firstN(ss []string, n int) string {
 }
 
 // CheckRange evaluates the commit rules over a git range in the repo at dir.
-func CheckRange(ctx context.Context, dir, rng string) ([]Finding, error) {
+func CheckRange(ctx context.Context, dir, rng string, pushing bool) ([]Finding, error) {
 	if rng == "" {
 		var err error
 		if rng, err = DefaultRange(ctx, dir); err != nil {
@@ -276,9 +299,16 @@ func CheckRange(ctx context.Context, dir, rng string) ([]Finding, error) {
 	if len(cs) == 0 {
 		return nil, nil
 	}
-	fs := evaluate(cs)
+	tip, err := git(ctx, dir, "rev-list", "-n1", rng)
+	if err != nil {
+		return nil, err
+	}
+	fs := evaluate(cs, pushing)
 	for i := range fs {
 		fs[i].Range = rng
+		if fs[i].Key == "" {
+			fs[i].Key = strings.TrimSpace(string(tip))[:12]
+		}
 	}
 	return fs, nil
 }

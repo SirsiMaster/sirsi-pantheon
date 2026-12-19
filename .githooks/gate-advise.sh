@@ -51,7 +51,7 @@ build_rules_warn() {
         fi
     fi
     # ponytail: --range empty on a first push of an unbased branch -> the verb falls back itself.
-    _br_timed "${MAAT_BUILD_RULES_TIMEOUT:-12}" "$bin" maat build-rules --root "$root" ${range:+--range "$range"} || rc=$?
+    _br_timed "${MAAT_BUILD_RULES_TIMEOUT:-12}" "$bin" maat build-rules --root "$root" --pushing ${range:+--range "$range"} || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "  𓆄 build-rules: checker did not finish (status $rc); skipped, push unaffected"
     fi

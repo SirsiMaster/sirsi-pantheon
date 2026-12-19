@@ -76,10 +76,16 @@ func Summary(w io.Writer, path string, since time.Time) error {
 		return fmt.Errorf("no build-rules evidence yet (%s): %w", path, err)
 	}
 	defer f.Close()
+	// Distinct findings: one per rule+repo+key, however many times it was re-recorded (a
+	// re-push, the same duplicate folders on every push). The worst result wins; lines with
+	// no key (older evidence) each count once. Raw lines stay in the file untouched.
 	type k struct{ rule, repo string }
-	type n struct{ checks, warns, block int }
-	agg := map[k]*n{}
-	total := n{}
+	type n struct{ checks, warns, block, raw int }
+	type dk struct{ rule, repo, key string }
+	rank := map[string]int{ResultExempt: 0, ResultOK: 1, ResultPending: 2, ResultWarn: 3}
+	seen := map[dk]Finding{}
+	raw := map[dk]int{}
+	lineNo := 0
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -90,13 +96,27 @@ func Summary(w io.Writer, path string, since time.Time) error {
 		if t, err := time.Parse(time.RFC3339, x.TS); err != nil || t.Before(since) {
 			continue
 		}
-		a := agg[k{x.Rule, x.Repo}]
+		lineNo++
+		key := dk{x.Rule, x.Repo, x.Key}
+		if x.Key == "" {
+			key.key = fmt.Sprintf("line-%d", lineNo)
+		}
+		raw[key]++
+		if old, ok := seen[key]; !ok || rank[x.Result] > rank[old.Result] {
+			seen[key] = x
+		}
+	}
+	agg := map[k]*n{}
+	total := n{}
+	for key, x := range seen {
+		a := agg[k{key.rule, key.repo}]
 		if a == nil {
 			a = &n{}
-			agg[k{x.Rule, x.Repo}] = a
+			agg[k{key.rule, key.repo}] = a
 		}
 		for _, p := range []*n{a, &total} {
 			p.checks++
+			p.raw += raw[key]
 			if x.Result == ResultWarn {
 				p.warns++
 			}
@@ -115,13 +135,13 @@ func Summary(w io.Writer, path string, since time.Time) error {
 		}
 		return keys[i].repo < keys[j].repo
 	})
-	fmt.Fprintf(w, "𓆄 build-rules since %s: %d results, %d would have been blocked (warn-only, nothing was blocked)\n",
-		since.Format("2006-01-02"), total.checks, total.block)
+	fmt.Fprintf(w, "𓆄 build-rules since %s: %d distinct findings, %d would have been blocked (warn-only, nothing was blocked; %d evidence lines)\n",
+		since.Format("2006-01-02"), total.checks, total.block, total.raw)
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "RULE\tREPO\tCHECKS\tWARNINGS\tWOULD-BLOCK")
+	fmt.Fprintln(tw, "RULE\tREPO\tDISTINCT\tWARNINGS\tWOULD-BLOCK\tRAW-LINES")
 	for _, key := range keys {
 		a := agg[key]
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\n", key.rule, key.repo, a.checks, a.warns, a.block)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%d\n", key.rule, key.repo, a.checks, a.warns, a.block, a.raw)
 	}
 	return tw.Flush()
 }

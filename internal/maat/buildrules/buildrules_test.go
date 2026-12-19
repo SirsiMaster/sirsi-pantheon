@@ -60,9 +60,11 @@ func repoWith(t *testing.T, commits ...spec) string {
 	return dir
 }
 
-func results(t *testing.T, dir string) map[string]string {
+func results(t *testing.T, dir string) map[string]string { return resultsMode(t, dir, false) }
+
+func resultsMode(t *testing.T, dir string, pushing bool) map[string]string {
 	t.Helper()
-	fs, err := CheckRange(context.Background(), dir, "main..HEAD")
+	fs, err := CheckRange(context.Background(), dir, "main..HEAD", pushing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +215,90 @@ func TestSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := out.String()
-	if !strings.Contains(s, "3 results, 2 would have been blocked") || !strings.Contains(s, "reuse-first") {
+	if !strings.Contains(s, "3 distinct findings, 2 would have been blocked") || !strings.Contains(s, "reuse-first") {
 		t.Errorf("summary wrong: %s", s)
 	}
-	if !regexpRow(s, "reuse-first", "2", "1", "1") {
+	if !regexpRow(s, "reuse-first", "2", "1", "1", "2") {
 		t.Errorf("reuse row wrong: %s", s)
+	}
+}
+
+// Review happens after the push: pushing makes a MISSING reviewer "pending" (no warning, not
+// would_block); a reviewer who is the writer still warns; without the flag a missing one warns.
+func TestPushingMakesMissingReviewerPending(t *testing.T) {
+	goFile := map[string]string{"pkg/a.go": "package a"}
+	cases := []struct {
+		name, trailers string
+		pushing        bool
+		want           string
+		wantBlock      bool
+	}{
+		{"missing, pushing", "Reuses: x\nBuilder-Model: claude-sonnet", true, ResultPending, false},
+		{"missing, on main", "Reuses: x\nBuilder-Model: claude-sonnet", false, ResultWarn, true},
+		{"same agent, pushing", "Reuses: x\nBuilder-Model: claude-sonnet\nReviewed-by: claude-sonnet", true, ResultWarn, true},
+		{"different reviewer, pushing", "Reuses: x\nBuilder-Model: claude-sonnet\nReviewed-by: Ra", true, ResultOK, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := repoWith(t, spec{"feat: a", tc.trailers, "", goFile})
+			fs, err := CheckRange(context.Background(), dir, "main..HEAD", tc.pushing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range fs {
+				if f.Rule == RuleReviewer && (f.Result != tc.want || f.WouldBlock != tc.wantBlock) {
+					t.Errorf("reviewer = %s/would_block=%v, want %s/%v", f.Result, f.WouldBlock, tc.want, tc.wantBlock)
+				}
+			}
+		})
+	}
+	// and no warning line is printed for a pending reviewer
+	dir := repoWith(t, spec{"feat: a", "Reuses: x\nBuilder-Model: m", "", goFile})
+	var out bytes.Buffer
+	if err := Run(context.Background(), Options{Root: dir, Range: "main..HEAD", Commits: true, Pushing: true}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "independent-review") {
+		t.Errorf("pending reviewer printed a warning: %q", out.String())
+	}
+}
+
+// Re-pushing, or seeing the same duplicate-folder group on every push, counts once.
+func TestSummaryCountsDistinctFindings(t *testing.T) {
+	dir := repoWith(t, spec{"feat: a", "Builder-Model: m", "", map[string]string{"pkg/a.go": "package a"}})
+	ev := filepath.Join(t.TempDir(), "e.jsonl")
+	base := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ { // the same branch pushed three times
+		now := base.Add(time.Duration(i) * time.Minute)
+		if err := Run(context.Background(), Options{Root: dir, Range: "main..HEAD", Commits: true, Pushing: true, Evidence: ev,
+			Now: func() time.Time { return now }}, &bytes.Buffer{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the same folder group seen with different sizes, plus a second, different group
+	grp := func(key string, bytes int64) Finding {
+		return Finding{TS: base.Format(time.RFC3339), Repo: "r", Rule: RuleFolders, Result: ResultWarn, WouldBlock: true, Key: key, Count: 2, Bytes: bytes}
+	}
+	if err := Append(ev, []Finding{grp("g1", 100), grp("g1", 999999), grp("g2", 5)}, MaxEvidenceBytes); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Summary(&out, ev, base.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	// per repo: reuse 1 warn (3 raw), builder 1 ok (3 raw), reviewer 1 pending (3 raw), folders 2 distinct (3 raw)
+	if !strings.Contains(s, "5 distinct findings, 3 would have been blocked") || !strings.Contains(s, "12 evidence lines") {
+		t.Errorf("headline wrong:\n%s", s)
+	}
+	if !regexpRow(s, "reuse-first", "1", "1", "1", "3") {
+		t.Errorf("re-push counted more than once:\n%s", s)
+	}
+	if !regexpRow(s, "one-build-folder", "2", "2", "2", "3") {
+		t.Errorf("folder group not deduped by group:\n%s", s)
+	}
+	if lines, _ := os.ReadFile(ev); strings.Count(string(lines), "\n") != 12 {
+		t.Errorf("raw evidence lines must stay as written")
 	}
 }
 

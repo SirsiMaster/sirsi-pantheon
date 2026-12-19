@@ -13,7 +13,7 @@ import (
 type Options struct {
 	Root, Range, Agent, Evidence string
 	Dirs                         []string // folder roots; empty = the repo's parent dev folder
-	Commits, Folders             bool
+	Commits, Folders, Pushing    bool     // Pushing: review has not happened yet (see evaluate)
 	Now                          func() time.Time
 }
 
@@ -45,7 +45,7 @@ func Run(ctx context.Context, o Options, out io.Writer) error {
 		}
 	}
 	if o.Commits {
-		fs, err := CheckRange(ctx, o.Root, o.Range)
+		fs, err := CheckRange(ctx, o.Root, o.Range, o.Pushing)
 		if err != nil {
 			skip("commit rules", err)
 		}

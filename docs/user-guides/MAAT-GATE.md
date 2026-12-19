@@ -85,3 +85,11 @@ nothing, and is bounded in time. Each result is one JSON line in
 names and counts, no contents). This repo's pre-push hook runs it as a warning:
 an error, a missing binary or a slow run prints one line and the push goes on.
 `MAAT_BUILD_RULES=off` skips it.
+
+Review happens after the push, so the reviewer trailer is judged on the **merged**
+commits (a squash merge keeps the PR's commit text). The hook passes `--pushing`:
+a missing `Reviewed-by:` is then `pending` (no warning, never would-block), while a
+reviewer who is the writer still warns. Without `--pushing` (commits already on main)
+a missing reviewer warns. `--summary` headlines **distinct** findings (per rule, repo
+and key: the range tip, the new-file set, or the duplicate-folder group without its
+size), so re-pushing a branch counts once; the raw lines in the evidence file are kept.

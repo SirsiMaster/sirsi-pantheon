@@ -167,13 +167,13 @@ func CheckFolders(ctx context.Context, repo string, roots []string) []Finding {
 			if trunc {
 				note = " (size truncated by the time/entry bound)"
 			}
-			out = append(out, Finding{Repo: repo, Rule: RuleFolders, Result: ResultWarn, WouldBlock: true, Count: len(g), Bytes: bytes,
+			out = append(out, Finding{Repo: repo, Rule: RuleFolders, Result: ResultWarn, WouldBlock: true, Count: len(g), Bytes: bytes, Key: shortKey(key), // group, never size
 				Found: fmt.Sprintf("%d checkouts on %s: %s; older copies hold %d bytes%s", len(g), ref, firstN(names, 4), bytes, note)})
 			dups++
 		}
 	}
 	if dups == 0 {
-		out = append(out, Finding{Repo: repo, Rule: RuleFolders, Result: ResultOK, Found: "no duplicate build folders in the folders checked"})
+		out = append(out, Finding{Repo: repo, Rule: RuleFolders, Result: ResultOK, Key: "none", Found: "no duplicate build folders in the folders checked"})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Bytes > out[j].Bytes })
 	return out

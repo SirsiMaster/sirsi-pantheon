@@ -15,6 +15,7 @@ var (
 	brRoot, brRange, brAgent, brEvidence string
 	brDirs                               []string
 	brNoCommits, brNoFolders, brSummary  bool
+	brPushing                            bool
 	brTimeout, brSince                   time.Duration
 )
 
@@ -60,7 +61,7 @@ Each result is one JSON line in ~/.sirsi/evidence/build-rules/ (local only, no f
 		return buildrules.Run(ctx, buildrules.Options{
 			Root: top, Range: brRange, Dirs: brDirs, Evidence: ev,
 			Agent:   firstNonEmpty(brAgent, os.Getenv("SIRSI_AGENT_ID")),
-			Commits: !brNoCommits, Folders: !brNoFolders,
+			Commits: !brNoCommits, Folders: !brNoFolders, Pushing: brPushing,
 		}, cmd.OutOrStdout())
 	},
 }
@@ -81,6 +82,7 @@ func init() {
 	f.StringSliceVar(&brDirs, "dir", nil, "folder to scan for duplicate build folders (repeatable; default: the repo's parent folder)")
 	f.BoolVar(&brNoCommits, "no-commits", false, "skip the commit-range rules")
 	f.BoolVar(&brNoFolders, "no-folders", false, "skip the build-folder check")
+	f.BoolVar(&brPushing, "pushing", false, "the range is being pushed, before review: a missing Reviewed-by is 'pending', not a warning")
 	f.BoolVar(&brSummary, "summary", false, "print counts per rule and repo from the evidence file")
 	f.DurationVar(&brSince, "since", 7*24*time.Hour, "period for --summary")
 	f.DurationVar(&brTimeout, "timeout", 8*time.Second, "overall time bound for the checks")
