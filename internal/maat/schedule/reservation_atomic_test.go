@@ -263,8 +263,15 @@ func TestAtomicSameSecondIDsAndDuplicateRefusal(t *testing.T) {
 	}
 	duplicate := atomicReq("same-holder")
 	duplicate.ID = one.Reservation.ID
-	if _, err := a.Reserve(duplicate, false); err == nil {
-		t.Fatal("explicit duplicate accepted")
+	// The same id with the SAME request is a retry of a committed reserve: it
+	// returns the stored row, no new one. A DIFFERENT request is refused.
+	again, err := a.Reserve(duplicate, false)
+	if err != nil || again.Reservation == nil || again.Reservation.ID != one.Reservation.ID || again.Reservation.HeartbeatAt != one.Reservation.HeartbeatAt {
+		t.Fatalf("exact retry must return the stored row: %+v %v", again, err)
+	}
+	duplicate.Work = "different work"
+	if _, err := a.Reserve(duplicate, false); !errors.Is(err, ErrReservationRefused) {
+		t.Fatalf("explicit duplicate with a different request accepted: %v", err)
 	}
 }
 

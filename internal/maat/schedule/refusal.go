@@ -18,3 +18,17 @@ func (r refusal) Error() string      { return r.msg }
 func (refusal) Is(target error) bool { return target == ErrReservationRefused }
 
 func refuse(format string, a ...any) error { return refusal{fmt.Sprintf(format, a...)} }
+
+// ErrInvalidReservation marks a malformed Reserve request (bad resource,
+// holder, regime or times): the caller's mistake, not a server fault. The
+// service answers it 400. routerstore.ErrInvalidInput cannot be used here:
+// routerstore imports this package.
+var ErrInvalidReservation = errors.New("maat: reservation request invalid")
+
+// invalid keeps the historical message text verbatim, like refusal.
+type invalid struct{ msg string }
+
+func (i invalid) Error() string      { return i.msg }
+func (invalid) Is(target error) bool { return target == ErrInvalidReservation }
+
+func invalidf(format string, a ...any) error { return invalid{fmt.Sprintf(format, a...)} }

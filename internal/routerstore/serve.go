@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1165,6 +1166,12 @@ func (s *server) writeCallErr(w http.ResponseWriter, method string, err error) {
 		writeErr(w, http.StatusConflict, "ErrReservationRefused", err.Error())
 		return
 	}
+	if errors.Is(err, schedule.ErrInvalidReservation) {
+		// Unnamed on the wire, text unchanged: a client older than this
+		// answer prints the same "HTTP <code>: <message>" line it did for 500.
+		writeErr(w, http.StatusBadRequest, "", method+": "+err.Error())
+		return
+	}
 	if errors.Is(err, ErrLaneScope) {
 		writeErr(w, http.StatusForbidden, "ErrLaneScope", err.Error())
 		return
@@ -1190,8 +1197,16 @@ func (s *server) writeCallErr(w http.ResponseWriter, method string, err error) {
 		writeErr(w, http.StatusServiceUnavailable, "", "ledger unavailable: database unreachable (retry)")
 		return
 	}
+	s.logf("call %s failed (500): %s", method, scrubDBTarget(err.Error()))
 	writeErr(w, http.StatusInternalServerError, "", method+": "+err.Error())
 }
+
+// dbTargetRe matches what a driver error can carry of its target or secret: a
+// postgres URL (userinfo, host, db), libpq key=value host/password/user, and
+// the socket addresses a broken connection reports ("write tcp a:p->b:p").
+var dbTargetRe = regexp.MustCompile(`(?i)postgres(?:ql)?://\S+|\b(?:host|hostaddr|password|user|dbname)=\S+|\b(?:tcp|udp) \S+|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?`)
+
+func scrubDBTarget(msg string) string { return dbTargetRe.ReplaceAllString(msg, "[redacted]") }
 
 // dbConnectFailed reports a failure to ESTABLISH a database connection (pgx
 // wraps every such failure as "failed to connect to ..."), as opposed to a

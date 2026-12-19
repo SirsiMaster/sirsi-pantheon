@@ -77,7 +77,7 @@ func (l *Ledger) ReserveMulti(reqs []Reservation) (MultiResult, error) {
 		return MultiResult{}, ErrMultiUnsupported
 	}
 	if len(reqs) == 0 || len(reqs) > maxMultiResources {
-		return MultiResult{}, fmt.Errorf("maat: multi reserve takes 1..%d resources, got %d", maxMultiResources, len(reqs))
+		return MultiResult{}, invalidf("maat: multi reserve takes 1..%d resources, got %d", maxMultiResources, len(reqs))
 	}
 	reqs = append([]Reservation(nil), reqs...)
 	for i := range reqs {
@@ -86,7 +86,7 @@ func (l *Ledger) ReserveMulti(reqs []Reservation) (MultiResult, error) {
 		}
 		for _, prev := range reqs[:i] {
 			if sameResource(prev.Resource, reqs[i].Resource) {
-				return MultiResult{}, fmt.Errorf("maat: resource %q listed twice", reqs[i].Resource)
+				return MultiResult{}, invalidf("maat: resource %q listed twice", reqs[i].Resource)
 			}
 		}
 		id, err := l.NewReservationID(reqs[i].Resource, reqs[i].Holder)
