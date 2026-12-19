@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.195] — 2026-12-19
+
+- The Horus supervisor writes far less to disk through the relay (the relay was averaging 7.5 MB/min on the M1, mostly responses to `horus-supervisor`). The 60 s work-board tick now keeps its last item read and asks only for items closed since a cursor (trailing the newest close the service returned by 10 min, full re-read every 30 min, on restart, or when an item it held open disappears) instead of re-reading 8 days of rows (~2.5 MB per tick), and reuses the registry read it already made (one `ListNonTerminalThreads` fewer per tick, ~0.7 MB). The 10-minute lane-escalation pass reads open tasks only through a new read-only `ListOpenTasks` store method instead of the whole task ledger (~22 MB per pass); a service that predates it falls back to the full read on "no such store method" only. Escalations, wakes and board contents are unchanged.
+
 ## [0.24.194] — 2026-12-19
 
 - `sirsi thread reconcile` (the SessionStart hook) no longer lists the whole thread history (~10 MB per call over the relay). A new read-only store method, `ListThreadsSince`, returns every live row plus closed/reaped rows last seen inside `ReconcileReapedLookback` (24 h), which is all reconcile reads. A service that predates the method falls back to the full read on the unknown-method error only. Same lane scope as `ListNonTerminalThreads` (own agents only; observers do not get it).
