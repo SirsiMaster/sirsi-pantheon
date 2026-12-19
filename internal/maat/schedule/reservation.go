@@ -398,7 +398,7 @@ func (l *Ledger) Reserve(req Reservation, queue bool) (ReserveResult, error) {
 	} else if _, _, archived, err := l.findArchived(req.ID); err != nil {
 		return ReserveResult{}, err
 	} else if archived {
-		return ReserveResult{}, fmt.Errorf("maat: duplicate reservation id %s", req.ID)
+		return ReserveResult{}, refuse("maat: duplicate reservation id %s", req.ID)
 	}
 	for attempt := 0; attempt < maxLedgerAttempts; attempt++ {
 		result, err := l.reserveAttempt(req, queue, false)
@@ -469,7 +469,7 @@ func (l *Ledger) admit(req Reservation, queue, claim bool, reservations []Reserv
 	for i, existing := range reservations {
 		if existing.ID == req.ID {
 			if !claim {
-				return nil, false, ReserveResult{}, fmt.Errorf("maat: duplicate reservation id %s", req.ID)
+				return nil, false, ReserveResult{}, refuse("maat: duplicate reservation id %s", req.ID)
 			}
 			claimAt = i
 		}
@@ -863,24 +863,24 @@ func (l *Ledger) Status(resource string) ([]Reservation, error) {
 
 func validate(r Reservation) error {
 	if !resourceRe.MatchString(r.Resource) {
-		return fmt.Errorf("maat: resource %q invalid (want a lowercase slug like m1, rail-a, ci-runners@m5)", r.Resource)
+		return invalidf("maat: resource %q invalid (want a lowercase slug like m1, rail-a, ci-runners@m5)", r.Resource)
 	}
 	if strings.TrimSpace(r.Holder) == "" {
-		return fmt.Errorf("maat: holder (agent id) required")
+		return invalidf("maat: holder (agent id) required")
 	}
 	switch r.Regime {
 	case RegimeQuiet, RegimeLoaded, RegimeBuild:
 	case "":
-		return fmt.Errorf("maat: regime required (quiet|loaded|build)")
+		return invalidf("maat: regime required (quiet|loaded|build)")
 	default:
-		return fmt.Errorf("maat: regime %q invalid (want quiet|loaded|build)", r.Regime)
+		return invalidf("maat: regime %q invalid (want quiet|loaded|build)", r.Regime)
 	}
 	if _, err := time.Parse(time.RFC3339, r.Start); err != nil {
-		return fmt.Errorf("maat: start %q is not RFC3339", r.Start)
+		return invalidf("maat: start %q is not RFC3339", r.Start)
 	}
 	if r.EstEnd != "" {
 		if _, err := time.Parse(time.RFC3339, r.EstEnd); err != nil {
-			return fmt.Errorf("maat: est_end %q is not RFC3339", r.EstEnd)
+			return invalidf("maat: est_end %q is not RFC3339", r.EstEnd)
 		}
 	}
 	return nil

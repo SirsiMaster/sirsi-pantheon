@@ -263,8 +263,8 @@ func TestAtomicSameSecondIDsAndDuplicateRefusal(t *testing.T) {
 	}
 	duplicate := atomicReq("same-holder")
 	duplicate.ID = one.Reservation.ID
-	if _, err := a.Reserve(duplicate, false); err == nil {
-		t.Fatal("explicit duplicate accepted")
+	if _, err := a.Reserve(duplicate, false); err == nil || !errors.Is(err, ErrReservationRefused) {
+		t.Fatalf("explicit duplicate accepted or untyped: %v", err)
 	}
 }
 
