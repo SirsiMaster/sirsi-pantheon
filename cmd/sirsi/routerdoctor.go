@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -98,6 +99,24 @@ func routerRelayPinWarning() string {
 		}
 	}
 	return ""
+}
+
+// machineIDProbe is the one served read the doctor makes (routerstore.RemoteStore implements it).
+type machineIDProbe interface {
+	TokenMachineIDAdopted(ctx context.Context) (*bool, error)
+}
+
+// routerMachineIDWarning flags a live host token that has adopted no machine id (a rotation mints a fresh token
+// with none; lane-pin enforcement treats "no-machine-id" as allowed, so it would protect nothing). Empty when
+// adopted, when the service does not say (old service) or cannot be asked (unreachable): the doctor never fails on it.
+func routerMachineIDWarning(ctx context.Context, p machineIDProbe) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	adopted, err := p.TokenMachineIDAdopted(ctx)
+	if err != nil || adopted == nil || *adopted {
+		return ""
+	}
+	return "this Mac's router token has no adopted machine id, so lane-pin checks treat every lane as allowed; run `sirsi thread adopt` on this Mac (after the old token is revoked: docs/runbooks/router-service-tokens-and-rollback.md)"
 }
 
 // partitionWakeDrift classifies wake.mechanism ChangedFields by statting the
@@ -231,6 +250,15 @@ var routerDoctorCmd = &cobra.Command{
 		if w := routerRelayPinWarning(); w != "" {
 			issues++
 			fmt.Printf("⚠ %s\n\n", w)
+		}
+		if store, serr := routerstore.Resolve(); serr == nil {
+			if rs, ok := store.(*routerstore.RemoteStore); ok {
+				if w := routerMachineIDWarning(context.Background(), rs); w != "" {
+					issues++
+					fmt.Printf("⚠ %s\n\n", w)
+				}
+			}
+			_ = store.Close()
 		}
 		threadReg, threadErr := router.LoadLiveThreadRegistry(routerRoot) // StaleActiveSupervisors reads active rows only
 		if threadErr != nil {

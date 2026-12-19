@@ -670,6 +670,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		s.keepAnswerRole(name, in)
 	}
 	var lanePin *LanePinAttestation
+	var adopted *bool
 	if name == "Wait" && len(in) == 3 {
 		if d, ok := in[2].Interface().(time.Duration); ok && (d <= 0 || d > s.opts.MaxWait) {
 			in[2] = reflect.ValueOf(s.opts.MaxWait)
@@ -685,6 +686,8 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		// The attestation (rs-37 B PR 4): the verdict just computed from THIS bearer's adopted machine id, and
 		// whether the service enforces it. Stamped on the success response below, never from the caller.
 		lanePin = &LanePinAttestation{Enforced: s.opts.LanePinEnforce, Verdict: string(v)}
+		a := tokenMachineID != "" // whether the caller's own token has adopted a machine id; never the id itself
+		adopted = &a
 	}
 
 	// Delegation administration stays off the scoped lane API. Pod grants and
@@ -955,7 +958,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.TouchSession(sess.ID)
 	}
 
-	resp := wireResponse{Result: make([]json.RawMessage, 0, len(results)), LanePin: lanePin}
+	resp := wireResponse{Result: make([]json.RawMessage, 0, len(results)), LanePin: lanePin, MachineIDAdopted: adopted}
 	for _, rv := range results {
 		b, err := json.Marshal(rv.Interface())
 		if err != nil {
