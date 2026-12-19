@@ -61,6 +61,16 @@ Each table contains nine named cases: completed, draft, blocked, ready-for-revie
 
 Ma'at admission must retain actual JSON test events for both parent selectors and all eighteen subtests; an empty `-run` success is not evidence. Suggested independent negative control: omit the completion-proof gate call in one production entry only, keeping the fixture unchanged; its matrix must fail (missing validator receipt and/or an unauthorized mutation). No gate policy, coordination `--blocked`/`--ack` semantics, or legacy standalone validation is changed here.
 
+### Build rules — warn first (2026-12-19, extends Rule A17)
+
+Owner decision (card "Yes, warn first"): three build rules apply to every agent on every build. For the first few days Ma'at **warns and records; it blocks nothing**. The owner is then shown what *would* have been blocked (`sirsi maat build-rules --summary`) and decides whether any rule blocks. No new rule number: this sits under A17 because Ma'at is the QA Sovereign, and a number is assigned only if the owner turns a rule into a block.
+
+1. **Reuse first.** A change that adds source or script files carries a `Reuses:` or `Evaluated-not-reused:` trailer naming what existing code it reused or evaluated and why that did not fit.
+2. **A builder writes, a different agent reviews.** The range carries `Builder-Model:` and `Reviewed-by:`, and the reviewer is not the writer. The writer is read from `Builder-Agent:`, `Builder-Model:` and the commit author, never from `Co-Authored-By:` (it names the session's model even when a subagent wrote the code).
+3. **One build folder per line of work.** Checkouts of one repository on the same branch or commit under the same folder are reported with count and bytes; nothing is deleted or moved.
+
+Exempt (the whole list): docs and `*.md`, `changelog.d/`, `VERSION`, generated files (`*.pb.go`, `*_gen.go`, `zz_generated*`, `*.generated.*`), `testdata/` and `*_test.go`, and release-prep commits. Evidence: one JSON line per result in `~/.sirsi/evidence/build-rules/build-rules.jsonl` (local only; file names and counts, never file contents or commit text; bounded to 1 MiB). Implementation: `internal/maat/buildrules`, `cmd/sirsi/maatbuildrules.go`; the pre-push hook calls it through `build_rules_warn` in `.githooks/gate-advise.sh`, which cannot change the gate's verdict.
+
 ---
 **Custodian**: 𓆄 Ma'at
 **Last Assessment**: Session 16b — 90.1% Passing.

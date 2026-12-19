@@ -24,6 +24,40 @@ gate_advise() {
     return 0
 }
 
+# Ma'at build rules — WARN ONLY (owner decision 2026-12-19): reuse first, a different agent
+# reviews, one build folder per line of work. `build_rules_warn <range>` prints warnings and
+# records them under ~/.sirsi/evidence/build-rules/. It ALWAYS returns 0: a build failure, a
+# missing or crashing binary, or a run past its time limit prints one line and the push goes
+# on. MAAT_BUILD_RULES=off disables it; MAAT_BUILD_RULES_BIN supplies a prebuilt checker.
+_br_timed() {
+    local secs="$1" rc=0; shift
+    "$@" & local pid=$!
+    ( sleep "$secs"; kill "$pid" ) >/dev/null 2>&1 & local watch=$!
+    wait "$pid" 2>/dev/null || rc=$?
+    kill "$watch" >/dev/null 2>&1 || true
+    return "$rc"
+}
+
+build_rules_warn() {
+    [ "${MAAT_BUILD_RULES:-}" = "off" ] && return 0
+    local range="$1" bin="${MAAT_BUILD_RULES_BIN:-}" rc=0
+    local root; root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    if [ -z "$bin" ]; then
+        bin="$GATE_OUT/sirsi-build-rules"
+        _br_timed "${MAAT_BUILD_RULES_BUILD_TIMEOUT:-25}" sh -c 'cd "$1" && go build -o "$2" ./cmd/sirsi' _ "$root" "$bin" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            echo "  𓆄 build-rules: checker not built (status $rc); skipped, push unaffected"
+            return 0
+        fi
+    fi
+    # ponytail: --range empty on a first push of an unbased branch -> the verb falls back itself.
+    _br_timed "${MAAT_BUILD_RULES_TIMEOUT:-12}" "$bin" maat build-rules --root "$root" ${range:+--range "$range"} || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "  𓆄 build-rules: checker did not finish (status $rc); skipped, push unaffected"
+    fi
+    return 0
+}
+
 gate_show_failure() {
     # The hook removes its temporary log at exit. Emit every retained line
     # before cleanup so later failures and unclassified linker details survive

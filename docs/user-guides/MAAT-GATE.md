@@ -61,3 +61,27 @@ remain authoritative.
 
 This command has no hook-install mode. `--pre-push` only consumes ref records
 when an already-configured caller explicitly invokes it.
+
+# `sirsi maat build-rules` (warn only)
+
+Checks the three build rules — reuse first, a different agent reviews, one build
+folder per line of work — and **warns; it never blocks**. Works in any git repo.
+
+```sh
+sirsi maat build-rules                          # upstream..HEAD, plus sibling folders of the repo
+sirsi maat build-rules --range A..B --no-folders
+sirsi maat build-rules --dir ~/Development      # folders to scan (repeatable; protected folders are skipped)
+sirsi maat build-rules --summary --since 168h   # counts per rule and repo: what would have been blocked
+```
+
+Commit trailers it looks for: `Reuses:` or `Evaluated-not-reused:` (when new source or
+script files are added), `Builder-Model:`, and `Reviewed-by:` (which must not name the
+writer: `Builder-Agent:`, `Builder-Model:` or the commit author; `Co-Authored-By:` is
+ignored). Docs, `changelog.d/`, `VERSION`, generated files, test data/tests and
+release-prep commits are exempt. The folder check only reports checkouts of one
+repository on the same branch or commit, with count and bytes; it deletes and moves
+nothing, and is bounded in time. Each result is one JSON line in
+`~/.sirsi/evidence/build-rules/build-rules.jsonl` (local only, bounded to 1 MiB; file
+names and counts, no contents). This repo's pre-push hook runs it as a warning:
+an error, a missing binary or a slow run prints one line and the push goes on.
+`MAAT_BUILD_RULES=off` skips it.
