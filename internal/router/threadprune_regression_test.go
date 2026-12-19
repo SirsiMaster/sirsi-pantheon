@@ -114,7 +114,7 @@ func TestStoreOnlySeededAndN2ProducedPruneFencesSurviveRegistration(t *testing.T
 		t.Fatalf("explicit N2-retired ID pin did not fail closed: %v", err)
 	}
 
-	// Leave a third aged terminal record for RegisterThread's own
+	// Leave a third aged terminal record for the compaction duty's own
 	// PruneClosed/SaveThreadRegistry pass; do not pre-prune this consumer case.
 	visible, err = LoadThreadRegistry(root)
 	if err != nil || len(visible.Threads) != 0 {
@@ -127,7 +127,7 @@ func TestStoreOnlySeededAndN2ProducedPruneFencesSurviveRegistration(t *testing.T
 	}
 
 	// An ordinary registration for the same stable conversation gets a fresh
-	// runtime ID, prunes the third terminal itself, and retains both older keys.
+	// runtime ID and retains both older keys; it no longer compacts (the duty does).
 	fresh, err := RegisterThread(root, &Thread{AgentID: produced.AgentID, Host: host,
 		MachineID: produced.MachineID, Surface: produced.Surface, SessionID: produced.SessionID})
 	if err != nil {
@@ -135,6 +135,9 @@ func TestStoreOnlySeededAndN2ProducedPruneFencesSurviveRegistration(t *testing.T
 	}
 	if fresh.ThreadID == "" || fresh.ThreadID == seed.ThreadID || fresh.ThreadID == produced.ThreadID || fresh.SessionID != produced.SessionID || fresh.Status != ThreadStatusActive {
 		t.Fatalf("fresh registration adopted retired identity: %+v", fresh)
+	}
+	if _, err := CompactTerminalThreads(root, time.Now().UTC()); err != nil {
+		t.Fatal(err)
 	}
 	visible, err = LoadThreadRegistry(root)
 	if err != nil || len(visible.Threads) != 1 || visible.Threads[fresh.ThreadID] == nil {

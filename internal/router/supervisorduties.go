@@ -152,6 +152,9 @@ func supervisorDuties() []SupervisorDuty {
 		{Name: "thread-quarantine", GoRun: func(routerRoot, repoRoot string) error {
 			return getThreadQuarantineFn()(routerRoot, repoRoot)
 		}, Cadence: time.Hour},
+		// Terminal-record compaction: the same TerminalRetention sweep every unpinned registration used
+		// to run, moved here so a session start never reads the whole thread history. One full read a day.
+		{Name: "thread-compaction", GoRun: RunThreadCompactionDuty, Cadence: 24 * time.Hour},
 	}
 }
 
