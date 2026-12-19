@@ -1297,6 +1297,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	lastParked := 0
 	taskReadLogged := false
 	lastBeat := time.Now()
+	holdAttended := cachedAttendedLive(attendedHoldTTL) // published hold label only; dispatch gates read live
 	// The in-flight consumer, or nil. Completion — not elapsed time — is what
 	// authorizes the next dispatch.
 	//
@@ -1390,7 +1391,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		} else if lane.LastOutcome == OutcomeProviderQuota {
 			lane.LastOutcome = OutcomeNoneYet
 		}
-		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWithScope(routerRoot, agentID, fruitless, nextDispatchAllowed)
+		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
 		if _, herr := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,

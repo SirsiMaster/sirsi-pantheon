@@ -291,6 +291,35 @@ func currentHold(routerRoot, agentID string, fruitless int, nextDispatchAllowed 
 }
 
 func currentHoldWithScope(routerRoot, agentID string, fruitless int, nextDispatchAllowed time.Time) (string, time.Time, string) {
+	return currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, func(root, agent string) bool {
+		return getAttendedLiveFn()(root, agent)
+	})
+}
+
+// attendedHoldTTL bounds how stale the attended probe behind the PUBLISHED hold label may be. The label
+// is display: ClassifyLane reads a fresh attended thread first and reports the lane LIVE whatever hold the
+// worker publishes, and the dispatch decision (attendedSessionOwnsInbox) never goes through this cache.
+// The probe lists every live thread (~745 KB over the relay), and the loop published it every minute.
+const attendedHoldTTL = 5 * time.Minute
+
+// cachedAttendedLive memoizes the attended probe for one loop (one agent) for attendedHoldTTL.
+func cachedAttendedLive(ttl time.Duration) func(routerRoot, agentID string) bool {
+	var (
+		at   time.Time
+		key  string
+		last bool
+	)
+	return func(routerRoot, agentID string) bool {
+		if k := routerRoot + "\x00" + agentID; k == key && !at.IsZero() && time.Since(at) < ttl {
+			return last
+		}
+		last = getAttendedLiveFn()(routerRoot, agentID)
+		key, at = routerRoot+"\x00"+agentID, time.Now()
+		return last
+	}
+}
+
+func currentHoldWith(routerRoot, agentID string, fruitless int, nextDispatchAllowed time.Time, attendedLive func(routerRoot, agentID string) bool) (string, time.Time, string) {
 	lane := fruitless >= wakeLoopFruitlessQuarantine
 	home, err := os.UserHomeDir()
 	fabric := err == nil && IsFabricQuarantined(home)
@@ -317,7 +346,7 @@ func currentHoldWithScope(routerRoot, agentID string, fruitless int, nextDispatc
 	if hold, _, _ := shouldDeferDispatch(); hold {
 		return HoldLoad, time.Time{}, ""
 	}
-	if getAttendedLiveFn()(routerRoot, agentID) {
+	if attendedLive(routerRoot, agentID) {
 		return HoldAttended, time.Time{}, ""
 	}
 	if consumerSlotsFull(routerRoot, agentID) {
