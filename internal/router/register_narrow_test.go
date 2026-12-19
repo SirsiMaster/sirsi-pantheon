@@ -1,7 +1,6 @@
 package router
 
 import (
-	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -395,5 +394,5 @@ func TestCompactionDutyIsScheduledOncePerDay(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal(fmt.Sprint("thread-compaction duty is not registered in supervisorDuties()"))
+	t.Fatal("thread-compaction duty is not registered in supervisorDuties()")
 }
