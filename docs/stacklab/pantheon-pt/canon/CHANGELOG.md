@@ -1,5 +1,9 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-18 — v0.24.191 release candidate
+
+- Short-lived thread commands no longer list the whole thread history (~7 MB, ~10 MB on the spool) on every run. A pinned `thread register --thread`, `setThreadFields`, the wake-loop read-back, `thread suspend`, the Gemma worker role check and `resolveCurrentAgent`/`resolveSelfThreadID` read one row or the live registry. The dead-PID and stray reapers, the stale-thread heal, the quarantine sweep, wake adoption and the resident-consumer check read the live registry and save only the rows they changed (`saveSweptRows`; a live-only registry is still refused by `SaveThreadRegistry`). `thread reconcile` drops from 3 whole-history reads to 1, the one it needs to mint successors from `reaped` rows. Unpinned register (compaction), prune, menubar prune and `thread discover` keep their full read. If the live set is empty the sweeps fall back to the full read so the one-time legacy import is unchanged. No new Store method.
+
 ## 2026-12-18 — v0.24.190 release candidate
 
 - `sirsi thread list` (without `--all`) now reads only the non-terminal thread registry (`LoadLiveThreadRegistry`) instead of the full ~7 MB history; the menu bar polls it. `--all` still reads everything. Output is unchanged: terminal rows were already dropped, and both reads exclude `pruned` rows. `thread discover` is left on the full read (it imports legacy records as a side effect).
