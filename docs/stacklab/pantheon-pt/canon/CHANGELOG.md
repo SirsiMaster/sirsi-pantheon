@@ -1,5 +1,11 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-19 — v0.24.193 release candidate
+
+- Spool relay idles at a 1 s full-pass backstop.
+- fix(router): an idle wake loop reads the live thread list once per five minutes, not once a minute — the attended probe behind its published hold label is memoized (dispatch gates still read live).
+- Router M1 floor passes on all three hosts.
+
 ## 2026-12-18 — v0.24.192 release candidate
 
 - Router M1 results updated.
