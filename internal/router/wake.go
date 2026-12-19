@@ -666,7 +666,7 @@ func setThreadAnswerRole(routerRoot, threadID string, granted bool) error {
 // setThreadFields applies set to one thread record with the fence-safe write described above.
 func setThreadFields(routerRoot, threadID string, set func(*Thread)) error {
 	return retryOnLostFenceErr(func() error {
-		reg, err := LoadThreadRegistry(routerRoot)
+		reg, err := loadThreadRegistryOne(routerRoot, threadID)
 		if err != nil {
 			return err
 		}
@@ -1207,7 +1207,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	}
 	// A returned in-memory record alone is not proof that the service persisted
 	// this native generation. Check the authoritative read before any dispatch.
-	persisted, err := LoadThreadRegistry(routerRoot)
+	persisted, err := loadThreadRegistryOne(routerRoot, thr.ThreadID)
 	if err != nil {
 		return fmt.Errorf("read back wake-loop registration: %w", err)
 	}
@@ -1712,7 +1712,7 @@ func wakeLoopInboxState(depth int, readErr error) (ThreadStatus, int, string) {
 // reaper snapshot and an old consumer must not own the replacement's identity.
 // Dead duplicates belong to the authoritative reaper, not registration.
 func adoptWorkerThread(routerRoot, agentID string, pid int) (*Thread, error) {
-	reg, err := LoadThreadRegistry(routerRoot)
+	reg, err := loadSweepRegistry(routerRoot, "") // non-terminal rows only are adoptable
 	if err != nil {
 		return nil, err
 	}
@@ -1752,7 +1752,7 @@ func adoptWorkerThread(routerRoot, agentID string, pid int) (*Thread, error) {
 	if adopted.MachineID == "" {
 		adopted.MachineID = thisMachine
 	}
-	if err := SaveThreadRegistry(routerRoot, reg); err != nil {
+	if err := saveSweptRows(routerRoot, reg, []string{adopted.ThreadID}); err != nil {
 		return nil, err
 	}
 	return adopted, nil

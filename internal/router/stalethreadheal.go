@@ -43,7 +43,9 @@ func RunStaleThreadReconcileDuty(routerRoot, repoRoot string) error {
 	// below only sees genuinely-stale live-PID or no-PID records.
 	_, _ = ReapDeadThreads(routerRoot)
 
-	reg, err := LoadThreadRegistry(routerRoot)
+	// Live rows only: a reaped record yields no mutation here (retro below returns ok=false for it), and
+	// closed ones are skipped, so the terminal history is never needed.
+	reg, err := loadSweepRegistry(routerRoot, "")
 	if err != nil {
 		return err
 	}
@@ -95,16 +97,16 @@ func RunStaleThreadReconcileDuty(routerRoot, repoRoot string) error {
 	// that if reaped ever became recoverable here, a successor would be minted
 	// into reg and then silently discarded, with no test failing. Counting every
 	// mutating action makes the guard survive that change.
-	mutated := 0
+	var changed []string
 	for _, o := range outcomes {
 		switch o.Action {
 		case ReconcileSuspendedStale, ReconcileMintedSuccessor:
-			mutated++
+			changed = append(changed, o.ThreadID, o.SuccessorID)
 		}
 	}
 
-	if mutated > 0 {
-		return SaveThreadRegistry(routerRoot, reg)
+	if len(changed) > 0 {
+		return saveSweptRows(routerRoot, reg, changed)
 	}
 	return nil
 }
