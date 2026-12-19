@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-19 — v0.24.199 release candidate
+
+- test: `TestOwnedUpdaterUnconfirmedCleanupReturnsBoundedUnknownAndLeavesReplayDebt` no longer flakes.
+- The router answered every `MaatReserve` / multi-reserve validation error (resource, holder, regime, start, est_end, a resource listed twice) and "duplicate reservation id" with HTTP 500 and logged nothing, so a client mistake looked like a server fault with no reason in the log. Validation now answers 400 and a duplicate id answers 409 (`ErrReservationRefused`); message text is unchanged, so older clients print the same line. The last 500 branch of `writeCallErr` now logs `method` and the error text, with postgres URLs, `host=`/`password=` pairs, `tcp ...` socket addresses and IPs redacted. A lost answer from `sirsi maat reserve` still creates a second row (unchanged).
+- Refs: ADR-120, commit 8aa15305 (typed refusals for Heartbeat/Extend/Release/Invalidate)
+- maat: `sirsi maat build-rules` — the three build rules, warn only.
+- maat: daily `build-rules` Horus duty — the build rules now cover every repo under the dev folder.
+
 ## 2026-12-19 — v0.24.198 release candidate
 
 - router: the informer can run over the router service, only for a lane the service attests is pinned to this Mac with enforcement on (rs-37 part B, PR 4 of 6).
