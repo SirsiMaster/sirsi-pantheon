@@ -209,7 +209,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
-		".github/workflows/release.yml": "3ba0d22d52f345edb2204d4ec0d0aec732111952d54337461920baff8b59ec14",
+		".github/workflows/release.yml": "12f4415858e27a4cf00be8421f1965fb41a85bc09e944e6c5251590f7b2b9928",
 		"scripts/prepare-cask-cli.py":   "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
 		"scripts/release-custody.py":    "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
 		"tools/signing/sirsi-sign":      "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba",
@@ -266,6 +266,8 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
 		{"delegated-client", ".github/workflows/release.yml", `      - name: Select delegated signing client`, "delegated-workflow-signing"},
 		{"delegated-enforced", ".github/workflows/release.yml", `[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`, "delegated-workflow-signing"},
+		{"modcache-env", ".github/workflows/release.yml", `      - name: Use release-only module cache`, "delegated-workflow-signing"},
+		{"modcache-preflight", ".github/workflows/release.yml", `bash scripts/ci-private-sdk.sh bash scripts/release-check-modcache.sh`, "delegated-workflow-signing"},
 		{"delegated-daemon", ".github/workflows/release.yml", `launchctl print "gui/$(id -u)/ai.sirsi.signd"`, "delegated-workflow-signing"},
 		{"cask-checkout", ".github/workflows/release.yml", `[[ "$(git rev-parse HEAD)" == "$COMMIT" ]] ||`, "cask-custody-workflow"},
 		{"cask-prepare", ".github/workflows/release.yml", `CLI="$(python3 -B scripts/prepare-cask-cli.py`, "cask-custody-workflow"},

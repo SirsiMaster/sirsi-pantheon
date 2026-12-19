@@ -39,6 +39,20 @@ class ReleaseAdmissionContract(unittest.TestCase):
             self.assertLess(source.index('      - name: ' + name),
                             source.index('      - name: Reserve exact source-bound release draft'))
 
+    def test_private_modcache_is_release_only_and_checked_before_reservation(self):
+        source = (ROOT / '.github/workflows/release.yml').read_text()
+        menubar = source.index('\n  menubar:\n')
+        names = ['Setup Go', 'Use release-only module cache',
+                 'Verify private modules in release module cache before reserving a draft',
+                 'Reserve exact source-bound release draft']
+        at = [source.index('      - name: ' + name, menubar) for name in names]
+        self.assertEqual(at, sorted(at))
+        env = source[at[1]:at[2]]
+        self.assertIn('echo "GOMODCACHE=$(bash scripts/release-prime-modcache.sh --print-dir)" >> "$GITHUB_ENV"', env)
+        preflight = source[at[2]:at[3]].split('      - name:', 2)[1]
+        self.assertIn('bash scripts/ci-private-sdk.sh bash scripts/release-check-modcache.sh', preflight)
+        self.assertIn('if: github.run_attempt == 1', preflight)
+
     def test_v164_excludes_npm_before_job_starts(self):
         source = (ROOT / '.github/workflows/release.yml').read_text()
         block = source.split('\n  publish-npm:\n', 1)[1]
