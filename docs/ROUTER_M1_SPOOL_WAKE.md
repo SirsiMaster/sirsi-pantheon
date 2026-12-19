@@ -215,3 +215,37 @@ rs-30's reason still holds: a connection that died across a sleep can hang a for
 - **R1-NC, negative control:** R1 on one host with `SIRSI_RELAY_REUSE=0`. Pass line: p50 rises by at least 20 ms. If it does not, R1 cannot credit this change.
 - **R2, after sleep:** on a host that has slept for at least 10 minutes, the first relay read after wake returns a correct answer within 10 s, with 0 errors. Not run until a host sleeps normally; no host is put to sleep for the test.
 - **R3, mutations unchanged:** unit test that two mutations open two connections, and that a mutation after a read does not reuse the read's connection.
+
+## R1 results on v0.24.192, 2026-12-18 23:45 ET: W1 PASS on all three hosts
+
+Connection reuse for pure reads shipped in #1680. Same probe, 50 calls per host, 0 errors. Direct p50 is still M0's figure.
+
+| Host | Relay p50 | p50 line | Relay p95 (line 150 ms) | Max | Verdict |
+|---|---|---|---|---|---|
+| M1 | 57.9 ms | 93.3 ms | 69.8 ms | 76.3 ms | PASS |
+| M5 | 55.4 ms | 95.5 ms | 78.9 ms | 233.9 ms | PASS |
+| Studio | 53.7 ms | 92.5 ms | 64.9 ms | 179.3 ms | PASS |
+
+### R1-NC: negative control — PASS
+
+M1, minutes later, with `SIRSI_RELAY_REUSE=0` set on the relay daemon, then restored.
+
+| Reuse | p50 | p95 |
+|---|---|---|
+| on | 59.6 ms | 78.5 ms |
+| off | 106.0 ms | 150.9 ms |
+| on again | 57.3 ms | 75.2 ms |
+
+p50 rises 46.4 ms with reuse off (registered line: at least 20 ms), so R1 credits this change.
+
+### What W1 measures now
+
+- The probe reads `LedgerSchemaVersion`, which #1680 also reclassified as a pure read; without that, the probe would not have used the pool. **W1 now describes pure reads only.** Mutations still dial fresh and were not measured; the reuse-off row is the nearest figure for them.
+- The probe reads back to back, so its connection stays warm. A lane's first read after more than 5 s without relay reads still pays for a fresh connection.
+- The change differs from the registered sketch in one way: a pooled read that times out is not resent, because the service accepts each signed nonce once and a resend could return a false 401. Dead connections are found by HTTP/2 pings instead.
+
+### Where this leaves the change
+
+- W1, W1-NC, W2 (p50 line) and W3 have each passed their registered lines. W2 and W3 were not repeated on v0.24.192. The W2 rerun's p95 tail is still unexplained.
+- R3 is covered by unit tests in `internal/routerstore/spool_reuse_test.go`.
+- **R2 (first read after a real sleep) has not been run.** It waits for a host to sleep normally.
