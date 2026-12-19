@@ -153,3 +153,65 @@ This is one run against one earlier run, so the drop is not attributed with cert
   - The Studio misses its p50 line by 0.5 ms.
 - W1 was not rerun on the M5. Re-measure it after the M5 installs v0.24.187.
 - The relay-side negative control has never been run.
+
+## Later on 2026-12-18 (ET): negative control, v0.24.188 to v0.24.191, and the cause of the residual
+
+Evidence is in the same folder. 50 calls per host and 0 errors in every W1 row below. Direct p50 is still M0's, so the p50 lines are M1 93.3, M5 95.5 and Studio 92.5 ms.
+
+### W1-NC: negative control — PASS
+
+Run on the M1 with the relay daemon's wake also turned off (Ma'at receipt `20261218T163511Z-m1-ra-53bffe32a046a9f8dafebd880f890e95`).
+
+| Relay wake | Client wake | p50 | p95 |
+|---|---|---|---|
+| on | on | 116.7 ms | 148.7 ms |
+| off | on | 158.3 ms | 191.7 ms |
+| off | off | 302.9 ms | 316.6 ms |
+
+With both off, p50 returns to 2 x 150 ms, as registered. So W1 can see the poll, and the earlier W1 results are not void.
+
+### W1 by release
+
+| Release (time) | M1 p50 / p95 | M5 p50 / p95 | Studio p50 / p95 |
+|---|---|---|---|
+| v0.24.187 (12:33) | not run at this time | 100.7 / 125.2 | not run at this time |
+| v0.24.188 (15:30) | 133.1 / 201.3 | 94.4 / 150.5 | 89.4 / 97.4 |
+| v0.24.189 (17:50) | 263.6 / 708.3 | 88.9 / 104.2 | 85.4 / 112.1 |
+| v0.24.190 (21:10) | 107.1 / 388.6 | 87.4 / 359.0 | 87.6 / 115.5 |
+| v0.24.191 (22:30) | 124.1 / 154.0 | 88.5 / 279.1 | 89.5 / 108.4 |
+
+**Verdict on v0.24.191: FAIL.** The Studio passes both lines. The M5 passes p50 and fails p95. The M1 fails both. These are single runs on working machines; the spread between rows is partly other traffic (v0.24.189 on the M1 ran while two callers were pulling 10 MB thread histories).
+
+### Correction: the M1 miss is not explained by host load
+
+The section above called the M1 result "consistent with host load". That was wrong as an explanation: the M1 measured 116.7 ms at load 4.4, the same as at load 8, and 124.1 ms at load about 4 on v0.24.191.
+
+### Cause of most of the residual: a new TLS connection per forward
+
+The relay dials a fresh connection for every forward (`DisableKeepAlives = true`, rs-30, #742). Measured with a small Go client against `/v1/healthz` (no credentials, 40 calls each, one run per host):
+
+| Host | Fresh p50 / p95 | Reused p50 / p95 | Cost of fresh at p50 |
+|---|---|---|---|
+| M1 | 84.9 / 123.5 ms | 41.6 / 152.0 ms | 43.3 ms |
+| M5 | 75.7 / 272.2 ms | 41.8 / 46.0 ms | 33.9 ms |
+| Studio | 73.9 / 87.1 ms | 43.5 / 47.2 ms | 30.4 ms |
+
+- DNS, TCP and TLS together are most of the 50 ms allowance before the spool does anything.
+- On the M5, TCP connect alone had a p95 of 210.6 ms, which is a likely source of its W1 p95 tail. That link is an inference, not a traced call.
+- File handling is not the M1's problem: in a traced probe the relay's own file operations took a few milliseconds, and file and directory operations time about the same on all three hosts.
+- The M1 pays about 10 ms more per fresh connection than the others. That leaves part of its gap unexplained.
+
+## Next change, registered before its code exists: reuse connections for pure reads only
+
+rs-30's reason still holds: a connection that died across a sleep can hang a forward, and for a mutation that means an unknown outcome. So:
+
+- **Mutations and blocking reads** keep dialing fresh, unchanged.
+- **Non-blocking pure reads** may reuse a pinned connection used within the last 5 s of wall-clock time. If it fails, the read is retried once on a fresh connection.
+- `SIRSI_RELAY_REUSE=0` in the relay's environment restores today's behaviour.
+
+### Tests
+
+- **R1, floor:** W1 as registered, same pass lines, on all three hosts after the release. Errors 0.
+- **R1-NC, negative control:** R1 on one host with `SIRSI_RELAY_REUSE=0`. Pass line: p50 rises by at least 20 ms. If it does not, R1 cannot credit this change.
+- **R2, after sleep:** on a host that has slept for at least 10 minutes, the first relay read after wake returns a correct answer within 10 s, with 0 errors. Not run until a host sleeps normally; no host is put to sleep for the test.
+- **R3, mutations unchanged:** unit test that two mutations open two connections, and that a mutation after a read does not reuse the read's connection.
