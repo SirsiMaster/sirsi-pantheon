@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.198] — 2026-12-19
+
+- **router: the informer can run over the router service, only for a lane the service attests is pinned to this Mac with enforcement on (rs-37 part B, PR 4 of 6).** A successful served `Wait` now carries an optional `lane_pin` object (`enforced`, `verdict`), computed by the service from the authenticated token's adopted machine id (no new verb or credential; a refused Wait carries none, and the relay spool forwards it unchanged). `sirsi router informer` over a `RemoteStore` (direct or through the relay spool) starts a consumer for a lane only on a fresh (under 60 s) `enforced=true` + `match`; an old service, enforcement off, unpinned, no machine id, mismatch, error or stale attestation holds new dispatch (the gate sits in the dispatch path, so the start-up pass and the backstop timer are held too), never kills a running consumer, logs once per state change and records `dispatch_held` in `router-informer-status.json` for `sirsi router doctor`. `ErrInformerRemoteBackendUnsupported` is removed. Still opt-in (`delivery.informer`) and default off; the local SQLite path is unchanged. Known gap: the delivery marker (`SetWake`) would be refused by a service running the Rule of Ra in `enforce` mode, because the informer's session has no registered thread.
+
+  Refs: ADR-065, docs/design/ADR065_INFORMER_AUTHORIZATION_DECISION.md, docs/user-guides/router-service.md
+
+- **router: token rotation now ends with `sirsi thread adopt`, and `sirsi router doctor` flags a token with no adopted machine id (task rotation-readopts-machine-id-20261219).** The Dec 2 and Dec 14 rotations left every live token with an empty machine id, so lane-pin enforcement would have protected nothing. The runbook now orders rotation as mint, install, revoke old, adopt (adopt before the revoke is `ErrAmbiguousHostToken`), and `thread adopt` says so when it hits that. A served `Wait` also stamps `machine_id_adopted` (a boolean, never the id); the doctor reads it with one 10 ms `Wait` on its own lane and prints a finding only on an explicit "not adopted". An old or unreachable service produces no finding and never fails the doctor; a Mac behind the relay spool is covered, because its client is the same RemoteStore over a file transport. No new verb or credential. There is no rotation tool in the repo (rotations were ad hoc scripts), so the runbook is the rotation step.
+
+  Refs: ADR-065, ADR-067, docs/runbooks/router-service-tokens-and-rollback.md
+
 ## [0.24.197] — 2026-12-19
 
 - perf(relay): large relay responses are gzip-compressed before they are written to the spool

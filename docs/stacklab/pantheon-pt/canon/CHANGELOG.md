@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-19 — v0.24.198 release candidate
+
+- router: the informer can run over the router service, only for a lane the service attests is pinned to this Mac with enforcement on (rs-37 part B, PR 4 of 6).
+- router: token rotation now ends with `sirsi thread adopt`, and `sirsi router doctor` flags a token with no adopted machine id (task rotation-readopts-machine-id-20261219).
+
 ## 2026-12-19 — v0.24.197 release candidate
 
 - perf(relay): large relay responses are gzip-compressed before they are written to the spool
