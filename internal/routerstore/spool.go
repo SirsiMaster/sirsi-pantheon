@@ -694,10 +694,12 @@ const EnvRelayReuse = "SIRSI_RELAY_REUSE"
 
 // Pooled-read tuning. The wall-clock gap check exists because Go timers use the
 // monotonic clock, which can stop across macOS sleep, so IdleConnTimeout alone
-// cannot prove an idle connection is still alive after a sleep.
+// cannot prove an idle connection is still alive after a sleep. Dead connections
+// are detected by HTTP/2 health pings, NOT a short header wait: a slow service
+// still answers pings, so a slow read keeps the fresh client's 20 s header wait.
 const (
 	pooledMaxIdleGap = 5 * time.Second
-	pooledHeaderWait = 5 * time.Second
+	pooledPingWait   = 2 * time.Second // SendPingTimeout and PingTimeout: a dead conn is found in ~4 s
 )
 
 // reusesConn reports whether method may use the pooled read client: pure reads
@@ -719,7 +721,8 @@ func relayReadClient(base string, baseTLS *tls.Config) (*http.Client, error) {
 	tr.DisableKeepAlives = false
 	tr.IdleConnTimeout = pooledMaxIdleGap
 	tr.MaxIdleConnsPerHost = 4
-	tr.ResponseHeaderTimeout = pooledHeaderWait
+	// ResponseHeaderTimeout stays at the fresh client's 20 s (from the shared constructor).
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingWait, PingTimeout: pooledPingWait}
 	return c, nil
 }
 
@@ -1848,6 +1851,13 @@ func (rl *Relay) ensureClients() error {
 	return nil
 }
 
+// isTimeout reports a deadline or timeout of any kind (header wait, client timeout,
+// dial or TLS handshake timeout).
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
+}
+
 // doPooledRead sends a pure read on ReadClient (no redirects, like every forward).
 // Before using the pool it compares WALL-clock time with the last successful
 // pooled use (Round(0) strips the monotonic reading); a gap over pooledMaxIdleGap,
@@ -1957,21 +1967,40 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	}
 	t0 := time.Now()
 	var resp *http.Response
+	pooledRetried := false
 	if rl.ReadClient != nil && !queued && reusesConn(req.Method) {
 		// Pure read on the pooled client. Retrying a failed attempt on the fresh
 		// client below is safe ONLY because this branch is gated on reusesConn
 		// (pure reads): no mutation can reach it.
 		resp, err = rl.doPooledRead(httpReq)
-		if err != nil {
+		// A lost connection (reset, closed, HTTP/2 ping timeout) is retried once
+		// on the fresh client. A TIMEOUT is not: a slow service has the request,
+		// and the signed nonce is single-use, so a resend would earn a false 401.
+		// Dial-phase failures never sent anything and take the rs-30 re-dial below.
+		if err != nil && !isTimeout(err) && !neverReachedService(err) {
 			rl.ReadClient.CloseIdleConnections()
-			rl.Log.Warn("relay: pooled read failed, retrying once on a fresh connection", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
+			rl.Log.Warn("relay: pooled read lost its connection, retrying once on a fresh connection", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
 			if hr2, berr := buildReq(); berr == nil {
-				if d := forwardClient.Timeout; d > 0 { // keep both attempts inside one client timeout
+				pooledRetried = true
+				if d := forwardClient.Timeout; d > 0 { // both attempts inside one client timeout
 					ctx, cancel := context.WithDeadline(context.Background(), t0.Add(d))
 					defer cancel()
 					hr2 = hr2.WithContext(ctx)
 				}
 				resp, err = forwardClient.Do(hr2)
+			}
+		}
+		if pooledRetried {
+			// The first copy may have reached the service and consumed its nonce.
+			// The relay cannot re-sign, so a 401 here (nonce replayed) or a second
+			// failure is not an answer: report a read failure and let the caller
+			// retry with a new signature.
+			if err != nil {
+				return unknown("pooled read lost its connection and the fresh retry failed: " + err.Error())
+			}
+			if resp.StatusCode == http.StatusUnauthorized {
+				_ = resp.Body.Close()
+				return unknown("pooled read lost its connection and its retry was refused (401, first copy may have been received)")
 			}
 		}
 	} else {

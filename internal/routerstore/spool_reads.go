@@ -20,6 +20,9 @@ var pureReads = map[string]bool{
 	"Wait":          true, // blocks on Inbox; "observes, never claims" (dispatch.go)
 	"MaatRead":      true,
 	"AudienceSince": true, "TaskLeaseEventsSince": true, "WakeLatencySamples": true,
+	// read-only constant of the service (Postgres: the version verified at open;
+	// SQLite: PRAGMA user_version on a mode=ro handle). Neither store writes.
+	"LedgerSchemaVersion": true,
 }
 
 // notPureReads is every other Store method: mutations, claims, leases, server-
@@ -60,7 +63,7 @@ var notPureReads = map[string]bool{
 	"MintScopedHostToken": true, "RevokeHostToken": true, "DiscardMintedToken": true,
 	"Close": true, "ListenNotify": true, "NotifyAgent": true, "NotifyPath": true,
 	"ExportItem": true, "ExportMarkdown": true, // write files
-	"ListLanePins": true, "ActiveLanePinMachines": true, "LedgerSchemaVersion": true,
+	"ListLanePins": true, "ActiveLanePinMachines": true,
 	// reads whose side-effect freedom is not verified (helpers, caches, probes):
 	// conservative, so they keep today's queue-and-hold behavior
 	"ObserveSessionThread": true, "MaatGetDelegation": true, "ImportReceiptPage": true,
