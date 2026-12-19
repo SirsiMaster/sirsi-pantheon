@@ -19,6 +19,7 @@ package routerstore
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -291,6 +292,9 @@ type spoolRequest struct {
 	Method  string            `json:"method"`
 	Headers map[string]string `json:"headers"` // X-Sirsi-* only; never Authorization
 	Body    []byte            `json:"body"`    // opaque bytes (base64 in the file): never re-validated as JSON
+	// Gzip marks a client that can read a response with body_gzip set. It is
+	// outside the signed headers and body; an old relay ignores it.
+	Gzip bool `json:"gzip,omitempty"`
 }
 
 // spoolResponse is one file in <spool>/<agent>/res/.
@@ -302,11 +306,15 @@ type spoolResponse struct {
 	Read   bool   `json:"read,omitempty"`
 	Status int    `json:"status"`
 	Body   []byte `json:"body"`
+	// BodyGzip means Body is gzip-compressed. Set only for a request that carried
+	// the Gzip mark; old clients ignore it and never see it.
+	BodyGzip bool `json:"body_gzip,omitempty"`
 	// Undelivered carries THIS lane's own refused-held-write notices (optional;
 	// old clients ignore it, old relays never set it).
 	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
 	outcomeUnknown bool
 	unsentRead     string // method name of a pure read that provably never reached the service
+	gzipOK         bool   // the request carried the Gzip mark (set by forward only; never guessed)
 }
 
 // SpoolDir returns the spool directory named by a spool:// URL, or "" when the
@@ -405,7 +413,7 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		body = b
 	}
-	req := spoolRequest{Method: method, Headers: map[string]string{}, Body: body}
+	req := spoolRequest{Method: method, Headers: map[string]string{}, Body: body, Gzip: true}
 	for k := range r.Header {
 		if strings.HasPrefix(k, "X-Sirsi-") {
 			req.Headers[k] = r.Header.Get(k)
@@ -519,6 +527,17 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			var sr spoolResponse
 			if uerr := json.Unmarshal(b, &sr); uerr != nil {
 				return nil, unknownResp("malformed: " + uerr.Error())
+			}
+			if sr.BodyGzip {
+				zr, zerr := gzip.NewReader(bytes.NewReader(sr.Body))
+				if zerr != nil {
+					return nil, unknownResp("malformed gzip body: " + zerr.Error())
+				}
+				plain, zerr := io.ReadAll(io.LimitReader(zr, spoolMaxResponse+1))
+				if zerr != nil {
+					return nil, unknownResp("malformed gzip body: " + zerr.Error())
+				}
+				sr.Body = plain
 			}
 			if len(sr.Body) > spoolMaxResponse {
 				return nil, unknownResp(fmt.Sprintf("body over %d bytes", spoolMaxResponse))
@@ -694,6 +713,13 @@ func newRelayHTTPClientFor(base string) (*http.Client, error) {
 // EnvRelayReuse=0 in the relay's environment disables the pooled read client:
 // every forward then dials fresh. Read once when the relay builds its clients.
 const EnvRelayReuse = "SIRSI_RELAY_REUSE"
+
+// EnvRelayGzip=0 in the relay's environment turns off response-body compression.
+// Read on every publish. Bodies at or under spoolGzipMin are never compressed.
+const (
+	EnvRelayGzip = "SIRSI_RELAY_GZIP"
+	spoolGzipMin = 32 << 10
+)
 
 // Pooled-read tuning. The wall-clock gap check exists because Go timers use the
 // monotonic clock, which can stop across macOS sleep, so IdleConnTimeout alone
@@ -1692,6 +1718,14 @@ func (rl *Relay) publish(agent, id string, sr spoolResponse) error {
 	if len(sr.Undelivered) > 0 {
 		sr.Read = false // notices ride this file: reading it is custody, not a no-op
 	}
+	if sr.gzipOK && len(sr.Body) > spoolGzipMin && os.Getenv(EnvRelayGzip) != "0" {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		_, _ = zw.Write(sr.Body)
+		if zw.Close() == nil && buf.Len() < len(sr.Body) {
+			sr.Body, sr.BodyGzip = buf.Bytes(), true
+		}
+	}
 	fileMode := os.FileMode(0o600)
 	if rl.TrustGroup != "" {
 		fileMode = 0o640
@@ -2109,7 +2143,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	}
 	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
 	unknownOutcome := resp.StatusCode == http.StatusBadGateway
-	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome}
+	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome, gzipOK: req.Gzip}
 }
 
 // isSweepableRead reports whether path is a response the relay marked as the
