@@ -29,6 +29,10 @@ type dirWaker struct {
 	keys map[int]string // directory fd -> key
 }
 
+// testWakerAdd (tests only) intercepts add: an error fails that registration,
+// watch=false records it without watching, so its events are never delivered.
+var testWakerAdd func(key string) (watch bool, err error)
+
 // newDirWaker returns (nil, nil) when SIRSI_SPOOL_WAKE=0, which is the rollback
 // lever and means pure polling.
 func newDirWaker() (*dirWaker, error) {
@@ -52,6 +56,16 @@ func (w *dirWaker) add(key, path string) error {
 	}
 	if _, ok := w.fds[key]; ok {
 		return nil
+	}
+	if h := testWakerAdd; h != nil {
+		watch, err := h(key)
+		if err != nil {
+			return err
+		}
+		if !watch {
+			w.fds[key] = -1 // registered but deaf: a missed event
+			return nil
+		}
 	}
 	fd, err := unix.Open(path, unix.O_EVTONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
