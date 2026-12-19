@@ -100,7 +100,8 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 	var orphanRow []int
 	err = retryOnLostFenceErr(func() error {
 		changes, orphans, orphanRow = nil, nil, nil
-		reg, err := LoadThreadRegistry(routerRoot)
+		// Only live rows can be parked, and "newest active" ignores terminal ones, so read the live set.
+		reg, err := loadSweepRegistry(routerRoot, "")
 		if err != nil {
 			return err
 		}
@@ -110,12 +111,19 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 		candidates := sorted
 		if threadID != "" {
 			t, ok := reg.Threads[threadID]
+			if (!ok || t == nil) && reg.liveOnly {
+				// A closed/reaped target is absent from the live set: read just that row so the
+				// refusal below still names its terminal status (it is never saved).
+				if one, oerr := loadThreadRegistryOne(routerRoot, threadID); oerr == nil {
+					t, ok = one.Threads[threadID], one.Threads[threadID] != nil
+				}
+			}
 			if !ok || t == nil {
 				return fmt.Errorf("thread %q not registered", threadID)
 			}
 			candidates = []*Thread{t}
 		}
-		dirty := false
+		var dirtyIDs []string
 		for _, t := range candidates {
 			single := threadID != ""
 			switch {
@@ -147,17 +155,17 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 				row.Action = QuarantineActionQuarantined
 				t.Quarantine = &ThreadQuarantine{At: now, By: by, Reason: reason, PriorStatus: t.Status}
 				t.Status = ThreadStatusQuarantined
-				dirty = true
+				dirtyIDs = append(dirtyIDs, t.ThreadID)
 				if row.Orphan {
 					orphans, orphanRow = append(orphans, t), append(orphanRow, len(changes))
 				}
 			}
 			changes = append(changes, row)
 		}
-		if !dirty {
+		if len(dirtyIDs) == 0 {
 			return nil
 		}
-		return SaveThreadRegistry(routerRoot, reg)
+		return saveSweptRows(routerRoot, reg, dirtyIDs)
 	})
 	if err != nil {
 		return nil, err

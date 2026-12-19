@@ -297,7 +297,7 @@ var residentConsumerThreadFn = residentConsumerThread
 // heartbeat-fresh, and self-declared ConsumerCapable — i.e. the resident is
 // publishing its own capability rather than having it inferred on its behalf.
 func residentConsumerThread(routerRoot, agentID string, now time.Time) (bool, string) {
-	reg, err := LoadThreadRegistry(routerRoot)
+	reg, err := LoadLiveThreadRegistry(routerRoot) // only active rows can credit the lane; terminal history adds nothing
 	if err != nil || reg == nil {
 		// Fail CLOSED. An unreadable registry is not evidence of a live
 		// consumer, and crediting the lane here would recreate exactly the

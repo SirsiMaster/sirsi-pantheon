@@ -769,7 +769,7 @@ func resolveCurrentAgent(routerRoot, override string) (string, string) {
 	}
 	// Sole-live-thread fallback: unambiguous only when exactly one non-terminal
 	// thread is registered on this host.
-	if reg, err := router.LoadThreadRegistry(routerRoot); err == nil {
+	if reg, err := router.LoadLiveThreadRegistry(routerRoot); err == nil { // terminal rows are skipped below
 		var candidates []string
 		seen := map[string]bool{}
 		now := time.Now().UTC()

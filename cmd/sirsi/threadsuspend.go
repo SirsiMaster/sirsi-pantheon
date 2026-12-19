@@ -91,7 +91,7 @@ func resolveSelfThreadID(routerRoot string) (string, error) {
 		return "", fmt.Errorf("resolve current session anchor: %w; pass --thread explicitly", err)
 	}
 	host, _ := os.Hostname()
-	reg, err := router.LoadThreadRegistry(routerRoot)
+	reg, err := router.LoadLiveThreadRegistry(routerRoot) // terminal rows are skipped below
 	if err != nil {
 		return "", err
 	}
@@ -145,7 +145,7 @@ pause, not a death). Idempotent.`,
 			return fmt.Errorf("--thread or --self is required")
 		}
 
-		reg, err := router.LoadThreadRegistry(routerRoot)
+		reg, err := router.LoadThreadRegistryOne(routerRoot, threadID)
 		if err != nil {
 			return err
 		}

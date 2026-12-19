@@ -528,7 +528,7 @@ func gemmaWorkerAnswerRoleGranted(routerRoot string) (bool, error) {
 // not merely a registry declaration, carries the lead's answering grant before
 // it can claim any item, including an ordinary text-draft request.
 func gemmaWorkerVerifyStampedAnswerRole(routerRoot, threadID string) error {
-	threads, err := router.LoadThreadRegistry(routerRoot)
+	threads, err := router.LoadThreadRegistryOne(routerRoot, threadID)
 	if err != nil {
 		return fmt.Errorf("read registered Gemma worker role: %w", err)
 	}

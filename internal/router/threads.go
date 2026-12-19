@@ -451,6 +451,62 @@ func loadThreadRegistryOneStore(store routerstore.Store, threadID string) (*Thre
 	return reg, nil
 }
 
+// LoadThreadRegistryOne is the exported one-row read for a command that acts on one known thread
+// (suspend, the Gemma worker's role check): same fence baseline as the full load, one GetThreadRecord.
+func LoadThreadRegistryOne(routerRoot, threadID string) (*ThreadRegistry, error) {
+	return loadThreadRegistryOne(routerRoot, threadID)
+}
+
+// loadSweepRegistry is the read behind every pass that only acts on non-terminal rows (the reapers, the
+// stale heal, the quarantine sweep, wake adoption). In store mode it fetches the live registry; the full
+// history was ~7 MB per call. An EMPTY live set falls back to the full load so the one-time legacy import
+// (which happens only when the store has no rows at all) is unchanged. Legacy file mode loads the whole
+// file, which is also what it saves. A live-only result must be saved with saveSweptRows.
+func loadSweepRegistry(routerRoot, agent string) (*ThreadRegistry, error) {
+	if routercfg.StoreWake() {
+		reg, err := LoadLiveThreadRegistry(routerRoot)
+		// A failed live read (e.g. no store file yet, which the full loader creates and seeds from the
+		// legacy file) also falls through, so a real store error resurfaces from the full load.
+		if err == nil && len(reg.Threads) > 0 {
+			return reg, nil
+		}
+	}
+	// A scoped sweep must not import other agents from a legacy registry.
+	// Preserve the pre-existing import behavior for legacy all-agent callers.
+	if agent != "" {
+		return LoadThreadRegistryReadOnly(routerRoot)
+	}
+	return LoadThreadRegistry(routerRoot)
+}
+
+// saveSweptRows persists ONLY the rows a sweep changed when it loaded the live registry. SaveThreadRegistry
+// refuses a live-only registry on purpose; this hands it a registry holding just the changed rows and their
+// load baselines, so the CAS fence is unchanged and no row that was not loaded can be deleted (a save only
+// deletes baseline rows missing from Threads).
+func saveSweptRows(routerRoot string, reg *ThreadRegistry, ids []string) error {
+	if reg.liveOnly {
+		rows := &ThreadRegistry{Threads: make(map[string]*Thread, len(ids)), baseline: make(map[string]routerstore.ThreadRecord, len(ids)), createOnly: reg.createOnly}
+		for _, id := range ids {
+			if t := reg.Threads[id]; t != nil {
+				rows.Threads[id] = t
+				if b, ok := reg.baseline[id]; ok {
+					rows.baseline[id] = b
+				}
+			}
+		}
+		reg = rows
+	}
+	return SaveThreadRegistry(routerRoot, reg)
+}
+
+func reapedIDs(rs []ReapedThread) []string {
+	ids := make([]string, len(rs))
+	for i, r := range rs {
+		ids[i] = r.ThreadID
+	}
+	return ids
+}
+
 func loadLegacyThreadRegistry(routerRoot string) (*ThreadRegistry, error) {
 	data, err := os.ReadFile(threadsPath(routerRoot))
 	if err != nil {
@@ -745,7 +801,10 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
 	load := LoadThreadRegistry
-	if t.ownRowOnly && t.ThreadID != "" && !t.EnsureCompatible {
+	// A pinned ThreadID only ever touches its own row (the session/PID reuse scans run for unpinned
+	// registrations), so it reads that row alone. Unpinned registration keeps the full read: it is the
+	// compaction pass and the reuse scan.
+	if t.ThreadID != "" && !t.EnsureCompatible {
 		id := t.ThreadID
 		load = func(root string) (*ThreadRegistry, error) { return loadThreadRegistryOne(root, id) }
 	}
@@ -1642,7 +1701,7 @@ func reapDeadThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		reaped = append(reaped, ReapedThread{ThreadID: t.ThreadID, AgentID: t.AgentID, PID: t.PID, State: state})
 	}
 	if len(reaped) > 0 {
-		if err := SaveThreadRegistry(routerRoot, reg); err != nil {
+		if err := saveSweptRows(routerRoot, reg, reapedIDs(reaped)); err != nil {
 			// Return nil, not reaped: the in-memory mutations were never persisted,
 			// so a caller checking len(reaped)>0 must not print a completion banner
 			// for a mutation that did not happen. Fail closed — no claim without
@@ -1768,7 +1827,7 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		retired = append(retired, ReapedThread{ThreadID: t.ThreadID, AgentID: t.AgentID, PID: t.PID, State: PIDStateOfThread(t)})
 	}
 	if len(retired) > 0 {
-		if err := SaveThreadRegistry(routerRoot, reg); err != nil {
+		if err := saveSweptRows(routerRoot, reg, reapedIDs(retired)); err != nil {
 			// Return nil, not retired: in-memory mutations were never persisted;
 			// a caller must not announce a completed sweep that did not persist
 			// (sirsi-io #18 amendment — same invariant as ReapDeadThreads).
@@ -1788,15 +1847,6 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		}
 	}
 	return retired, nil
-}
-
-// A scoped sweep must not import other agents from a legacy registry.
-// Preserve the pre-existing import behavior for legacy all-agent callers.
-func loadSweepRegistry(routerRoot, agent string) (*ThreadRegistry, error) {
-	if agent != "" {
-		return LoadThreadRegistryReadOnly(routerRoot)
-	}
-	return LoadThreadRegistry(routerRoot)
 }
 
 // boilerplateResumePrompts are the auto-generated continuation strings that carry
