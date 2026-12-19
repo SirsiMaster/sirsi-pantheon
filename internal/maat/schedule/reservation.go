@@ -447,16 +447,6 @@ func (l *Ledger) reserveAttempt(req Reservation, queue, claim bool) (ReserveResu
 // resource in turn against the accumulating rows and saves once for all of them
 // (multireserve.go), so the one decision procedure serves both.
 func (l *Ledger) admit(req Reservation, queue, claim bool, reservations []Reservation) ([]Reservation, bool, ReserveResult, error) {
-	// An exact retry of a request already committed (its answer was lost)
-	// returns the stored row untouched: no second row, no refreshed lease.
-	if !claim {
-		for _, existing := range reservations {
-			if existing.ID == req.ID && sameReserveRequest(existing, req) {
-				row := existing
-				return reservations, false, ReserveResult{Granted: row.Status == StatusActive, Queued: row.Status == StatusQueued, Reservation: &row}, nil
-			}
-		}
-	}
 	// ADR-120 §2: a delegated resource is admitted by the pod authority
 	// (ReserveAsAuthority), not here. This is the single admission chokepoint
 	// every Reserve (local or server-transactional) goes through. A caller
@@ -869,27 +859,6 @@ func (l *Ledger) Status(resource string) ([]Reservation, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Start > out[j].Start })
 	return out, nil
-}
-
-// sameReserveRequest reports whether stored is the live row an identical
-// Reserve request created. Only the caller's own fields count; Cores, Share
-// and Reason are the admission's answer, not the ask. Terminal rows never
-// match: a finished reservation is not "granted" to a retry. A queued row's
-// lease is capped at queueing, so its TTL is not compared.
-func sameReserveRequest(stored, req Reservation) bool {
-	if stored.Status != StatusActive && stored.Status != StatusQueued {
-		return false
-	}
-	ttl := req.LeaseTTLSec
-	if ttl == 0 {
-		ttl = 120 // admit's default
-	}
-	return stored.Resource == req.Resource && stored.Holder == req.Holder &&
-		stored.Work == req.Work && stored.Regime == req.Regime &&
-		stored.Priority == req.Priority && stored.Repro == req.Repro &&
-		stored.Start == req.Start && stored.EstEnd == req.EstEnd &&
-		stored.ExemptPID == req.ExemptPID &&
-		(stored.Status == StatusQueued || stored.LeaseTTLSec == ttl)
 }
 
 func validate(r Reservation) error {

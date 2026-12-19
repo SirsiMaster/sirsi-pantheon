@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +94,7 @@ func TestMaatReserveRefusalsAreClientErrorsOverHTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("duplicate id with a different request is a 409 refusal", func(t *testing.T) {
+	t.Run("duplicate id is a 409 refusal", func(t *testing.T) {
 		first := maatRequest(backend, "dup-1", "m3", "holder-a")
 		if res, err := rs.MaatReserve(first, false); err != nil || !res.Granted {
 			t.Fatal(res, err)
@@ -106,6 +105,13 @@ func TestMaatReserveRefusalsAreClientErrorsOverHTTP(t *testing.T) {
 		if !errors.Is(err, schedule.ErrReservationRefused) || !strings.Contains(err.Error(), "duplicate reservation id dup-1") {
 			t.Fatalf("want ErrReservationRefused with the historical text, got %v", err)
 		}
+		// An identical request is refused too: no retry path, one row.
+		if _, err := rs.MaatReserve(first, false); !errors.Is(err, schedule.ErrReservationRefused) {
+			t.Fatalf("identical duplicate must be refused: %v", err)
+		}
+		if rows, _ := backend.MaatRead("status", "m3"); len(rows) != 1 {
+			t.Fatalf("want one row, got %d", len(rows))
+		}
 		other = first
 		other.Holder = "holder-b"
 		if _, err := rs.MaatReserve(other, false); !errors.Is(err, schedule.ErrReservationRefused) {
@@ -115,27 +121,6 @@ func TestMaatReserveRefusalsAreClientErrorsOverHTTP(t *testing.T) {
 
 	if l := logs(); strings.Contains(l, "(500)") {
 		t.Fatalf("client mistakes must not reach the 500 branch: %s", l)
-	}
-}
-
-func TestMaatReserveExactRetryReturnsStoredResult(t *testing.T) {
-	backend, rs, _ := reserveHarness(t, nil)
-	req := maatRequest(backend, "retry-1", "m4", "holder-a")
-	first, err := rs.MaatReserve(req, false)
-	if err != nil || !first.Granted {
-		t.Fatal(first, err)
-	}
-	time.Sleep(1100 * time.Millisecond) // a refreshed lease would show as a later heartbeat
-	again, err := rs.MaatReserve(req, false)
-	if err != nil || !again.Granted || again.Reservation == nil {
-		t.Fatalf("exact retry must return the stored grant: %+v %v", again, err)
-	}
-	if !reflect.DeepEqual(again.Reservation, first.Reservation) {
-		t.Fatalf("stored row changed:\n first %+v\n again %+v", first.Reservation, again.Reservation)
-	}
-	rows, _ := backend.MaatRead("status", "m4")
-	if len(rows) != 1 || rows[0].HeartbeatAt != first.Reservation.HeartbeatAt {
-		t.Fatalf("want one row with the original lease, got %+v", rows)
 	}
 }
 
