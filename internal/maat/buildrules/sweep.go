@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,11 +23,22 @@ const (
 	SweepTimeout    = 30 * time.Second // whole sweep
 	sweepRepoTimout = 5 * time.Second  // one repo
 	sweepFolderTime = 10 * time.Second // the folder rule, once per sweep
-	// ponytail: only the newest 200 new commits per repo per sweep are judged; raise if a repo
-	// ever lands more than 200 commits a day.
-	maxSweepCommits = 200
 	sweepAgent      = "build-rules-sweep"
 )
+
+// SweepStart: the sweep judges only commits whose committer date is at or after this instant
+// (owner decision 2026-12-19: the build rules start on 2026-12-20; history before the rules is
+// never held against anyone, however far behind a clone's remote-tracking ref is). The date is
+// checked per commit, not with git's --since/--max-age, which can stop walking at an old-dated
+// commit and so hide newer ones above it when dates are out of order.
+var SweepStart = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+
+// sweepCap bounds the commits judged per repo per sweep: the newest sweepCap since the start.
+// ponytail: raise if a repo ever lands more than 200 commits a day; the skipped count is reported.
+var sweepCap = 200
+
+// judgeHook runs after each judged commit (tests use it to expire the context mid-repo).
+var judgeHook = func(string) {}
 
 // SweepOptions selects what Sweep reads and records. Dirs empty = DefaultDevDir().
 type SweepOptions struct {
@@ -122,7 +134,7 @@ func defaultBranchTip(ctx context.Context, dir string) (string, error) {
 	return "", errors.New("no origin/HEAD, origin/main or origin/master ref")
 }
 
-type sweepStats struct{ repos, first, judged, warns, resets, errs int }
+type sweepStats struct{ repos, first, judged, warns, resets, errs, preRules, capped int }
 
 // sweepRepo judges the commits new on the default branch since state[id]. It advances
 // state[id] only when every new commit was judged.
@@ -149,12 +161,31 @@ func sweepRepo(ctx context.Context, dir, id, name string, state map[string]strin
 		st.resets++
 		return nil, nil
 	}
-	revs, err := git(ctx, dir, "rev-list", "--no-merges", "--reverse", "-n", fmt.Sprint(maxSweepCommits), last+".."+tip)
+	revs, err := git(ctx, dir, "log", "--no-merges", "--reverse", "--format=%H %ct", last+".."+tip)
 	if err != nil {
 		return nil, err
 	}
+	var shas []string // oldest first
+	for _, l := range strings.Split(string(revs), "\n") {
+		sha, ct, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.ParseInt(ct, 10, 64); err != nil || time.Unix(n, 0).Before(SweepStart) {
+			st.preRules++ // before the rules existed (or an unreadable date): never judged
+			continue
+		}
+		shas = append(shas, sha)
+	}
+	if n := len(shas) - sweepCap; n > 0 {
+		st.capped += n
+		shas = shas[n:]
+	}
 	var all []Finding
-	for _, sha := range strings.Fields(string(revs)) {
+	for _, sha := range shas {
+		if ctx.Err() != nil {
+			return all, ctx.Err() // findings so far are kept; state is already at the last judged commit
+		}
 		fs, err := CheckRange(ctx, dir, sha+"^!", false) // one commit on its own; merged, so a missing reviewer warns
 		if err != nil {
 			return all, err
@@ -165,6 +196,11 @@ func sweepRepo(ctx context.Context, dir, id, name string, state map[string]strin
 			}
 		}
 		st.judged++
+		// Progress survives a timeout: the next sweep continues after this commit.
+		// ponytail: exact for linear (squash-merge) history; if a merge-commit history is cut off
+		// mid-sweep, a side branch's commits may be judged once more (same key, --summary counts once).
+		state[id] = sha
+		judgeHook(sha)
 	}
 	state[id] = tip
 	return all, nil
@@ -215,7 +251,8 @@ func Sweep(ctx context.Context, o SweepOptions, out io.Writer) error {
 		dir := dirs[id]
 		rctx, rcancel := context.WithTimeout(ctx, sweepRepoTimout)
 		name := repoName(rctx, dir)
-		fs, err := sweepRepo(rctx, dir, id, name, state, &st, out)
+		// The state key is a hash: an origin URL can carry a credential and is never written.
+		fs, err := sweepRepo(rctx, dir, shortKey(id), name, state, &st, out)
 		rcancel()
 		st.repos++
 		for i := range fs {
@@ -242,8 +279,8 @@ func Sweep(ctx context.Context, o SweepOptions, out io.Writer) error {
 	if err := Append(o.Evidence, all, MaxEvidenceBytes); err != nil {
 		fail("evidence write", err)
 	}
-	fmt.Fprintf(out, "𓆄 build-rules sweep: %d repos, %d first-sight, %d new commits judged, %d warnings, %d history resets, %d errors\n",
-		st.repos, st.first, st.judged, st.warns, st.resets, st.errs)
+	fmt.Fprintf(out, "𓆄 build-rules sweep: %d repos, %d first-sight, %d new commits judged, %d warnings, %d history resets, %d errors; skipped %d from before %s, %d over the cap of %d\n",
+		st.repos, st.first, st.judged, st.warns, st.resets, st.errs, st.preRules, SweepStart.Format("2006-01-02"), st.capped, sweepCap)
 	return firstErr
 }
 

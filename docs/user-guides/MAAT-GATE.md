@@ -105,10 +105,17 @@ The same pass runs daily as Horus supervisor duty `build-rules`. For each reposi
 worktree or clone of one repository counts once) it reads the refs already present
 (`origin/HEAD`, else `origin/main`, else `origin/master`; it never fetches or checks
 out) and judges each commit that is new since the last sweep **on its own**, as merged
-commits (a missing `Reviewed-by:` warns). The last-seen commit per repo is kept in
-`sweep-state.json` beside the evidence file: first sight of a repo records the tip and
-judges nothing older; if the last-seen commit is no longer an ancestor, the sweep
-resets to the tip and prints one line. The one-build-folder rule runs once per sweep
+commits (a missing `Reviewed-by:` warns). Only commits with a committer date of
+**2026-12-20 or later** are judged (owner decision 2026-12-19: history from before the
+rules is never held against anyone, however far behind a clone is); the date is checked
+per commit, so an old-dated commit cannot hide newer ones. The last-seen commit per repo
+is kept in `sweep-state.json` beside the evidence file, keyed by a hash of the repo (an
+origin URL may carry a credential and is never written). It is saved after each judged
+commit, so a sweep cut short by its time bound continues where it stopped. First sight
+of a repo records the tip and judges nothing older; if the last-seen commit is no longer
+an ancestor, the sweep resets to the tip and prints one line. At most the newest 200 new
+commits per repo are judged per sweep; the summary line says how many were skipped
+(before the start date, or over the cap). The one-build-folder rule runs once per sweep
 for the dev folder. Bounded to 30 s overall and 5 s per repo, at low priority; a repo
 that cannot be read costs one line. It writes only the local evidence and state files
 and sends nothing.

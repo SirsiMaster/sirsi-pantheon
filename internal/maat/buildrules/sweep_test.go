@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,9 +16,18 @@ import (
 // devRepo makes a repo under dev with a fake origin (a remote url and a refs/remotes/origin/main
 // ref, never a real fetch). land() commits on main and moves the fake origin ref to it.
 type devRepo struct {
-	t         *testing.T
-	dir, name string
+	t              *testing.T
+	dir, name, url string
+	date           string // committer date of the next commits; defaults to after SweepStart
 }
+
+const (
+	afterStart  = "2027-01-02T12:00:00Z"
+	beforeStart = "2026-12-01T12:00:00Z"
+	fakeSecret  = "s3cr3tTOKEN"
+)
+
+func originURL(name string) string { return "https://user:" + fakeSecret + "@x.test/" + name + ".git" }
 
 func newDevRepo(t *testing.T, dev, name string) *devRepo {
 	t.Helper()
@@ -26,19 +36,27 @@ func newDevRepo(t *testing.T, dev, name string) *devRepo {
 		t.Fatal(err)
 	}
 	gitc(t, dir, "init", "-q", "-b", "main")
-	gitc(t, dir, "remote", "add", "origin", "https://x.test/"+name+".git")
-	r := &devRepo{t, dir, name}
+	gitc(t, dir, "remote", "add", "origin", originURL(name)) // a fake credential rides in the origin URL
+	r := &devRepo{t, dir, name, originURL(name), afterStart}
 	r.land(spec{subject: "seed", files: map[string]string{"seed.txt": "x"}})
 	return r
 }
 
+// commit makes one commit with the repo's current committer/author date.
 func (r *devRepo) commit(c spec) string {
 	for p, body := range c.files {
 		_ = os.MkdirAll(filepath.Dir(filepath.Join(r.dir, p)), 0o755)
 		_ = os.WriteFile(filepath.Join(r.dir, p), []byte(body), 0o644)
 		gitc(r.t, r.dir, "add", p)
 	}
-	gitc(r.t, r.dir, "commit", "-q", "-m", c.subject+"\n\n"+c.trailers)
+	cmd := exec.Command("git", "-c", "user.name=Writer", "-c", "user.email=writer@x.test", "-c", "commit.gpgsign=false",
+		"commit", "-q", "-m", c.subject+"\n\n"+c.trailers)
+	cmd.Dir = r.dir
+	cmd.Env = append(gitEnv(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_COMMITTER_DATE="+r.date, "GIT_AUTHOR_DATE="+r.date)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		r.t.Fatalf("commit: %v\n%s", err, out)
+	}
 	return strings.TrimSpace(gitc(r.t, r.dir, "rev-parse", "HEAD"))
 }
 
@@ -182,7 +200,7 @@ func TestSweepRewrittenHistoryResets(t *testing.T) {
 	if got := commitResults(readEvidence(t, ev), "alpha"); got[tip] != nil {
 		t.Fatalf("rewritten range was judged: %v", got)
 	}
-	if st := loadState(StatePath(ev)); st["https://x.test/alpha.git"] != tip {
+	if st := loadState(StatePath(ev)); st[shortKey(originURL("alpha"))] != tip {
 		t.Fatalf("state = %v, want reset to %s", st, tip)
 	}
 }
@@ -211,7 +229,7 @@ func TestSweepCountsWorktreesAndFolderRuleOnce(t *testing.T) {
 	// a second worktree whose name sorts before the main checkout's
 	gitc(t, r.dir, "worktree", "add", "-q", "-b", "other2", filepath.Join(dev, "0-wt-alpha"))
 	ids, dirs := discoverRepos([]string{dev})
-	if len(ids) != 2 || dirs["https://x.test/alpha.git"] != r.dir {
+	if len(ids) != 2 || dirs[originURL("alpha")] != r.dir {
 		t.Fatalf("discovered %v %v, want 2 repos with alpha's main checkout", ids, dirs)
 	}
 	out, err := sweepOnce(t, dev, ev)
