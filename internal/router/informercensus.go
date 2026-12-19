@@ -86,6 +86,11 @@ type LanePushStatus struct {
 	// and LastErr are never touched by it, and At is empty on a record that holds
 	// only a quarantine.
 	QuarantinedSince string `json:"quarantined_since,omitempty"`
+	// DispatchHeld is why a lane served over the router SERVICE may not start new
+	// consumers (rs-37 B PR 4): the service has not attested, fresh, that the lane
+	// is pinned to this machine with enforcement on. Empty when authorized, and
+	// never set for a local store. Like QuarantinedSince it is not a push outcome.
+	DispatchHeld string `json:"dispatch_held,omitempty"`
 }
 
 var informerStatusMu sync.Mutex
@@ -113,6 +118,18 @@ func setInformerQuarantine(agentID, since string) {
 			return false
 		}
 		s.QuarantinedSince = since
+		return true
+	})
+}
+
+// setInformerDispatchHeld records (why != "") or clears (why == "") the lane's
+// remote-authorization hold, writing only on a change.
+func setInformerDispatchHeld(agentID, why string) {
+	updateInformerStatus(agentID, func(s *LanePushStatus) bool {
+		if s.DispatchHeld == why {
+			return false
+		}
+		s.DispatchHeld = why
 		return true
 	})
 }
@@ -190,6 +207,9 @@ func InformerFindings(reg *Registry) []string {
 		}
 		if ok && s.QuarantinedSince != "" {
 			out = append(out, fmt.Sprintf("lane %s QUARANTINED by the informer since %s: dispatching stopped after repeated no-progress consumers — it needs a human, not another spawn", id, s.QuarantinedSince))
+		}
+		if ok && s.DispatchHeld != "" {
+			out = append(out, fmt.Sprintf("lane %s HELD by the informer: new dispatch is off until the router service attests the lane is pinned to this machine with enforcement on (%s)", id, s.DispatchHeld))
 		}
 	}
 	return out

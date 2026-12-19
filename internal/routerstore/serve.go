@@ -669,17 +669,22 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		// 7c. a writer too old to know answer_role cannot erase it.
 		s.keepAnswerRole(name, in)
 	}
+	var lanePin *LanePinAttestation
 	if name == "Wait" && len(in) == 3 {
 		if d, ok := in[2].Interface().(time.Duration); ok && (d <= 0 || d > s.opts.MaxWait) {
 			in[2] = reflect.ValueOf(s.opts.MaxWait)
 		}
 		// Lane-to-Mac pin: the verdict is always counted (report-only log line unchanged). It changes the
 		// outcome only when ServerOptions.LanePinEnforce is on and the verdict is exactly a mismatch.
-		if v, refuse := s.observeLanePin(in[1].String(), tokenMachineID); refuse {
+		v, refuse := s.observeLanePin(in[1].String(), tokenMachineID)
+		if refuse {
 			s.logf("lane-pin: REFUSED Wait for %s from %s@%s (verdict %s)", in[1].String(), sess.Agent, sess.Host, v)
 			writeErr(w, http.StatusForbidden, "ErrLanePinMismatch", s.lanePinMismatchMessage(in[1].String(), tokenMachineID))
 			return
 		}
+		// The attestation (rs-37 B PR 4): the verdict just computed from THIS bearer's adopted machine id, and
+		// whether the service enforces it. Stamped on the success response below, never from the caller.
+		lanePin = &LanePinAttestation{Enforced: s.opts.LanePinEnforce, Verdict: string(v)}
 	}
 
 	// Delegation administration stays off the scoped lane API. Pod grants and
@@ -950,7 +955,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.TouchSession(sess.ID)
 	}
 
-	resp := wireResponse{Result: make([]json.RawMessage, 0, len(results))}
+	resp := wireResponse{Result: make([]json.RawMessage, 0, len(results)), LanePin: lanePin}
 	for _, rv := range results {
 		b, err := json.Marshal(rv.Interface())
 		if err != nil {

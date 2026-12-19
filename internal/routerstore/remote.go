@@ -120,7 +120,24 @@ type wireRequest struct {
 type wireResponse struct {
 	Result []json.RawMessage `json:"result,omitempty"`
 	Error  *wireError        `json:"error,omitempty"`
+	// LanePin is stamped by the service on a successful Wait only (ADR-065 rs-37 B PR 4). Additive: an old client
+	// ignores it, and an old service omits it, which the informer reads as "no attestation".
+	LanePin *LanePinAttestation `json:"lane_pin,omitempty"`
 }
+
+// LanePinAttestation is the service's statement about one Wait: whether lane-pin enforcement is on, and the
+// verdict (a LanePinVerdict name) for the lane the caller waited on, computed from the bearer token the service
+// authenticated. Nothing in it comes from the caller. Enforcement refuses only a mismatch, so only
+// Enforced && Verdict == LanePinMatch proves the lane is pinned to the caller's machine.
+type LanePinAttestation struct {
+	Enforced bool   `json:"enforced"`
+	Verdict  string `json:"verdict"`
+}
+
+// NotifyPollInterval is the Wait long-poll length ListenNotify uses.
+const NotifyPollInterval = 25 * time.Second
+
+type attestSlotKey struct{}
 
 // RemoteStore is the Store implementation that speaks to `sirsi router serve`.
 type RemoteStore struct {
@@ -731,6 +748,9 @@ func (rs *RemoteStore) do(ctx context.Context, method string, args []any, sess *
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("routerstore: remote %s: HTTP %d", method, resp.StatusCode)
 	}
+	if slot, ok := ctx.Value(attestSlotKey{}).(**LanePinAttestation); ok {
+		*slot = wr.LanePin
+	}
 	if len(wr.Result) != len(outs) {
 		return fmt.Errorf("routerstore: remote %s: expected %d results, got %d", method, len(outs), len(wr.Result))
 	}
@@ -810,28 +830,54 @@ func (rs *RemoteStore) ListAll(ctx context.Context) ([]Item, error) {
 // Wait is a long poll: the server blocks up to timeout on the store's own
 // Wait and answers true when work landed.
 func (rs *RemoteStore) Wait(ctx context.Context, agent string, timeout time.Duration) (bool, error) {
+	woke, _, err := rs.WaitAttested(ctx, agent, timeout)
+	return woke, err
+}
+
+// WaitAttested is Wait plus the service's lane-pin attestation for agent. The attestation is nil when the service
+// did not stamp one (an old service) and on any error, including ErrLanePinMismatch.
+func (rs *RemoteStore) WaitAttested(ctx context.Context, agent string, timeout time.Duration) (bool, *LanePinAttestation, error) {
 	if timeout <= 0 {
 		timeout = time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout+10*time.Second)
 	defer cancel()
+	var att *LanePinAttestation
+	ctx = context.WithValue(ctx, attestSlotKey{}, &att)
 	var woke bool
 	err := rs.callCtx(ctx, "Wait", []any{agent, timeout}, &woke)
-	return woke, err
+	if err != nil {
+		att = nil
+	}
+	return woke, att, err
 }
 
 // ListenNotify has no cross-process FIFO over HTTP; it is a goroutine that
 // long-polls Wait and pulses the channel, backing off when the service is
 // unreachable. Closing ctx stops it.
 func (rs *RemoteStore) ListenNotify(ctx context.Context, agent string) (<-chan struct{}, error) {
+	return rs.ListenNotifyAttested(ctx, agent, nil)
+}
+
+// ListenNotifyAttested is ListenNotify that also reports every Wait's outcome to onWait (which may be nil). The
+// first poll is short so a caller waiting on its first attestation is not held for a full long-poll.
+func (rs *RemoteStore) ListenNotifyAttested(ctx context.Context, agent string, onWait func(*LanePinAttestation, error)) (<-chan struct{}, error) {
 	ch := make(chan struct{}, 1)
 	go func() {
 		defer close(ch)
+		poll := NotifyPollInterval
+		if onWait != nil {
+			poll = time.Second
+		}
 		for {
 			if ctx.Err() != nil {
 				return
 			}
-			woke, err := rs.Wait(ctx, agent, 25*time.Second)
+			woke, att, err := rs.WaitAttested(ctx, agent, poll)
+			poll = NotifyPollInterval
+			if onWait != nil && ctx.Err() == nil {
+				onWait(att, err)
+			}
 			if err != nil {
 				select {
 				case <-ctx.Done():

@@ -52,7 +52,7 @@ func TestInformerPidFile_OnlyWhileServing(t *testing.T) {
 			go func() {
 				done <- serveInformer(ctx, root, registryOf(tc.cfgs...), func(context.Context, string) (<-chan struct{}, error) {
 					return make(chan struct{}), nil
-				})
+				}, nil)
 			}()
 			if !tc.wantServe {
 				if err := <-done; err != nil {
