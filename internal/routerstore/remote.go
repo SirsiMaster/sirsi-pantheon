@@ -123,6 +123,9 @@ type wireResponse struct {
 	// LanePin is stamped by the service on a successful Wait only (ADR-065 rs-37 B PR 4). Additive: an old client
 	// ignores it, and an old service omits it, which the informer reads as "no attestation".
 	LanePin *LanePinAttestation `json:"lane_pin,omitempty"`
+	// MachineIDAdopted is stamped with LanePin: whether the bearer token has adopted a machine id (never the id).
+	// A pointer so an old service (field absent) reads as unknown, not as "not adopted".
+	MachineIDAdopted *bool `json:"machine_id_adopted,omitempty"`
 }
 
 // LanePinAttestation is the service's statement about one Wait: whether lane-pin enforcement is on, and the
@@ -138,6 +141,21 @@ type LanePinAttestation struct {
 const NotifyPollInterval = 25 * time.Second
 
 type attestSlotKey struct{}
+type adoptedSlotKey struct{}
+
+// TokenMachineIDAdopted reports whether the service says this client's host token has adopted a machine id, from
+// one short served Wait on the client's own lane (no new verb). nil with a nil error = the service did not say
+// (an old service); an error means the service could not be asked. Read-only.
+func (rs *RemoteStore) TokenMachineIDAdopted(ctx context.Context) (*bool, error) {
+	var adopted *bool
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, adoptedSlotKey{}, &adopted), rs.perCall+time.Second)
+	defer cancel()
+	var woke bool
+	if err := rs.callCtx(ctx, "Wait", []any{rs.agent, 10 * time.Millisecond}, &woke); err != nil {
+		return nil, err
+	}
+	return adopted, nil
+}
 
 // RemoteStore is the Store implementation that speaks to `sirsi router serve`.
 type RemoteStore struct {
@@ -750,6 +768,9 @@ func (rs *RemoteStore) do(ctx context.Context, method string, args []any, sess *
 	}
 	if slot, ok := ctx.Value(attestSlotKey{}).(**LanePinAttestation); ok {
 		*slot = wr.LanePin
+	}
+	if slot, ok := ctx.Value(adoptedSlotKey{}).(**bool); ok {
+		*slot = wr.MachineIDAdopted
 	}
 	if len(wr.Result) != len(outs) {
 		return fmt.Errorf("routerstore: remote %s: expected %d results, got %d", method, len(outs), len(wr.Result))

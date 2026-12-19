@@ -11,7 +11,7 @@ is reachable over the wire.*
 | Mint a token for a machine | `sirsi router token mint <hostname> --label "<what it is>" --store <backend>` — prints `SIRSI_ROUTER_TOKEN=…` **once**; only its hash is stored |
 | List tokens | `sirsi router token list --store <backend>` (ids, hosts, labels, state; never plaintext) |
 | Revoke a machine | `sirsi router token revoke <token-id> --store <backend>` — that host's next request fails; every session minted under that host is revoked; no other host notices |
-| Rotate a machine | mint the new token, install it on the machine (`SIRSI_ROUTER_TOKEN`), confirm `sirsi router status` works, then revoke the old id |
+| Rotate a machine | mint the new token, install it on the machine (`SIRSI_ROUTER_TOKEN`), confirm `sirsi router status` works, revoke the old id, **then on that machine run `sirsi thread adopt` and confirm `sirsi router doctor` shows no machine-id finding** (a new token has no machine id, and lane-pin checks treat that as allowed). Adopt must come after the revoke: with both tokens live it fails `ErrAmbiguousHostToken`, and an id held by another live token fails `ErrMachineIDClaimed`. A rotation is not done until adopt succeeds |
 
 `<hostname>` must equal what the machine's `hostname` prints: a per-host token
 can only mint sessions for its own host (`ErrHostMismatch`).

@@ -64,6 +64,8 @@ token is refused (revoke that token first).`,
 			fmt.Fprintf(out, "adopted: this host token now also answers to machine id %s\n", machineID)
 		case errors.Is(err, routerstore.ErrNoTokenForHost):
 			fmt.Fprintln(out, "no host token for this session's host — mint one first (`sirsi router token mint <host>`, on the service host) and re-run from a session that presents it")
+		case errors.Is(err, routerstore.ErrAmbiguousHostToken):
+			fmt.Fprintln(out, "this host has more than one live token — after a rotation, revoke the OLD token first (`sirsi router token revoke <id>`), then re-run adopt")
 		case errors.Is(err, routerstore.ErrMachineIDClaimed):
 			fmt.Fprintf(out, "machine id %s is already adopted by another live token — revoke that token first (`sirsi router token revoke <id>`)\n", machineID)
 		case errors.Is(err, routerstore.ErrMachineIDAdopted):
