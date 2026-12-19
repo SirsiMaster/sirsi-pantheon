@@ -273,6 +273,9 @@ const (
 	spoolMaxInFlight = 64                            // per lane, enforced with exclusive slot files
 	spoolStaleAfter  = 10 * time.Minute
 	spoolPoll        = 150 * time.Millisecond
+	// spoolBackstop is the full-pass interval once every lane dir and req/ is
+	// registered with the waker; otherwise (and with wake off) spoolPoll rules.
+	spoolBackstop = time.Second
 )
 
 // spoolRefused lists the methods the relay never forwards: a lane must not be
@@ -781,6 +784,9 @@ type Relay struct {
 	scans            atomic.Int32  // discovery passes (tests assert no spin under backlog)
 	poll             time.Duration // discovery poll backstop; zero means spoolPoll (tests only)
 	waker            *dirWaker     // owned by the serve goroutine; nil means pure polling
+	backstop         time.Duration // full-pass backstop when fully covered; zero means spoolBackstop (poll override: poll)
+	covered          atomic.Bool   // last discovery saw every lane dir and req/ registered with the waker
+	fullPending      atomic.Bool   // work that only a full pass retries (drain pause, failed claim): keep the fast poll
 	// Per-instance deterministic scheduler probe; nil uses real discovery.
 	discoverFn func(context.Context) int
 	// Per-instance directory failure fixture; nil uses the OS reader.
@@ -922,8 +928,9 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 	lastSweep := rl.now()
 	defer rl.flushForwardSummary()
 	// An event rescans only the lanes that fired; a full pass over every lane
-	// still runs at least once per poll, so a missed event delays a call by at
-	// most one poll and busy lanes cannot starve the backstop for quiet ones.
+	// still runs at least once per backstopInterval (1 s when every lane is
+	// registered with the waker, else one poll), so a missed event delays a call
+	// by at most that, and busy lanes cannot starve the backstop for quiet ones.
 	var fired []string
 	lastFull := time.Time{}
 	for {
@@ -935,22 +942,31 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 			return rl.settlementError()
 		default:
 		}
+		interval := rl.backstopInterval()
+		due := rl.now().Sub(lastFull) >= interval
 		var only map[string]bool
-		if len(fired) > 0 && rl.discoverFn == nil && rl.now().Sub(lastFull) < rl.pollInterval() {
-			only = map[string]bool{}
-			for _, k := range fired {
-				if k == "" {
-					only = nil
-					break
+		scan := true
+		if !due && rl.discoverFn == nil {
+			if len(fired) == 0 {
+				scan = false // woke to re-check ctx, observation and sweep
+			} else {
+				only = map[string]bool{}
+				for _, k := range fired {
+					if k == "" {
+						only = nil
+						break
+					}
+					only[strings.SplitN(k, "/", 2)[0]] = true
 				}
-				only[strings.SplitN(k, "/", 2)[0]] = true
 			}
 		}
-		if only == nil {
-			discover(ctx)
-			lastFull = rl.now()
-		} else {
-			rl.discoverLanes(ctx, duties, only)
+		if scan {
+			if only == nil {
+				discover(ctx)
+				lastFull = rl.now()
+			} else {
+				rl.discoverLanes(ctx, duties, only)
+			}
 		}
 		if observation != nil && !rl.now().Before(nextObservation) {
 			if err := observation.publish(observation.scan(rl.now())); err != nil {
@@ -969,14 +985,34 @@ func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers 
 		// its worker can consume the wake before the forward goroutine runs.
 		// Bound EVERY discovery pass, including continuous fresh wakes, while
 		// independent lane workers keep draining without this polling delay.
-		// Wakes on a spool-root or lane change, else after the poll; the loop top
-		// handles ctx.Done, so cancellation latency stays at most one poll.
-		wait := rl.pollInterval() - rl.now().Sub(lastFull)
+		// Wakes on a spool-root or lane change, else after at most one poll
+		// slice; the loop top handles ctx.Done and the observation/sweep clocks,
+		// so cancellation latency stays at most one poll whatever the backstop.
+		wait := min(interval-rl.now().Sub(lastFull), spoolPoll)
 		if wait <= 0 {
 			wait = time.Millisecond
 		}
 		fired, _ = waker.waitKeys(ctx, wait)
 	}
+}
+
+// backstopInterval is how often the full pass must run. The slow spoolBackstop
+// applies only while the waker is live and the last discovery found every lane
+// dir and req/ registered, and no work is waiting for a full pass to retry it;
+// anything else (SIRSI_SPOOL_WAKE=0, non-darwin, a failed registration, a waker
+// error) keeps the poll.
+func (rl *Relay) backstopInterval() time.Duration {
+	p := rl.pollInterval()
+	if rl.discoverFn != nil || rl.fullPending.Load() || !rl.covered.Load() {
+		return p
+	}
+	switch {
+	case rl.backstop > 0:
+		return max(p, rl.backstop)
+	case rl.poll > 0: // test override: the poll is the whole backstop
+		return p
+	}
+	return spoolBackstop
 }
 
 func (rl *Relay) pollInterval() time.Duration {
@@ -1073,9 +1109,15 @@ func (rl *Relay) discoverLanes(ctx context.Context, duties *sync.WaitGroup, only
 	paused := rl.drainPaused
 	rl.dutyMu.Unlock()
 	if paused {
+		// Requests left in req/ are retried only by a pass after the resume.
+		rl.fullPending.Store(true)
 		return 0
 	}
+	if only == nil {
+		rl.fullPending.Store(false) // before listing: a later failure re-sets it
+	}
 	rl.scans.Add(1)
+	covered := rl.waker.has("")
 	// One directory enumeration supplies both request discovery and the
 	// existing permission diagnostic. The prior glob plus diagnostic opened
 	// every lane's req directory twice on every 150ms pass.
@@ -1107,12 +1149,22 @@ func (rl *Relay) discoverLanes(ctx context.Context, duties *sync.WaitGroup, only
 		if lane.IsDir() && errors.Is(err, fs.ErrPermission) {
 			unreadable[lane.Name()] = err
 		}
+		// An absent req/ is covered by its lane dir's event; anything else must
+		// be registered, and a lane we cannot read keeps the fast poll.
+		if lane.IsDir() && (!rl.waker.has(lane.Name()) || (!errors.Is(err, fs.ErrNotExist) && !rl.waker.has(lane.Name()+"/req")) || errors.Is(err, fs.ErrPermission)) {
+			covered = false
+		}
 		for _, entry := range entries {
 			if strings.HasSuffix(entry.Name(), ".json") {
 				seen[lane.Name()] = true
 				break
 			}
 		}
+	}
+	if only == nil {
+		rl.covered.Store(covered)
+	} else if !covered {
+		rl.covered.Store(false)
 	}
 	rl.laneMu.Lock()
 	if rl.lanes == nil {
@@ -1249,19 +1301,24 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	// A request still in req/ after a false return below is retried only by a
+	// full discovery pass: flag it so the pass keeps the fast poll.
 	if !rl.beginDuty() {
+		rl.fullPending.Store(true)
 		return false
 	}
 	defer rl.endDuty()
 	id := strings.TrimSuffix(filepath.Base(f), ".json")
 	inflight := filepath.Join(rl.Spool, agent, "inflight", id+".json")
 	if err := os.MkdirAll(filepath.Dir(inflight), 0o700); err != nil {
+		rl.fullPending.Store(true)
 		return false
 	}
 	if ctx.Err() != nil {
 		return false
 	}
 	if err := os.Rename(f, inflight); err != nil {
+		rl.fullPending.Store(true)
 		return false
 	}
 	// If cancellation won after the pre-rename check, restore the untouched
