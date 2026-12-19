@@ -61,3 +61,35 @@ remain authoritative.
 
 This command has no hook-install mode. `--pre-push` only consumes ref records
 when an already-configured caller explicitly invokes it.
+
+# `sirsi maat build-rules` (warn only)
+
+Checks the three build rules — reuse first, a different agent reviews, one build
+folder per line of work — and **warns; it never blocks**. Works in any git repo.
+
+```sh
+sirsi maat build-rules                          # upstream..HEAD, plus sibling folders of the repo
+sirsi maat build-rules --range A..B --no-folders
+sirsi maat build-rules --dir ~/Development      # folders to scan (repeatable; protected folders are skipped)
+sirsi maat build-rules --summary --since 168h   # counts per rule and repo: what would have been blocked
+```
+
+Commit trailers it looks for: `Reuses:` or `Evaluated-not-reused:` (when new source or
+script files are added), `Builder-Model:`, and `Reviewed-by:` (which must not name the
+writer: `Builder-Agent:`, `Builder-Model:` or the commit author; `Co-Authored-By:` is
+ignored). Docs, `changelog.d/`, `VERSION`, generated files, test data/tests and
+release-prep commits are exempt. The folder check only reports checkouts of one
+repository on the same branch or commit, with count and bytes; it deletes and moves
+nothing, and is bounded in time. Each result is one JSON line in
+`~/.sirsi/evidence/build-rules/build-rules.jsonl` (local only, bounded to 1 MiB; file
+names and counts, no contents). This repo's pre-push hook runs it as a warning:
+an error, a missing binary or a slow run prints one line and the push goes on.
+`MAAT_BUILD_RULES=off` skips it.
+
+Review happens after the push, so the reviewer trailer is judged on the **merged**
+commits (a squash merge keeps the PR's commit text). The hook passes `--pushing`:
+a missing `Reviewed-by:` is then `pending` (no warning, never would-block), while a
+reviewer who is the writer still warns. Without `--pushing` (commits already on main)
+a missing reviewer warns. `--summary` headlines **distinct** findings (per rule, repo
+and key: the range tip, the new-file set, or the duplicate-folder group without its
+size), so re-pushing a branch counts once; the raw lines in the evidence file are kept.

@@ -355,5 +355,17 @@ if [ -f ".thoth/memory.yaml" ]; then
     fi
 fi
 
+# ── 8. Ma'at build rules — WARN ONLY, never changes the verdict ─────
+# Range = what this push adds (same bounds the gitleaks step uses).
+BR_RANGE=""
+if [ -n "$PUSH_LOCAL_SHA" ] && [ "$PUSH_LOCAL_SHA" != "$ZERO_SHA" ]; then
+    if [ -n "$PUSH_REMOTE_SHA" ] && [ "$PUSH_REMOTE_SHA" != "$ZERO_SHA" ]; then
+        BR_RANGE="${PUSH_REMOTE_SHA}..${PUSH_LOCAL_SHA}"
+    elif BR_BASE=$(git merge-base "$PUSH_LOCAL_SHA" origin/main 2>/dev/null); then
+        BR_RANGE="${BR_BASE}..${PUSH_LOCAL_SHA}"
+    fi
+fi
+build_rules_warn "$BR_RANGE" || true
+
 echo "  ✅ Pipeline gate passed — pushing to the Pantheon"
 echo ""
