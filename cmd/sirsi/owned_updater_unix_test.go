@@ -180,7 +180,9 @@ func waitForFile(t *testing.T, path string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
+		// The shell creates the file before `echo` writes it, so existence alone
+		// can expose an empty file; every caller reads a PID, so wait for content.
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
