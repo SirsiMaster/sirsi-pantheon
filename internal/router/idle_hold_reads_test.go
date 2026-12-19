@@ -8,7 +8,7 @@ import (
 
 // An idle wake loop publishes its hold every tick (60 s). The attended probe behind that label lists every
 // live thread (~745 KB over the relay), so 25 idle lanes cost one such read per lane per minute. The loop
-// now memoises the probe for attendedHoldTTL; these tests pin the read count against a counting store
+// now memoizes the probe for attendedHoldTTL; these tests pin the read count against a counting store
 // behind the real handler and prove the published label is unchanged.
 
 func idleHoldFixture(t *testing.T) *hookFixture {
@@ -54,7 +54,7 @@ func TestIdleHoldAttendedProbeReadCount(t *testing.T) {
 		t.Fatalf("the hold must never list the whole history, got %d", got)
 	}
 
-	// Negative control: a TTL of zero is the old behaviour and must fail the count above.
+	// Negative control: a TTL of zero is the old behavior and must fail the count above.
 	f.counter.live.Store(0)
 	old := cachedAttendedLive(0)
 	for i := 0; i < ticks; i++ {

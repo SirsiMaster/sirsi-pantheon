@@ -302,7 +302,7 @@ func currentHoldWithScope(routerRoot, agentID string, fruitless int, nextDispatc
 // The probe lists every live thread (~745 KB over the relay), and the loop published it every minute.
 const attendedHoldTTL = 5 * time.Minute
 
-// cachedAttendedLive memoises the attended probe for one loop (one agent) for attendedHoldTTL.
+// cachedAttendedLive memoizes the attended probe for one loop (one agent) for attendedHoldTTL.
 func cachedAttendedLive(ttl time.Duration) func(routerRoot, agentID string) bool {
 	var (
 		at   time.Time
