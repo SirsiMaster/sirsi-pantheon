@@ -10,6 +10,7 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/autoheal"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/brain"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/guard"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/buildrules"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 )
 
@@ -226,6 +227,8 @@ func init() {
 	// Wire the hourly stale-thread quarantine + snapshot duty (owner directive
 	// 2026-11-28). ON by default; SIRSI_THREAD_QUARANTINE_DUTY=0 turns it off.
 	router.SetThreadQuarantineFn(router.RunThreadQuarantineDuty)
+	// Wire the daily build-rules sweep (owner decision 2026-12-19, warn only, read-only).
+	router.SetBuildRulesSweepFn(func(_, _ string) error { return buildrules.RunDuty() })
 	router.SetReceiptRecheckFn(func(_, _ string) error {
 		f, err := openTaskFacade()
 		if err != nil {

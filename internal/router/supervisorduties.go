@@ -155,6 +155,11 @@ func supervisorDuties() []SupervisorDuty {
 		// Terminal-record compaction: the same TerminalRetention sweep every unpinned registration used
 		// to run, moved here so a session start never reads the whole thread history. One full read a day.
 		{Name: "thread-compaction", GoRun: RunThreadCompactionDuty, Cadence: 24 * time.Hour},
+		// Build rules (owner decision 2026-12-19, warn only): once a day, read-only, judge the
+		// merged commits new on each dev-folder repo's default branch. Seam wired by cmd/sirsi.
+		{Name: "build-rules", GoRun: func(routerRoot, repoRoot string) error {
+			return getBuildRulesSweepFn()(routerRoot, repoRoot)
+		}, Cadence: 24 * time.Hour},
 	}
 }
 
