@@ -26,17 +26,96 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
-// ErrInformerRemoteBackendUnsupported is RunInformer's refusal when its
-// resolved store is a *routerstore.RemoteStore — this process is a client of a
-// router service elsewhere, not the authoritative backend host. No
-// authenticated per-host dispatch-authorization channel exists yet (ADR-065/067
-// Decision-6), so running the subscribe/dispatch loop here would accept an
-// unauthenticated cross-host push. Refuse before subscribing to any lane. A
-// later PR in this series replaces the refusal.
-var ErrInformerRemoteBackendUnsupported = errors.New(
-	"router: informer: RemoteStore backend unsupported in Phase 1 — no authenticated per-host " +
-		"dispatch-authorization channel exists yet (ADR-065/067 Decision-6); refusing rather than " +
-		"running unauthorized cross-host dispatch")
+// informerAttestFresh bounds how old a lane-pin attestation may be and still
+// authorize a dispatch. Over a RemoteStore the attestation rides on each Wait
+// response, and Wait long-polls for routerstore.NotifyPollInterval (25 s), so a
+// healthy lane is re-attested at least that often (sooner when work wakes it).
+// Two polls tolerates one slow or lost round trip without flapping; the extra
+// 10 s is the client's own slack on top of a Wait (RemoteStore.Wait's ctx). A
+// lane that stops hearing the service loses authority within this bound, and
+// the service's own 60 s pin cache adds to how fast a retired pin is seen.
+const informerAttestFresh = 2*routerstore.NotifyPollInterval + 10*time.Second
+
+// laneAuth is one lane's dispatch authorization over a RemoteStore (ADR-065
+// rs-37 B PR 4). The service's Wait attests (enforced, verdict) from the
+// bearer it authenticated; the lane may dispatch only on a fresh enforced+match.
+// Anything else — old service, enforcement off, unpinned, no machine id,
+// mismatch, error, stale — holds NEW dispatch (never a running consumer). nil
+// on a local store, where there is no remote authority to ask.
+type laneAuth struct {
+	agentID string
+	kick    chan struct{} // pulsed when authority is gained, so a waiting backlog is not held to the backstop
+
+	mu     sync.Mutex
+	reason string    // "" = authorized as of okAt
+	okAt   time.Time // receipt of the last enforced+match attestation
+	logged string    // last reason reported, for one line per state change
+}
+
+func newLaneAuth(agentID string) *laneAuth {
+	return &laneAuth{agentID: agentID, kick: make(chan struct{}, 1), reason: "awaiting first attestation from the service"}
+}
+
+// attestReason maps one Wait outcome to why dispatch is held ("" = authorized).
+func attestReason(att *routerstore.LanePinAttestation, err error) string {
+	switch {
+	case errors.Is(err, routerstore.ErrLanePinMismatch):
+		return "service refused: lane is pinned to a different machine"
+	case err != nil:
+		return "no attestation: Wait failed" // fixed text, so a flapping error logs once
+	case att == nil:
+		return "service does not attest lane pins (older service)"
+	case !att.Enforced:
+		return "lane-pin enforcement is off on the service"
+	case att.Verdict != string(routerstore.LanePinMatch):
+		return "lane is not pinned to this machine (verdict " + att.Verdict + ")"
+	}
+	return ""
+}
+
+// observe records one Wait outcome (called from the ListenNotify goroutine).
+func (a *laneAuth) observe(att *routerstore.LanePinAttestation, err error) {
+	now := time.Now()
+	r := attestReason(att, err)
+	a.mu.Lock()
+	gained := r == "" && a.logged != "" // was held (reported), now authorized again
+	a.reason = r
+	if r == "" {
+		a.okAt = now
+	}
+	a.mu.Unlock()
+	a.report(now)
+	if gained {
+		select {
+		case a.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// authorized reports whether a dispatch may start now; a stale attestation is a hold.
+func (a *laneAuth) authorized(now time.Time) bool { return a.report(now) == "" }
+
+// report returns the effective hold reason and logs / records it once per change.
+func (a *laneAuth) report(now time.Time) string {
+	a.mu.Lock()
+	r := a.reason
+	if r == "" && now.Sub(a.okAt) > informerAttestFresh {
+		r = "attestation stale: no enforced+match answer within " + informerAttestFresh.String()
+	}
+	changed := r != a.logged
+	a.logged = r
+	a.mu.Unlock()
+	if changed {
+		if r == "" {
+			log.Printf("informer %s: lane-pin attested (enforced, match): new dispatch allowed", a.agentID)
+		} else {
+			log.Printf("informer %s: new dispatch HELD: %s", a.agentID, r)
+		}
+		setInformerDispatchHeld(a.agentID, r)
+	}
+	return r
+}
 
 // informerBackstop re-evaluates a lane when no store event arrives, so a
 // finished consumer, an expired backoff or a cleared hold is noticed without
@@ -73,22 +152,40 @@ func RunInformer(ctx context.Context, routerRoot string) error {
 		return fmt.Errorf("router: informer: resolve store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
-	if _, remote := store.(*routerstore.RemoteStore); remote {
-		log.Printf("informer: %v", ErrInformerRemoteBackendUnsupported)
-		return ErrInformerRemoteBackendUnsupported
-	}
 	reg, err := LoadRegistry(routerRoot)
 	if err != nil {
 		return fmt.Errorf("router: informer: load registry: %w", err)
 	}
-	return serveInformer(ctx, routerRoot, reg, store.ListenNotify)
+	rs, remote := store.(*routerstore.RemoteStore)
+	if !remote {
+		return serveInformer(ctx, routerRoot, reg, store.ListenNotify, nil)
+	}
+	subscribe, authFor := remoteInformerWiring(rs)
+	return serveInformer(ctx, routerRoot, reg, subscribe, authFor)
+}
+
+// remoteInformerWiring is the service-client side of RunInformer: a client
+// (direct or through the relay spool) dispatches for a lane only while the
+// service attests, on its Wait answers, that the lane is pinned to this machine
+// with enforcement on (laneAuth). serveInformer builds each lane's laneAuth
+// (authFor) before it subscribes, on one goroutine, so the map needs no lock.
+func remoteInformerWiring(rs *routerstore.RemoteStore) (
+	subscribe func(context.Context, string) (<-chan struct{}, error), authFor func(string) *laneAuth) {
+	auths := map[string]*laneAuth{}
+	authFor = func(id string) *laneAuth { a := newLaneAuth(id); auths[id] = a; return a }
+	subscribe = func(ctx context.Context, agent string) (<-chan struct{}, error) {
+		return rs.ListenNotifyAttested(ctx, agent, auths[agent].observe)
+	}
+	return subscribe, authFor
 }
 
 // serveInformer starts one lane goroutine per opted-in, dispatchable lane and
 // blocks until they stop. With no opted-in lane it returns at once, having
-// subscribed to nothing.
+// subscribed to nothing. authFor, when non-nil, gives each lane its remote
+// dispatch authorization; nil (a local store) leaves dispatch ungated.
 func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
-	subscribe func(ctx context.Context, agent string) (<-chan struct{}, error)) error {
+	subscribe func(ctx context.Context, agent string) (<-chan struct{}, error),
+	authFor func(agent string) *laneAuth) error {
 	ids := make([]string, 0, len(reg.Agents))
 	for id := range reg.Agents {
 		ids = append(ids, id)
@@ -115,7 +212,11 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 			log.Printf("informer %s: interactive lane (%s) is never blind-spawned, not serving", id, strategy)
 			continue
 		}
-		lanes = append(lanes, newInformerLane(routerRoot, id, rc))
+		l := newInformerLane(routerRoot, id, rc)
+		if authFor != nil {
+			l.auth = authFor(id)
+		}
+		lanes = append(lanes, l)
 	}
 	if len(lanes) == 0 {
 		log.Printf("informer: no lane has delivery.informer=true — nothing to serve; exiting (experimental, default off)")
@@ -153,6 +254,7 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 type informerLane struct {
 	routerRoot, agentID string
 	consumer            *ResolvedConsumer
+	auth                *laneAuth // nil on a local store; see laneAuth
 
 	run       *consumerRun
 	scored    bool
@@ -173,6 +275,11 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 	// a previous process is stale and must not read as current. If the lane is still
 	// wedged it is re-recorded after another run of no-progress dispatches.
 	setInformerQuarantine(l.agentID, "")
+	var authKick <-chan struct{} // a nil channel never fires: a local lane has no authority to gain
+	if l.auth != nil {
+		authKick = l.auth.kick
+		setInformerDispatchHeld(l.agentID, "") // a record from a previous process is stale
+	}
 	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
 		l.run, l.scored = run, false
@@ -187,6 +294,7 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 			if !ok {
 				return
 			}
+		case <-authKick:
 		case <-time.After(informerBackstop):
 		}
 		l.pass(time.Now())
@@ -278,6 +386,12 @@ func (l *informerLane) pass(now time.Time) {
 		setInformerQuarantine(l.agentID, "")
 	}
 	if !d.Open {
+		return
+	}
+	// Remote authorization gates DISPATCH itself, on every path that reaches here
+	// (event, start-up and backstop alike). It stops only NEW spawns: a running
+	// consumer is never touched, and the stall policy above is unchanged.
+	if l.auth != nil && !l.auth.authorized(now) {
 		return
 	}
 

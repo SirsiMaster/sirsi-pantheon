@@ -142,6 +142,12 @@ start; restart to change) makes it refuse a `Wait` for a pinned lane when the ca
 the pin: HTTP 403, code `ErrLanePinMismatch`. Unpinned lanes, tokens with no machine id and evaluation errors are
 never refused. `RemoteStore.ListenNotify` waits through `Wait`, so listeners are covered.
 
+A successful `Wait` also carries the service's own statement of this check, `lane_pin: {enforced, verdict}`, computed from
+the calling token. The experimental `sirsi router informer` (opt-in per lane, default off) uses it: over the service it
+dispatches for a lane only while the last answer is fresh (under 60 s) and says `enforced: true`, `verdict: "match"`. An
+older service that does not send it, enforcement off, an unpinned lane, a token with no machine id, a mismatch or an error
+all leave the informer idle for that lane (the reason is in `~/.sirsi/router-informer-status.json` and `sirsi router doctor`).
+
 Turning it on is an owner decision. Before that, pins must be set for the lanes and each Mac token must have adopted
 its machine id; otherwise nothing is protected (or, for a wrong pin, the real Mac is locked out). A pin change is
 seen within 60 s.

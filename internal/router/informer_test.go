@@ -146,7 +146,7 @@ func TestServeInformer_OnlyOptedInLanesAreServed(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
-			go func() { done <- serveInformer(ctx, root, registryOf(tc.cfgs...), subscribe) }()
+			go func() { done <- serveInformer(ctx, root, registryOf(tc.cfgs...), subscribe, nil) }()
 			if tc.wantSubs == 0 {
 				select {
 				case err := <-done:
@@ -187,7 +187,7 @@ func TestServeInformer_NotOptedInLaneNeverSpawns(t *testing.T) {
 	_ = serveInformer(ctx, root, registryOf(cfg), func(context.Context, string) (<-chan struct{}, error) {
 		t.Error("subscribed for a lane that is not opted in")
 		return make(chan struct{}), nil
-	})
+	}, nil)
 	if n := spawnCount(logPath, 1); n != 0 {
 		t.Fatalf("%d spawns for a lane that is not opted in", n)
 	}
@@ -331,14 +331,16 @@ func TestMarkDeliveryAttempted_NC5(t *testing.T) {
 	}
 }
 
-func TestRunInformer_RemoteStoreBackendRefused(t *testing.T) {
+// A service client is no longer refused outright (rs-37 B PR 4); with no opted-in lane it still serves nothing.
+func TestRunInformer_RemoteStoreNoLanesReturnsNil(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SIRSI_ROUTER_URL", "http://127.0.0.1:0") // never dialed
 	t.Setenv("SIRSI_ROUTER_TOKEN", "test-token")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := RunInformer(ctx, root); !errors.Is(err, ErrInformerRemoteBackendUnsupported) {
-		t.Fatalf("RunInformer on a RemoteStore: err=%v, want ErrInformerRemoteBackendUnsupported", err)
+	if err := RunInformer(ctx, root); err != nil {
+		t.Fatalf("RunInformer on a RemoteStore with no opted-in lane: %v", err)
 	}
 }
 
