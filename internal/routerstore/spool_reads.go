@@ -13,7 +13,7 @@ var pureReads = map[string]bool{
 	"Get": true, "Inbox": true, "ListAll": true, "ListActive": true, "CountClosed": true,
 	"ListSince": true, "ListSinceHeaders": true, "ListPage": true,
 	"GetAgent": true, "ListAgents": true, "GetState": true,
-	"GetTask": true, "ListTasks": true,
+	"GetTask": true, "ListTasks": true, "ListOpenTasks": true,
 	"GetThreadRecord": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListThreadsSince": true,
 	"ListIdentifiers": true, "ListRequirements": true, "ListWakeEvents": true,
 	"RunnableFor":   true, // one read-only transaction of COUNT(*) queries

@@ -507,8 +507,20 @@ func (s *SQLiteStore) ListTasks(agent string) ([]Task, error) {
 	} else {
 		rows, err = s.db.Query(query+` WHERE agent=? ORDER BY created,task_id;`, agent)
 	}
+	return s.scanTaskRows("ListTasks", rows, err)
+}
+
+// ListOpenTasks is ListTasks("") without the terminal rows (done, canceled, withdrawn), in the same
+// order. Fleet-wide readers that only count live work (the Horus lane-escalation pass) used to read
+// the whole ledger, terminal history included (~22 MB per call over the relay).
+func (s *SQLiteStore) ListOpenTasks() ([]Task, error) {
+	rows, err := s.db.Query(taskSelect + ` WHERE status NOT IN ('done','canceled','withdrawn') ORDER BY agent,created,task_id;`)
+	return s.scanTaskRows("ListOpenTasks", rows, err)
+}
+
+func (s *SQLiteStore) scanTaskRows(op string, rows *sql.Rows, err error) ([]Task, error) {
 	if err != nil {
-		return nil, fmt.Errorf("routerstore: ListTasks: %w", err)
+		return nil, fmt.Errorf("routerstore: %s: %w", op, err)
 	}
 	defer rows.Close()
 	out := []Task{}

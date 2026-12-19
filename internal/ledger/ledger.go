@@ -63,13 +63,43 @@ type Snapshot struct {
 // Build reads only the live (non-terminal) threads: BuildFrom skips terminal rows, so the closed and
 // reaped history (~7 MB per call over the relay) cannot change the snapshot.
 func Build(repoRoot, agent string, now time.Time, staleAfter time.Duration) (Snapshot, error) {
-	snapshot, _, err := buildWithThreadsContext(context.Background(), repoRoot, agent, now, staleAfter, true)
+	snapshot, _, err := buildWithThreadsContext(context.Background(), repoRoot, agent, now, staleAfter, true, false)
 	return snapshot, err
 }
 
+// BuildOpenWork is the fleet-wide Build for callers that only count live work (the Horus lane-escalation
+// pass): each lane's Tasks hold its non-terminal rows only, so the done/canceled/withdrawn history (~22 MB
+// per read over the relay) is not fetched. Per-lane OpenTasks, BlockedTasks and the item fields are
+// identical to Build's; only Tasks (and lanes that have nothing but terminal tasks) differ.
+func BuildOpenWork(repoRoot string, now time.Time, staleAfter time.Duration) (Snapshot, error) {
+	snapshot, _, err := buildWithThreadsContext(context.Background(), repoRoot, "", now, staleAfter, true, true)
+	return snapshot, err
+}
+
+// listOpenTasks reads the non-terminal tasks, falling back to the full ledger filtered locally when the
+// service predates ListOpenTasks ("no such store method" and nothing else).
+func listOpenTasks(store routerstore.Store) ([]routerstore.Task, error) {
+	tasks, err := store.ListOpenTasks()
+	if err == nil || !strings.Contains(err.Error(), "no such store method") {
+		return tasks, err
+	}
+	all, err := store.ListTasks("")
+	if err != nil {
+		return nil, err
+	}
+	open := all[:0]
+	for _, t := range all {
+		if !routerstore.IsTerminalTaskStatus(t.Status) {
+			open = append(open, t)
+		}
+	}
+	return open, nil
+}
+
 // buildWithThreadsContext also returns the registry it read. The Fabric read passes liveOnly=false
-// because its thread metadata lists every row, terminal history included.
-func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now time.Time, staleAfter time.Duration, liveOnly bool) (Snapshot, *router.ThreadRegistry, error) {
+// because its thread metadata lists every row, terminal history included. openOnly (fleet-wide only)
+// reads non-terminal tasks.
+func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now time.Time, staleAfter time.Duration, liveOnly, openOnly bool) (Snapshot, *router.ThreadRegistry, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, nil, err
 	}
@@ -101,6 +131,10 @@ func buildWithThreadsContext(ctx context.Context, repoRoot, agent string, now ti
 	}()
 	go func() {
 		defer wg.Done()
+		if openOnly && agent == "" {
+			tasks, errTasks = listOpenTasks(f.Store())
+			return
+		}
 		if contextual, ok := f.Store().(interface {
 			ListTasksContext(context.Context, string) ([]routerstore.Task, error)
 		}); ok {
