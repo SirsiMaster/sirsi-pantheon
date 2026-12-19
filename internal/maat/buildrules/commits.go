@@ -124,11 +124,15 @@ func gitEnv() []string {
 			env = append(env, kv)
 		}
 	}
-	return env
+	return append(env, "GIT_OPTIONAL_LOCKS=0") // reads never take a lock or refresh the index in the repo
 }
 
 func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	c := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", dir}, args...)...)
+	argv := append([]string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-C", dir}, args...)
+	c := exec.CommandContext(ctx, "git", argv...)
+	if ctx.Value(niceKey{}) != nil { // the daily sweep runs at low priority
+		c = exec.CommandContext(ctx, "nice", append([]string{"-n", "10", "git"}, argv...)...)
+	}
 	c.Env = gitEnv()
 	out, err := c.Output()
 	if err != nil {

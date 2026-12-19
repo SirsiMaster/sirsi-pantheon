@@ -385,6 +385,18 @@ func TestCompactionRemovesTheSameRowsInTheDuty(t *testing.T) {
 	}
 }
 
+func TestBuildRulesDutyIsScheduledOncePerDay(t *testing.T) {
+	for _, d := range supervisorDuties() {
+		if d.Name == "build-rules" {
+			if d.Cadence != 24*time.Hour || d.GoRun == nil {
+				t.Fatalf("build-rules duty = %+v, want a native duty on a 24h cadence", d)
+			}
+			return
+		}
+	}
+	t.Fatal("build-rules duty is not registered in supervisorDuties()")
+}
+
 func TestCompactionDutyIsScheduledOncePerDay(t *testing.T) {
 	for _, d := range supervisorDuties() {
 		if d.Name == "thread-compaction" {

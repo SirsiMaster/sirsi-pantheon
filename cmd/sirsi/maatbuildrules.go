@@ -15,7 +15,7 @@ var (
 	brRoot, brRange, brAgent, brEvidence string
 	brDirs                               []string
 	brNoCommits, brNoFolders, brSummary  bool
-	brPushing                            bool
+	brPushing, brSweep                   bool
 	brTimeout, brSince                   time.Duration
 )
 
@@ -38,7 +38,8 @@ Each result is one JSON line in ~/.sirsi/evidence/build-rules/ (local only, no f
 
   sirsi maat build-rules                        # upstream..HEAD + sibling folders
   sirsi maat build-rules --range A..B --no-folders
-  sirsi maat build-rules --summary --since 168h # what the owner is shown`,
+  sirsi maat build-rules --summary --since 168h # what the owner is shown
+  sirsi maat build-rules --sweep                # merged commits new since the last sweep, every repo under ~/Development`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ev := brEvidence
@@ -47,6 +48,9 @@ Each result is one JSON line in ~/.sirsi/evidence/build-rules/ (local only, no f
 		}
 		if brSummary {
 			return buildrules.Summary(cmd.OutOrStdout(), ev, time.Now().Add(-brSince))
+		}
+		if brSweep { // the same read-only pass the daily Horus duty runs
+			return buildrules.Sweep(cmd.Context(), buildrules.SweepOptions{Dirs: brDirs, Evidence: ev}, cmd.OutOrStdout())
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), brTimeout)
 		defer cancel()
@@ -83,6 +87,7 @@ func init() {
 	f.BoolVar(&brNoCommits, "no-commits", false, "skip the commit-range rules")
 	f.BoolVar(&brNoFolders, "no-folders", false, "skip the build-folder check")
 	f.BoolVar(&brPushing, "pushing", false, "the range is being pushed, before review: a missing Reviewed-by is 'pending', not a warning")
+	f.BoolVar(&brSweep, "sweep", false, "judge the merged commits new on every repo under --dir (default ~/Development) since the last sweep; read-only, the daily Horus duty's pass")
 	f.BoolVar(&brSummary, "summary", false, "print counts per rule and repo from the evidence file")
 	f.DurationVar(&brSince, "since", 7*24*time.Hour, "period for --summary")
 	f.DurationVar(&brTimeout, "timeout", 8*time.Second, "overall time bound for the checks")
