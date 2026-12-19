@@ -153,6 +153,10 @@ type Store interface {
 	// idle, blocked, stale, suspended and quarantined rows. Periodic readers that only care about
 	// threads that can still act use it; the full history was ~7 MB per call (relay spool churn).
 	ListNonTerminalThreads() ([]ThreadRecord, error)
+	// ListThreadsSince is ListNonTerminalThreads plus the closed/reaped rows last seen at or after since
+	// (RFC3339). `thread reconcile` needs exactly that: every live row, and terminal rows recent enough
+	// to mint a successor from. Older history stays out of the read. Pruned rows are omitted.
+	ListThreadsSince(since string) ([]ThreadRecord, error)
 	ListWakeEvents(agent string) ([]WakeEvent, error)
 	ListenNotify(ctx context.Context, agent string) (<-chan struct{}, error)
 	LookupHostToken(plaintext string) (HostToken, error)

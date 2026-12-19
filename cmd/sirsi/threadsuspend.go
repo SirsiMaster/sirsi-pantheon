@@ -288,7 +288,8 @@ suspend/resume always work).`,
 			fmt.Fprintf(os.Stderr, "warning: OS-truth sweep incomplete (reconcile may see stale actives): %v\n", reapErr)
 		}
 
-		reg, err := router.LoadThreadRegistry(routerRoot)
+		// Reconcile mints from reaped rows only inside ReconcileReapedLookback, so the older history stays unread.
+		reg, err := router.LoadThreadRegistrySince(routerRoot, time.Now().Add(-router.ReconcileReapedLookback))
 		if err != nil {
 			return err
 		}

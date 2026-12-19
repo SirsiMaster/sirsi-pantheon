@@ -262,6 +262,11 @@ func (rs *RemoteStore) ListNonTerminalThreads() ([]ThreadRecord, error) {
 	err := rs.call("ListNonTerminalThreads", nil, &o0)
 	return o0, err
 }
+func (rs *RemoteStore) ListThreadsSince(since string) ([]ThreadRecord, error) {
+	var o0 []ThreadRecord
+	err := rs.call("ListThreadsSince", []any{since}, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) ListWakeEvents(agent string) ([]WakeEvent, error) {
 	var o0 []WakeEvent
 	err := rs.call("ListWakeEvents", []any{agent}, &o0)

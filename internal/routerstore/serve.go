@@ -136,7 +136,7 @@ var ruleOfRaExempt = map[string]bool{
 	"MaatRead":    true,
 	"MintSession": true, "MintSessionForThread": true, "ThreadBinding": true,
 	"UpsertThreads": true, "UpsertThreadCAS": true, "ResumeThreadCAS": true, "DeleteThreadCAS": true, "ImportThreadsIfEmpty": true,
-	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "ListNonTerminalThreads": true, "GetThreadRecord": true, "ObserveSessionThread": true, "AdoptTokenMachineID": true,
+	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListThreadsSince": true, "GetThreadRecord": true, "ObserveSessionThread": true, "AdoptTokenMachineID": true,
 	"Get": true, "Inbox": true, "ListAll": true, "ListPage": true, "ListTasks": true, "GetTask": true, "GetAgent": true, "ListAgents": true,
 	"GetState": true, "Counters": true, "Breakers": true, "Render": true, "ListWakeEvents": true, "ListIdentifiers": true,
 	"ListRequirements": true, "UnmetRequirements": true, "RunnableFor": true, "ClassifyLane": true, "ClassifyLanes": true, "RecipientLoad": true, "OperationalAgents": true, "LedgerSchemaVersion": true,
@@ -928,7 +928,7 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 	// A read-only observer (the hosted board) needs every lane's thread for lane verdicts, so it gets every
 	// row — projected to the observer contract (observerThreadView), never the continuation payload. Its own
 	// agent's rows stay whole: its register/heartbeat CAS compares against the stored payload.
-	if tokenScope != nil && (name == "ListThreads" || name == "ListNonTerminalThreads") && len(results) == 1 {
+	if tokenScope != nil && (name == "ListThreads" || name == "ListNonTerminalThreads" || name == "ListThreadsSince") && len(results) == 1 {
 		if recs, ok := results[0].Interface().([]ThreadRecord); ok {
 			kept := make([]ThreadRecord, 0, len(recs))
 			for _, r := range recs {

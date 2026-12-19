@@ -348,6 +348,33 @@ func loadThreadRegistryContext(ctx context.Context, routerRoot string, importLeg
 	return loadLegacyThreadRegistry(routerRoot)
 }
 
+// LoadThreadRegistrySince is LoadThreadRegistry for callers that only need the live rows plus terminal rows
+// last seen at or after since (`thread reconcile`: ReconcileReapedLookback). The result is a normal,
+// savable registry: SaveThreadRegistry only touches rows it loaded. A service that predates
+// ListThreadsSince ("no such store method", and nothing else) and an empty store (legacy import) get
+// today's full read; a network or auth error is returned, never retried wider.
+func LoadThreadRegistrySince(routerRoot string, since time.Time) (*ThreadRegistry, error) {
+	if !routercfg.StoreWake() {
+		return LoadThreadRegistry(routerRoot)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	records, err := store.ListThreadsSince(since.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		if strings.Contains(err.Error(), "no such store method") {
+			return loadThreadRegistryStoreContextWithImport(context.Background(), routerRoot, store, true)
+		}
+		return nil, err
+	}
+	if len(records) == 0 {
+		return loadThreadRegistryStoreContextWithImport(context.Background(), routerRoot, store, true)
+	}
+	return threadRegistryFromRecords(records)
+}
+
 func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {

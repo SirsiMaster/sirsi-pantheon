@@ -53,6 +53,7 @@ var laneAPI = map[string]laneRule{
 	"ThreadBinding":          {item: noItem},
 	"ListThreads":            {item: noItem},
 	"ListNonTerminalThreads": {item: noItem},
+	"ListThreadsSince":       {item: noItem},
 	"GetThreadRecord":        {item: noItem}, // actual returned row is scope-checked before serialization
 	"ListAgents":             {item: noItem},
 	"GetAgent":               {item: noItem},

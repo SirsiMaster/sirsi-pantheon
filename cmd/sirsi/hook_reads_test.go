@@ -129,11 +129,14 @@ func TestSessionHookCommandsDoNotListThreadHistory(t *testing.T) {
 		if err := threadReconcileCmd.RunE(threadReconcileCmd, nil); err != nil {
 			t.Fatal(err)
 		}
-		// The sweeps read the live set; the one full read is the reconcile pass itself, which mints
-		// successors from reaped rows and so needs the terminal history.
-		t.Logf("READS %-30s full=%d live=%d", "thread reconcile", f.counter.full.Load(), f.counter.live.Load())
-		if n := f.counter.full.Load(); n != 1 {
-			t.Fatalf("reconcile listed the whole thread history %d times, want exactly 1", n)
+		// The sweeps read the live set; the reconcile pass itself mints successors from reaped rows, so it
+		// reads the live rows plus the last ReconcileReapedLookback of terminal ones, never the whole history.
+		t.Logf("READS %-30s full=%d live=%d since=%d", "thread reconcile", f.counter.full.Load(), f.counter.live.Load(), f.counter.since.Load())
+		if n := f.counter.full.Load(); n != 0 {
+			t.Fatalf("reconcile listed the whole thread history %d times, want 0", n)
+		}
+		if n := f.counter.since.Load(); n != 1 {
+			t.Fatalf("reconcile made %d windowed reads, want exactly 1", n)
 		}
 		f.historyIntact(t)
 	})

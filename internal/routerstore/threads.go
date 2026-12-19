@@ -514,8 +514,19 @@ func (s *SQLiteStore) ListNonTerminalThreads() ([]ThreadRecord, error) {
 	return s.listThreads(`status NOT IN ('pruned','closed','reaped')`)
 }
 
-func (s *SQLiteStore) listThreads(where string) ([]ThreadRecord, error) {
-	rows, err := s.db.Query(`SELECT thread_id,agent,status,last_seen_at,payload,host FROM threads WHERE ` + where + ` ORDER BY thread_id`)
+// ListThreadsSince is ListNonTerminalThreads plus closed/reaped rows with last_seen_at >= since. The
+// cutoff is normalized to the fixed-width layout last_seen_at is stored in (idx_threads_last_seen), so
+// the comparison is lexicographically correct.
+func (s *SQLiteStore) ListThreadsSince(since string) ([]ThreadRecord, error) {
+	t, err := time.Parse(time.RFC3339Nano, since)
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: ListThreadsSince: bad cutoff %q: %w", since, err)
+	}
+	return s.listThreads(`status<>'pruned' AND (status NOT IN ('closed','reaped') OR last_seen_at>=?)`, t.UTC().Format(AudienceTS))
+}
+
+func (s *SQLiteStore) listThreads(where string, args ...any) ([]ThreadRecord, error) {
+	rows, err := s.db.Query(`SELECT thread_id,agent,status,last_seen_at,payload,host FROM threads WHERE `+where+` ORDER BY thread_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("routerstore: list threads: %w", err)
 	}
