@@ -14,7 +14,16 @@ import (
 // threadListCounter counts the two registry reads a service call can make.
 type threadListCounter struct {
 	routerstore.Store
-	full, live atomic.Int32
+	full, live, since atomic.Int32
+	sinceErr          error // when set, ListThreadsSince fails with it (an old or broken service)
+}
+
+func (c *threadListCounter) ListThreadsSince(since string) ([]routerstore.ThreadRecord, error) {
+	c.since.Add(1)
+	if c.sinceErr != nil {
+		return nil, c.sinceErr
+	}
+	return c.Store.ListThreadsSince(since)
 }
 
 func (c *threadListCounter) ListThreads() ([]routerstore.ThreadRecord, error) {

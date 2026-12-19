@@ -14,7 +14,7 @@ var pureReads = map[string]bool{
 	"ListSince": true, "ListSinceHeaders": true, "ListPage": true,
 	"GetAgent": true, "ListAgents": true, "GetState": true,
 	"GetTask": true, "ListTasks": true,
-	"GetThreadRecord": true, "ListThreads": true, "ListNonTerminalThreads": true,
+	"GetThreadRecord": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListThreadsSince": true,
 	"ListIdentifiers": true, "ListRequirements": true, "ListWakeEvents": true,
 	"RunnableFor":   true, // one read-only transaction of COUNT(*) queries
 	"Wait":          true, // blocks on Inbox; "observes, never claims" (dispatch.go)

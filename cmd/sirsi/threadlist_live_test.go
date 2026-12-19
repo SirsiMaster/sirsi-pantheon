@@ -14,7 +14,12 @@ import (
 
 type threadReadCounter struct {
 	routerstore.Store
-	full, live atomic.Int32
+	full, live, since atomic.Int32
+}
+
+func (c *threadReadCounter) ListThreadsSince(since string) ([]routerstore.ThreadRecord, error) {
+	c.since.Add(1)
+	return c.Store.ListThreadsSince(since)
 }
 
 func (c *threadReadCounter) ListThreads() ([]routerstore.ThreadRecord, error) {

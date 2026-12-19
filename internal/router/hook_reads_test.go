@@ -231,7 +231,7 @@ func TestHookReadCounts(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		reg, err := LoadThreadRegistry(f.root) // the ONE full read: reconcile mints successors from reaped rows
+		reg, err := LoadThreadRegistrySince(f.root, time.Now().Add(-ReconcileReapedLookback)) // reconcile mints successors from recent reaped rows
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +250,7 @@ func TestHookReadCounts(t *testing.T) {
 		if err := SaveThreadRegistry(f.root, reg); err != nil {
 			t.Fatal(err)
 		}
-		f.wantFull(t, "reconcile (sweeps+load)", 1)
+		f.wantFull(t, "reconcile (sweeps+load)", 0)
 		f.historyIntact(t)
 	})
 	t.Run("wake_loop_start_writes", func(t *testing.T) {
