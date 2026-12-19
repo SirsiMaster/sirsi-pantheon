@@ -100,6 +100,17 @@ jobs:
           # archive/extract cycle is the ~20 min 0%-CPU stall. See ci.yml.
           cache: false
 
+      # Release-only module cache, outside ~/go (a Go cleanup there must not burn
+      # a version). Primed by scripts/release-prime-modcache.sh before tagging.
+      # $GITHUB_ENV reaches the supervised build unchanged (admitted-run.py copies
+      # its environment); the job never holds private-SDK credentials.
+      - name: Use release-only module cache
+        run: echo "GOMODCACHE=$(bash scripts/release-prime-modcache.sh --print-dir)" >> "$GITHUB_ENV"
+
+      - name: Verify private modules in release module cache before reserving a draft
+        if: github.run_attempt == 1
+        run: bash scripts/ci-private-sdk.sh bash scripts/release-check-modcache.sh
+
       - name: Extract version from tag
         id: version
         run: |

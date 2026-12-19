@@ -62,6 +62,22 @@ then builds the DMG and PKG, notarizes each, and staples each ticket.
    (`xcrun notarytool submit --wait`) and **staples** each ticket
    (`xcrun stapler staple`).
 
+## Before tagging: prime the M1 release module cache
+
+The M1 build job never holds private-SDK credentials. It reads Go modules from its own
+cache, `~/.sirsi/release-modcache` (set as `GOMODCACHE` in the job), not `~/go/pkg/mod`,
+so a Go cleanup elsewhere cannot break a release. Before the tag is pushed, on the M1,
+with that Mac's normal git credentials:
+
+```bash
+scripts/release-prime-modcache.sh <git-ref>   # the commit you will tag; proves the cache works with no network
+```
+
+`scripts/release-train.sh` runs it on the M1 right after the merge checks pass. The job
+re-checks the private modules before it reserves a draft
+(`scripts/release-check-modcache.sh`); a miss fails there with one line naming the module.
+Only the first attempt builds, so a failed first attempt burns the version number.
+
 ## Verifying a release locally
 
 After the successful existing commercial build/sign/notary route, the workflow

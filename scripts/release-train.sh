@@ -153,6 +153,8 @@ for _ in $(seq 1 180); do
   sleep 10
 done
 [ "$merge_checks_passed" = 1 ] || die "merge checks did not complete before the wait limit"
+# The M1 release job reads only its own module cache and never holds private-SDK credentials; prime it before anything is deployed or tagged.
+[ "$(/usr/sbin/sysctl -n hw.model)" != MacBookPro18,1 ] || bash "$ROOT/scripts/release-prime-modcache.sh" "$MERGED_SHA" || die "release module cache is not primed; the M1 release job would fail after burning the version"
 if [ "$DEPLOY" = 1 ]; then
   # Built locally and staged by stage.sh (no-traffic revision, health check, then 100%): Cloud Build cannot
   # compile cmd/sirsi, which imports a private module. stage.sh reports the revision that served before.

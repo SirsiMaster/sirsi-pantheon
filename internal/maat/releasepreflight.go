@@ -110,6 +110,8 @@ var releaseContractRequirements = []releaseContractRequirement{
 		ID: "delegated-workflow-signing", Path: ".github/workflows/release.yml",
 		Needles: []string{
 			`PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'`,
+			`      - name: Use release-only module cache`,
+			`bash scripts/ci-private-sdk.sh bash scripts/release-check-modcache.sh`,
 			`      - name: Verify delegated signer before reserving a draft`,
 			`cmp -s "$HOME/sirsi-sign/bin/sirsi-signd.sh" tools/signing/sirsi-signd.sh`,
 			`launchctl print "gui/$(id -u)/ai.sirsi.signd"`,
