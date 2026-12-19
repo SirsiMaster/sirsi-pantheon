@@ -146,6 +146,9 @@ type Store interface {
 	ListIdentifiers(namespace string) ([]Identifier, error)
 	ListRequirements(owner string) ([]Requirement, error)
 	ListTasks(agent string) ([]Task, error)
+	// ListOpenTasks is ListTasks("") minus the terminal rows (done, canceled, withdrawn), same order. For
+	// fleet-wide readers that only count live work; the full ledger was ~22 MB per call over the relay.
+	ListOpenTasks() ([]Task, error)
 	// ListThreads omits internal pruned rows; ThreadBinding and raw migration
 	// retain their ID/agent/host/status fence visibility.
 	ListThreads() ([]ThreadRecord, error)

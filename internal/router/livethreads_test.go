@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
@@ -15,7 +16,15 @@ import (
 type threadListCounter struct {
 	routerstore.Store
 	full, live, since atomic.Int32
-	sinceErr          error // when set, ListThreadsSince fails with it (an old or broken service)
+	sinceErr          error        // when set, ListThreadsSince fails with it (an old or broken service)
+	headers, hdrRows  atomic.Int32 // ListSinceHeaders calls and the rows they returned
+}
+
+func (c *threadListCounter) ListSinceHeaders(ctx context.Context, since string) ([]routerstore.Item, error) {
+	c.headers.Add(1)
+	rows, err := c.Store.ListSinceHeaders(ctx, since)
+	c.hdrRows.Add(int32(len(rows)))
+	return rows, err
 }
 
 func (c *threadListCounter) ListThreadsSince(since string) ([]routerstore.ThreadRecord, error) {

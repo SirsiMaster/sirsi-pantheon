@@ -58,7 +58,8 @@ func escalateStuckLanes(repoRoot string) ([]supervision.Escalation, error) {
 		return nil, nil
 	}
 	now := time.Now()
-	snap, err := ledger.Build(repoRoot, "", now.UTC(), ledger.DefaultStaleAfter)
+	// Open work only: Escalations reads per-lane open items, actionable and blocked tasks, never terminal rows.
+	snap, err := ledger.BuildOpenWork(repoRoot, now.UTC(), ledger.DefaultStaleAfter)
 	if err != nil {
 		return nil, fmt.Errorf("escalate lanes: build ledger: %w", err)
 	}

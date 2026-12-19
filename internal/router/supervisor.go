@@ -421,7 +421,8 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 	duties := runSupervisorDuties(routerRoot, repoRoot, now)
 
 	liveCount, staleCount := 0, 0
-	if refreshed, loadErr := LoadLiveThreadRegistry(routerRoot); loadErr == nil {
+	refreshed, loadErr := LoadLiveThreadRegistry(routerRoot)
+	if loadErr == nil {
 		for _, thread := range refreshed.SortedThreads() {
 			if thread.Status.IsTerminal() || thread.Status == ThreadStatusQuarantined {
 				continue
@@ -450,7 +451,13 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 	}
 	// Broadcast the full work board on every pass (best-effort — never fail the
 	// tick if the corpus is briefly unreadable).
-	if wb, wberr := ComputeWorkBoard(routerRoot); wberr == nil {
+	// The board reuses the registry just read for the counts above (nothing mutates threads between the
+	// two) and the supervisor's incremental item read, instead of re-listing both.
+	boardRegistry := LoadLiveThreadRegistry
+	if loadErr == nil {
+		boardRegistry = func(string) (*ThreadRegistry, error) { return refreshed, nil }
+	}
+	if wb, wberr := computeWorkBoard(routerRoot, supervisorRecentItems, boardRegistry); wberr == nil {
 		report.WorkBoard = wb
 	}
 

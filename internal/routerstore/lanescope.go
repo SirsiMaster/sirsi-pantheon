@@ -155,7 +155,7 @@ func observerThreadView(r ThreadRecord) ThreadRecord {
 // method here grants every observer token a view of it, so a new entry needs the same review as laneAPI.
 var observerReads = map[string]bool{
 	"ClassifyLane": true, "ClassifyLanes": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListActive": true, "CountClosed": true,
-	"OperationalAgents": true, "ListTasks": true, "Inbox": true,
+	"OperationalAgents": true, "ListTasks": true, "ListOpenTasks": true, "Inbox": true, // ListOpenTasks is a subset of ListTasks("")
 }
 
 // observerOwnThread are the lane-API methods an observer keeps, for its own agent only: identity and thread

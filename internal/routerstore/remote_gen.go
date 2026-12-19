@@ -252,6 +252,11 @@ func (rs *RemoteStore) ListTasks(agent string) ([]Task, error) {
 	err := rs.call("ListTasks", []any{agent}, &o0)
 	return o0, err
 }
+func (rs *RemoteStore) ListOpenTasks() ([]Task, error) {
+	var o0 []Task
+	err := rs.call("ListOpenTasks", nil, &o0)
+	return o0, err
+}
 func (rs *RemoteStore) ListThreads() ([]ThreadRecord, error) {
 	var o0 []ThreadRecord
 	err := rs.call("ListThreads", nil, &o0)
