@@ -637,8 +637,10 @@ func writeAtomicRoot(root *os.Root, path string, v any, mode os.FileMode) error 
 	return nil
 }
 
-// newRelayHTTPClient builds the relay's forward client. A relay is a long-lived
-// launchd process; it MUST NOT pool keep-alive connections to the service. The
+// newRelayHTTPClient builds the relay's forward client, used for every mutation
+// and for any read that does not qualify for the pooled read client below. A relay
+// is a long-lived launchd process; this client MUST NOT pool keep-alive
+// connections to the service. The
 // SUSPECTED failure (rs-30, 2026-09-11): a pooled HTTPS connection goes
 // half-open (e.g. macOS idle/sleep) and the next forward then hangs to the
 // client Timeout ("context deadline exceeded while awaiting headers") while a
@@ -686,6 +688,44 @@ func newRelayHTTPClientFor(base string) (*http.Client, error) {
 	return relayClient(base, &tls.Config{MinVersion: tls.VersionTLS12})
 }
 
+// EnvRelayReuse=0 in the relay's environment disables the pooled read client:
+// every forward then dials fresh. Read once when the relay builds its clients.
+const EnvRelayReuse = "SIRSI_RELAY_REUSE"
+
+// Pooled-read tuning. The wall-clock gap check exists because Go timers use the
+// monotonic clock, which can stop across macOS sleep, so IdleConnTimeout alone
+// cannot prove an idle connection is still alive after a sleep. Dead connections
+// are detected by HTTP/2 health pings, NOT a short header wait: a slow service
+// still answers pings, so a slow read keeps the fresh client's 20 s header wait.
+const (
+	pooledMaxIdleGap = 5 * time.Second
+	pooledPingWait   = 2 * time.Second // SendPingTimeout and PingTimeout: a dead conn is found in ~4 s
+)
+
+// reusesConn reports whether method may use the pooled read client: pure reads
+// that return promptly. Wait blocks server-side on the inbox and MaatRead has its
+// own never-reached classification; both stay on fresh dials (when in doubt, out).
+func reusesConn(method string) bool {
+	return isPureRead(method) && method != "Wait" && method != "MaatRead"
+}
+
+// relayReadClient is the relay's pooled client for reusesConn methods. It is
+// built through relayClient, so it carries the same proxy handling and the same
+// TLS pin (a malformed pin is the same startup error); only pooling differs.
+func relayReadClient(base string, baseTLS *tls.Config) (*http.Client, error) {
+	c, err := relayClient(base, baseTLS)
+	if err != nil {
+		return nil, err
+	}
+	tr := c.Transport.(*http.Transport)
+	tr.DisableKeepAlives = false
+	tr.IdleConnTimeout = pooledMaxIdleGap
+	tr.MaxIdleConnsPerHost = 4
+	// ResponseHeaderTimeout stays at the fresh client's 20 s (from the shared constructor).
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingWait, PingTimeout: pooledPingWait}
+	return c, nil
+}
+
 // relayClient is newRelayHTTPClientFor with the base TLS config injectable (tests trust their
 // own certificate authority through it).
 func relayClient(base string, baseTLS *tls.Config) (*http.Client, error) {
@@ -703,12 +743,16 @@ func relayClient(base string, baseTLS *tls.Config) (*http.Client, error) {
 // Relay is the host side: it holds the host token and forwards spooled requests.
 type Relay struct {
 	Spool  string
-	Base   string // service URL
-	Token  string // host token — the only copy on the host outside the relay's plist
-	Client *http.Client
-	Log    *slog.Logger
-	now    func() time.Time
-	tally  forwardTally // routine successes, summarized once a minute (relaylog.go)
+	Base   string       // service URL
+	Token  string       // host token — the only copy on the host outside the relay's plist
+	Client *http.Client // fresh dial per forward: every mutation, and reads not on ReadClient
+	// ReadClient is the pooled client for reusesConn methods; nil means no reuse.
+	ReadClient *http.Client
+	reuseMu    sync.Mutex
+	reuseLast  time.Time // wall time of the last successful pooled read
+	Log        *slog.Logger
+	now        func() time.Time
+	tally      forwardTally // routine successes, summarized once a minute (relaylog.go)
 
 	noticeMu sync.Mutex
 	notices  map[string][]UndeliveredNotice // per lane; see spool_undelivered.go
@@ -811,12 +855,8 @@ func (rl *Relay) ServeDrained(ctx context.Context, drainTimeout time.Duration) e
 }
 
 func (rl *Relay) serve(ctx context.Context, duties *sync.WaitGroup, waitWorkers bool, transferMaintenance func(io.Closer)) (result error) {
-	if rl.Client == nil {
-		c, err := newRelayHTTPClientFor(rl.Base)
-		if err != nil {
-			return fmt.Errorf("relay: %w", err)
-		}
-		rl.Client = c
+	if err := rl.ensureClients(); err != nil {
+		return err
 	}
 	if rl.Log == nil {
 		rl.Log = slog.Default()
@@ -1789,6 +1829,63 @@ func queuedForRetryResponse(id string) spoolResponse {
 	return spoolResponse{Status: http.StatusAccepted, Body: b}
 }
 
+// ensureClients builds the forward clients when none was injected. The pooled read
+// client is skipped when SIRSI_RELAY_REUSE=0 (read once, here). A malformed pin
+// fails either build, so the relay refuses to start rather than forward unpinned.
+func (rl *Relay) ensureClients() error {
+	if rl.Client != nil {
+		return nil
+	}
+	c, err := newRelayHTTPClientFor(rl.Base)
+	if err != nil {
+		return fmt.Errorf("relay: %w", err)
+	}
+	if os.Getenv(EnvRelayReuse) != "0" {
+		rc, err := relayReadClient(rl.Base, &tls.Config{MinVersion: tls.VersionTLS12})
+		if err != nil {
+			return fmt.Errorf("relay: %w", err)
+		}
+		rl.ReadClient = rc
+	}
+	rl.Client = c
+	return nil
+}
+
+// isTimeout reports a deadline or timeout of any kind (header wait, client timeout,
+// dial or TLS handshake timeout).
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
+}
+
+// doPooledRead sends a pure read on ReadClient (no redirects, like every forward).
+// Before using the pool it compares WALL-clock time with the last successful
+// pooled use (Round(0) strips the monotonic reading); a gap over pooledMaxIdleGap,
+// or a negative one, drops idle connections so a connection that went half-open
+// across sleep is never reused.
+func (rl *Relay) doPooledRead(req *http.Request) (*http.Response, error) {
+	now := time.Now()
+	if rl.now != nil {
+		now = rl.now()
+	}
+	now = now.Round(0)
+	rl.reuseMu.Lock()
+	last := rl.reuseLast
+	rl.reuseMu.Unlock()
+	if gap := now.Sub(last); !last.IsZero() && (gap > pooledMaxIdleGap || gap < 0) {
+		rl.ReadClient.CloseIdleConnections()
+	}
+	c := *rl.ReadClient
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err == nil {
+		rl.reuseMu.Lock()
+		rl.reuseLast = now
+		rl.reuseMu.Unlock()
+	}
+	return resp, err
+}
+
 func (rl *Relay) forward(agent, id, path string) spoolResponse {
 	return rl.forwardWithQueuePolicy(agent, id, path, false)
 }
@@ -1869,7 +1966,46 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		return http.ErrUseLastResponse
 	}
 	t0 := time.Now()
-	resp, err := forwardClient.Do(httpReq)
+	var resp *http.Response
+	pooledRetried := false
+	if rl.ReadClient != nil && !queued && reusesConn(req.Method) {
+		// Pure read on the pooled client. Retrying a failed attempt on the fresh
+		// client below is safe ONLY because this branch is gated on reusesConn
+		// (pure reads): no mutation can reach it.
+		resp, err = rl.doPooledRead(httpReq)
+		// A lost connection (reset, closed, HTTP/2 ping timeout) is retried once
+		// on the fresh client. A TIMEOUT is not: a slow service has the request,
+		// and the signed nonce is single-use, so a resend would earn a false 401.
+		// Dial-phase failures never sent anything and take the rs-30 re-dial below.
+		if err != nil && !isTimeout(err) && !neverReachedService(err) {
+			rl.ReadClient.CloseIdleConnections()
+			rl.Log.Warn("relay: pooled read lost its connection, retrying once on a fresh connection", "agent", agent, "method", req.Method, "id", id, "err", err.Error())
+			if hr2, berr := buildReq(); berr == nil {
+				pooledRetried = true
+				if d := forwardClient.Timeout; d > 0 { // both attempts inside one client timeout
+					ctx, cancel := context.WithDeadline(context.Background(), t0.Add(d))
+					defer cancel()
+					hr2 = hr2.WithContext(ctx)
+				}
+				resp, err = forwardClient.Do(hr2)
+			}
+		}
+		if pooledRetried {
+			// The first copy may have reached the service and consumed its nonce.
+			// The relay cannot re-sign, so a 401 here (nonce replayed) or a second
+			// failure is not an answer: report a read failure and let the caller
+			// retry with a new signature.
+			if err != nil {
+				return unknown("pooled read lost its connection and the fresh retry failed: " + err.Error())
+			}
+			if resp.StatusCode == http.StatusUnauthorized {
+				_ = resp.Body.Close()
+				return unknown("pooled read lost its connection and its retry was refused (401, first copy may have been received)")
+			}
+		}
+	} else {
+		resp, err = forwardClient.Do(httpReq)
+	}
 	// rs-30 SAFE re-dial (ADR-062 relay trust boundary): if the first attempt
 	// PROVABLY never reached the service (neverReachedService — a dial/DNS-phase
 	// failure, the shape a dropped half-open connection surfaces once it is
