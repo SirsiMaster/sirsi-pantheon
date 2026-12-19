@@ -6,6 +6,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.193] — 2026-12-19
+
+- **Spool relay idles at a 1 s full-pass backstop.** When the kqueue waker is live and every lane directory and `req/` is registered with it, the relay's full pass over every lane runs once per second instead of every 150 ms, cutting idle opens and CPU (measured 2026-12-18 at 14.45% of a core on the M1 with 53 lanes). `SIRSI_SPOOL_WAKE=0`, a failed registration, a drain pause or a failed claim keep the 150 ms poll. Event latency, cancellation latency (150 ms) and the observation and sweep clocks are unchanged; a missed event is now served within about 1 s.
+
+  Refs: internal/routerstore/spool.go
+
+- fix(router): an idle wake loop reads the live thread list once per five minutes, not once a minute — the attended probe behind its published hold label is memoized (dispatch gates still read live).
+
+- **Router M1 floor passes on all three hosts.** `docs/ROUTER_M1_SPOOL_WAKE.md` records v0.24.192: relay p50 54 to 58 ms and p95 65 to 79 ms, with the reuse-off control returning to 106 ms. The first read after a real sleep (R2) is not yet measured.
+
+  Refs: docs/ROUTER_M1_SPOOL_WAKE.md, #1680
+
 ## [0.24.192] — 2026-12-18
 
 - **Router M1 results updated.** `docs/ROUTER_M1_SPOOL_WAKE.md` records the passing relay-side negative control, the per-host floor for v0.24.187 to v0.24.191 (still a FAIL on the M1 and the M5 p95), a correction that the M1 miss is not host load, the measured cost of a new TLS connection per forward, and the pre-registered tests for reusing connections for pure reads.
