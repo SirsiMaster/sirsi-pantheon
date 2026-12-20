@@ -1312,6 +1312,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	lastTasks := 0
 	lastParked := 0
 	taskReadLogged := false
+	var acked ackedConverter
 	lastBeat := time.Now()
 	holdAttended := cachedAttendedLive(attendedHoldTTL) // published hold label only; dispatch gates read live
 	// The in-flight consumer, or nil. Completion — not elapsed time — is what
@@ -1392,6 +1393,8 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		}
 
 		noteIncompleteQueueRead(run, queueErr)
+		// Acknowledged items with no task for the worker to claim become tasks (ackedconvert.go).
+		acked.pass(routerRoot, agentID, time.Now(), items, tload, queueErr == nil && consumer != nil && !consumer.OnePass && !run.running(), func() bool { return declaredAttendedLane(routerRoot, agentID) })
 
 		// Prove this observer still owns a live registration BEFORE dispatching.
 		// A closed/reaped/missing/repurposed row is not silently heartbeatable.
