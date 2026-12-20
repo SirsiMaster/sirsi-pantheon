@@ -1,1 +1,0 @@
-- Registry: `claude-nexus` now declares `session_mode: headless`, which is how its wake loop already runs it (`claude --print`). Without it the informer pilot refuses the lane as interactive.

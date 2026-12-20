@@ -1,5 +1,15 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-20 — v0.24.206 release candidate
+
+- Every place Pantheon names its default Gemma now uses one name, `sirsi/gemma-4-12B-it-abliterated-8bit`, chosen by one shared function (`internal/gemma.ResolveModel`): flag, then env, then the Mac's `gemma-model.conf` if Apollo's `/v1/models` list contains that exact id, then Apollo's shared Gemma, then the conf (Apollo down or no Gemma listed), then that name. Asking Apollo is one read-only list request that never loads a model. `--max` keeps its own conf first. The cleaner also now always protects the two shared models (the Gemma above and the Qwen) in the HuggingFace cache, whatever a Mac's conf says.
+- New `scripts/maat/merge-freshness.sh <owner/repo> <pr>` warns before a merge when the base branch has gained commits since the PR's checks were created (the checks tested the PR combined with an older base). It only warns, always exits 0 for fresh or stale, and prints `cannot tell: ...` with exit 2 when GitHub gives no answer. Its offline test runs in the "Test extras" CI job.
+- `sirsi-maat-run` (`scripts/maat/admitted-run.py`) now treats SIGHUP like SIGTERM/SIGINT: a closed app or dropped session stops the owned child group, writes the final `terminal.json` and releases the reservation instead of orphaning the child until the lease expires. A run started with SIGHUP already ignored (for example under `nohup`) stays ignored. SIGKILL of the runner is still not covered.
+- `scripts/router-service/deploy.sh` now sets `SIRSI_ROUTER_LANE_PIN_ENFORCE=true` (owner approval, Dec 19): the router refuses a `Wait` for a pinned lane from any Mac other than its own. To turn it off, set it to `false` in that file and redeploy.
+- fix(router): the informer's idle long poll is now 15 s, safely under the spool relay's 20 s header wait. At 25 s every idle poll through a relay failed, so a remote lane logged "new dispatch HELD: no attestation: Wait failed" even though the service answered. The lane-pin attestation window stays 60 s, a test ties the poll to the relay timeout, and the first good attestation now logs its line. Refs: ADR-065, PANTHEON_RULES.md A35
+- Registry: `claude-nexus` opts in to the shared informer (`delivery.informer`) as the one pilot lane. Its wake loop keeps running, and nothing changes unless `sirsi router informer` is started on the M1.
+- Registry: `claude-nexus` now declares `session_mode: headless`, which is how its wake loop already runs it (`claude --print`). Without it the informer pilot refuses the lane as interactive.
+
 ## 2026-12-20 — v0.24.205 release candidate
 
 - `sirsi router task update <agent> <task> --blocked-by ""` on a row whose status is `blocked` now also moves it to `pending` in the same atomic update (no new permission: `--status pending` already did this without a lease), so the row is claimable instead of sitting blocked with no reason. An explicit `--status` wins; other statuses are unaffected; a row at its attempt limit becomes pending but stays unclaimable. The CLI prints a note when this happens and the `--blocked-by` help is corrected.

@@ -1,1 +1,0 @@
-- `scripts/router-service/deploy.sh` now sets `SIRSI_ROUTER_LANE_PIN_ENFORCE=true` (owner approval, Dec 19): the router refuses a `Wait` for a pinned lane from any Mac other than its own. To turn it off, set it to `false` in that file and redeploy.
