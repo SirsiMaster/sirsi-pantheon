@@ -73,6 +73,10 @@ with that Mac's normal git credentials:
 scripts/release-prime-modcache.sh <git-ref>   # the commit you will tag; proves the cache works with no network
 ```
 
+It first refuses (installing nothing) unless `~/.local/bin/sirsi-maat-run` is executable and
+byte-identical to that commit's `scripts/maat/admitted-run.py`; the release build checks the
+same thing, so "complete" means both the cache and the supervisor are ready.
+
 `scripts/release-train.sh` runs it on the M1 right after the merge checks pass. The job
 re-checks the private modules before it reserves a draft
 (`scripts/release-check-modcache.sh`); a miss fails there with one line naming the module.
