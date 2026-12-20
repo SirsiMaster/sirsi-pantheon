@@ -1510,11 +1510,29 @@ def refusal_details(reply):
     return result
 
 
+def retry_completion_read(backend, resource, bound, record):
+    """Repeat the finished child's admission read (1, 2, 4, 8 s backoff) until `bound`."""
+    if isinstance(backend, Native):
+        backend.deadline = bound  # each lookup's own timeout respects the bound
+    wait = 1
+    while time.monotonic() < bound:
+        time.sleep(min(wait, bound - time.monotonic()))
+        wait = min(8, wait * 2)
+        if time.monotonic() >= bound:
+            break
+        record['completion_read_retries'] = record.get('completion_read_retries', 0) + 1
+        try:
+            return backend.lookup(resource)
+        except TransientTransport:
+            pass
+    raise Refused('Child completion admission readback unavailable')
+
+
 def supervise(command, resource, agent, thread, work, timeout, backend, record):
     owned = None
     child = None
     gate_read = gate_write = None
-    release_attempted = False
+    release_attempted = child_stopped = False
     release_outcome = 'not_attempted'
     code = 78
     reservation_requested = reservation_replied = False
@@ -1677,13 +1695,19 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
             try:
                 code = fabric_wait_terminal(
                     child, timeout=min(2, remaining, max(0.001, control_at - time.monotonic())))
+                finished = time.monotonic()
                 try:
                     after = backend.lookup(resource)
-                    lease.check(after)
                 except TransientTransport:
                     # Terminal compute is never restarted or kept alive for a
-                    # readback. Cleanup runs immediately; uncertainty is debt.
-                    raise Refused('Child completion admission readback unavailable')
+                    # readback. Cleanup runs BEFORE any waiting, so stray
+                    # descendants never outlive the leader by the retry window;
+                    # then only this read repeats, never a mutation or the child.
+                    stop(child)
+                    child_stopped = True
+                    after = retry_completion_read(
+                        backend, resource, min(finished + 60, deadline, lease.deadline), record)
+                lease.check(after)
                 check_deadlines(deadline, lease, started_at, timeout, record)
                 record['status'] = 'success' if code == 0 else 'child_failed'
                 break
@@ -1711,7 +1735,9 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
         child_cleanup_confirmed = child is None
         if child is not None:
             try:
-                if release_attempted:
+                if child_stopped:
+                    pass  # already stopped and reaped before the completion readback
+                elif release_attempted:
                     stop(child)
                 else:
                     wait_unreleased_fabric_child(child)

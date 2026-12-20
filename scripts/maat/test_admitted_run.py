@@ -2310,6 +2310,182 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(backend.released, ['fixture-id'])
 
 
+class CompletionReadbackTests(unittest.TestCase):
+    """The finished child's one admission read may repeat; nothing else may."""
+    MSG = 'Child completion admission readback unavailable'
+
+    def run_completion(self, reads, *, finish=10, exit_code=0, ttl=120, timeout=300,
+                       stop_error=None, native=False):
+        """reads: scripted outcomes for lookups made once the child is terminal."""
+        clock = Clock()
+        backend = runner.Native() if native else Backend(None)
+        base = admission(lease_ttl_sec=ttl)
+        events, script = [], list(reads)
+        backend.heartbeat_calls = 0
+        backend.deadlines = []
+        backend.row = None
+        def reserve(*args):
+            backend.reserve_calls = getattr(backend, 'reserve_calls', 0) + 1
+            backend.row = dict(base)
+            return dict(granted=True, reservation=backend.row)
+        def lookup(*args):
+            events.append(('read', clock.now))
+            backend.deadlines.append(getattr(backend, 'deadline', None))
+            if clock.now < finish:
+                return dict(backend.row) if backend.row else None
+            outcome = script.pop(0) if script else runner.TransientTransport('HTTP 502')
+            if isinstance(outcome, Exception):
+                raise outcome
+            return dict(backend.row, **outcome)
+        def heartbeat(identity):
+            backend.heartbeat_calls += 1
+            return dict(backend.row)
+        released = []
+        backend.reserve, backend.lookup, backend.heartbeat = reserve, lookup, heartbeat
+        backend.release = lambda identity, code=None: released.append((identity, code))
+        if native:
+            backend.registered = mock.Mock()
+        child = FakeChild(clock, finish, exit_code)
+        def fake_stop(target):
+            events.append(('stop', clock.now))
+            if stop_error:
+                raise stop_error
+        record = {}
+        with mock.patch.object(runner.time, 'monotonic', clock.monotonic), \
+                mock.patch.object(runner.time, 'sleep', side_effect=clock.advance), \
+                mock.patch.object(runner.subprocess, 'Popen', return_value=child) as spawn, \
+                mock.patch.object(runner, 'fabric_bind_child', side_effect=bind_fake_fabric_child), \
+                mock.patch.object(runner, 'release_fabric_child'), \
+                mock.patch.object(runner, 'fabric_child_terminal', side_effect=lambda target: target.terminal_status()), \
+                mock.patch.object(runner, 'stop', side_effect=fake_stop):
+            code = runner.supervise(['fixture'], 'm5', 'lane', 'thread', 'work', timeout, backend, record)
+        self.assertEqual(getattr(backend, 'reserve_calls', 0), 1)
+        spawn.assert_called_once()
+        self.assertEqual(backend.heartbeat_calls, 0)  # nothing is renewed after the child ends
+        self.assertEqual(len(released), 0 if stop_error else 1)  # debt defers the release
+        return code, record, backend, clock, events, released
+
+    def transient(self, n=1):
+        return [runner.TransientTransport('MaatRead HTTP 502')] * n
+
+    def test_transient_once_then_good_keeps_success(self):
+        code, record, backend, clock, events, released = self.run_completion(self.transient() + [{}])
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record['status'], 'success')
+        self.assertEqual(record['completion_read_retries'], 1)
+        self.assertEqual(released, [('fixture-id', 0)])
+
+    def test_failed_child_keeps_its_code_through_transient_readback(self):
+        code, record, backend, clock, events, released = self.run_completion(
+            self.transient(2) + [{}], exit_code=3)
+        self.assertEqual(code, 3, record)
+        self.assertEqual(record['status'], 'child_failed')
+        self.assertEqual(record['completion_read_retries'], 2)
+        self.assertEqual(released, [('fixture-id', 3)])
+
+    def test_untroubled_readback_records_nothing_new(self):
+        code, record, *_ = self.run_completion([{}])
+        self.assertEqual(code, 0)
+        self.assertNotIn('completion_read_retries', record)
+
+    def test_outage_stops_at_sixty_seconds_after_the_child_finished(self):
+        code, record, backend, clock, events, released = self.run_completion([])
+        self.assertEqual(code, 78)
+        self.assertEqual(record['status'], 'refused_or_stopped')
+        self.assertEqual(record['reason'], self.MSG)
+        self.assertEqual(clock.now, 10 + 60)
+        reads = [at for kind, at in events if kind == 'read' and at >= 10]
+        self.assertLess(max(reads), 70)
+        self.assertEqual(reads[:5], [10, 11, 13, 17, 25])  # 1, 2, 4, 8 s then 8 s
+        self.assertEqual(record['completion_read_retries'], len(reads) - 1)
+        self.assertEqual(released, [('fixture-id', 78)])
+
+    def test_nearer_lease_deadline_bounds_the_wait(self):
+        code, record, backend, clock, events, released = self.run_completion([], ttl=40)
+        self.assertEqual(code, 78)
+        self.assertEqual(record['reason'], self.MSG)
+        self.assertAlmostEqual(clock.now, 40, delta=0.1)  # proven deadline = ttl less heartbeat age
+        self.assertLess(max(at for kind, at in events if kind == 'read'), 40)
+
+    def test_nearer_execution_deadline_bounds_the_wait(self):
+        code, record, backend, clock, events, released = self.run_completion([], timeout=25)
+        self.assertEqual(code, 78)
+        self.assertEqual(record['reason'], self.MSG)
+        self.assertEqual(clock.now, 25)
+
+    def test_native_lookup_timeout_is_capped_at_the_bound(self):
+        code, record, backend, clock, events, released = self.run_completion(
+            self.transient() + [{}], native=True)
+        self.assertEqual(code, 0, record)
+        self.assertEqual(backend.deadlines[-1], 70)  # finish 10 + 60; lease runs to 120
+
+    def test_good_read_showing_the_lease_gone_fails_at_once_without_retry(self):
+        for change in (dict(status='revoked'), dict(status='expired'), dict(status='released'),
+                       dict(id='other'), dict(holder='other'), dict(work='other'), dict(resource='studio')):
+            with self.subTest(change=change):
+                code, record, backend, clock, events, released = self.run_completion([change])
+                self.assertEqual(code, 78)
+                self.assertEqual(record['reason'], 'Exact admission scope/executor lost or replaced')
+                self.assertNotIn('completion_read_retries', record)
+                self.assertEqual(clock.now, 10)
+                self.assertEqual(len([e for e in events if e[0] == 'read' and e[1] >= 10]), 1)
+
+    def test_good_retry_showing_the_lease_gone_fails_at_once(self):
+        code, record, backend, clock, events, released = self.run_completion(
+            self.transient() + [dict(status='revoked')])
+        self.assertEqual(code, 78)
+        self.assertEqual(record['reason'], 'Exact admission scope/executor lost or replaced')
+        self.assertEqual(record['completion_read_retries'], 1)
+        self.assertEqual(clock.now, 11)
+
+    def test_group_is_cleaned_once_and_before_any_waiting(self):
+        for reads in (self.transient() + [{}], []):
+            with self.subTest(outage=not reads):
+                code, record, backend, clock, events, released = self.run_completion(reads)
+                stops = [e for e in events if e[0] == 'stop']
+                self.assertEqual(len(stops), 1)
+                self.assertEqual(stops[0][1], 10)  # no time passed before cleanup
+                first_retry = [e for e in events if e[0] == 'read' and e[1] > 10][0:1]
+                self.assertTrue(not first_retry or events.index(stops[0]) < events.index(first_retry[0]))
+
+    def test_unconfirmed_cleanup_never_waits_and_stays_debt(self):
+        code, record, backend, clock, events, released = self.run_completion(
+            [], stop_error=runner.Refused('custody uncertain'))
+        self.assertEqual(code, 78)
+        self.assertEqual(clock.now, 10)
+        self.assertNotIn('completion_read_retries', record)
+        self.assertIn('custody uncertain', record['cleanup_debt'])
+        self.assertTrue(record['child_cleanup_unconfirmed'])
+
+    def test_interrupt_during_the_wait_behaves_like_any_other_stop(self):
+        clock = Clock()
+        backend = Backend(None)
+        backend.heartbeat = mock.Mock()
+        reads = []
+        def lookup(*args):
+            reads.append(clock.now)
+            if clock.now >= 10:
+                raise runner.TransientTransport('HTTP 502')
+            return backend.row
+        backend.lookup = lookup
+        def interrupt(seconds):
+            raise KeyboardInterrupt()
+        record = {}
+        with mock.patch.object(runner.time, 'monotonic', clock.monotonic), \
+                mock.patch.object(runner.time, 'sleep', side_effect=lambda s: clock.advance(s)), \
+                mock.patch.object(runner.subprocess, 'Popen', return_value=FakeChild(clock, 10)), \
+                mock.patch.object(runner, 'fabric_bind_child', side_effect=bind_fake_fabric_child), \
+                mock.patch.object(runner, 'release_fabric_child'), \
+                mock.patch.object(runner, 'fabric_child_terminal', side_effect=lambda t: t.terminal_status()), \
+                mock.patch.object(runner, 'stop') as stop:
+            runner.time.sleep.side_effect = lambda s: clock.advance(s) if clock.now < 10 else interrupt(s)
+            code = runner.supervise(['fixture'], 'm5', 'lane', 'thread', 'work', 300, backend, record)
+        self.assertEqual(code, 78)
+        self.assertEqual(record['status'], 'refused_or_stopped')
+        stop.assert_called_once()
+        self.assertEqual(backend.released, ['fixture-id'])
+
+
 class TransportTests(unittest.TestCase):
     def test_relay_unavailable_maat_read_is_transient_without_local_fallback(self):
         native = runner.Native()
