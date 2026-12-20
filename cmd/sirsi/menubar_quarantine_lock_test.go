@@ -230,19 +230,129 @@ func TestQuarantineDoesNotTruncateExistingHardlinkedMarker(t *testing.T) {
 }
 
 func TestQuarantineMarkerPublicationIsCompleteAndCreateOnly(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "marker")
-	if err := publishMenubarQuarantineMarker(path, []byte("complete\n")); err != nil {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := publishMenubarQuarantineMarker(path, []byte("replacement\n")); err != nil {
+	err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+		if err := publishMenubarQuarantineMarker(lock, []byte("complete\n")); err != nil {
+			return err
+		}
+		return publishMenubarQuarantineMarker(lock, []byte("replacement\n"))
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(path); err != nil || string(got) != "complete\n" {
+	if got, err := os.ReadFile(liveness.MenubarQuarantineMarkerPath(home)); err != nil || string(got) != "complete\n" {
 		t.Fatalf("marker changed: %q %v", got, err)
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "marker" {
+	entries, err := os.ReadDir(filepath.Join(home, ".sirsi"))
+	if err != nil || len(entries) != 2 {
 		t.Fatalf("unexpected staged files: %v %v", entries, err)
+	}
+}
+
+func TestQuarantineRejectsReplacedDirectoryAndLock(t *testing.T) {
+	for _, replace := range []string{"directory", "lock"} {
+		t.Run(replace, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+				dir := filepath.Join(home, ".sirsi")
+				if replace == "directory" {
+					if err := os.Rename(dir, dir+"-old"); err != nil {
+						return err
+					}
+					if err := os.Mkdir(dir, 0700); err != nil {
+						return err
+					}
+				} else {
+					if err := os.Rename(filepath.Join(dir, "menubar-lifecycle.lock"), filepath.Join(dir, "old-lock")); err != nil {
+						return err
+					}
+					if err := os.WriteFile(filepath.Join(dir, "menubar-lifecycle.lock"), nil, 0600); err != nil {
+						return err
+					}
+				}
+				if err := publishMenubarQuarantineMarker(lock, []byte("x")); err == nil {
+					t.Error("publication accepted replacement")
+				}
+				called := false
+				if err := quarantineMenubarLocked(lock, func() error { called = true; return nil }); err == nil || called {
+					t.Errorf("quarantine accepted replacement: %v, stop called: %t", err, called)
+				}
+				if err := removeMenubarQuarantineMarker(lock); err == nil {
+					t.Error("removal accepted replacement")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(liveness.MenubarQuarantineMarkerPath(home)); !os.IsNotExist(err) {
+				t.Fatalf("replacement directory modified: %v", err)
+			}
+		})
+	}
+}
+
+func TestQuarantineMarkerRemovalAndCollision(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+		if err := publishMenubarQuarantineMarker(lock, []byte("one")); err != nil {
+			return err
+		}
+		if err := removeMenubarQuarantineMarker(lock); err != nil {
+			return err
+		}
+		if err := removeMenubarQuarantineMarker(lock); err != nil {
+			return err
+		}
+		return os.Mkdir(liveness.MenubarQuarantineMarkerPath(home), 0700)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if err := quarantineMenubar(context.Background(), home, func() error { called = true; return nil }); err == nil || called {
+		t.Fatalf("unsafe collision: %v, stop %v", err, called)
+	}
+}
+
+func TestQuarantineRejectsReplacedHome(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+		if err := os.Rename(home, home+"-old"); err != nil {
+			return err
+		}
+		if err := os.Mkdir(home, 0700); err != nil {
+			return err
+		}
+		called := false
+		if err := quarantineMenubarLocked(lock, func() error { called = true; return nil }); err == nil || called {
+			t.Errorf("replaced home accepted: error=%v stop=%t", err, called)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(liveness.MenubarQuarantineMarkerPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("replacement home modified: %v", err)
+	}
+	if _, err := os.Lstat(liveness.MenubarQuarantineMarkerPath(home + "-old")); !os.IsNotExist(err) {
+		t.Fatalf("old home modified: %v", err)
 	}
 }

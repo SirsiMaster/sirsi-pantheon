@@ -17,6 +17,41 @@ import (
 // WithMenubarLifecycleLock serializes cooperating menubar lifecycle operations
 // for one user. It does not fence older binaries or unrelated processes.
 func WithMenubarLifecycleLock(ctx context.Context, home string, operation func() error) error {
+	if operation == nil {
+		return errors.New("invalid menubar lock arguments")
+	}
+	return WithMenubarLifecycleLockDir(ctx, home, func(_ *MenubarLifecycleLock) error { return operation() })
+}
+
+// MenubarLifecycleLock is valid only during its callback. DirFD must not be closed.
+type MenubarLifecycleLock struct {
+	homeFD, dirFD, lockFD int
+	homePath              string
+	home, dir, lock       unix.Stat_t
+}
+
+func (l *MenubarLifecycleLock) DirFD() int { return l.dirFD }
+
+// Validate detects replacement of the directory or lock entry, including changes
+// to their ownership and permissions. It is not a fence against other writers.
+func (l *MenubarLifecycleLock) Validate() error {
+	var h, he, d, de, f, fe unix.Stat_t
+	if unix.Fstat(l.homeFD, &h) != nil || h.Dev != l.home.Dev || h.Ino != l.home.Ino ||
+		unix.Lstat(l.homePath, &he) != nil || he.Mode&unix.S_IFMT != unix.S_IFDIR || he.Dev != h.Dev || he.Ino != h.Ino {
+		return errors.New("menubar home changed during lifecycle operation")
+	}
+	if unix.Fstat(l.dirFD, &d) != nil || d.Dev != l.dir.Dev || d.Ino != l.dir.Ino || d.Uid != uint32(os.Getuid()) || d.Mode&0o022 != 0 ||
+		unix.Fstatat(l.homeFD, ".sirsi", &de, unix.AT_SYMLINK_NOFOLLOW) != nil || de.Dev != d.Dev || de.Ino != d.Ino || de.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return errors.New("menubar lock directory changed or became unsafe")
+	}
+	if unix.Fstat(l.lockFD, &f) != nil || f.Dev != l.lock.Dev || f.Ino != l.lock.Ino || f.Mode&unix.S_IFMT != unix.S_IFREG || f.Uid != uint32(os.Getuid()) || f.Mode&0o077 != 0 || f.Nlink != 1 ||
+		unix.Fstatat(l.dirFD, "menubar-lifecycle.lock", &fe, unix.AT_SYMLINK_NOFOLLOW) != nil || fe.Dev != f.Dev || fe.Ino != f.Ino || fe.Mode&unix.S_IFMT != unix.S_IFREG {
+		return errors.New("menubar lifecycle lock changed or became unsafe")
+	}
+	return nil
+}
+
+func WithMenubarLifecycleLockDir(ctx context.Context, home string, operation func(*MenubarLifecycleLock) error) error {
 	if ctx == nil || operation == nil || !filepath.IsAbs(home) || filepath.Clean(home) != home {
 		return errors.New("invalid menubar lock arguments")
 	}
@@ -88,5 +123,13 @@ func WithMenubarLifecycleLock(ctx context.Context, home string, operation func()
 	if err := unix.Fstatat(lockDir, name, &entry, unix.AT_SYMLINK_NOFOLLOW); err != nil || entry.Dev != file.Dev || entry.Ino != file.Ino || entry.Mode&unix.S_IFMT != unix.S_IFREG {
 		return errors.New("menubar lifecycle lock changed during acquisition")
 	}
-	return operation()
+	var homeStat unix.Stat_t
+	if err := unix.Fstat(dir, &homeStat); err != nil {
+		return fmt.Errorf("inspect menubar home: %w", err)
+	}
+	lock := &MenubarLifecycleLock{homeFD: dir, dirFD: lockDir, lockFD: fd, homePath: home, home: homeStat, dir: ds, lock: file}
+	if err := lock.Validate(); err != nil {
+		return err
+	}
+	return operation(lock)
 }

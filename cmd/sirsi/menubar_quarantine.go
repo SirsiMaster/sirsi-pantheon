@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -112,57 +111,23 @@ func quarantineMenubar(ctx context.Context, home string, stop func() error) erro
 	if stop == nil {
 		return fmt.Errorf("menubar stop operation unavailable")
 	}
-	return liveness.WithMenubarLifecycleLock(ctx, home, func() error {
-		path := liveness.MenubarQuarantineMarkerPath(home)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		if err := publishMenubarQuarantineMarker(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
-			return err
-		}
-		// The marker remains even if the old best-effort stop cannot be verified.
-		_ = stop()
-		return nil
+	return liveness.WithMenubarLifecycleLockDir(ctx, home, func(lock *liveness.MenubarLifecycleLock) error {
+		return quarantineMenubarLocked(lock, stop)
 	})
 }
 
-// The signal is marker presence. Never truncate a pre-existing inode, and do
-// not publish the final name until this process has completed the staged file.
-func publishMenubarQuarantineMarker(path string, content []byte) error {
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("quarantine marker is not a regular file")
-		}
-		return nil
-	} else if !os.IsNotExist(err) {
+func quarantineMenubarLocked(lock *liveness.MenubarLifecycleLock, stop func() error) error {
+	if err := publishMenubarQuarantineMarker(lock, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".menubar-quarantine-*.tmp")
-	if err != nil {
-		return err
+	if err := checkMenubarQuarantineMarker(lock); err != nil {
+		return fmt.Errorf("quarantine marker outcome unknown; stop not requested, inspect before retrying: %w", err)
 	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if _, err := f.Write(content); err != nil {
-		_ = f.Close()
-		return err
+	if err := lock.Validate(); err != nil {
+		return fmt.Errorf("quarantine marker outcome unknown; stop not requested, inspect before retrying: %w", err)
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(tmp, path); err != nil {
-		if !os.IsExist(err) {
-			return fmt.Errorf("quarantine marker publication outcome unknown: %w", err)
-		}
-		info, statErr := os.Lstat(path)
-		if statErr != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("quarantine marker appeared with an unsafe type")
-		}
-	}
+	// The marker remains even if the old best-effort stop cannot be verified.
+	_ = stop()
 	return nil
 }
 
@@ -173,12 +138,8 @@ func runMenubarUnquarantine(cmd *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := liveness.WithMenubarLifecycleLock(ctx, home, func() error {
-		path := liveness.MenubarQuarantineMarkerPath(home)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
+	if err := liveness.WithMenubarLifecycleLockDir(ctx, home, func(lock *liveness.MenubarLifecycleLock) error {
+		return removeMenubarQuarantineMarker(lock)
 	}); err != nil {
 		return fmt.Errorf("menubar unquarantine: %w", err)
 	}

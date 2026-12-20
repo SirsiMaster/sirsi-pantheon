@@ -426,34 +426,6 @@ func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap fun
 	return res
 }
 
-// publishFreshMenubarPlist writes a complete same-directory temporary file and
-// creates the final name without replacing an existing entry. It does not
-// establish launchd state or fence unrelated writers of ancestor directories.
-func publishFreshMenubarPlist(path string, content []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".pantheon-menubar-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o644); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(content); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Link(tmp, path)
-}
-
 // menubarTCCIdentifier is the stable code-signing identifier the menubar binary
 // must carry so macOS TCC (Full Disk Access et al.) treats every rebuild as the
 // SAME application instead of re-prompting. It matches the Pantheon.app bundle id
