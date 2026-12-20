@@ -1,1 +1,0 @@
-- `AGENTS.md` tells Codex lanes that GitHub is unreachable from their sandbox, and where the local copies of open pull requests and history are.

@@ -1,1 +1,0 @@
-- `internal/ka` tests no longer read the host's launchd. Package run time drops from 44s to under 1s, and the tests no longer fail when the engine job's arguments are briefly unreadable.
