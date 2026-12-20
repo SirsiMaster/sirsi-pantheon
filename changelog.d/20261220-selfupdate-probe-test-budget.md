@@ -1,1 +1,0 @@
-- `internal/selfupdate` bounded-probe tests no longer fail with "signal: killed" or "child.pid: no such file" on a busy Mac. Fixtures that aren't about the 200 ms budget now use the longer menubar probe budget.

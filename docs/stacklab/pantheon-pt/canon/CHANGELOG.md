@@ -1,5 +1,18 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-20 — v0.24.205 release candidate
+
+- `sirsi router task update <agent> <task> --blocked-by ""` on a row whose status is `blocked` now also moves it to `pending` in the same atomic update (no new permission: `--status pending` already did this without a lease), so the row is claimable instead of sitting blocked with no reason. An explicit `--status` wins; other statuses are unaffected; a row at its attempt limit becomes pending but stays unclaimable. The CLI prints a note when this happens and the `--blocked-by` help is corrected.
+- `internal/selfupdate` bounded-probe tests no longer fail with "signal: killed" or "child.pid: no such file" on a busy Mac. Fixtures that aren't about the 200 ms budget now use the longer menubar probe budget.
+- `sirsi router close <id> --result ...` now prints a stderr note when the item's sender is another agent: the sender was not told, and `sirsi router respond <id> --result ...` notifies them (it also works on an item already closed, keeping the first recorded result). No note with `--quiet`/`--json`, an empty result, a self-sent item, or a `RESPONSE: ` item. Close's stdout and exit code are unchanged; its help text now says it is audit-only.
+- The spool relay's lane worker now retries one held outbox item per pass and rescans `req/` before the next, instead of draining the whole held outbox first. A long run of held messages no longer delays fresh requests from the same lane. Order, frontier stop and backoff are unchanged (salvaged from closed draft #1378).
+- The relay self-refresh half-written-install test no longer races a writer goroutine against the check interval, so it stops failing on loaded CI runners. It now feeds a changing file identity to the watch directly, then proves the same watch does act once the file holds still.
+- Two timing-sensitive tests no longer fail on loaded runners: the default-off wake-loop test now waits for the loop's first pass over the empty inbox before sending its item (it used to sleep 150 ms), and the `router_wait` empty-inbox test asserts it asks for a zero deadline (one poll, no waiting) instead of bounding wall-clock time. Test-only apart from an unexported var in `internal/mcp/router_wait.go` naming the facade call; no behavior change.
+- The scheduled liveness watch and the router's gemma-liveness duty now ask the local model service only `GET /health`, which loads nothing. Before, every 15-minute check sent a real chat completion, so the service reloaded about 13 GB each time after unloading an idle model. "No model loaded" is now a healthy state, and a service that does not answer is still reported. The old generation check is available on request as `sirsi liveness-watch run --probe-generation`.
+- `internal/ka` tests no longer read the host's launchd. Package run time drops from 44s to under 1s, and the tests no longer fail when the engine job's arguments are briefly unreadable.
+- `TestInformerExitCleanupSparesSuccessorMarker` keeps its consumer alive until the test releases it, instead of `sleep 1`. Under `-race` or load `lane.pass` outlasted the consumer, whose exit cleanup correctly removed its own marker before the first check read it ("marker names 0"). No product change.
+- `AGENTS.md` tells Codex lanes that GitHub is unreachable from their sandbox, and where the local copies of open pull requests and history are.
+
 ## 2026-12-20 — v0.24.204 release candidate
 
 - `router task complete` is now idempotent: retrying a completion that already committed (reply lost) with the same receipt succeeds instead of reporting "lease token invalid", which invited retries that burned attempts.
