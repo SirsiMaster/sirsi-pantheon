@@ -80,6 +80,9 @@ type FleetLane struct {
 	Reason    string `json:"reason,omitempty"`
 	Verdict   string `json:"verdict,omitempty"`
 	touchedAt time.Time
+	// startedAt is the newest update on an in-progress or done row; it alone
+	// feeds supervision.Classify (touchedAt is display and sort only).
+	startedAt time.Time
 }
 
 // FleetSummary is the three-tile header.
@@ -231,14 +234,24 @@ func (ft *FleetTracker) observe(snap ledger.Snapshot, now time.Time, unroutable 
 			}
 
 			if status != "canceled" && status != "withdrawn" {
-				if ts, err := time.Parse(time.RFC3339, t.Updated); err == nil && ts.After(lane.touchedAt) {
-					lane.touchedAt = ts
+				if ts, err := time.Parse(time.RFC3339, t.Updated); err == nil {
+					if ts.After(lane.touchedAt) {
+						lane.touchedAt = ts
+					}
+					// Only an in-progress or done row is status evidence that
+					// someone worked it; a freshly filed or edited pending/blocked
+					// row (often by another agent) is not. Known limit: editing the
+					// text of an in-progress row still counts.
+					if (status == "in-progress" || status == "done") && ts.After(lane.startedAt) {
+						lane.startedAt = ts
+					}
 				}
 			}
 		}
 
-		// Classification is delegated, and "working" now REQUIRES evidence of a
-		// recent task-record mutation rather than merely having active work.
+		// Classification is delegated, and "working" REQUIRES evidence that a
+		// task was started or finished recently (startedAt), not merely that any
+		// row was touched (touchedAt, display only) or that active work exists.
 		//
 		// UnmetRequirements is 0 until the canonical requirement registry lands
 		// (supervision step 1/7). That is an honest under-count, not a
@@ -260,7 +273,7 @@ func (ft *FleetTracker) observe(snap ledger.Snapshot, now time.Time, unroutable 
 				ActionableTasks: lane.Active + lane.Stalled,
 				BlockedTasks:    lane.Blocked,
 			},
-			LastTaskMutation: lane.touchedAt,
+			LastTaskMutation: lane.startedAt,
 			Routable:         lane.Routable,
 		}, now, supervision.DefaultWorkWindow))
 		if !lane.touchedAt.IsZero() {
