@@ -170,15 +170,18 @@ func refuse(v Verdict, reason string) Verdict {
 	return v
 }
 
-// Normalize rewrites an absolute path under home as "~/...".
+// Normalize rewrites an absolute path under home as "~/...". The home prefix
+// is matched ignoring case, like under(): on the default macOS volume
+// /USERS/me/Documents is ~/Documents, and leaving it absolute would let it
+// slip past the floor.
 func Normalize(abs, home string) string {
 	abs = filepath.Clean(abs)
 	if home != "" {
 		home = filepath.Clean(home)
-		if abs == home {
+		if strings.EqualFold(abs, home) {
 			return "~"
 		}
-		if strings.HasPrefix(abs, home+string(os.PathSeparator)) {
+		if len(abs) > len(home) && abs[len(home)] == os.PathSeparator && strings.EqualFold(abs[:len(home)], home) {
 			return "~/" + abs[len(home)+1:]
 		}
 	}

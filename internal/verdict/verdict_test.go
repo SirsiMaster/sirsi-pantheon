@@ -365,6 +365,30 @@ func TestFloorIgnoresCaseAndRefusesParents(t *testing.T) {
 	}
 }
 
+// The home prefix folds case too: /H/Documents/x is ~/Documents/x on a
+// case-insensitive volume, so lane answers on that spelling cannot reach go.
+func TestFloorIgnoresCaseOfHomePrefix(t *testing.T) {
+	s := &Store{}
+	for _, dir := range []string{"/H/Documents/x", "/H/.sirsi/x"} {
+		for i := 0; i < 10; i++ {
+			_, _ = s.Record(dir, Go, "lane", "", "", false, now)
+		}
+		v := Weigh(dir, s, fakeProbe(), false)
+		if v.Action != NoGo {
+			t.Errorf("%s judged %s (%s), want nogo", dir, v.Action, v.Reason)
+		}
+	}
+	if v := Weigh("/H/Documents/x", s, fakeProbe(), false); v.Reason != "personal folder ~/Documents is out of scope" {
+		t.Errorf("reason %q, want the personal-folder refusal", v.Reason)
+	}
+	if got := Normalize("/H", "/h"); got != "~" {
+		t.Errorf("Normalize(/H) = %q, want ~", got)
+	}
+	if got := Normalize("/hx/y", "/h"); got != "/hx/y" {
+		t.Errorf("Normalize(/hx/y) = %q, want it left absolute", got)
+	}
+}
+
 func TestRecentWriteReadsTheTarget(t *testing.T) {
 	p := fakeProbe()
 	p.Resolve = func(string) (string, error) { return "/h/real", nil }
