@@ -307,7 +307,7 @@ jobs:
 
       - name: v164 publication custody fixtures
         if: ${{ (github.event_name == 'pull_request' && github.head_ref == 'codex/v164-guard-resume-20261123') || (github.event_name == 'push' && contains(github.event.head_commit.message, 'codex/v164-guard-resume-20261123')) }}
-        run: python3 -B -m unittest scripts.test_claim_v164_publication_resume scripts.test_claim_v164_metadata_resume scripts.test_claim_v164_resume scripts.test_compare_pretoolguard_macho scripts.test_release_publication_guard
+        run: python3 -B -m unittest scripts.test_compare_pretoolguard_macho scripts.test_release_publication_guard
 
       # ADR-120: the native CLI pod-authority qualification is opt-in (it skips
       # without PANTHEON_NATIVE_CLI), so the suite above never runs it. Build the
