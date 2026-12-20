@@ -43,6 +43,8 @@ const (
 var personal = []string{
 	"Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies",
 	"Library/Mobile Documents", "Library/Mail", "Library/Messages", ".Trash",
+	// Shared build state and Sirsi's own state: a recorded go must never reach them.
+	"go/pkg/mod", ".sirsi",
 }
 
 // Verdict is the judgment on one path, with the reason that decided it.
@@ -133,7 +135,14 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		return refuse(v, "a process has a file open in it")
 	}
 
-	// Stage 2: learned authority.
+	// Stage 2: learned authority. A refusal on the path, above it, or anywhere
+	// inside it (by either spelling) wins over every grant.
+	for _, n := range []string{norm, Normalize(real, p.Home)} {
+		if r := s.Refusal(n); r != nil {
+			v.Pattern, v.Owner = r.Glob, r.Owner
+			return refuse(v, "a refusal covers or lies inside this path: "+r.Glob)
+		}
+	}
 	pat := s.Match(norm)
 	if pat == nil {
 		v.Action, v.Reason = Ask, "no verdict recorded for this pattern yet: ask its owner"

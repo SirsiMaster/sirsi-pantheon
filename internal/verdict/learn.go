@@ -191,7 +191,7 @@ func (s *Store) Match(norm string) *Pattern {
 	for c := norm; c != "~" && c != "/" && c != "."; c = filepath.Dir(c) {
 		for i := range s.Patterns {
 			p := &s.Patterns[i]
-			if ok, _ := filepath.Match(p.Glob, c); !ok {
+			if ok, _ := filepath.Match(strings.ToLower(p.Glob), strings.ToLower(c)); !ok {
 				continue
 			}
 			if p.LastAction == NoGo {
@@ -203,6 +203,29 @@ func (s *Store) Match(norm string) *Pattern {
 		}
 	}
 	return best
+}
+
+// Refusal returns a no-go pattern that matches norm, an ancestor of it, or
+// anything lying inside it (case-insensitive), or nil. Match only walks up;
+// this also looks down, so a kept folder inside a granted one still refuses.
+func (s *Store) Refusal(norm string) *Pattern {
+	if p := s.Match(norm); p != nil && p.LastAction == NoGo {
+		return p
+	}
+	low := strings.ToLower(norm)
+	for i := range s.Patterns {
+		p := &s.Patterns[i]
+		if p.LastAction != NoGo {
+			continue
+		}
+		g := strings.ToLower(p.Glob)
+		for a := filepath.Dir(g); a != "~" && a != "/" && a != "."; a = filepath.Dir(a) {
+			if ok, _ := filepath.Match(a, low); ok {
+				return p
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) index(glob string) int {
@@ -254,11 +277,38 @@ func CheckOwnerRef(show func(ref string) (string, error), ref string, paths ...s
 		return fmt.Errorf("router item %q is from %q, not the owner", ref, from)
 	}
 	for _, p := range paths {
-		if p != "" && strings.Contains(out, p) {
+		if p != "" && namesWhole(out, p) {
 			return nil
 		}
 	}
 	return fmt.Errorf("router item %q does not name %s", ref, strings.Join(paths, " or "))
+}
+
+// namesWhole reports whether text contains path as a whole path: neither the
+// character before nor the one after may continue it. A closing "." only
+// counts as continuing when more name follows it ("caches.bak", not "caches.").
+func namesWhole(text, path string) bool {
+	isName := func(b byte) bool {
+		return b == '/' || b == '-' || b == '_' || b == '.' ||
+			b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	}
+	for from := 0; ; {
+		i := strings.Index(text[from:], path)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(path)
+		before := i == 0 || !isName(text[i-1])
+		after := end == len(text) || !isName(text[end])
+		if !after && text[end] == '.' && (end+1 == len(text) || !isName(text[end+1])) {
+			after = true // sentence-ending period
+		}
+		if before && after {
+			return true
+		}
+		from = i + 1
+	}
 }
 
 func escapeGlob(s string) string { return globMeta.ReplaceAllString(s, `\$0`) }

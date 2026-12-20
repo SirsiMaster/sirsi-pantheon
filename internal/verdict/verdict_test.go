@@ -404,6 +404,57 @@ func TestOwnerRefMustBeOwnersAndNameThePath(t *testing.T) {
 	}
 }
 
+func TestOwnerRefNamesTheWholePath(t *testing.T) {
+	show := func(body string) func(string) (string, error) {
+		return func(string) (string, error) { return "from: \"owner\"\n" + body, nil }
+	}
+	for body, path := range map[string]string{
+		"clean ~/x/old":               "~/x",
+		"clean /h/.gradle/caches-2":   "/h/.gradle/caches",
+		"clean /h/.gradle/caches.bak": "/h/.gradle/caches",
+		"clean /h/.gradle/caches/sub": "/h/.gradle/caches",
+		"clean /a/h/.gradle/caches":   "/h/.gradle/caches",
+		"clean /h/.gradle/caches2":    "/h/.gradle/caches",
+	} {
+		if err := CheckOwnerRef(show(body), "r", path); err == nil {
+			t.Errorf("%q wrongly authorizes %s", body, path)
+		}
+	}
+	for _, body := range []string{"clean /h/.gradle/caches.", "(/h/.gradle/caches)", "/h/.gradle/caches\n"} {
+		if err := CheckOwnerRef(show(body), "r", "/h/.gradle/caches"); err != nil {
+			t.Errorf("%q refused: %v", body, err)
+		}
+	}
+}
+
+func TestRefusalBelowBeatsGrantAbove(t *testing.T) {
+	s := authorized("~/foo")
+	_, _ = s.Record("~/Foo/Keep", NoGo, "lane", "", "", false, now)
+	if v := Weigh("/h/foo", s, fakeProbe(), false); v.Action != NoGo {
+		t.Fatalf("kept folder inside a granted one: %s", v.Action)
+	}
+	// seen through a link, the resolved spelling is the one refused
+	p := fakeProbe()
+	p.Resolve = func(string) (string, error) { return "/h/foo", nil }
+	if v := Weigh("/h/link", authorized("~/link"), p, false); v.Action != Go {
+		t.Fatalf("control: no refusal here, got %s", v.Action)
+	}
+	s2 := authorized("~/link")
+	_, _ = s2.Record("~/foo/keep", NoGo, "lane", "", "", false, now)
+	if v := Weigh("/h/link", s2, p, false); v.Action != NoGo {
+		t.Fatalf("refusal under the resolved path missed: %s", v.Action)
+	}
+}
+
+func TestRecordedGoCannotReachGoCacheOrSirsi(t *testing.T) {
+	for _, path := range []string{"/h/go/pkg/mod", "/h/go/pkg/mod/x", "/h/.sirsi/y"} {
+		s := authorized(Normalize(path, "/h"))
+		if v := Weigh(path, s, fakeProbe(), false); v.Action != NoGo {
+			t.Errorf("%s judged %s", path, v.Action)
+		}
+	}
+}
+
 func TestOwnerRefCannotBeReusedAcrossPatterns(t *testing.T) {
 	s := &Store{}
 	if _, err := s.Record("~/a", Go, "owner", "", "ref-1", false, now); err != nil {
