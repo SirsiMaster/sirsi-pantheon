@@ -1,0 +1,1 @@
+- New `scripts/maat/merge-freshness.sh <owner/repo> <pr>` warns before a merge when the base branch has gained commits since the PR's checks were created (the checks tested the PR combined with an older base). It only warns, always exits 0 for fresh or stale, and prints `cannot tell: ...` with exit 2 when GitHub gives no answer. Its offline test runs in the "Test extras" CI job.
