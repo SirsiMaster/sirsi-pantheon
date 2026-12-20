@@ -1,1 +1,0 @@
-- A one-shot worker's own finished session record no longer holds its lane: the wake loop ignores a claude/codex record whose host, pid and start time match a consumer it dispatched itself.

@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.209] — 2026-12-20
+
+- A one-shot worker's own finished session record no longer holds its lane: the wake loop ignores a claude/codex record whose host, pid and start time match a consumer it dispatched itself.
+
+- `sirsi router task list <agent> --claimable` now works out the answer from the rows it already fetched plus one count, instead of asking the router once per open task (it took up to three minutes); as text it prints at most 50 rows and says how many more there are, and `--json` still lists them all.
+
 ## [0.24.208] — 2026-12-20
 
 - Every consumer the router starts for a lane (informer or wake loop) now runs as that lane: `SIRSI_AGENT_ID` is set to the lane's id instead of inheriting the launcher's (the informer's `ra` made `task claim-id claude-nexus` refuse), an inherited `SIRSI_THREAD_ID` is dropped unless a thread is bound, and the worker's environment keeps one entry per key. A value a lane declares in its registry `env` still wins.
