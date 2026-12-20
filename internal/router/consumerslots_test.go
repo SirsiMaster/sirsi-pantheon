@@ -1,9 +1,12 @@
 package router
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -85,5 +88,35 @@ func TestReservedSlotLetsAReviewerStartBeyondTheCapByOne(t *testing.T) {
 	}
 	if !consumerSlotsFull(routerRoot, "plain") {
 		t.Fatal("the reserved consumer still counts against everyone else")
+	}
+}
+
+// The host-slot hold is logged under the CALLER's prefix: the informer's hold must
+// not read as a wake-loop dispatch path (it did, on another Mac).
+func TestHostSlotHoldLogsCallerPrefix(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, want string }{
+		{"wake-loop", "", "wake-loop gate-agent: dispatch held"},
+		{"informer", "informer gate-agent", "informer gate-agent: dispatch held"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := openGateEnv(t)
+			t.Setenv("SIRSI_MAX_CONSUMERS", "1")
+			writeMarker(t, root, "other-lane", os.Getpid())
+			var buf bytes.Buffer
+			oldOut, oldFlags := log.Writer(), log.Flags()
+			log.SetOutput(&buf)
+			defer func() { log.SetOutput(oldOut); log.SetFlags(oldFlags) }()
+			in := baseGateInput(root)
+			in.LogPrefix = tc.prefix
+			if d := dispatchGatesOpen(in, &dispatchGateLatch{}); d.Open || d.Gate != gateHostSlots {
+				t.Fatalf("want closed at host slots, got %+v", d)
+			}
+			if !strings.Contains(buf.String(), tc.want) {
+				t.Fatalf("log missing %q:\n%s", tc.want, buf.String())
+			}
+			if tc.prefix != "" && strings.Contains(buf.String(), "wake-loop") {
+				t.Fatalf("informer hold must not mention wake-loop:\n%s", buf.String())
+			}
+		})
 	}
 }

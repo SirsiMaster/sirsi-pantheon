@@ -37,7 +37,7 @@ func legacyGateChain(in dispatchGateInput, l *dispatchGateLatch) bool {
 		!fabricDispatchQuarantined(agentID, depth) && !fabricDispatchOverloaded(agentID, depth) &&
 		!measurementWindowOpen(agentID, depth) && !attendedSessionOwnsInbox(in.RouterRoot, agentID, depth) &&
 		!workerLacksAnswerGrant(in.RouterRoot, agentID, depth) &&
-		!hostConsumerSlotsFull(in.RouterRoot, agentID, depth) {
+		!hostConsumerSlotsFull(in.RouterRoot, agentID, "wake-loop "+agentID, depth) {
 
 		over, n := spawnCeilingReached(agentID, time.Now())
 		if over && !l.ceilingLogged {

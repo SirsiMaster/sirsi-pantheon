@@ -70,6 +70,7 @@ type dispatchGateInput struct {
 	Scored                        bool         // Run's exit has been scored (#636 C1)
 	Fruitless                     int
 	NextDispatchAllowed           time.Time
+	LogPrefix                     string // caller's log prefix ("informer <agent>"); empty = "wake-loop <agent>"
 }
 
 // dispatchGateLatch holds the once-per-episode log latches that used to be
@@ -172,7 +173,11 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 		return closed(gateAnswerGrant, "worker lacks answering role")
 	}
 	eval(gateHostSlots)
-	if hostConsumerSlotsFull(in.RouterRoot, agentID, depth) {
+	prefix := in.LogPrefix
+	if prefix == "" {
+		prefix = "wake-loop " + agentID
+	}
+	if hostConsumerSlotsFull(in.RouterRoot, agentID, prefix, depth) {
 		return closed(gateHostSlots, "host consumer slots full")
 	}
 
