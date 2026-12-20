@@ -381,6 +381,73 @@ class RegistryDeadlineTests(unittest.TestCase):
         self.assertEqual(calls[0], calls[1])
         self.assertIn('--exit-code', calls[1])
 
+    def lost_release(self, row, sent=3, flag=True):
+        """Release whose response is lost; the exact readback returns `row`."""
+        native = self.release_native()
+        native._release_exit_flag = flag
+        native.call = mock.Mock(side_effect=runner.TransientTransport('HTTP 502'))
+        native.lookup = mock.Mock(return_value=row)
+        result = native.release('fixture-id', sent)
+        self.assertIs(result, row)
+        self.assertEqual(native.call.call_count, 1)  # no further mutation
+        self.assertEqual(native.lookup.call_count, 1)
+        return native
+
+    def test_lost_release_response_released_row_with_our_code_is_verified(self):
+        native = self.lost_release(admission(status='released', exit_code=3))
+        self.assertIsNone(native.release_exit_unverified)
+
+    def test_lost_release_response_zero_exit_code_is_verified(self):
+        native = self.lost_release(admission(status='released', exit_code=0), sent=0)
+        self.assertIsNone(native.release_exit_unverified)
+
+    def test_lost_release_response_different_code_is_unverified(self):
+        native = self.lost_release(admission(status='released', exit_code=1))
+        self.assertIn('differs', native.release_exit_unverified)
+
+    def test_lost_release_response_expired_or_other_terminal_row_is_unverified(self):
+        for status in ('expired', 'invalidated', 'done'):
+            with self.subTest(status=status):
+                native = self.lost_release(admission(status=status, exit_code=3))
+                self.assertIn(status, native.release_exit_unverified)
+
+    def test_lost_release_response_missing_exit_code_is_unverified_not_a_failure(self):
+        native = self.lost_release(admission(status='released'))
+        self.assertIn('missing', native.release_exit_unverified)
+
+    def test_lost_release_response_bool_exit_code_is_not_a_match(self):
+        native = self.lost_release(admission(status='released', exit_code=True), sent=1)
+        self.assertIsNotNone(native.release_exit_unverified)
+
+    def test_lost_release_response_without_sent_code_has_nothing_to_verify(self):
+        # Older CLI (flag unsupported) or no code passed: no claim was made.
+        for flag, sent in ((False, 3), (True, None)):
+            with self.subTest(flag=flag, sent=sent):
+                native = self.lost_release(admission(status='expired'), sent=sent, flag=flag)
+                self.assertIsNone(native.release_exit_unverified)
+
+    def test_still_active_readback_keeps_retry_and_flags_nothing(self):
+        native = self.release_native()
+        native._release_exit_flag = True
+        calls = []
+        def call(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise runner.TransientTransport('HTTP 502')
+            return admission(status='released')
+        native.call = call
+        native.lookup = lambda resource: admission()
+        native.release('fixture-id', 3)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(native.release_exit_unverified)
+
+    def test_clean_release_flags_nothing_and_flag_resets_between_releases(self):
+        native = self.lost_release(admission(status='expired'))
+        self.assertIsNotNone(native.release_exit_unverified)
+        native.call = mock.Mock(return_value=admission(status='released'))
+        native.release('fixture-id', 3)
+        self.assertIsNone(native.release_exit_unverified)
+
     def test_release_explicit_denial_is_not_retried_or_reconciled(self):
         native = self.release_native()
         native.call = mock.Mock(side_effect=runner.Refused('HTTP 403 denied'))
@@ -589,6 +656,22 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(code, 0, record)
         self.assertFalse(record['borrowed'])
         self.assertEqual(backend.released, ['fixture-id'])
+
+    def test_unverified_release_exit_code_is_recorded_without_changing_the_exit(self):
+        backend = Backend(None)
+        backend.release_exit_unverified = 'fixture reason'
+        code, record = self.run_case(backend)
+        self.assertEqual(code, 0, record)
+        self.assertEqual(record['status'], 'success')
+        self.assertFalse(record['canonical_exit_code_verified'])
+        self.assertEqual(record['canonical_exit_code_unverified_reason'], 'fixture reason')
+        self.assertNotIn('cleanup_debt', record)
+
+    def test_normal_release_adds_no_canonical_exit_fields(self):
+        code, record = self.run_case(Backend(None))
+        self.assertEqual(code, 0, record)
+        self.assertNotIn('canonical_exit_code_verified', record)
+        self.assertNotIn('canonical_exit_code_unverified_reason', record)
 
     def test_wrong_or_expired_or_error_receipt_never_spawns(self):
         for row in [None, 'Error: no reservation', {'error':'not granted'},

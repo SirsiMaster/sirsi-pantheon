@@ -21,7 +21,7 @@ if [[ ${GITHUB_REF:-} == refs/tags/v0.24.164 || ${GITHUB_REF:-} == refs/tags/v0.
     framework=/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9
     python="$framework/Resources/Python.app/Contents/MacOS/Python"
     cli=/usr/local/libexec/sirsi-pantheon/sirsi
-    supervisor_sha=cf5d68940b559e4b05b7b6eeec41160793763f53ec59182d9ace7f3b8a132850
+    supervisor_sha=ae2bdc66b3dabe4148c4ec9c59e3077379d9e6e9f0ecb8513778a68eadc6c149
     pin() {
         local result
         [[ -f $1 && ! -L $1 ]] || fail "not a regular pinned file: $1"

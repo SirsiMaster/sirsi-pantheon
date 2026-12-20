@@ -983,6 +983,7 @@ class Native:
         self.deadline = None
         self.executor_controls = False
         self.release_scope = None
+        self.release_exit_unverified = None
 
     def register_executor(self, agent):
         if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', agent or ''):
@@ -1199,6 +1200,7 @@ class Native:
         if exit_code is not None and self.release_supports_exit_code():
             args += ('--exit-code', str(exit_code))
         args += ('--json',)
+        self.release_exit_unverified = None
         try:
             return self.call(*args)
         except TransientTransport as uncertain:
@@ -1215,6 +1217,17 @@ class Native:
                         if any(row.get(k) != v for k, v in self.release_scope.items()):
                             raise Refused('Uncertain release readback changed exact reservation identity')
                         if row.get('status') in ('released', 'expired', 'invalidated', 'done'):
+                            # The reservation is over: never mutate it again. A
+                            # terminal row proves OUR exit code only if it is the
+                            # row we released with exactly that code.
+                            if '--exit-code' in args:
+                                recorded = row.get('exit_code')
+                                if row.get('status') != 'released':
+                                    self.release_exit_unverified = 'readback row is ' + row['status'] + ', not our release'
+                                elif type(recorded) is not int:
+                                    self.release_exit_unverified = 'readback row exit_code missing (older CLI or not recorded)'
+                                elif recorded != exit_code:
+                                    self.release_exit_unverified = 'readback exit_code %d differs from sent %d' % (recorded, exit_code)
                             return row
                         if row.get('status') != 'active':
                             raise Refused('Uncertain release readback has unknown status')
@@ -1714,6 +1727,10 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
         elif owned:
             try:
                 backend.release(owned, code)
+                unverified = getattr(backend, 'release_exit_unverified', None)
+                if isinstance(unverified, str):
+                    record.update(canonical_exit_code_verified=False,
+                                  canonical_exit_code_unverified_reason=unverified)
             except (Exception, KeyboardInterrupt) as error:
                 append_cleanup_debt(record, 'Reservation release unconfirmed: '+str(error))
                 record['reservation_outcome_unconfirmed'] = True
