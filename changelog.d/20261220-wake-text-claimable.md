@@ -1,1 +1,0 @@
-- fix(registry): the standard wake instruction tells workers to list the rows they can claim (`task list --claimable`) instead of reading the whole ledger, which gets cut off, and to claim with `--ttl 30m` and renew. Workers were missing claimable work, and leases that expired used up a row's three tries. Refs: PANTHEON_RULES.md A35
