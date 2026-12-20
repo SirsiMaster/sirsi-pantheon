@@ -875,8 +875,12 @@ var routerRespondCmd = &cobra.Command{
 
 var routerCloseCmd = &cobra.Command{
 	Use:   "close <id>",
-	Short: "Mark a work item closed",
-	Args:  cobra.ExactArgs(1),
+	Short: "Mark a work item closed (the sender is NOT notified; use 'router respond' to answer them)",
+	Long: `Mark a work item closed and record --result on it. This is audit-only: the
+sender is not told. To answer a request, use 'sirsi router respond <id> --result ...',
+which notifies the sender and closes the item. A close with a result prints a
+note on stderr when the sender is another agent.`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		result, err := loadOrLiteralIfSet(cmd, "result", closeResult)
 		if err != nil {
@@ -904,10 +908,19 @@ var routerCloseCmd = &cobra.Command{
 		if actor == "" {
 			return fmt.Errorf("resolve acting agent: %s", reason)
 		}
+		// Read the sender before closing; a failed read only drops the note,
+		// CloseItem below reports any real error.
+		item, _ := f.Get(args[0])
 		if err := f.CloseItem(actor, args[0], result); err != nil {
 			return err
 		}
 		fmt.Printf("  Closed %s\n", args[0])
+		// close records the Result but never tells the sender (only respond does).
+		// No note for a RESPONSE item: answering an answer would loop.
+		if strings.TrimSpace(result) != "" && !quietMode && !JsonOutput &&
+			item.From != "" && item.From != actor && !strings.HasPrefix(item.Title, "RESPONSE: ") {
+			fmt.Fprintf(os.Stderr, "  Note: %s was not told. To answer them, send: sirsi router respond %s --result ...\n", item.From, args[0])
+		}
 		return nil
 	},
 }
