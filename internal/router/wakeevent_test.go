@@ -3,7 +3,9 @@ package router
 import (
 	"context"
 	"errors"
+	"log"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -294,12 +296,37 @@ func TestWakeLoopEventModeDispatchesNewItemBeforeTheTick(t *testing.T) {
 	}
 }
 
+// lineWatch is a log writer that closes hit once a write contains needle.
+type lineWatch struct {
+	needle string
+	hit    chan struct{}
+	once   sync.Once
+}
+
+func (w *lineWatch) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.needle) {
+		w.once.Do(func() { close(w.hit) })
+	}
+	return len(p), nil
+}
+
 // Negative control: identical run with the setting OFF never reaches the source
 // and, with the same hour-long tick, never sees the item.
 func TestWakeLoopDefaultOffIgnoresEventsEntirely(t *testing.T) {
 	fx := newLoopFixture(t, "off-agent", 0)
+	// The loop logs "inbox depth -1 -> 0" right after its first read of the empty
+	// inbox; send only once that line is out, so the item can never be that read.
+	first := &lineWatch{needle: "wake-loop off-agent: inbox depth -1 -> 0", hit: make(chan struct{})}
+	prevLog := log.Writer()
+	log.SetOutput(first)
+	defer log.SetOutput(prevLog)
 	stop := fx.run(t, "off-agent", time.Hour)
-	time.Sleep(150 * time.Millisecond)
+	defer stop()
+	select {
+	case <-first.hit:
+	case <-time.After(30 * time.Second):
+		t.Fatal("loop never reported its first pass over the empty inbox")
+	}
 	sendItem(t, fx.root, "off-agent", "new work")
 	fx.gate <- true
 	time.Sleep(400 * time.Millisecond)
