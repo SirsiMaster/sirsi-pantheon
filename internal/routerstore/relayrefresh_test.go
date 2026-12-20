@@ -150,26 +150,36 @@ func TestRelayRefreshHalfWrittenInstallDoesNotTrigger(t *testing.T) {
 	release() // nothing held: the fixture request settles at once
 	exe := filepath.Join(t.TempDir(), "sirsi")
 	writeExe(t, exe, "v1", 0o755)
-	r := startRefreshing(t, rl, exe, time.Second)
-	// An in-place write that keeps changing size faster than the interval.
-	stop := make(chan struct{})
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		body := "x"
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			body += "x"
-			_ = os.WriteFile(exe, []byte(body), 0o755)
-			time.Sleep(refreshTick / 5)
+	// Deterministic writer: the stat seam reports a different size on every check
+	// (the first call is the start identity and is real), so no clock is raced.
+	var calls, steady atomic.Int64
+	rl.imageStatFn = func(p string) (relayImage, bool, bool) {
+		img, regular, trusted := relayImageStat(p)
+		if n := calls.Add(1); n > 1 && steady.Load() == 0 {
+			img.size += n
+		} else if n > 1 {
+			img.size += 1 << 20
 		}
-	}()
-	defer func() { close(stop); <-finished }()
+		return img, regular, trusted
+	}
+	r := startRefreshing(t, rl, exe, time.Second)
+	for end := time.Now().Add(10 * time.Second); calls.Load() < 20; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("watch never ran its checks")
+		}
+	}
 	r.stillServing(t, "file still being written")
+	// Same fixture, size held steady: it must now drain and exit.
+	steady.Store(1)
+	select {
+	case err := <-r.done:
+		r.done <- err // for the cleanup wait
+		if !errors.Is(err, ErrRelayImageReplaced) {
+			t.Fatalf("want ErrRelayImageReplaced once stable, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stable replaced file never drained and exited")
+	}
 }
 
 func TestRelayRefreshKillSwitch(t *testing.T) {
