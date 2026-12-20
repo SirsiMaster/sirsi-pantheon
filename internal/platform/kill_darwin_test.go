@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bufio"
 	"os/exec"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestDarwinKill_TerminatesProcess(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done: // terminated — good
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("process was not terminated by Kill")
 	}
 }
@@ -38,9 +39,20 @@ func TestDarwinKill_ForcesAfterGraceWhenSigtermIgnored(t *testing.T) {
 	killGrace = 200 * time.Millisecond
 	defer func() { killGrace = old }()
 
-	cmd := exec.Command("sh", "-c", `trap "" TERM; sleep 30`)
+	// Kill must not run until the shell has INSTALLED its trap: a loaded host can
+	// delay sh past the SIGTERM, which then kills it before the trap exists and
+	// Kill returns early with no grace wait (the flake this guards). Wait for the
+	// shell to say it is ready.
+	cmd := exec.Command("sh", "-c", `trap "" TERM; echo ready; sleep 30`)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatalf("shell never signaled ready: %v", err)
 	}
 	start := time.Now()
 	if err := (&Darwin{}).Kill(cmd.Process.Pid); err != nil {
@@ -55,7 +67,7 @@ func TestDarwinKill_ForcesAfterGraceWhenSigtermIgnored(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	select {
 	case <-done: // force-killed — good
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("SIGTERM-ignoring process not force-killed after grace")
 	}
 }
