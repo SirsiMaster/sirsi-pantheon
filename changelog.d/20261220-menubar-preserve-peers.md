@@ -1,0 +1,1 @@
+- Preserve existing matching applications when starting the Pantheon menu bar. Modern instances still use their shared local lease; older instances that do not use it may remain open and produce a second icon.
