@@ -515,6 +515,9 @@ var routerTaskUpdateCmd = &cobra.Command{
 		t, err := f.UpdateTask(args[0], args[1], u)
 		if err == nil {
 			fmt.Printf("  Updated task %s/%s → %s\n", t.Agent, t.TaskID, t.Status)
+			if u.BlockedBySet && strings.TrimSpace(u.BlockedBy) == "" && u.Status == "" && t.Status == "pending" {
+				fmt.Println("  (blocked_by cleared: a row that was blocked is now pending; pass --status to choose otherwise)")
+			}
 		}
 		return err
 	},
@@ -666,7 +669,7 @@ func init() {
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateStatus, "status", "", "pending|in-progress|blocked|done")
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdatePhase, "phase", "", "Plain-English phase group for Ledger Board")
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateResponsible, "responsible-party", "", "self|codex|owner|agent id")
-	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateBlockedBy, "blocked-by", "", "Same-agent task id this waits on, or a short reason for an external block; either way the task is not runnable until cleared. Empty clears it and needs no lease")
+	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateBlockedBy, "blocked-by", "", "Same-agent task id this waits on, or a short reason for an external block; either way the task is not runnable until cleared. Empty clears it and needs no lease; when the row's status is blocked and no --status is given, it also moves the row to pending (an explicit --status wins; a row at its attempt limit stays unclaimable until reset)")
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateCharter, "charter", "", "Task charter")
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateOutline, "outline", "", "Formal outline as @file")
 	routerTaskUpdateCmd.Flags().StringVar(&taskUpdateTimeline, "timeline", "", "Timeline JSON array as @file")
