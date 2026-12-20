@@ -325,6 +325,13 @@ func (s *SQLiteStore) updateTaskOnce(agent, taskID string, u TaskUpdate) (Task, 
 	if afterTaskReadHook != nil {
 		afterTaskReadHook()
 	}
+	// Clearing the reason on a blocked row means "runnable": claim only reads
+	// status pending/in-progress, so a blocked row with no reason is stranded
+	// silently. An explicit status wins. blocked->pending is the same relabel
+	// --status pending already performs without a lease.
+	if u.BlockedBySet && strings.TrimSpace(u.BlockedBy) == "" && u.Status == "" && t.Status == "blocked" {
+		u.Status = "pending"
+	}
 	if u.Status != "" && u.Status != t.Status {
 		// Claiming (->in-progress) or completing (->done) real work must always
 		// go through ClaimTask/CompleteTaskLease, never this generic path.
