@@ -4,6 +4,8 @@ package router
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,6 +174,53 @@ func TestWakeLoopExitCleanupSparesSuccessorMarker(t *testing.T) {
 	if lines != 1 {
 		t.Fatalf("wake loop spawned %d consumers beside a live successor, want 1", lines)
 	}
+}
+
+// The exit cleanup must never CREATE anything: if the lock file vanishes (the
+// router root is being torn down) there is nothing to release. A lock open with
+// O_CREATE recreated it and made a concurrent RemoveAll fail "directory not empty".
+func TestExitCleanupCreatesNothingWhenLockFileVanishes(t *testing.T) {
+	root := t.TempDir()
+	agent := "vanish"
+	if err := writeConsumerPIDFile(root, agent, 4242, "sig"); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := consumerAdmissionLockPath(root, agent)
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The file vanishes between the cleanup's checks and its open of the lock.
+	real := consumerAdmissionLockExisting
+	vanishing := func(p string) (func(), error) { _ = os.Remove(p); return real(p) }
+	releaseConsumerMarker(vanishing, root, agent, &consumerRun{pid: 4242, startedAt: "sig", done: closedChan()})
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("exit cleanup (re)created the lock file: stat err = %v", err)
+	}
+	if got := markerPID(t, root, agent); got != 4242 {
+		t.Fatalf("with no lock to take the marker must be left in place, got pid %d", got)
+	}
+}
+
+// The no-create lock primitive itself: missing file or directory is ErrNotExist
+// and nothing is created; an existing file is locked normally.
+func TestLockExistingConsumerAdmissionNeverCreates(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "gone", "x.lock")
+	if _, err := lockExistingConsumerAdmission(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing lock: err = %v, want ErrNotExist", err)
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !os.IsNotExist(err) {
+		t.Fatalf("created the parent directory: %v", err)
+	}
+	present := filepath.Join(dir, "p.lock")
+	if err := os.WriteFile(present, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockExistingConsumerAdmission(present)
+	if err != nil {
+		t.Fatalf("existing lock: %v", err)
+	}
+	unlock()
 }
 
 // A closed event channel while ctx is live must not end the lane silently: the

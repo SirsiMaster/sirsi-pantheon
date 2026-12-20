@@ -6,6 +6,8 @@ When a lane is served by both the old wake loop and the new informer, they must 
 
 Over a remote store, `ListenNotifyAttested` no longer hammers the service while an inbox is non-empty: `Wait` answers "woke" at once in that case, so consecutive wakes are now paced 2s, 4s, 8s, 16s, capped at 20s (a not-woke answer or an error resets it; ctx cancel interrupts the wait). The first pulse is still immediate, the lane-pin attestation is still reported on every `Wait` and stays inside its 60s freshness window (worst gap = 20s cap + a full 25s long-poll + one round trip = 45s + RTT), and a new item arriving on an already non-empty inbox is seen up to 20s later.
 
+The consumer exit cleanup now opens the admission lock without `O_CREATE` (`lockExistingConsumerAdmission`; a missing lock file means nothing to release), so it can never recreate a file inside a router root that is being removed — that recreation made a concurrent `RemoveAll` fail with "directory not empty" on a loaded CI runner.
+
 The hourly spawn ceiling no longer fails open: only a missing ledger counts as zero. An unreadable file, a read that stopped early, or a malformed line holds the gate closed with a logged reason and never compacts or removes the file. A permanently corrupt ledger recovers without a human by mtime: every append refreshes it, so a file untouched for a whole window holds no entry inside it and is moved aside to `<ledger>.corrupt`.
 
 Refs: ADR-065, PANTHEON_RULES.md A35, #636

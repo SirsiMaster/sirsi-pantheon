@@ -23,6 +23,12 @@ func informerEnv(t *testing.T) string {
 	root := openGateEnv(t)
 	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
 	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(root, "unused-store.db"))
+	// A private spawn ledger per test: TestMain's package-wide dir is shared by every
+	// -count=N iteration, so repeated runs would accumulate dispatches and trip the
+	// hourly ceiling (a lane then spawns nothing).
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
 	return root
 }
 

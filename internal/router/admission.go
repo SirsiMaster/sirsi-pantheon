@@ -13,7 +13,9 @@
 package router
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"strconv"
@@ -274,6 +276,10 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 // disable it (negative control for the exactly-one-spawn test).
 var consumerAdmissionLock = lockConsumerAdmission
 
+// consumerAdmissionLockExisting is the exit cleanup's lock: same flock, never
+// creates the file. A var only as a test seam.
+var consumerAdmissionLockExisting = lockExistingConsumerAdmission
+
 // admitAfterAdoptMiss, when non-nil, runs between the adopt check and the
 // spawn inside admitConsumer. Test seam: widens the race window deterministically.
 var admitAfterAdoptMiss func()
@@ -375,7 +381,7 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 // The lock function is captured here, on the caller's goroutine, so the cleanup
 // goroutine reads no package-level seam.
 func releaseMarkerOnExit(routerRoot, agentID string, run *consumerRun) {
-	lock := consumerAdmissionLock
+	lock := consumerAdmissionLockExisting
 	go func() {
 		<-run.done
 		releaseConsumerMarker(lock, routerRoot, agentID, run)
@@ -396,17 +402,17 @@ func releaseMarkerOnExit(routerRoot, agentID string, run *consumerRun) {
 // whereas a wrong delete cannot be undone.
 func releaseConsumerMarker(lock func(string) (func(), error), routerRoot, agentID string, run *consumerRun) {
 	path := consumerPIDFilePath(routerRoot, agentID)
-	lockPath := consumerAdmissionLockPath(routerRoot, agentID)
-	// Marker already gone, or the root torn down (the lock file is created by the
-	// admission that published the marker and never removed): nothing to release,
-	// and taking the lock would recreate a removed file.
+	// Marker already gone: nothing to release.
 	if _, err := os.Stat(path); err != nil {
 		return
 	}
-	if _, err := os.Stat(lockPath); err != nil {
+	// lock must never create: the lock file is made by the admission that published
+	// the marker and never removed, so a missing one means the root is being torn
+	// down and there is nothing to arbitrate (recreating it fails a concurrent RemoveAll).
+	unlock, err := lock(consumerAdmissionLockPath(routerRoot, agentID))
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	unlock, err := lock(lockPath)
 	if err != nil {
 		log.Printf("router: %s pid %d exited but its marker was left in place (admission lock: %v)", agentID, run.pid, err)
 		return
