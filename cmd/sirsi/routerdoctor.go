@@ -332,6 +332,8 @@ var routerDoctorCmd = &cobra.Command{
 					if cfg, lookErr := reg.Lookup(s.AgentID); lookErr == nil {
 						if h := router.ProbeWakeReadiness(*cfg); h.Ready {
 							readiness = fmt.Sprintf("would wake via %s", h.Adapter)
+						} else if h.ConsumerDelivered {
+							readiness = h.Detail + " — inbox is stranded, so check its wake loop"
 						} else {
 							readiness = "wake-unavailable: " + h.Detail
 						}

@@ -188,7 +188,18 @@ func ProbeWakeReadiness(cfg AgentConfig) AgentWakeHealth {
 	case "":
 		h.Detail = "no explicit wake mechanism — legacy command agents are never blind-spawned (set wake.mechanism to enable)"
 	case WakeNone:
-		h.Detail = "wake disabled (mechanism: none)"
+		// A35: "wake.mechanism=none" only says no wake ADAPTER. Consumer-mode
+		// lanes (nearly all of them, by design) are delivered by consumer.command
+		// via the wake loop, so reporting them as "wake disabled" turned the
+		// normal delivery path into a false outage and masked real failures.
+		// Scope: this reads the declaration only; whether the loop is alive is
+		// the stranded-inbox / armed-watcher checks' job.
+		if len(cfg.Consumer.Command) > 0 || strings.TrimSpace(cfg.Consumer.Mode) == "resident" {
+			h.ConsumerDelivered = true
+			h.Detail = "delivered by consumer.command via the wake loop (no wake adapter by design)"
+		} else {
+			h.Detail = "wake disabled (mechanism: none)"
+		}
 	case WakeCLISpawn:
 		switch {
 		case isInteractiveSpawn(cfg):
@@ -527,6 +538,18 @@ func WakePassFiltered(routerRoot string, now time.Time, allow func(work.Item) bo
 			health = AgentWakeHealth{Detail: fmt.Sprintf("agent %q not registered", agentID)}
 		} else {
 			health = ProbeWakeReadiness(*cfg)
+		}
+
+		if health.ConsumerDelivered {
+			// Declared consumer path: not an outage and not spawnable here. An item
+			// an earlier pass marked wake-unavailable carries a FALSE mark for this
+			// lane: clear it once (same only-on-change rule as the armed branch, so
+			// a steady state writes nothing).
+			if item.WakeStatus == WakeStatusUnavailable {
+				setWake(item.ID, work.WakeAnnotation{Status: WakeStatusArmed})
+			}
+			rep.Armed = append(rep.Armed, WakeOutcome{ItemID: item.ID, AgentID: agentID, Detail: health.Detail})
+			continue
 		}
 
 		if !health.Ready {
