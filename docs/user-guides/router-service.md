@@ -261,3 +261,15 @@ Local legacy migration retains its historical update behavior and requires an
 offline or otherwise exclusive authority boundary. An old client talking to an
 old service does not have the receipt protections; upgrade both sides before
 using this recovery path.
+
+### Worker liveness
+
+A `worker` thread can run under a supervisor instead of the model CLI named in
+its agent ID. The local reaper checks the recorded PID and process start time for
+workers; a missing or unreadable worker start time is treated as unknown and
+cannot prove a superseding watcher. The supervisor command does not need to
+contain the agent name.
+Interactive `codex` and `claude` surfaces retain their command checks. A PID and
+start time alone do not identify a program that replaces itself with `exec`, or
+rule out PID reuse within the timestamp resolution. Worker liveness is process
+evidence, not proof that a particular workload ran.

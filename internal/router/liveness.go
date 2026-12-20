@@ -152,6 +152,10 @@ func PIDStateOf(pid int, startedAt string) PIDState {
 // pidStateOf is PIDStateOf plus a flag: true when PIDUnknown was returned only
 // because the start-time gap is zone-offset-shaped (same process, other zone).
 func pidStateOf(pid int, startedAt string) (PIDState, bool) {
+	return pidStateOfWithStartRequirement(pid, startedAt, false)
+}
+
+func pidStateOfWithStartRequirement(pid int, startedAt string, requireStart bool) (PIDState, bool) {
 	if pid < minAgentPID {
 		return PIDUnknown, false
 	}
@@ -160,10 +164,16 @@ func pidStateOf(pid int, startedAt string) (PIDState, bool) {
 		return state, false // gone/defunct/unknown already terminal — no need to disambiguate
 	}
 	if startedAt == "" {
+		if requireStart {
+			return PIDUnknown, false
+		}
 		return PIDAlive, false // legacy record: no discriminator captured, keep bare-PID behavior
 	}
 	live := getPIDStartFn()(pid)
 	if live == "" {
+		if requireStart {
+			return PIDUnknown, false
+		}
 		return PIDAlive, false // cannot read start time — never falsely reap a live PID
 	}
 	if live != startedAt {
@@ -203,7 +213,7 @@ func PIDStateOfThread(t *Thread) PIDState {
 	if t == nil {
 		return PIDUnknown
 	}
-	state, ambiguous := pidStateOf(t.PID, t.StartTime)
+	state, ambiguous := pidStateOfWithStartRequirement(t.PID, t.StartTime, t.Surface == "worker")
 	if state != PIDAlive && !ambiguous {
 		return state
 	}
@@ -225,6 +235,10 @@ func PIDStateOfThread(t *Thread) PIDState {
 
 func expectedAgentCommandNeedle(surface, agentID string) string {
 	switch surface {
+	case "worker":
+		// Worker executors are not necessarily the model CLI named by the
+		// logical agent. Their PID and start time remain the liveness identity.
+		return ""
 	case "claude":
 		return "claude"
 	case "codex":
