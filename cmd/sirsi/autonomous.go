@@ -227,6 +227,8 @@ func init() {
 	// Wire the hourly stale-thread quarantine + snapshot duty (owner directive
 	// 2026-11-28). ON by default; SIRSI_THREAD_QUARANTINE_DUTY=0 turns it off.
 	router.SetThreadQuarantineFn(router.RunThreadQuarantineDuty)
+	// Wire peer relay repair (2026-12-19). SIRSI_PEER_HEAL=0 turns it off.
+	router.SetPeerHealFn(router.RunPeerHealDuty)
 	// Wire the daily build-rules sweep (owner decision 2026-12-19, warn only, read-only).
 	router.SetBuildRulesSweepFn(func(_, _ string) error { return buildrules.RunDuty() })
 	router.SetReceiptRecheckFn(func(_, _ string) error {

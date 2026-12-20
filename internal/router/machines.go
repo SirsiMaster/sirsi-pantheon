@@ -17,15 +17,19 @@ import (
 
 // Machine is one admitted Mac.
 type Machine struct {
-	ID           string `json:"id"` // stable name: M1, M5, M5-Studio
-	Model        string `json:"model"`
-	Chip         string `json:"chip,omitempty"`
-	MemoryGiB    int    `json:"memory_gib,omitempty"`
-	Tailscale    string `json:"tailscale,omitempty"`
-	LAN          string `json:"lan,omitempty"` // DHCP: observed at registration, may drift
-	MonitorPort  int    `json:"monitor_port"`
-	RegisteredAt string `json:"registered_at"`
-	AdmittedBy   string `json:"admitted_by"`
+	ID          string `json:"id"` // stable name: M1, M5, M5-Studio
+	Model       string `json:"model"`
+	Chip        string `json:"chip,omitempty"`
+	MemoryGiB   int    `json:"memory_gib,omitempty"`
+	Tailscale   string `json:"tailscale,omitempty"`
+	LAN         string `json:"lan,omitempty"` // DHCP: observed at registration, may drift
+	MonitorPort int    `json:"monitor_port"`
+	// MachineIDSHA256 fingerprints the Mac's stable machine id (what thread rows carry); optional. The
+	// repository is public, so the id itself is never stored: see machineFingerprint.
+	MachineIDSHA256 string `json:"machine_id_sha256,omitempty"`
+	Retired         bool   `json:"retired,omitempty"` // admitted once, now out of the fabric: no peer repairs it
+	RegisteredAt    string `json:"registered_at"`
+	AdmittedBy      string `json:"admitted_by"`
 }
 
 type machineFile struct {
@@ -73,6 +77,12 @@ func parseMachines(b []byte) ([]Machine, error) {
 			return nil, fmt.Errorf("machine registry: duplicate machine %q", m.ID)
 		}
 		seen[m.ID] = true
+		if m.MachineIDSHA256 != "" {
+			if seen["id:"+m.MachineIDSHA256] {
+				return nil, fmt.Errorf("machine registry: machine_id_sha256 of %q is claimed twice", m.ID)
+			}
+			seen["id:"+m.MachineIDSHA256] = true
+		}
 	}
 	if len(f.Machines) == 0 {
 		return nil, errors.New("machine registry: no machines")
