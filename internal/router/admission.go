@@ -178,6 +178,9 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 	// This is what bounds a future variant whose gate logic is wrong.
 	eval(gateSpawnCeiling)
 	over, n := spawnCeilingReached(agentID, time.Now())
+	if over && n < 0 { // unreadable/malformed ledger: held closed (reason already logged)
+		return closed(gateSpawnCeiling, "dispatch ledger unusable; ceiling held closed")
+	}
 	if over {
 		if !latch.ceilingLogged {
 			latch.ceilingLogged = true
@@ -319,8 +322,8 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
 	return &consumerRun{pid: pid, startedAt: startedAt}
 }
 
-// admitConsumer is the coexistence boundary for dispatchers other than
-// RunWakeLoop's own loop: it holds a blocking per-agent flock across
+// admitConsumer is the ONE spawn path for every dispatcher — the wake loop and
+// the informer alike: it holds a blocking per-agent flock across
 // adopt-or-spawn and the marker publish, so a second caller always blocks until
 // the first has either adopted or spawned-and-recorded, then re-checks under
 // the same lock. adopted=true means a live consumer was found rather than
@@ -360,4 +363,60 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	run.startedAt = startedAt
 	return run, false, nil
+}
+
+// releaseMarkerOnExit starts the exit cleanup of a run this process spawned.
+// The lock function is captured here, on the caller's goroutine, so the cleanup
+// goroutine reads no package-level seam.
+func releaseMarkerOnExit(routerRoot, agentID string, run *consumerRun) {
+	lock := consumerAdmissionLock
+	go func() {
+		<-run.done
+		releaseConsumerMarker(lock, routerRoot, agentID, run)
+	}()
+}
+
+// releaseConsumerMarker is the exit cleanup of a run this process spawned: it
+// removes the agent's marker ONLY if it still names this run (pid and start
+// signature). Another dispatcher may have published a successor's marker since;
+// deleting that would let the next admission spawn a duplicate.
+//
+// It takes the same admission flock as admitConsumer, so the read-compare-remove
+// cannot interleave with a publish. Deadlock-free: it runs on its own goroutine
+// after run.done (never inside admitConsumer, which holds the lock while it waits
+// on a rolled-back child's done, and returns no run to clean up in that case) and
+// holds the lock only for one read and one unlink. If the lock cannot be taken the
+// marker is left in place: a dead pid's marker is cleared by the next admission,
+// whereas a wrong delete cannot be undone.
+func releaseConsumerMarker(lock func(string) (func(), error), routerRoot, agentID string, run *consumerRun) {
+	path := consumerPIDFilePath(routerRoot, agentID)
+	lockPath := consumerAdmissionLockPath(routerRoot, agentID)
+	// Marker already gone, or the root torn down (the lock file is created by the
+	// admission that published the marker and never removed): nothing to release,
+	// and taking the lock would recreate a removed file.
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	if _, err := os.Stat(lockPath); err != nil {
+		return
+	}
+	unlock, err := lock(lockPath)
+	if err != nil {
+		log.Printf("router: %s pid %d exited but its marker was left in place (admission lock: %v)", agentID, run.pid, err)
+		return
+	}
+	defer unlock()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
+	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
+	startedAt := ""
+	if len(lines) > 1 {
+		startedAt = strings.TrimSpace(lines[1])
+	}
+	if perr == nil && pid == run.pid && startedAt == strings.TrimSpace(run.startedAt) {
+		clearConsumerPIDFile(routerRoot, agentID)
+	}
 }

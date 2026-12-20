@@ -2,7 +2,10 @@ package router
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -145,28 +148,49 @@ func recordDispatch(agentID string, now time.Time) error {
 
 // recentDispatchCount counts ledger entries inside the window and rewrites the
 // file with only those, so it cannot grow without bound.
-func recentDispatchCount(agentID string, now time.Time, window time.Duration) int {
+//
+// It fails CLOSED. Only a MISSING ledger is "no dispatches"; an unreadable file,
+// a read that stopped early (sc.Err), or any malformed line returns an error and
+// leaves the file exactly as it was — never compacted over, never removed — since
+// an incomplete or malformed read cannot be told from one that missed entries.
+//
+// Recovery without a human: every append refreshes the file's mtime, and an entry
+// is never newer than the last append, so a file untouched for a whole window
+// cannot hold an entry inside it. Such a file is moved aside to <ledger>.corrupt
+// (kept as evidence, not deleted) and the lane resumes with an empty ledger.
+func recentDispatchCount(agentID string, now time.Time, window time.Duration) (int, error) {
 	p := dispatchLedgerPath(agentID)
 	if p == "" {
-		return 0
+		return 0, fmt.Errorf("no home dir for the dispatch ledger")
 	}
 	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return ledgerUnusable(p, now, window, err)
 	}
 	cutoff := now.Add(-window).Unix()
 	var kept []string
+	var bad error
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		ts, err := strconv.ParseInt(sc.Text(), 10, 64)
-		if err != nil {
-			continue
+		ts, perr := strconv.ParseInt(sc.Text(), 10, 64)
+		if perr != nil {
+			bad = fmt.Errorf("malformed entry %.40q", sc.Text())
+			break
 		}
 		if ts >= cutoff {
 			kept = append(kept, sc.Text())
 		}
 	}
+	if bad == nil {
+		bad = sc.Err()
+	}
 	f.Close()
+	if bad != nil {
+		return ledgerUnusable(p, now, window, bad)
+	}
 
 	// Compact only when it would actually shrink the file — avoids rewriting on
 	// every tick of a quiet lane.
@@ -182,12 +206,40 @@ func recentDispatchCount(agentID string, now time.Time, window time.Duration) in
 	} else {
 		_ = os.Remove(p)
 	}
-	return len(kept)
+	return len(kept), nil
 }
 
-// spawnCeilingReached reports whether this agent has hit its hourly ceiling.
+// ledgerUnusable handles a ledger that could not be read completely or cleanly:
+// aged out by mtime (moved aside, count 0) or an error that holds the gate.
+func ledgerUnusable(p string, now time.Time, window time.Duration, cause error) (int, error) {
+	if fi, err := os.Stat(p); err == nil && now.Sub(fi.ModTime()) > window {
+		rerr := os.Rename(p, p+".corrupt")
+		if rerr == nil {
+			log.Printf("dispatch ledger %s unusable (%v) but untouched for over %s: moved aside to %s.corrupt, ledger restarts empty",
+				p, cause, window, p)
+			return 0, nil
+		}
+		cause = errors.Join(cause, rerr)
+	}
+	return 0, fmt.Errorf("dispatch ledger %s unusable: %w", p, cause)
+}
+
+// ledgerHeldLogged remembers the last hold reason logged per agent, so a lane
+// held on a corrupt ledger says why once per change, not once per tick.
+var ledgerHeldLogged sync.Map
+
+// spawnCeilingReached reports whether this agent has hit its hourly ceiling. An
+// unusable ledger holds the gate closed and reports n = -1 (unknown), with the
+// reason logged once.
 func spawnCeilingReached(agentID string, now time.Time) (bool, int) {
-	n := recentDispatchCount(agentID, now, time.Hour)
+	n, err := recentDispatchCount(agentID, now, time.Hour)
+	if err != nil {
+		if prev, _ := ledgerHeldLogged.Swap(agentID, err.Error()); prev != err.Error() {
+			log.Printf("wake-loop %s: SPAWN CEILING HELD CLOSED — %v", agentID, err)
+		}
+		return true, -1
+	}
+	ledgerHeldLogged.Delete(agentID)
 	return n >= wakeLoopMaxSpawnsPerHour, n
 }
 

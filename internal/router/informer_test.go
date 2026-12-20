@@ -283,7 +283,7 @@ func TestInformer_SpawnIsRecordedInSharedCeilingLedger(t *testing.T) {
 	if got := spawnCount(logPath, 1); got != 1 {
 		t.Fatalf("spawns = %d, want 1", got)
 	}
-	if n := recentDispatchCount("ledger-agent", time.Now(), time.Hour); n != 1 {
+	if n, err := recentDispatchCount("ledger-agent", time.Now(), time.Hour); err != nil || n != 1 {
 		t.Fatalf("shared dispatch ledger holds %d, want 1", n)
 	}
 }

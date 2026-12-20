@@ -1,0 +1,9 @@
+### Fixed — one consumer per lane: the wake loop spawns through admission, marker cleanup is owner-checked, the notify subscription cannot die silently, the spawn ceiling fails closed
+
+When a lane is served by both the old wake loop and the new informer, they must never run two consumers. The wake loop now spawns through `admitConsumer` (per-agent flock, adopt-or-spawn, fail-closed marker publish) instead of calling `dispatchConsumer` and writing the marker unlocked; an adopted live consumer is tracked with unknown depth (scored as progress, never fruitless) and is not recorded in the rate ledger, and a lock or marker-publish failure takes the existing start-failure backoff. The consumer marker is written atomically (temp file + rename), and the exit cleanup of both dispatchers now takes the admission lock and removes the marker only if it still names that run (pid and start), so a finished run can no longer delete a successor's marker and permit a duplicate.
+
+`ListenNotify` now opens the FIFO synchronously and returns the error, refuses a non-FIFO at the path (EOF from a regular file spun a goroutine at 100% CPU), and closes the channel after a run of persistent read errors. The informer no longer ends a lane when its event channel closes or its subscribe fails: it logs and stays on the periodic backstop (a remote lane's authority stays unattested, which holds dispatch).
+
+The hourly spawn ceiling no longer fails open: only a missing ledger counts as zero. An unreadable file, a read that stopped early, or a malformed line holds the gate closed with a logged reason and never compacts or removes the file. A permanently corrupt ledger recovers without a human by mtime: every append refreshes it, so a file untouched for a whole window holds no entry inside it and is moved aside to `<ledger>.corrupt`.
+
+Refs: ADR-065, PANTHEON_RULES.md A35, #636
