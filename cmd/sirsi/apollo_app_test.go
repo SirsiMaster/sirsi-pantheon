@@ -25,16 +25,13 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 		homeErr, chatErr, humanOutput  bool
 		wantErr, guarantee             string
 	}{
-		{name: "plain", mode: "plain", precision: apollo.InstalledAppPrecision},
-		{name: "flash", mode: "flash", precision: apollo.InstalledAppPrecision},
-		{name: "flash-max", mode: "flash-max", precision: apollo.InstalledAppPrecision, humanOutput: true, guarantee: "deterministic"},
-		{name: "legacy response", mode: "plain", precision: apollo.InstalledAppPrecision, humanOutput: true},
-		{name: "certified", mode: "mlx-certified", precision: apollo.InstalledAppPrecision},
-		{name: "no mode", precision: apollo.InstalledAppPrecision, wantErr: "explicit"},
-		{name: "no precision", mode: "plain", wantErr: "explicit"},
-		{name: "native session ID", mode: "plain", precision: apollo.InstalledAppPrecision, request: "native-id", wantErr: "not supported"},
-		{name: "home failure", mode: "plain", precision: apollo.InstalledAppPrecision, homeErr: true, wantErr: "fixture home"},
-		{name: "app failure", mode: "plain", precision: apollo.InstalledAppPrecision, chatErr: true, wantErr: "fixture app"},
+		{name: "plain", mode: "plain"},
+		{name: "flash", mode: "flash", humanOutput: true, guarantee: "exact"},
+		{name: "default mode is flash", mode: "", humanOutput: true, guarantee: "exact"},
+		{name: "precision is ignored", mode: "plain", precision: "Q8"},
+		{name: "native session ID", mode: "plain", request: "native-id", wantErr: "not supported"},
+		{name: "home failure", mode: "plain", homeErr: true, wantErr: "fixture home"},
+		{name: "app failure", mode: "plain", chatErr: true, wantErr: "fixture app"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := &cobra.Command{}
@@ -53,7 +50,11 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			apolloModelID, apolloMode, apolloPrecision, apolloPrompt = "qwen3.5-9b", tc.mode, tc.precision, "fixture prompt"
+			wantMode := tc.mode
+			if wantMode == "" {
+				wantMode = "flash"
+			}
+			apolloModelID, apolloMode, apolloPrecision, apolloPrompt = apollo.InstalledAppModel, tc.mode, tc.precision, "fixture prompt"
 			apolloMaxOutput, apolloReadStdin, JsonOutput = 64, false, !tc.humanOutput
 			apolloRequestID, apolloSessionID = tc.request, ""
 			homeFn := func() (string, error) {
@@ -68,13 +69,13 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				if tc.wantErr != "" && !tc.chatErr {
 					t.Fatal("refused input reached app")
 				}
-				if home != "/fixture" || in.Model != "qwen3.5-9b" || in.Precision != apollo.InstalledAppPrecision || in.Mode != tc.mode || in.MaxOutputTokens != 64 {
+				if home != "/fixture" || in.Model != apollo.InstalledAppModel || in.Mode != wantMode || in.MaxOutputTokens != 64 {
 					t.Fatalf("unbound input %+v", in)
 				}
 				if tc.chatErr {
 					return apollo.InstalledAppResult{}, errors.New("fixture app")
 				}
-				return apollo.InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Text: "fixture answer", Tier: tc.mode, Guarantee: tc.guarantee}, nil
+				return apollo.InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Text: "fixture answer", Tier: wantMode, Guarantee: tc.guarantee}, nil
 			}
 			setApolloAppDependencies(apolloAppDependencies{home: homeFn, chat: chatFn})
 			err := apolloChatCmd.RunE(cmd, nil)
@@ -92,7 +93,7 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				if want == "" {
 					want = "guarantee unavailable"
 				}
-				if out.String() != "fixture answer\n" || stderr.String() != "[Apollo tier: "+tc.mode+"; "+want+"]\n" {
+				if out.String() != "fixture answer\n" || stderr.String() != "[Apollo tier: "+wantMode+"; "+want+"]\n" {
 					t.Fatalf("stdout=%q stderr=%q", out.String(), stderr.String())
 				}
 			} else if stderr.Len() != 0 {
