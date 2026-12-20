@@ -74,3 +74,17 @@ cp "$S" "$H/.sirsi/bin/sirsi-gh-token"; cp "$T/.sirsi/fleet-app.pem" "$T/.sirsi/
 out=$(HOME=$H PATH="$H/.sirsi/fleet-bin:$H/real:$T/stub:/usr/bin:/bin" "$H/.sirsi/fleet-bin/gh" repo view) || fail "wrapper failed"
 [ "$out" = "real-gh token=ghs_FAKE repo view" ] || fail "wrapper output wrong: $out"
 echo "PASS: gh wrapper resolves past its own symlink"
+
+# --- sandbox hint: stderr only, on failure, when CODEX_SANDBOX is set or the network flag is 1 ---
+mkdir -p "$H/fail"; printf '#!/bin/sh\necho "out $*"; echo Forbidden >&2; exit 3\n' > "$H/fail/gh"; chmod +x "$H/fail/gh"
+P="$H/.sirsi/fleet-bin:$H/fail:$T/stub:/usr/bin:/bin"
+run() { env -u CODEX_SANDBOX -u CODEX_SANDBOX_NETWORK_DISABLED "$@" HOME=$H PATH=$P "$H/.sirsi/fleet-bin/gh" pr view 2>"$H/err"; }
+for v in CODEX_SANDBOX=seatbelt CODEX_SANDBOX_NETWORK_DISABLED=1; do
+  rc=0; out=$(run "$v") || rc=$?
+  [ "$rc" = 3 ] && [ "$out" = "out pr view" ] || fail "$v: rc/stdout changed ($rc, $out)"
+  grep -q 'pr-readback' "$H/err" && grep -q Forbidden "$H/err" || fail "$v: no hint on stderr"
+  case $out in *pr-readback*) fail "$v: hint leaked to stdout" ;; esac
+done
+rc=0; out=$(run CODEX_SANDBOX_NETWORK_DISABLED=0) || rc=$?
+[ "$rc" = 3 ] && ! grep -q 'pr-readback' "$H/err" || fail "hint fired outside a sandbox"
+echo "PASS: sandbox hint fires on failure for CODEX_SANDBOX or network flag, stderr only, rc/stdout unchanged"

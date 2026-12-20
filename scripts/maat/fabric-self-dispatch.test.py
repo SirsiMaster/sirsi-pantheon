@@ -68,6 +68,27 @@ class SameHostDispatch(unittest.TestCase):
             self.assertIn(flag,args)
         self.assertIn("'--cpu-cores' '2' '--timeout' '37'",args[-1])
 
+    def origin_work(self, work):
+        # Plan mode prints the exact origin argv; the label follows --work.
+        with tempfile.TemporaryDirectory(prefix='fabric-label-') as name:
+            root=Path(name);script=root/'fabric-run.sh';shutil.copyfile(SCRIPT,script)
+            (root/'fabric-endpoints.py').write_text('');home=root/'home';home.mkdir()
+            env={'PATH':os.environ['PATH'],'HOME':str(home),'SIRSI_AGENT_ID':'own-lane'}
+            r=subprocess.run(['/bin/bash',str(script),'--plan','--transport','direct','m5','--work',work,'--','true'],env=env,text=True,capture_output=True,timeout=5)
+            self.assertEqual(r.returncode,0,r.stderr)
+            line=next(x for x in r.stdout.splitlines() if x.startswith(str(home)))
+            self.assertIn(f"--work {work} ",next(x for x in r.stdout.splitlines() if x.startswith('LOCAL_COMMAND=')).replace("'",''))
+            return line.split('--work ')[1].split(' ')[0],r.stdout
+
+    def test_origin_label_bounded_for_long_ids_and_unchanged_for_short(self):
+        short,_=self.origin_work('same-host-own');self.assertEqual(short,'fabric-ssh-same-host-own')
+        long_a='r'*121;label,out=self.origin_work(long_a)
+        self.assertLessEqual(len(label),128);self.assertRegex(label,r'^[A-Za-z0-9_.-]+$');self.assertTrue(label.startswith('fabric-ssh-rrr'))
+        self.assertIn(f"'--work' '{long_a}'",out,'remote side must keep the exact work id')
+        again,_=self.origin_work(long_a);self.assertEqual(label,again)
+        other,_=self.origin_work('r'*120+'s');self.assertNotEqual(label,other)
+        colon,_=self.origin_work('a:'*60+'z');self.assertRegex(colon,r'^[A-Za-z0-9_.-]{1,128}$')
+
     def test_remote_default_uses_admitted_direct_without_proxy(self):
         result,calls,_,_=self.invoke(decision=3)
         self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(len(calls),1)
