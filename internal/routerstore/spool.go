@@ -1258,11 +1258,18 @@ func (rl *Relay) laneWorkerTracked(ctx context.Context, agent string, wake <-cha
 	sem := make(chan struct{}, relayLaneParallel)
 	var mu sync.Mutex
 	started := map[string]bool{}
+	continuePass := false // set by a yielded outbox pass: rescan req without waiting for a wake
 	for {
-		select {
-		case <-ctx.Done():
+		if !continuePass {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			}
+		}
+		continuePass = false
+		if ctx.Err() != nil {
 			return
-		case <-wake:
 		}
 		files, _ := filepath.Glob(filepath.Join(rl.Spool, agent, "req", "*.json"))
 		sort.Strings(files)
@@ -1314,8 +1321,14 @@ func (rl *Relay) laneWorkerTracked(ctx context.Context, agent string, wake <-cha
 		// ADR-069: re-forward any messages held during a prior outage, in order.
 		// If some are still unreachable, schedule a backed-off re-wake so they
 		// drain when the cloud returns — without hot-looping.
-		if rl.drainOutbox(ctx, agent) > 0 && ctx.Err() == nil {
-			rl.scheduleOutboxRewake(ctx, agent)
+		// One retry per pass: a settled prefix yields to a fresh-req rescan instead
+		// of holding this worker until the whole outbox is gone.
+		if remaining, yielded := rl.drainOutboxPass(ctx, agent, 1); remaining > 0 && ctx.Err() == nil {
+			if yielded {
+				continuePass = true
+			} else {
+				rl.scheduleOutboxRewake(ctx, agent)
+			}
 		}
 	}
 }
@@ -1630,9 +1643,19 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 // ordered-release guarantee. The frontier (the first non-delivered item and
 // everything after it) is left for the next wake.
 func (rl *Relay) drainOutbox(ctx context.Context, agent string) int {
+	remaining, _ := rl.drainOutboxPass(ctx, agent, 0)
+	return remaining
+}
+
+// drainOutboxPass is drainOutbox with a budget of limit forwarding retries
+// (limit <= 0: unlimited; a discarded pure read costs nothing). When a settled
+// prefix uses the whole budget and items remain untouched, yielded is true so
+// the lane worker can rescan fresh req files before resuming; any other stop
+// keeps the frontier and its backed-off re-wake.
+func (rl *Relay) drainOutboxPass(ctx context.Context, agent string, limit int) (remaining int, yielded bool) {
 	held, _ := filepath.Glob(filepath.Join(rl.Spool, agent, "outbox", "*.json"))
 	sort.Strings(held)
-	discarded := 0
+	discarded, tried := 0, 0
 	defer func() {
 		if discarded > 0 {
 			rl.Log.Info("relay: discarded held pure reads from outbox", "agent", agent, "count", discarded)
@@ -1640,20 +1663,25 @@ func (rl *Relay) drainOutbox(ctx context.Context, agent string) int {
 	}()
 	for i, f := range held {
 		if ctx.Err() != nil {
-			return len(held) - i
+			return len(held) - i, false
+		}
+		if limit > 0 && tried >= limit {
+			return len(held) - i, true
 		}
 		out := rl.retryOutboxOne(ctx, agent, f)
 		if out == outboxDiscarded {
 			discarded++
+		} else {
+			tried++
 		}
 		// Delivered, rejected and discarded items are settled; later items go on.
 		if out != outboxDelivered && out != outboxRejected && out != outboxDiscarded {
 			// Stop at the frontier. Count the rest as unresolved so the caller
 			// schedules a backed-off re-wake to drain from here next time.
-			return len(held) - i
+			return len(held) - i, false
 		}
 	}
-	return 0
+	return 0, false
 }
 
 // scheduleOutboxRewake re-wakes a lane after a backoff so a persistent outage

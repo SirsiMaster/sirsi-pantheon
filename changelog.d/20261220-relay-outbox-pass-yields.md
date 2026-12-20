@@ -1,0 +1,1 @@
+- The spool relay's lane worker now retries one held outbox item per pass and rescans `req/` before the next, instead of draining the whole held outbox first. A long run of held messages no longer delays fresh requests from the same lane. Order, frontier stop and backoff are unchanged (salvaged from closed draft #1378).
