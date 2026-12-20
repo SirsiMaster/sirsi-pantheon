@@ -18,7 +18,7 @@ import (
 // dry-run assertion here fails because of what the host was doing.
 //
 // The stub is set once, before any test (parallel ones included) starts.
-// Live-substrate behaviour has its own tests in internal/cleaner and
+// Live-substrate behavior has its own tests in internal/cleaner and
 // internal/jackal/rules.
 func TestMain(m *testing.M) {
 	cleaner.SetLoadedJobsProbe(func() map[string]cleaner.JobArgs { return nil })
