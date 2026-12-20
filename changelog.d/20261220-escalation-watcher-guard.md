@@ -1,0 +1,1 @@
+- Lane escalation no longer pages the owner that a lane is stopped when a live watcher process (`<agent>-watcher`) is running it, even if the thread registry shows no fresh record (third suppression guard, watcher-process liveness).

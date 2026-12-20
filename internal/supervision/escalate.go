@@ -76,6 +76,12 @@ func Escalations(lanes []LaneInput, states map[string]LaneState) []Escalation {
 		if l.ActiveThreads > 0 {
 			continue
 		}
+		// Third guard: a live watcher process is running the lane even when the
+		// thread registry shows no fresh record (re-registration leaves the old
+		// id in argv). Escalating "nothing is running this" about it is false.
+		if l.WatcherAlive {
+			continue
+		}
 		out = append(out, Escalation{
 			Agent:     l.Agent,
 			State:     st,
