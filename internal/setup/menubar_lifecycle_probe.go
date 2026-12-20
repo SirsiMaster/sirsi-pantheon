@@ -60,7 +60,9 @@ func (b *menubarBoundedOutput) Write(p []byte) (int, error) {
 
 // InspectMenubarLifecycle reads a point-in-time, non-atomic observation. home
 // must be an absolute path with no symlink components. uid is the GUI domain
-// owner. The caller supplies a context-aware runner; no commands run implicitly.
+// owner. The caller supplies a context-aware runner and must bind home to uid;
+// this injected API checks that home exists but does not verify account identity.
+// No commands run implicitly.
 func InspectMenubarLifecycle(ctx context.Context, home string, uid int, run MenubarProbeRunner) (MenubarLifecycleState, error) {
 	var result MenubarLifecycleState
 	if run == nil || uid < 0 || !filepath.IsAbs(home) || filepath.Clean(home) != home {
