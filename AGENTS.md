@@ -41,6 +41,17 @@ Router etiquette is mandatory: use `/plan`, `/goal`, ETA fields, repo-segmented 
 
 ---
 
+## Codex lanes: no GitHub from the sandbox
+
+A Codex lane started by a wake loop reaches only the Sirsi Macs. Every GitHub call from it
+(`gh`, `curl`, GraphQL or REST, with or without `sirsi-fabric-run`) returns `Forbidden`. That is the
+sandbox, not a broken login: do not retry it, and do not report it as a route or credential fault.
+
+- Open pull requests: `~/.sirsi/pr-readback/<repo>/<number>.json` and `<number>-<head>.diff` on the M5
+  (`UPDATED` holds the refresh time). A number that is missing is usually merged or closed.
+- Commit history and merged code: `git log origin/main` in the local checkout.
+- To post a verdict, send it to `ra` with the pull request number and exact head.
+
 ## Universal Idea Router Startup Protocol
 
 Every AI agent working in this repository, including Codex, Claude, Gemini, Qwen, or future agents, MUST learn and use the Idea Router before starting non-trivial work.
