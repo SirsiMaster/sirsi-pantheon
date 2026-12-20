@@ -16,6 +16,7 @@ func TestMaatClaimThroughTransactionAndWire(t *testing.T) {
 	if !ok {
 		t.Skip("transactional check runs on the SQLite backend")
 	}
+	rs.agent = "waiter" // only the holder may claim or release its own queued row
 	if r, err := sqlite.MaatReserve(maatRequest(sqlite, "hold-1", "m1", "rep"), false); err != nil || !r.Granted {
 		t.Fatalf("first hold: %+v %v", r, err)
 	}

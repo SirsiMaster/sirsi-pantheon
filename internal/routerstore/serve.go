@@ -752,6 +752,13 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Holder-only Ma'at mutation, and the reserver stamp (maatholder.go).
+	if strings.HasPrefix(name, "Maat") || name == "CompareAndSwapState" {
+		if gerr := s.gateMaat(sess, name, in); gerr != nil {
+			s.writeCallErr(w, name, gerr)
+			return
+		}
+	}
 	// 6. ownership — before the call, against the session bound at claim time.
 	if idx, ok := itemOwnership[name]; ok && idx < len(in) {
 		if err := s.checkItemOwner(in[idx].String(), sess); err != nil {
