@@ -84,15 +84,26 @@ func TestListenNotifyAttestedBacksOffOnConsecutiveWakes(t *testing.T) {
 	}
 }
 
-// The lane-pin attestation window is 2*NotifyPollInterval+10s (router's
+// The lane-pin attestation window is 2*NotifyPollInterval+30s = 60s (router's
 // informerAttestFresh, pinned by TestInformerAttestWindowCoversNotifyBackoff). The
 // worst gap between attestations is the backoff cap, then a Wait that finds an empty
-// inbox and long-polls a full NotifyPollInterval, plus a round trip (10s slack).
+// inbox and long-polls a full NotifyPollInterval, plus a round trip budgeted at 10s.
+// At least 15s of slack must remain, and the window must not exceed 60s.
 func TestNotifyBackoffCapFitsAttestWindow(t *testing.T) {
-	window := 2*NotifyPollInterval + 10*time.Second
-	if worst := notifyWokeBackoffCap + NotifyPollInterval + 10*time.Second; worst > window {
-		t.Fatalf("backoff cap %s + long-poll %s + 10s = %s exceeds the %s attestation window: a slow call would hold dispatch",
+	window := 2*NotifyPollInterval + 30*time.Second
+	worst := notifyWokeBackoffCap + NotifyPollInterval + 10*time.Second
+	if window > time.Minute || window-worst < 15*time.Second {
+		t.Fatalf("backoff cap %s + long-poll %s + 10s RTT = %s against a %s attestation window: want window <= 60s and >= 15s slack",
 			notifyWokeBackoffCap, NotifyPollInterval, worst, window)
+	}
+}
+
+// An idle Wait sends no byte until it returns, so through a relay it must finish inside
+// the relay's response-header wait, with a few seconds for the round trips.
+func TestNotifyPollFitsRelayHeaderTimeout(t *testing.T) {
+	if margin := relayHeaderTimeout - NotifyPollInterval; margin < 3*time.Second {
+		t.Fatalf("NotifyPollInterval %s leaves %s under relayHeaderTimeout %s, want >= 3s: every idle poll through a relay would fail",
+			NotifyPollInterval, margin, relayHeaderTimeout)
 	}
 }
 
