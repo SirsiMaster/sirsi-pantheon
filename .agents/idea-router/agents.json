@@ -216,6 +216,7 @@
       "cwd": "/Users/thekryptodragon/Development/SirsiNexusApp",
       "workstream": "nexus",
       "wake": {
+        "session_mode": "headless",
         "mechanism": "launchagent",
         "launch_agent_label": "ai.sirsi.router.wake.claude-nexus"
       },
