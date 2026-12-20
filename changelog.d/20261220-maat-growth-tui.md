@@ -1,0 +1,1 @@
+- feat(maat): Show the recorded disk-growth advisory's scope, exact measurements and evidence in terminal case details, with its read-only limits. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.

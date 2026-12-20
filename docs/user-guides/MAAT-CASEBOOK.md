@@ -39,6 +39,15 @@ The Horus dashboard's **Ma'at** view shows the same projection at
 `/api/maat/casebook`. Cases include an evidence graph that links each recorded
 decision to its requester, affected agent, resource, and evidence reference.
 
+In the terminal console, open Activity and press `m` for Ma’at history, then
+select a case and press Enter for details. A recorded disk-growth advisory
+shows its observation interval, allocated estimates, scope and SHA-256 evidence.
+Use the up and down arrows to scroll the detail; Enter closes it and returns to
+the case table.
+The advisory is an estimate, not permission to delete files; its hashes identify
+the supplied snapshots but do not authenticate them. Unknown or malformed
+advisory formats are labelled rather than interpreted.
+
 ## Review a managed service recovery
 
 For a System One `launchd Disabled Override` case, choose **Preview exact

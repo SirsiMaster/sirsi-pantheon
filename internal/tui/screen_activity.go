@@ -34,6 +34,7 @@ type activityScreen struct {
 	maatReport                                   maatCasebookReport
 	maatSelected                                 int
 	maatDetail                                   int
+	maatDetailScroll                             int
 	maatGeneration                               uint64
 	maatCancel                                   context.CancelFunc
 	maatQuery, maatScope, maatStatus, maatCursor string
@@ -126,6 +127,7 @@ func (s *activityScreen) Update(msg tea.Msg, caps Capabilities) (Screen, tea.Cmd
 		s.maatState = stateReady
 		s.maatErr = nil
 		s.maatDetail = -1
+		s.maatDetailScroll = 0
 		s.maatReport = m.report
 		s.maatSelected = clampSelection(s.maatSelected, len(s.maatReport.Cases))
 		return s, nil
@@ -174,6 +176,31 @@ func (s *activityScreen) handleCmd(cmd Command) (Screen, tea.Cmd) {
 }
 
 func (s *activityScreen) handleMaatCmd(cmd Command) (Screen, tea.Cmd) {
+	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
+		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
+		if len(raw) > 0 && string(raw) != "null" {
+			switch cmd.ID {
+			case CmdMoveDown:
+				s.maatDetailScroll++
+				return s, nil
+			case CmdMoveUp:
+				if s.maatDetailScroll > 0 {
+					s.maatDetailScroll--
+				}
+				return s, nil
+			case CmdTop:
+				s.maatDetailScroll = 0
+				return s, nil
+			case CmdBottom:
+				s.maatDetailScroll = 1 << 30
+				return s, nil
+			case CmdInspect:
+				s.maatDetail = -1
+				s.maatDetailScroll = 0
+				return s, nil
+			}
+		}
+	}
 	switch cmd.ID {
 	case CmdMaatContinue:
 		if s.maatState == stateError {
@@ -223,6 +250,7 @@ func (s *activityScreen) handleMaatCmd(cmd Command) (Screen, tea.Cmd) {
 	case CmdBottom:
 		s.maatSelected = clampSelection(n-1, n)
 	case CmdInspect:
+		s.maatDetailScroll = 0
 		if s.maatDetail == s.maatSelected {
 			s.maatDetail = -1
 		} else {
@@ -361,6 +389,9 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 		if c.Evidence != "" {
 			tail = append(tail, "  "+Paint("evidence: ", TokDim, caps)+c.Evidence)
 		}
+		for _, line := range growthAdvisoryLines(c.DiskGrowthAlert) {
+			tail = append(tail, "  "+line)
+		}
 		if c.SystemOne != nil {
 			tail = append(tail, "  "+Paint("System One: ", TokDim, caps)+fmt.Sprintf("%s · %.0f%% confidence · feather %d/100", c.SystemOne.Gate, c.SystemOne.Confidence*100, c.SystemOne.FeatherWeight))
 			modelScope := "external"
@@ -418,6 +449,30 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 		}
 	}
 	tail = append(tail, "", "  "+Paint("m operations · n older/continue/retry · u restart", TokDim, caps), "  "+Paint("enter detail · / search · o scope · v status · read-only", TokDim, caps))
+	// Long growth receipts and existing case actions share a scrollable detail
+	// view, so neither can silently displace the other at minimum height.
+	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
+		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
+		if len(raw) > 0 && string(raw) != "null" {
+			budget := height - len(lines) - 1
+			if budget < 1 {
+				budget = 1
+			}
+			maxOffset := len(tail) - budget
+			if maxOffset < 0 {
+				maxOffset = 0
+			}
+			if s.maatDetailScroll > maxOffset {
+				s.maatDetailScroll = maxOffset
+			}
+			end := s.maatDetailScroll + budget
+			if end > len(tail) {
+				end = len(tail)
+			}
+			lines = append(lines, tail[s.maatDetailScroll:end]...)
+			return append(lines, "  ↑/↓ scroll detail · enter closes · read-only")
+		}
+	}
 	lines = append(lines, renderTableWindow(cols, rows, caps, false, height-len(lines)-len(tail))...)
 	return append(lines, tail...)
 }
