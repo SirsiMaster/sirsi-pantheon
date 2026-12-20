@@ -106,7 +106,15 @@ transport=(/usr/bin/ssh -oBatchMode=yes -oPasswordAuthentication=no -oKbdInterac
   -oStrictHostKeyChecking=yes -oConnectTimeout=45 -oServerAliveInterval=15 -oServerAliveCountMax=4
   -oProxyJump=none -oControlMaster=no -oControlPath=none -o "ProxyCommand=$proxy_command"
   "${trust[@]}" "$destination" "$remote_command")
-origin=("$HOME/.local/bin/sirsi-maat-run" --agent "$agent" --register-executor --work "fabric-ssh-$work" --cpu-cores 1 --timeout "$((timeout+120))" --)
+# The wrapper caps --work at 128 chars of [A-Za-z0-9_.-]. Over the cap, only this
+# ORIGIN label is bounded: prefix + head of id + '-' + 12 hex of sha256(id). $work stays exact.
+origin_work="fabric-ssh-$work"
+if (( ${#origin_work} > 128 )); then
+  digest=$(printf %s "$work" | /usr/bin/shasum -a 256); digest=${digest:0:12}
+  head=${work:0:$((128 - 11 - 1 - 12))}
+  origin_work="fabric-ssh-${head//:/_}-$digest"
+fi
+origin=("$HOME/.local/bin/sirsi-maat-run" --agent "$agent" --register-executor --work "$origin_work" --cpu-cores 1 --timeout "$((timeout+120))" --)
 if [[ "$plan" == 1 ]]; then
   printf 'PLAN_ONLY_NO_EXECUTION\n'
   printf 'SELF_DISPATCH=conditional exact enrolled endpoint kernel ownership + own UID; otherwise strict SSH\n'
