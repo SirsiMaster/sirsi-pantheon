@@ -1,1 +1,0 @@
-- Thread-registry save now attempts every changed row even when one loses its compare-and-swap fence, then reports the lost fence, instead of persisting an arbitrary prefix and dropping the rest.

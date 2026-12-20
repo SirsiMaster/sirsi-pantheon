@@ -1,1 +1,0 @@
-- `TestDarwinKill_ForcesAfterGraceWhenSigtermIgnored` waits for the shell to install its SIGTERM trap before calling Kill, removing a load-dependent race.

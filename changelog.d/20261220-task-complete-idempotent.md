@@ -1,1 +1,0 @@
-- `router task complete` is now idempotent: retrying a completion that already committed (reply lost) with the same receipt succeeds instead of reporting "lease token invalid", which invited retries that burned attempts.

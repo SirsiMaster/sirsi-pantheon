@@ -1,1 +1,0 @@
-- `SuspendThread`, `ResumeThread` and `CompactTerminalThreads` now redo on a lost lifecycle fence (bounded, like the reap passes) instead of failing the caller on the first lost compare-and-swap.
