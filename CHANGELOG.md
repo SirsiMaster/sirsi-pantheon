@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.210] — 2026-12-20
+
+- Fixed a router liveness check that could retire a live worker supervisor when its command did not contain its logical agent's model name. Worker reaping still checks PID and process start time; interactive surface command checks are unchanged.
+
+- Fixed the relay's pooled-read "OUTCOME UNKNOWN" error text, which contained "401" and made the Ma'at runner classify a transient relay failure as a hard denial (exit 78) instead of retrying. The message no longer uses denial words; the runner's denial check is unchanged.
+
+- test(maat): Check bounded work and progress when a time-limited MCP history query requires continuation, instead of assuming it always completes within 80 requests. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A6.
+
 ## [0.24.209] — 2026-12-20
 
 - A one-shot worker's own finished session record no longer holds its lane: the wake loop ignores a claude/codex record whose host, pid and start time match a consumer it dispatched itself.
