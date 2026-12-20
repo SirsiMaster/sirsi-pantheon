@@ -248,13 +248,24 @@ func Run(routerRoot string, w io.Writer) error {
 	return runWithObservationProviders(routerRoot, w, os.Hostname, time.Now, currentLivenessFindings)
 }
 
-func currentLivenessFindings(home string) []Finding {
+// RunWithGeneration is Run with the explicit generation probe in place of the
+// health-only one. For a person who asked (`--probe-generation`); it may load
+// the model. The scheduled LaunchAgent never calls it.
+func RunWithGeneration(routerRoot string, w io.Writer) error {
+	return runWithObservationProviders(routerRoot, w, os.Hostname, time.Now, func(home string) []Finding {
+		return livenessFindings(home, probeGemmaGeneration)
+	})
+}
+
+func currentLivenessFindings(home string) []Finding { return livenessFindings(home, probeGemma) }
+
+func livenessFindings(home string, gemma func(string) Finding) []Finding {
 	// Preserve severity order: broker, sampled memory spiral, session-candidate
 	// count, then menubar. These are separate signals; candidate counts alone do
 	// not establish the cause of memory pressure.
 	return []Finding{
 		probeLaunchdDisabled(),
-		probeGemma(home),
+		gemma(home),
 		probeMemoryDeath(),
 		probeSessionLeak(),
 		probeMenubar(),
@@ -446,20 +457,70 @@ func defaultRunnerWorkerActive() bool {
 	return exec.Command("pgrep", "-f", "Runner.Worker").Run() == nil
 }
 
-// ProbeGemmaState runs a real chat completion against the warm broker and
-// classifies the result. Health lies, so it generates and inspects the answer
-// rather than trusting a 200. A single timeout can't distinguish WEDGED from
-// merely BUSY (serialized behind real work), so a timed-out attempt is retried
-// once. Read-only. Shared by the read-only liveness watch (probeGemma) and the
-// router's self-healing duty so both agree on "wedged".
-func ProbeGemmaState(home string) (GemmaStatus, string) {
+// healthTimeout bounds the /health check. /health answers from memory and loads
+// nothing, so a few seconds is generous. var so tests can shrink it.
+var healthTimeout = 5 * time.Second
+
+// gemmaPort reads the broker port file. A non-empty detail means Down.
+func gemmaPort(home string) (int, string) {
 	portRaw, err := os.ReadFile(filepath.Join(home, ".sirsi/gemma-server.port"))
 	if err != nil {
-		return GemmaDown, "no port file (broker not running)"
+		return 0, "no port file (broker not running)"
 	}
 	port, err := strconv.Atoi(strings.TrimSpace(string(portRaw)))
 	if err != nil || port == 0 {
-		return GemmaDown, "port file unreadable"
+		return 0, "port file unreadable"
+	}
+	return port, ""
+}
+
+// ProbeGemmaState asks ONLY whether the local model service answers: one GET
+// /health, which returns ok and loads nothing. It is the probe for every
+// AUTOMATIC caller — the launchd liveness watch (every StartInterval) and the
+// router's gemma-liveness duty — because the service unloads idle models, and a
+// generation request from a scheduler reloads ~13 GB on every tick and keeps
+// the model resident for good. Rule: no model is loaded automatically, and
+// "no model loaded" is a healthy state — never an alarm, restart or reload.
+//
+// DETECTION LOST on the automatic path (deliberately, 2026-12-20): a service
+// that answers /health but cannot generate (the "health lies" wedge, 2026-07-17)
+// and the "weights likely absent" diagnosis are no longer seen automatically.
+// Both remain available on demand via ProbeGemmaGeneration (`sirsi liveness-watch
+// run --probe-generation`). A service that does not answer still reads Down or
+// Wedged exactly as before.
+func ProbeGemmaState(home string) (GemmaStatus, string) {
+	port, detail := gemmaPort(home)
+	if detail != "" {
+		return GemmaDown, detail
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Timeout: healthTimeout}).Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err != nil {
+		if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			return GemmaWedged, fmt.Sprintf("/health gave no answer in %s (timed out)", time.Since(start).Round(time.Second))
+		}
+		return GemmaDown, fmt.Sprintf("connection failed in %s (%v)", time.Since(start).Round(time.Second), err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusServiceUnavailable && resp.Header.Get("Retry-After") != "" {
+		return GemmaBusy, "HTTP 503 BUSY (Retry-After supplied; capacity backpressure, not a wedge)"
+	}
+	if resp.StatusCode != http.StatusOK {
+		return GemmaWedged, fmt.Sprintf("/health HTTP %d (up but erroring)", resp.StatusCode)
+	}
+	return GemmaHealthy, "service answers /health (no generation requested; a loaded or unloaded model is both healthy)"
+}
+
+// ProbeGemmaGeneration runs a real chat completion against the broker and
+// classifies the result. Health lies, so it generates and inspects the answer
+// rather than trusting a 200. A single timeout can't distinguish WEDGED from
+// merely BUSY (serialized behind real work), so a timed-out attempt is retried
+// once. It LOADS THE MODEL if the service has unloaded it, so it is for explicit
+// use by a person only — never a scheduler (see ProbeGemmaState).
+func ProbeGemmaGeneration(home string) (GemmaStatus, string) {
+	port, detail := gemmaPort(home)
+	if detail != "" {
+		return GemmaDown, detail
 	}
 
 	model := resolveModel(home)
@@ -597,12 +658,19 @@ func probeGemmaAttempt(port int, model string) (GemmaStatus, string, bool) {
 	return GemmaWedged, fmt.Sprintf("no tokens generated after %s (finish=%q, up but not generating)", time.Since(start).Round(time.Second), ch.FinishReason), false
 }
 
-// probeGemma is the read-only liveness-watch wrapper over ProbeGemmaState.
-func probeGemma(home string) Finding {
+// probeGemma is the read-only liveness-watch wrapper over ProbeGemmaState
+// (health only — loads no model).
+func probeGemma(home string) Finding { return gemmaFinding(home, ProbeGemmaState) }
+
+// probeGemmaGeneration is the same finding fed by an explicit generation probe.
+func probeGemmaGeneration(home string) Finding { return gemmaFinding(home, ProbeGemmaGeneration) }
+
+func gemmaFinding(home string, probe func(string) (GemmaStatus, string)) Finding {
 	f := Finding{Check: "gemma-broker", Fixable: true,
 		Title: "liveness-watch: gemma broker (" + BrokerBinary + ") wedged",
 		Body: "The launchd liveness watch found the warm gemma broker unresponsive " +
-			"(no port, connection error, non-200, zero tokens produced, >30s, or RSS below the 1 GB weight floor). " +
+			"(no port, connection error, non-200 or no answer from /health; an unloaded model is NOT a fault, and the scheduled watch never generates — " +
+			"`sirsi liveness-watch run --probe-generation` does, on request). " +
 			"NOTE ON THE NAME: the label is " + BrokerLabel + " but the process it starts is " + BrokerBinary + " " +
 			"(Go, engine sirsi-go-mlx) — NOT the legacy python/mlx_lm gemma path, which no longer exists. " +
 			"Do not act on this finding as if a Python service were involved; probing or killing by process name finds the wrong thing. " +
@@ -612,7 +680,7 @@ func probeGemma(home string) Finding {
 			"Otherwise the router's gemma-liveness duty auto-restores it " +
 			"(load-bearing-safe, A32/ADR-040: right-size, never SIGKILL — `sirsi gemma serve --stop && sirsi gemma serve`); " +
 			"this alert fires when a restore did not stick (e.g. RAM won't fit the model — free memory)."}
-	status, detail := ProbeGemmaState(home)
+	status, detail := probe(home)
 	// An owner quarantine (`sirsi gemma quarantine`) leaves the plist in place,
 	// so plist presence alone cannot tell "deliberately stopped" from "failed to
 	// restore". Without this the alarm below would blame RAM for a policy state.

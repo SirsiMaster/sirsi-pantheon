@@ -25,7 +25,7 @@ func TestProbeGemmaServiceBusyIsNotWedged(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	status, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	status, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if status != GemmaBusy || !strings.Contains(detail, "backpressure") {
 		t.Fatalf("busy classified as wedge: %v %s", status, detail)
 	}
@@ -308,12 +308,12 @@ func TestRoutedObservationBodyBoundsDetailAndLabelsUnavailableHost(t *testing.T)
 	}
 }
 
-// TestProbeGemmaState_RetryOnTimeout is the busy-vs-wedged regression guard
+// TestProbeGemmaGeneration_RetryOnTimeout is the busy-vs-wedged regression guard
 // (recurring alerts 20260724). The broker serializes requests, so a probe firing
 // while the triage loop / gemma-worker is mid-generation queues behind it and
 // times out on a HEALTHY broker. A timed-out probe must retry once: a busy
 // broker answers on retry (healthy); a truly wedged one fails both (wedged).
-func TestProbeGemmaState_RetryOnTimeout(t *testing.T) {
+func TestProbeGemmaGeneration_RetryOnTimeout(t *testing.T) {
 	// Shrink the timing so the timeout path runs fast.
 	oldT, oldP := probeTimeout, probeRetryPause
 	probeTimeout, probeRetryPause = 150*time.Millisecond, 10*time.Millisecond
@@ -334,7 +334,7 @@ func TestProbeGemmaState_RetryOnTimeout(t *testing.T) {
 			_, _ = w.Write([]byte(healthy)) // retry: answers
 		}))
 		defer srv.Close()
-		got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+		got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 		if got != GemmaHealthy {
 			t.Errorf("busy-then-answers = %v (%s), want GemmaHealthy", got, detail)
 		}
@@ -346,7 +346,7 @@ func TestProbeGemmaState_RetryOnTimeout(t *testing.T) {
 			time.Sleep(400 * time.Millisecond) // every attempt times out
 		}))
 		defer srv.Close()
-		got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+		got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 		if got != GemmaWedged {
 			t.Errorf("always-hangs = %v (%s), want GemmaWedged", got, detail)
 		}
@@ -358,7 +358,7 @@ func TestProbeGemmaState_RetryOnTimeout(t *testing.T) {
 			time.Sleep(400 * time.Millisecond) // every attempt times out
 		}))
 		defer srv.Close()
-		got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+		got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 		if got != GemmaBusy {
 			t.Errorf("always-hangs-with-runner = %v (%s), want GemmaBusy", got, detail)
 		}
@@ -366,7 +366,7 @@ func TestProbeGemmaState_RetryOnTimeout(t *testing.T) {
 }
 
 // homeWithPort writes a gemma-server.port pointing at srvURL's port under a temp
-// HOME, returning that HOME for ProbeGemmaState.
+// HOME, returning that HOME for ProbeGemmaGeneration.
 func homeWithPort(t *testing.T, srvURL string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -380,14 +380,14 @@ func homeWithPort(t *testing.T, srvURL string) string {
 	return home
 }
 
-// TestProbeGemmaState_Classification is the false-positive regression guard.
+// TestProbeGemmaGeneration_Classification is the false-positive regression guard.
 // A reasoning model (gemma-4) spends a small token budget in `message.reasoning`
 // and legitimately leaves `message.content` empty on a HEALTHY broker — the old
 // "empty content ⇒ wedged" rule paged the owner every cycle. The probe now
 // asserts transport truth (normal finish_reason + tokens produced), so:
 //   - reasoning-shaped response (empty content, non-empty reasoning) ⇒ healthy
 //   - genuinely empty response (no tokens, no finish) ⇒ wedged
-func TestProbeGemmaState_Classification(t *testing.T) {
+func TestProbeGemmaGeneration_Classification(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
@@ -416,9 +416,9 @@ func TestProbeGemmaState_Classification(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, detail := ProbeGemmaState(home)
+			got, detail := ProbeGemmaGeneration(home)
 			if got != tc.want {
-				t.Errorf("ProbeGemmaState = %v (%s), want %v", got, detail, tc.want)
+				t.Errorf("ProbeGemmaGeneration = %v (%s), want %v", got, detail, tc.want)
 			}
 		})
 	}
@@ -460,7 +460,7 @@ func writeLivenessTestAgents(t *testing.T, root string) {
 	}
 }
 
-// TestProbeGemmaState_RSSFloor is the weightless-broker regression guard for
+// TestProbeGemmaGeneration_RSSFloor is the weightless-broker regression guard for
 // the FALLBACK path: /health is unreachable, so the check falls back to RSS.
 // A broker with RSS below 1 GB cannot have model weights loaded — this is the
 // class that /health passes but generation probes see as wedged, and that a
@@ -474,7 +474,7 @@ func writeLivenessTestAgents(t *testing.T, root string) {
 // response — matching what a real weights-absent broker actually does — and
 // the floor's job is to upgrade that generic wedge into the specific
 // "weights likely absent" diagnosis.
-func TestProbeGemmaState_RSSFloor(t *testing.T) {
+func TestProbeGemmaGeneration_RSSFloor(t *testing.T) {
 	old := getBrokerRSSFn()
 	t.Cleanup(func() { setBrokerRSSFn(old) })
 	oldMLX := getBrokerMLXBytesFn()
@@ -494,7 +494,7 @@ func TestProbeGemmaState_RSSFloor(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if got != GemmaWedged {
 		t.Errorf("low RSS = %v (%s), want GemmaWedged", got, detail)
 	}
@@ -514,12 +514,12 @@ func TestProbeGemmaState_RSSFloor(t *testing.T) {
 	}
 }
 
-// TestProbeGemmaState_IdleBrokerIsNeverMisreadAsWeightless is the lazy-init
+// TestProbeGemmaGeneration_IdleBrokerIsNeverMisreadAsWeightless is the lazy-init
 // regression guard (2026-08-09, router item 20260809-060146): a freshly
 // restarted, idle broker reports mlx_active_bytes==0 legitimately (weights
 // load on first request, not at process start). It must classify as healthy
 // off the functional probe alone, never as "weights absent" off the floor.
-func TestProbeGemmaState_IdleBrokerIsNeverMisreadAsWeightless(t *testing.T) {
+func TestProbeGemmaGeneration_IdleBrokerIsNeverMisreadAsWeightless(t *testing.T) {
 	oldMLX := getBrokerMLXBytesFn()
 	t.Cleanup(func() { setBrokerMLXBytesFn(oldMLX) })
 	// Idle broker, not yet asked to generate: /health reports zero active bytes.
@@ -531,7 +531,7 @@ func TestProbeGemmaState_IdleBrokerIsNeverMisreadAsWeightless(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if got != GemmaHealthy {
 		t.Errorf("idle broker (mlx_active_bytes=0, answers fine) = %v (%s), want GemmaHealthy", got, detail)
 	}
@@ -540,10 +540,10 @@ func TestProbeGemmaState_IdleBrokerIsNeverMisreadAsWeightless(t *testing.T) {
 	}
 }
 
-// TestProbeGemmaState_RSSFloor_ZeroSkips verifies that a zero RSS (PID file
+// TestProbeGemmaGeneration_RSSFloor_ZeroSkips verifies that a zero RSS (PID file
 // absent or ps unavailable) does not falsely classify a healthy broker as
 // weightless — fail-open is required (never falsely reap a live broker).
-func TestProbeGemmaState_RSSFloor_ZeroSkips(t *testing.T) {
+func TestProbeGemmaGeneration_RSSFloor_ZeroSkips(t *testing.T) {
 	old := getBrokerRSSFn()
 	t.Cleanup(func() { setBrokerRSSFn(old) })
 	oldMLX := getBrokerMLXBytesFn()
@@ -559,20 +559,20 @@ func TestProbeGemmaState_RSSFloor_ZeroSkips(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if got != GemmaHealthy {
 		t.Errorf("zero RSS (pid absent) with healthy server = %v (%s), want GemmaHealthy (fail-open)", got, detail)
 	}
 }
 
-// TestProbeGemmaState_MLXFloor_RecognizesLargeAllocation is the R6 regression
+// TestProbeGemmaGeneration_MLXFloor_RecognizesLargeAllocation is the R6 regression
 // guard (PRD SNE_HETEROGENEOUS_COMPUTE.md, sirsi-pantheon-fabric): a 30 GB+
 // Metal allocation, reported via mlx_active_bytes, MUST be recognized as a
 // loaded model — even though RSS for the same broker was measured at 4.2 GB
 // (a 27 GB gap). Before this fix, a check that floored on RSS could not tell
 // this state apart from "weights absent" at all; this proves the mlx_active_bytes
 // signal is read and is authoritative over the (here, misleadingly tiny) RSS.
-func TestProbeGemmaState_MLXFloor_RecognizesLargeAllocation(t *testing.T) {
+func TestProbeGemmaGeneration_MLXFloor_RecognizesLargeAllocation(t *testing.T) {
 	old := getBrokerRSSFn()
 	t.Cleanup(func() { setBrokerRSSFn(old) })
 	oldMLX := getBrokerMLXBytesFn()
@@ -596,7 +596,7 @@ func TestProbeGemmaState_MLXFloor_RecognizesLargeAllocation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if got != GemmaHealthy {
 		t.Errorf("30GB+ mlx_active_bytes = %v (%s), want GemmaHealthy — a large Metal allocation must not read as weights-absent", got, detail)
 	}
@@ -605,13 +605,13 @@ func TestProbeGemmaState_MLXFloor_RecognizesLargeAllocation(t *testing.T) {
 	}
 }
 
-// TestProbeGemmaState_MLXFloor_FiresOnSmallAllocation mirrors
-// TestProbeGemmaState_RSSFloor but for the PRIMARY path: /health IS reachable
+// TestProbeGemmaGeneration_MLXFloor_FiresOnSmallAllocation mirrors
+// TestProbeGemmaGeneration_RSSFloor but for the PRIMARY path: /health IS reachable
 // and reports a small mlx_active_bytes — the weight-floor check must fire from
 // that number, not from RSS, once the generation probe has already failed
-// (see TestProbeGemmaState_IdleBrokerIsNeverMisreadAsWeightless for the case
+// (see TestProbeGemmaGeneration_IdleBrokerIsNeverMisreadAsWeightless for the case
 // where it must NOT fire despite a small mlx_active_bytes reading).
-func TestProbeGemmaState_MLXFloor_FiresOnSmallAllocation(t *testing.T) {
+func TestProbeGemmaGeneration_MLXFloor_FiresOnSmallAllocation(t *testing.T) {
 	oldMLX := getBrokerMLXBytesFn()
 	t.Cleanup(func() { setBrokerMLXBytesFn(oldMLX) })
 
@@ -626,7 +626,7 @@ func TestProbeGemmaState_MLXFloor_FiresOnSmallAllocation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, detail := ProbeGemmaState(homeWithPort(t, srv.URL))
+	got, detail := ProbeGemmaGeneration(homeWithPort(t, srv.URL))
 	if got != GemmaWedged {
 		t.Errorf("tiny mlx_active_bytes = %v (%s), want GemmaWedged", got, detail)
 	}
