@@ -698,9 +698,20 @@ func newRelayHTTPClient() *http.Client {
 	// ResponseHeaderTimeout bounds the wait for the first response byte below the
 	// overall Client.Timeout, so a dead peer fails fast instead of stalling the
 	// lane's whole budget. It stays UNDER Timeout deliberately.
-	tr.ResponseHeaderTimeout = 20 * time.Second
-	return &http.Client{Timeout: 25 * time.Second, Transport: tr}
+	//
+	// A Wait sends no byte until it returns, so a long poll through a relay must
+	// finish inside this header wait: NotifyPollInterval is kept a few seconds
+	// under relayHeaderTimeout (TestNotifyPollFitsRelayHeaderTimeout).
+	tr.ResponseHeaderTimeout = relayHeaderTimeout
+	return &http.Client{Timeout: relayForwardTimeout, Transport: tr}
 }
+
+// The relay's forward limits. relayHeaderTimeout is the longest an idle Wait may
+// take to answer; NotifyPollInterval must stay below it.
+const (
+	relayHeaderTimeout  = 20 * time.Second
+	relayForwardTimeout = 25 * time.Second
+)
 
 // newRelayHTTPClientFor is the relay's forward client for base with the TLS pin from the
 // environment applied (remote_pin.go). The relay holds the host token, so it is the process
@@ -750,7 +761,7 @@ func relayReadClient(base string, baseTLS *tls.Config) (*http.Client, error) {
 	tr.DisableKeepAlives = false
 	tr.IdleConnTimeout = pooledMaxIdleGap
 	tr.MaxIdleConnsPerHost = 4
-	// ResponseHeaderTimeout stays at the fresh client's 20 s (from the shared constructor).
+	// ResponseHeaderTimeout stays at the fresh client's relayHeaderTimeout (from the shared constructor).
 	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingWait, PingTimeout: pooledPingWait}
 	return c, nil
 }

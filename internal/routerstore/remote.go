@@ -137,8 +137,11 @@ type LanePinAttestation struct {
 	Verdict  string `json:"verdict"`
 }
 
-// NotifyPollInterval is the Wait long-poll length ListenNotify uses.
-const NotifyPollInterval = 25 * time.Second
+// NotifyPollInterval is the Wait long-poll length ListenNotify uses. An idle Wait
+// sends no bytes until it returns, and the spool relay gives up on a silent service
+// after relayHeaderTimeout (20 s), so this MUST stay a few seconds under it. At 25 s
+// every idle poll through a relay failed (Dec 20: "no attestation: Wait failed").
+const NotifyPollInterval = 15 * time.Second
 
 type attestSlotKey struct{}
 type adoptedSlotKey struct{}
@@ -900,12 +903,13 @@ type waitAttestedFn func(ctx context.Context, agent string, timeout time.Duratio
 // consequences, both deliberate:
 //   - A NEW item arriving on an already non-empty inbox is seen up to 20s later
 //     (the pulse for the first item was already delivered; the lane is working it).
-//   - laneAuth stays fresh: its attestation window is informerAttestFresh = 2*25s+10s
+//   - laneAuth stays fresh: its attestation window is informerAttestFresh = 2*15s+30s
 //     = 60s, and attestations arrive once per Wait. After a capped pause the next Wait
 //     can find an EMPTY inbox and long-poll a full NotifyPollInterval before it returns,
-//     so the worst gap between attestations is cap + 25s + one round trip = 45s + RTT,
-//     leaving 15s of slack. (A 30s cap would be 55s + RTT: a slow call would hold
-//     dispatch.) TestInformerAttestWindowCoversNotifyBackoff pins this.
+//     so the worst gap between attestations is cap + 15s + one round trip = 35s + RTT
+//     (RTT budgeted at 10s = 45s), leaving 15s of slack. (A 30s cap would be 55s + RTT:
+//     a slow call would hold dispatch.) TestNotifyBackoffCapFitsAttestWindow and
+//     TestInformerAttestWindowCoversNotifyBackoff pin this.
 func listenNotifyLoop(ctx context.Context, agent string, onWait func(*LanePinAttestation, error), wait waitAttestedFn) (<-chan struct{}, error) {
 	ch := make(chan struct{}, 1)
 	go func() {

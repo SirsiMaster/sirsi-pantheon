@@ -28,13 +28,14 @@ import (
 
 // informerAttestFresh bounds how old a lane-pin attestation may be and still
 // authorize a dispatch. Over a RemoteStore the attestation rides on each Wait
-// response, and Wait long-polls for routerstore.NotifyPollInterval (25 s), so a
+// response, and Wait long-polls for routerstore.NotifyPollInterval (15 s), so a
 // healthy lane is re-attested at least that often (sooner when work wakes it).
 // Two polls tolerates one slow or lost round trip without flapping; the extra
-// 10 s is the client's own slack on top of a Wait (RemoteStore.Wait's ctx). A
+// 30 s covers the woke-backoff pause (cap 20 s) plus one round trip, keeping the
+// window at 60 s: worst gap 20+15+10 = 45 s, 15 s of slack. A
 // lane that stops hearing the service loses authority within this bound, and
 // the service's own 60 s pin cache adds to how fast a retired pin is seen.
-const informerAttestFresh = 2*routerstore.NotifyPollInterval + 10*time.Second
+const informerAttestFresh = 2*routerstore.NotifyPollInterval + 30*time.Second
 
 // laneAuth is one lane's dispatch authorization over a RemoteStore (ADR-065
 // rs-37 B PR 4). The service's Wait attests (enforced, verdict) from the
@@ -50,6 +51,10 @@ type laneAuth struct {
 	reason string    // "" = authorized as of okAt
 	okAt   time.Time // receipt of the last enforced+match attestation
 	logged string    // last reason reported, for one line per state change
+	// reported: the first report has happened. Without it the first GOOD attestation
+	// (r == "" == logged) looked like no change and was never logged. It must not feed
+	// observe's `gained`, which keys on logged and so never kicks on a first success.
+	reported bool
 }
 
 func newLaneAuth(agentID string) *laneAuth {
@@ -103,8 +108,8 @@ func (a *laneAuth) report(now time.Time) string {
 	if r == "" && now.Sub(a.okAt) > informerAttestFresh {
 		r = "attestation stale: no enforced+match answer within " + informerAttestFresh.String()
 	}
-	changed := r != a.logged
-	a.logged = r
+	changed := r != a.logged || !a.reported
+	a.logged, a.reported = r, true
 	a.mu.Unlock()
 	if changed {
 		if r == "" {
