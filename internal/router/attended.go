@@ -1,6 +1,11 @@
 package router
 
-import "time"
+import (
+	"sync"
+	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
+)
 
 // Attended-session liveness (A36 §mechanical enforcement).
 //
@@ -80,7 +85,73 @@ func AttendedSessionLive(routerRoot, agentID string) bool {
 		if t.Status.IsTerminal() || t.Status.IsParked() {
 			continue
 		}
-		if IsAttendedSurface(t.Surface) && !t.IsStale(now, DefaultThreadStaleAfter) {
+		if IsAttendedSurface(t.Surface) && !t.IsStale(now, DefaultThreadStaleAfter) && !isOwnConsumerRecord(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// A one-shot `codex exec` consumer registers its own session (it needs the record
+// for task claims) and then exits, leaving a fresh-heartbeat claude/codex record
+// that read as an attended session for ~3 minutes after every run. The loop that
+// dispatched the worker knows its pid and start time, so the record it left is
+// never an attended session — running or gone. A real session cannot match: it
+// never had a (pid, start time) this process dispatched. Any missing or differing
+// piece keeps today's behavior (counts as attended).
+//
+// The list is in memory and per process: it lives only in a wake-loop/informer
+// process, so `sirsi thread attended` and PingLane (other processes) are
+// unaffected. After a loop restart it starts empty, so today's short hold applies
+// once; a still-running consumer is re-added when adopted from its marker.
+const ownConsumerMax = 32
+
+type ownConsumer struct {
+	pid   int
+	start string
+}
+
+var (
+	ownConsumerMu   sync.Mutex
+	ownConsumerList []ownConsumer
+)
+
+// noteOwnConsumer remembers a consumer this process dispatched or adopted. start
+// must come from getPIDStartFn, the same probe registration records. An unknown
+// start time is not remembered: without it the match could not be exact.
+func noteOwnConsumer(pid int, start string) {
+	if pid < minAgentPID || start == "" {
+		return
+	}
+	ownConsumerMu.Lock()
+	defer ownConsumerMu.Unlock()
+	for _, c := range ownConsumerList {
+		if c.pid == pid && c.start == start {
+			return
+		}
+	}
+	ownConsumerList = append(ownConsumerList, ownConsumer{pid, start})
+	if len(ownConsumerList) > ownConsumerMax {
+		ownConsumerList = append([]ownConsumer(nil), ownConsumerList[len(ownConsumerList)-ownConsumerMax:]...)
+	}
+}
+
+// isOwnConsumerRecord reports whether t is the session record of a consumer this
+// process started: same host, same pid, same recorded start time.
+func isOwnConsumerRecord(t *Thread) bool {
+	if t.PID < minAgentPID || t.StartTime == "" || t.Host == "" {
+		return false
+	}
+	if host, err := routerstore.ThreadOwnerHost(); err != nil || host != t.Host {
+		return false
+	}
+	if t.MachineID != "" && !SameMachine(t.MachineID, MachineID()) {
+		return false
+	}
+	ownConsumerMu.Lock()
+	defer ownConsumerMu.Unlock()
+	for _, c := range ownConsumerList {
+		if c.pid == t.PID && c.start == t.StartTime {
 			return true
 		}
 	}
