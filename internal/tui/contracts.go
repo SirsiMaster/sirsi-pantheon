@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"encoding/json"
+
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/casebook"
 )
@@ -191,6 +193,7 @@ type maatSystemOneVerdict struct {
 }
 
 type maatCase struct {
+	DiskGrowthAlert              json.RawMessage         `json:"disk_growth_alert,omitempty"`
 	VerifiedRepairEvidence       string                  `json:"verified_repair_evidence,omitempty"`
 	RepairOutcomeEvidence        string                  `json:"repair_outcome_evidence,omitempty"`
 	PendingRepairAttemptEvidence string                  `json:"pending_repair_attempt_evidence,omitempty"`
