@@ -613,6 +613,17 @@ func probeGemma(home string) Finding {
 			"(load-bearing-safe, A32/ADR-040: right-size, never SIGKILL — `sirsi gemma serve --stop && sirsi gemma serve`); " +
 			"this alert fires when a restore did not stick (e.g. RAM won't fit the model — free memory)."}
 	status, detail := ProbeGemmaState(home)
+	// An owner quarantine (`sirsi gemma quarantine`) leaves the plist in place,
+	// so plist presence alone cannot tell "deliberately stopped" from "failed to
+	// restore". Without this the alarm below would blame RAM for a policy state.
+	if status == GemmaDown {
+		if _, err := os.Stat(filepath.Join(home, ".sirsi", "gemma-quarantine")); err == nil {
+			f.OK = true
+			f.Fixable = false
+			f.Detail = detail + " — owner-quarantined (~/.sirsi/gemma-quarantine): deliberately stopped, not a failed restore"
+			return f
+		}
+	}
 	if suppressGemmaDown(status, launchAgentPlistPresent(BrokerLabel)) {
 		f.OK = true
 		f.Fixable = false
