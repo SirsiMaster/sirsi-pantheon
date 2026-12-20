@@ -1,0 +1,1 @@
+- `sirsi router task list <agent> --claimable` now works out the answer from the rows it already fetched plus one count, instead of asking the router once per open task (it took up to three minutes); as text it prints at most 50 rows and says how many more there are, and `--json` still lists them all.
