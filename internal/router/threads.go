@@ -691,14 +691,21 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 			dirty = append(dirty, record)
 		}
 	}
+	// Every row is an independent compare-and-swap. A row that loses its fence
+	// must not stop the rows after it from being written: returning mid-loop
+	// persisted an arbitrary prefix (map order) and dropped the rest, and the
+	// caller's retry only hid that. Attempt them all, then report the first
+	// lost fence so the caller still redoes from a fresh load. A real error
+	// (not a lost CAS) still aborts immediately.
+	var lost error
 	for _, record := range dirty {
 		record.CreateOnly = reg.createOnly[record.ThreadID]
 		applied, err := store.UpsertThreadCAS(record)
 		if err != nil {
 			return err
 		}
-		if !applied {
-			return fmt.Errorf("thread %q mutation %w", record.ThreadID, ErrLostLifecycleFence)
+		if !applied && lost == nil {
+			lost = fmt.Errorf("thread %q mutation %w", record.ThreadID, ErrLostLifecycleFence)
 		}
 	}
 	for id, old := range reg.baseline {
@@ -710,12 +717,12 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 			if err != nil {
 				return err
 			}
-			if !deleted {
-				return fmt.Errorf("thread %q prune %w", id, ErrLostLifecycleFence)
+			if !deleted && lost == nil {
+				lost = fmt.Errorf("thread %q prune %w", id, ErrLostLifecycleFence)
 			}
 		}
 	}
-	return nil
+	return lost
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
