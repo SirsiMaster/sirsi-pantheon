@@ -14,8 +14,8 @@
 # default 10 min. Raise MAAT_HOOK_ASSUMED_TIMEOUT_MIN in a runner's .env (60 or more => 30 min wait).
 # Waiting only happens while a reservation names a holder; host memory pressure alone never waits.
 #
-# The reservation has an end time and a lease of MAAT_HOOK_RESERVE_MIN (360 = GitHub's default job
-# limit); a crashed runner frees the Mac when it lapses. Nobody heartbeats it; the lease is the end.
+# The reservation has an end time and a lease of MAAT_HOOK_RESERVE_MIN (90; longer than any
+# hooked job); a crashed runner frees the Mac when it lapses. Nobody heartbeats it; the lease is the end.
 #
 # Usage: runner-quiet-window.sh started|completed
 # GitHub's hook variables take ONE file path, no arguments. Point them at the two wrapper files
@@ -107,7 +107,7 @@ main() {
   [ -n "$machine" ] || return 0
   call_sec=$(num "${MAAT_HOOK_CALL_SEC:-}" 10)
   poll_sec=$(num "${MAAT_HOOK_POLL_SEC:-}" 30)
-  reserve_min=$(num "${MAAT_HOOK_RESERVE_MIN:-}" 360)
+  reserve_min=$(num "${MAAT_HOOK_RESERVE_MIN:-}" 90)
   wait_sec=$(min "$(num "${MAAT_HOOK_ASSUMED_TIMEOUT_MIN:-}" 20)" 60)
   wait_sec=$(min $((wait_sec * 30)) 1800) # half the assumed timeout, in seconds, at most 30 min
   [ -z "${MAAT_HOOK_WAIT_SEC:-}" ] || wait_sec=$(min "$(num "$MAAT_HOOK_WAIT_SEC" "$wait_sec")" 1800)

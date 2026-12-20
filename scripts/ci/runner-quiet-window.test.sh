@@ -66,7 +66,7 @@ reset
 run started
 grep -q '^maat reserve m1 .*--regime build' "$T/calls" || fail "no build reservation taken: $(cat "$T/calls")"
 grep -q -- '--est-end 20[0-9-]*T[0-9:]*Z' "$T/calls" || fail "reservation has no end time"
-grep -q -- '--lease-ttl 21600' "$T/calls" || fail "reservation lease is not 6h"
+grep -q -- '--lease-ttl 5400' "$T/calls" || fail "reservation lease is not 90 min"
 [ ! -s "$T/out" ] || fail "a clear Mac printed something: $(cat "$T/out")"
 run completed
 grep -q '^maat release res-A --json' "$T/calls" || fail "release did not use the exact id res-A"
@@ -179,7 +179,7 @@ pass "copied folder works; started and completed may come from different file na
 reset
 find "$T/state" -type d -delete 2>/dev/null
 run started
-mode=$(stat -f %Lp "$T/state" 2>/dev/null || stat -c %a "$T/state")
+mode=$(stat -c %a "$T/state" 2>/dev/null || stat -f %Lp "$T/state") # GNU first: GNU stat -f prints a filesystem report
 [ "$mode" = 700 ] || fail "state folder mode is $mode, not 700"
 pass "state folder is mode 700"
 
