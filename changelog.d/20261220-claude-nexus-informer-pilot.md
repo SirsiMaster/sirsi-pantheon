@@ -1,0 +1,1 @@
+- Registry: `claude-nexus` opts in to the shared informer (`delivery.informer`) as the one pilot lane. Its wake loop keeps running, and nothing changes unless `sirsi router informer` is started on the M1.

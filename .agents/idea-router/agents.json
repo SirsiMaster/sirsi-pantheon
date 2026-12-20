@@ -205,6 +205,7 @@
     "claude-nexus": {
       "worker_answers": true,
       "id": "claude-nexus",
+      "delivery": {"informer": true},
       "type": "claude",
       "command": [
         "claude",
