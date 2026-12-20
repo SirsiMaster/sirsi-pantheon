@@ -1,1 +1,0 @@
-- Menubar and ledger fabric facts compare lane state against the shared `routerstore.Lane*` constants instead of copied string literals, so renaming a state can no longer silently blank the menubar idle count and warning rows.
