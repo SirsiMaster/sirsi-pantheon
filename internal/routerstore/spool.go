@@ -2124,15 +2124,17 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		}
 		if pooledRetried {
 			// The first copy may have reached the service and consumed its nonce.
-			// The relay cannot re-sign, so a 401 here (nonce replayed) or a second
+			// The relay cannot re-sign, so a refusal here (nonce replayed) or a second
 			// failure is not an answer: report a read failure and let the caller
-			// retry with a new signature.
+			// retry with a new signature. The text must not carry denial words (401,
+			// denied, ...): scripts/maat/admitted-run.py classifies those as a hard
+			// denial before it sees OUTCOME UNKNOWN, and a transient would exit 78.
 			if err != nil {
 				return unknown("pooled read lost its connection and the fresh retry failed: " + err.Error())
 			}
 			if resp.StatusCode == http.StatusUnauthorized {
 				_ = resp.Body.Close()
-				return unknown("pooled read lost its connection and its retry was refused (401, first copy may have been received)")
+				return unknown("pooled read lost its connection and the service rejected the retry as a replay (first copy may have been received)")
 			}
 		}
 	} else {

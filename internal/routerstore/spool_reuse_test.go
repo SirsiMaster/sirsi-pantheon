@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,6 +291,13 @@ func TestPooledConnectionLostAfterNonceNeverSurfaces401(t *testing.T) {
 	}
 	if got := f.calls.Load(); got != 3 {
 		t.Fatalf("calls=%d, want 3 (ok, consumed+dropped, one refused retry)", got)
+	}
+	// Copy of CONTROL_DENIAL_RE, scripts/maat/admitted-run.py:948. The runner checks it
+	// before its transient test, so denial words in this transient 502 turn a retryable
+	// failure into exit 78. Do not loosen the runner; keep these words out of the text.
+	denial := regexp.MustCompile(`(?i)\b(?:401|403|unauthori[sz]ed|forbidden|denied|revoked|released|expired|scope|mismatch)\b|\bcaller['’]s session does not own this lease\b`)
+	if m := denial.FindString(string(sr.Body)); m != "" {
+		t.Fatalf("OUTCOME UNKNOWN text reads as a control denial (%q): %s", m, sr.Body)
 	}
 }
 
