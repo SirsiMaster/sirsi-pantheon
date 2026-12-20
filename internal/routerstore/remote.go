@@ -889,21 +889,23 @@ func (rs *RemoteStore) ListenNotifyAttested(ctx context.Context, agent string, o
 // Backoff between back-to-back woke Waits (vars only so a test can shrink them).
 var (
 	notifyWokeBackoffBase = 2 * time.Second
-	notifyWokeBackoffCap  = 30 * time.Second
+	notifyWokeBackoffCap  = 20 * time.Second
 )
 
 type waitAttestedFn func(ctx context.Context, agent string, timeout time.Duration) (bool, *LanePinAttestation, error)
 
 // listenNotifyLoop is ListenNotifyAttested over an injectable Wait.
 //
-// Consecutive "woke" answers are paced 2s, 4s, 8s, 16s, then 30s (the cap). Two
+// Consecutive "woke" answers are paced 2s, 4s, 8s, 16s, then 20s (the cap). Two
 // consequences, both deliberate:
-//   - A NEW item arriving on an already non-empty inbox is seen up to 30s later
+//   - A NEW item arriving on an already non-empty inbox is seen up to 20s later
 //     (the pulse for the first item was already delivered; the lane is working it).
 //   - laneAuth stays fresh: its attestation window is informerAttestFresh = 2*25s+10s
-//     = 60s, and attestations arrive every Wait. The longest gap between two Waits is
-//     max(cap + one Wait round trip, a 25s long-poll) = ~30s + RTT, well inside 60s,
-//     so the cap must never exceed ~50s minus the slowest expected round trip.
+//     = 60s, and attestations arrive once per Wait. After a capped pause the next Wait
+//     can find an EMPTY inbox and long-poll a full NotifyPollInterval before it returns,
+//     so the worst gap between attestations is cap + 25s + one round trip = 45s + RTT,
+//     leaving 15s of slack. (A 30s cap would be 55s + RTT: a slow call would hold
+//     dispatch.) TestInformerAttestWindowCoversNotifyBackoff pins this.
 func listenNotifyLoop(ctx context.Context, agent string, onWait func(*LanePinAttestation, error), wait waitAttestedFn) (<-chan struct{}, error) {
 	ch := make(chan struct{}, 1)
 	go func() {

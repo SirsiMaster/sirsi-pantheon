@@ -84,6 +84,18 @@ func TestListenNotifyAttestedBacksOffOnConsecutiveWakes(t *testing.T) {
 	}
 }
 
+// The lane-pin attestation window is 2*NotifyPollInterval+10s (router's
+// informerAttestFresh, pinned by TestInformerAttestWindowCoversNotifyBackoff). The
+// worst gap between attestations is the backoff cap, then a Wait that finds an empty
+// inbox and long-polls a full NotifyPollInterval, plus a round trip (10s slack).
+func TestNotifyBackoffCapFitsAttestWindow(t *testing.T) {
+	window := 2*NotifyPollInterval + 10*time.Second
+	if worst := notifyWokeBackoffCap + NotifyPollInterval + 10*time.Second; worst > window {
+		t.Fatalf("backoff cap %s + long-poll %s + 10s = %s exceeds the %s attestation window: a slow call would hold dispatch",
+			notifyWokeBackoffCap, NotifyPollInterval, worst, window)
+	}
+}
+
 // A not-woke answer resets the backoff to the base.
 func TestListenNotifyAttestedResetsAfterNotWoke(t *testing.T) {
 	shrinkBackoff(t, 40*time.Millisecond, 400*time.Millisecond)
