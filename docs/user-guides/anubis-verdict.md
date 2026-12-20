@@ -1,0 +1,58 @@
+# Anubis verdict: cleanups that learn your environment
+
+`sirsi anubis verdict` decides whether a path may be cleaned. It learns from every answer given by you, or by the app or team that owns the path. Over time it learns which cleanups your machine and organization allow, so it only asks about the ones it hasn't seen before.
+
+It never deletes anything itself. Cleaning stays with `sirsi anubis clean`, which moves files to the Trash first, or with the tool's own clean command, which the verdict names.
+
+## Commands
+
+```bash
+sirsi anubis verdict weigh ~/.gradle/caches ~/Library/Caches/go-build
+```
+
+Each path gets one of four answers:
+- **go**: authorized.
+- **nogo**: must stay.
+- **ask**: Anubis needs an answer from you or the path's owner.
+- **defer**: authorized, but the tool that cleans it is busy right now.
+
+Add `--sensitive` to require 0.98 confidence instead of 0.90.
+
+```bash
+sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle
+sirsi anubis verdict record ~/Development/.worktrees/fw-loadtest-20261208 --nogo --by finalwishes
+sirsi anubis verdict record ~/.sirsi/hardware-admin --never --by owner
+```
+
+This teaches Anubis a verdict. `--by` says who answered: `owner`, or the app or team id. Dated and numbered siblings are learned as one pattern, so the second example above also covers `fw-loadtest-20261209`. Add `--exact` to learn only the one path.
+
+```bash
+sirsi anubis verdict patterns
+```
+
+Lists what has been learned and the never list.
+
+```bash
+sirsi anubis verdict learn --top 15
+```
+
+Measures the folders in your home directory and shows what grew since the last run. Personal folders are never measured.
+
+Every command accepts `--json`.
+
+## What can never be cleaned
+
+These rules come before anything learned, and no verdict can override them:
+- protected system paths
+- your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
+- anything on the never list
+- anything written in the last 24 hours, except caches managed by their own tool
+- anything git-tracked, such as source code or a team's worktree
+- anything with a file open directly inside it
+
+## How learning works
+
+- Your answer counts 10. An app's or team's answer counts 1.
+- A pattern is authorized once its confidence reaches 0.90. One "go" from you is enough; a team needs eight consistent answers.
+- One later "nogo" stops the pattern until a "go" reverses it.
+- Everything learned stays on this machine in `~/.config/anubis/learned/`.
