@@ -120,3 +120,52 @@ func TestRetryOnLostFenceErrSurfacesPersistentContention(t *testing.T) {
 		t.Fatalf("want the full budget of 3 attempts, got %d", calls)
 	}
 }
+
+// loseFenceTimes makes the mutators see ErrLostLifecycleFence on their first n
+// saves, then behaves normally. Each retry reloads, so the final save is
+// derived from fresh state.
+func loseFenceTimes(t *testing.T, n int) *int {
+	t.Helper()
+	orig := getSaveThreadRegistryFn()
+	calls := 0
+	setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
+		calls++
+		if calls <= n {
+			return fmt.Errorf("thread mutation %w", ErrLostLifecycleFence)
+		}
+		return orig(root, reg)
+	})
+	t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
+	return &calls
+}
+
+// SuspendThread and ResumeThread used to abort on the first lost fence; they now
+// redo against the fresh load like the reap passes (task fence-retry-all-mutators).
+func TestSuspendResumeSurviveLostFence(t *testing.T) {
+	root := t.TempDir()
+	thr := mustRegister(t, root, "claude-pantheon", 4301)
+
+	calls := loseFenceTimes(t, 2)
+	s, err := SuspendThread(root, thr.ThreadID, nil)
+	if err != nil || s.Status != ThreadStatusSuspended {
+		t.Fatalf("SuspendThread after 2 lost fences: err=%v status=%v (calls=%d)", err, s, *calls)
+	}
+	if *calls != 3 {
+		t.Errorf("expected 3 save attempts, got %d", *calls)
+	}
+
+	*calls = 0
+	if _, err := ResumeThread(root, thr.ThreadID); err != nil {
+		t.Fatalf("ResumeThread after lost fence: %v", err)
+	}
+}
+
+// The retry budget is finite: a fence that never clears still surfaces.
+func TestSuspendThreadGivesUpAfterBudget(t *testing.T) {
+	root := t.TempDir()
+	thr := mustRegister(t, root, "claude-pantheon", 4302)
+	loseFenceTimes(t, 100)
+	if _, err := SuspendThread(root, thr.ThreadID, nil); !errors.Is(err, ErrLostLifecycleFence) {
+		t.Fatalf("want ErrLostLifecycleFence after the budget, got %v", err)
+	}
+}
