@@ -128,7 +128,7 @@ func TestListenNotifyAttestedResetsAfterNotWoke(t *testing.T) {
 	}
 }
 
-// Cancelling ctx during the backoff wait ends the loop promptly.
+// Canceling ctx during the backoff wait ends the loop promptly.
 func TestListenNotifyAttestedCancelInterruptsBackoff(t *testing.T) {
 	shrinkBackoff(t, 5*time.Second, 30*time.Second)
 	f := &fakeWait{woke: func(int) bool { return true }}
@@ -138,7 +138,7 @@ func TestListenNotifyAttestedCancelInterruptsBackoff(t *testing.T) {
 	select {
 	case <-closed:
 	case <-time.After(time.Second):
-		t.Fatal("loop did not stop promptly when ctx was cancelled during backoff")
+		t.Fatal("loop did not stop promptly when ctx was canceled during backoff")
 	}
 }
 
