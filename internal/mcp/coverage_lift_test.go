@@ -9,6 +9,7 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -17,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/notify"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
 // ── helpers ──────────────────────────────────────────────────────────────
@@ -303,8 +306,15 @@ func TestHandleRouterWait_PendingItemsReturnImmediately(t *testing.T) {
 func TestHandleRouterWait_EmptyInboxReturnsClearNote(t *testing.T) {
 	setupRouterRepoRoot(t)
 
-	// timeout_s = 0.5 truncates to 0 → single poll, immediate return.
-	start := time.Now()
+	// timeout_s = 0.5 truncates to 0 → an already-expired deadline: one poll, no
+	// waiting. Assert the deadline handed to the facade, not the wall clock.
+	var asked []time.Duration
+	real := facadeWait
+	facadeWait = func(f *dispatch.Facade, ctx context.Context, agent string, d time.Duration) ([]work.Item, error) {
+		asked = append(asked, d)
+		return real(f, ctx, agent, d)
+	}
+	t.Cleanup(func() { facadeWait = real })
 	res, err := handleRouterWait(map[string]interface{}{
 		"agent":     "claude-home",
 		"timeout_s": float64(0.5),
@@ -312,8 +322,8 @@ func TestHandleRouterWait_EmptyInboxReturnsClearNote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleRouterWait: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("router_wait blocked %v on an empty inbox with expired deadline", elapsed)
+	if len(asked) != 1 || asked[0] != 0 {
+		t.Fatalf("router_wait asked the facade to wait %v; want exactly one poll with a zero deadline", asked)
 	}
 	if res.IsError || !strings.Contains(resultText(t, res), "no inbox items for claude-home") {
 		t.Errorf("expected clear-inbox note, got: %s", resultText(t, res))

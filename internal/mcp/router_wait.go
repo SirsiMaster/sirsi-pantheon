@@ -24,6 +24,9 @@ import (
 
 const routerWaitMaxTimeout = 50
 
+// facadeWait is the one blocking call; a var only so a test can see the deadline it is given.
+var facadeWait = (*dispatch.Facade).Wait
+
 func handleRouterWait(args map[string]interface{}) (*ToolResult, error) {
 	agent, _ := args["agent"].(string)
 	if strings.TrimSpace(agent) == "" {
@@ -48,7 +51,7 @@ func handleRouterWait(args map[string]interface{}) (*ToolResult, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	items, err := f.Wait(context.Background(), agent, time.Duration(timeout)*time.Second)
+	items, err := facadeWait(f, context.Background(), agent, time.Duration(timeout)*time.Second)
 	if err != nil {
 		return textResult(fmt.Sprintf("Error: %v", err), true), nil
 	}
