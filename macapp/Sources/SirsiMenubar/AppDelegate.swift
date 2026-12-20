@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UserNotifications
+import OSLog
 
 // AppDelegate owns the NSStatusItem and the NSPopover. This is the durable
 // surface ADR-030 specifies: an NSStatusItem.button anchors an NSPopover whose
@@ -112,23 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ) ?? true
     }
 
-    // retireOlderInstances terminates every OTHER running process with our bundle
-    // identifier that launched before us. Uses launchDate (not PID magnitude —
-    // PIDs recycle) to decide seniority; falls back to "any other instance" when
-    // a launchDate is unreadable. terminate() is the polite AppKit path (runs the
-    // peer's teardown); forceTerminate only if the peer ignores it for 3s.
-    // peerInstances finds the OTHER live copies of this surface. Bundle identity
-    // alone is not enough: the normal dev path runs the raw binary
-    // (.build/release/SirsiMenubar), which has NO bundle identifier at all — so
-    // the old `guard let bundleID = … else { return }` read as "no peers found"
-    // when it actually meant "cannot tell", and two panels coexisted with
-    // neither able to retire the other. Executable NAME is matched alongside the
-    // bundle id specifically so a bundled .app and a raw-binary run can see each
-    // other; keying on the full path would let those two coexist again, because
-    // Contents/MacOS/SirsiMenubar and .build/release/SirsiMenubar are genuinely
-    // different files. The historical Go menubar was named `sirsi-menubar`; it
-    // shares the lease in new builds, and recognizing it here retires an older
-    // copy during an upgrade rather than leaving two icons behind.
+    // Peer observations are best effort; names and bundle IDs do not confer
+    // authority to stop another process.
     private static let pantheonMenubarExecutables: Set<String> = ["SirsiMenubar", "sirsi-menubar"]
 
     private func peerInstances() -> [NSRunningApplication] {
@@ -140,29 +126,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if let name = peer.executableURL?.lastPathComponent,
                Self.pantheonMenubarExecutables.contains(name) { return true }
             return false
-        }
-    }
-
-    private func retireOlderInstances() {
-        let me = NSRunningApplication.current
-        let peers = peerInstances()
-        guard !peers.isEmpty else { return }
-        let myLaunch = me.launchDate ?? Date()
-        for peer in peers {
-            let peerLaunch = peer.launchDate ?? .distantPast
-            // A newer modern peer is allowed to finish its own lease hand-off.
-            // The retired Go binary cannot share that hand-off, however, so it
-            // must always yield to the native product if it appears later.
-            let isLegacyGoPeer = peer.executableURL?.lastPathComponent == "sirsi-menubar"
-            guard isLegacyGoPeer || peerLaunch <= myLaunch else { continue }
-            peer.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            DispatchQueue.global().async {
-                while !peer.isTerminated && Date() < deadline {
-                    usleep(200_000)
-                }
-                if !peer.isTerminated { peer.forceTerminate() }
-            }
         }
     }
 
@@ -189,10 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // A second modern instance activates the current product surface and
-        // exits before it can add another status item. Older binaries did not
-        // hold the lease; after this app obtains it, the legacy peer pass below
-        // still converges that transitional case to one process.
+        // A second modern instance forwards its request and exits. A peer
+        // without the lease is preserved and may remain visible alongside us.
         guard let lease = MenubarInstanceLease.acquire() else {
             // Hand a requested workspace (--open, or a URL delivered at launch)
             // to the running instance.
@@ -206,14 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(handleOpenWorkspaceNotification(_:)), name: Self.openWorkspaceNotification, object: nil)
 
-        // Single-instance guard: a relaunch RETIRES the older instance instead of
-        // stacking a second eye in the menu bar (the 2026-07-02 double-icon bug:
-        // the LaunchAgent-managed app + a manually-opened copy both ran). Newest
-        // PID wins — every older process with our bundle id is terminated. If the
-        // retired one was LaunchAgent-managed (KeepAlive), launchd respawns it as
-        // the newest and this same guard retires the manual copy — converging to
-        // exactly one, agent-managed instance within a bounce.
-        retireOlderInstances()
+        MenubarPeerNotice.report(observe: { peerInstances().count }) { notice in
+            Logger(subsystem: "ai.sirsi.pantheon", category: "lifecycle")
+                .notice("\(notice, privacy: .public)")
+        }
 
         // Never probe protected folders just to register a Full Disk Access row.
         // The user may invoke that explicitly from the guided recovery only.
