@@ -282,6 +282,22 @@ var routerDoctorCmd = &cobra.Command{
 					fmt.Printf("⚠ %s\n\n", w)
 				}
 			}
+			// consumption != resolution: one body closing many items is a candidate,
+			// not a verdict (a real document may answer neighbors it never names).
+			if recent, lerr := store.ListSince(context.Background(), time.Now().UTC().Add(-24*time.Hour).Format(time.RFC3339)); lerr == nil {
+				if blankets := router.SharedBlanketCloses(recent, 3); len(blankets) > 0 {
+					// Informational, NOT counted as an issue: a measured run flagged
+					// mostly deliberate bulk cleanups, so this is a candidate list.
+					fmt.Printf("ℹ %d result body(ies) closed more than 3 items each in 24h (largest first; many are deliberate cleanups) — check items a body never names:\n", len(blankets))
+					for i, b := range blankets {
+						if i == 5 {
+							break
+						}
+						fmt.Printf("    %d items, %d not named by their result: %.60q\n", len(b.Items), len(b.Unaddressed), b.Prefix)
+					}
+					fmt.Println()
+				}
+			}
 			_ = store.Close()
 		}
 		threadReg, threadErr := router.LoadLiveThreadRegistry(routerRoot) // StaleActiveSupervisors reads active rows only
