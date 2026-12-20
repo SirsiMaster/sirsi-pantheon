@@ -92,14 +92,34 @@ func TestMaatHistoryMCPFindsOlderMatchBeforeWindow(t *testing.T) {
 	openMaatCasebookJournal = func() (maat.DecisionJournal, error) { return journal, nil }
 	args := map[string]interface{}{"query": "retained-older-match", "limit": float64(1)}
 	var view maatHistoryProjection
-	for n := 0; n < 80; n++ {
+	// A request may return partial earlier under race/coverage or host load.
+	// Bound total work and require forward progress, rather than requiring a
+	// particular number of time-budgeted requests on every machine.
+	const maxScannedRecords = surfaceJournalRows * 64
+	scanned := 0
+	seen := map[string]bool{}
+	var snapshot, queryID string
+	for n := 0; n < maxScannedRecords; n++ {
 		view = mcpHistory(t, args)
+		if n == 0 {
+			snapshot, queryID = view.History.Snapshot, view.History.QueryID
+			if snapshot == "" || queryID == "" {
+				t.Fatal("missing snapshot or query identity")
+			}
+		} else if view.History.Snapshot != snapshot || view.History.QueryID != queryID {
+			t.Fatal("mixed snapshot/query")
+		}
+		scanned += view.History.ScannedRecords
+		if scanned > maxScannedRecords {
+			t.Fatalf("continuation exceeded structural work bound: %d records", scanned)
+		}
 		if view.History.Coverage == "complete" {
 			break
 		}
-		if len(view.Cases) != 0 || view.History.NextCursor == "" {
+		if len(view.Cases) != 0 || view.History.NextCursor == "" || view.History.ScannedRecords <= 0 || seen[view.History.NextCursor] {
 			t.Fatalf("partial projection=%+v", view)
 		}
+		seen[view.History.NextCursor] = true
 		args["cursor"] = view.History.NextCursor
 	}
 	if view.History.Coverage != "complete" || len(view.Cases) != 1 || view.Cases[0].Evidence != "old:target" {
