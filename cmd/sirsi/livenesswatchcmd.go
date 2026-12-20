@@ -41,7 +41,7 @@ type localWatchDependencies struct {
 }
 
 func newLivenessRunCmd(deps localWatchDependencies) *cobra.Command {
-	local := false
+	local, probeGeneration := false, false
 	command := &cobra.Command{
 		Use:   "run",
 		Short: "Run the liveness checks once (invoked by the LaunchAgent each tick)",
@@ -74,10 +74,14 @@ func newLivenessRunCmd(deps localWatchDependencies) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if probeGeneration {
+				return liveness.RunWithGeneration(root, os.Stdout)
+			}
 			return liveness.Run(root, os.Stdout)
 		},
 	}
 	command.Flags().BoolVar(&local, "local", false, "Record bounded local metadata in Ma'at; no generation or Ra delivery")
+	command.Flags().BoolVar(&probeGeneration, "probe-generation", false, "Also ask the model service for a real completion (loads the model if unloaded); never set by the LaunchAgent")
 	return command
 }
 
