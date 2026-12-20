@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/setup"
+	"github.com/spf13/cobra"
 )
 
 func TestMenubarInspectionOutputDoesNotClaimAtomicOrResponsive(t *testing.T) {
@@ -111,4 +112,22 @@ func TestMenubarInspectCommandJSONAndFailure(t *testing.T) {
 			t.Fatalf("argument error = %v, calls = %d, output = %q", err, calls, out.String())
 		}
 	})
+}
+
+func TestMenubarInspectInheritsRootJSONFlag(t *testing.T) {
+	jsonMode, calls := false, 0
+	root := &cobra.Command{Use: "sirsi", SilenceErrors: true, SilenceUsage: true}
+	root.PersistentFlags().BoolVar(&jsonMode, "json", false, "fixture JSON")
+	group := &cobra.Command{Use: "menubar"}
+	group.AddCommand(newMenubarInspectCmd(func() (setup.MenubarLifecycleState, error) {
+		calls++
+		return setup.MenubarLifecycleState{Canonical: setup.MenubarLaunchState{Loaded: "absent", Disabled: "unset"}}, nil
+	}, func() bool { return jsonMode }))
+	root.AddCommand(group)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs([]string{"menubar", "inspect", "--json"})
+	if err := root.Execute(); err != nil || calls != 1 || !strings.Contains(out.String(), `"schema":"sirsi.menubar.observation.v1"`) {
+		t.Fatalf("error = %v, calls = %d, output = %q", err, calls, out.String())
+	}
 }
