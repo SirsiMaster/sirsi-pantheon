@@ -326,6 +326,24 @@ var routerDoctorCmd = &cobra.Command{
 			fmt.Println("    → `sirsi router doctor --fix` runs the wake-or-declare-unavailable pass (never blind-spawns interactive agents).")
 			fmt.Println()
 		}
+		if reg != nil {
+			var stalePlists []string
+			for id := range reg.Agents {
+				if missing, perr := router.WakePlistMissingKeys(id); perr == nil && len(missing) > 0 {
+					stalePlists = append(stalePlists, fmt.Sprintf("%s (missing %s)", id, strings.Join(missing, ", ")))
+				}
+			}
+			if len(stalePlists) > 0 {
+				sort.Strings(stalePlists)
+				issues++
+				fmt.Printf("⚠ %d wake LaunchAgent plist(s) predate the current template — their loops can sit WATCH-ONLY:\n", len(stalePlists))
+				for _, s := range stalePlists {
+					fmt.Printf("    %s\n", s)
+				}
+				fmt.Println("    → report only: regenerating restarts a live lane, so do it per lane (`sirsi router wake-install <agent> --force`), never fabric-wide.")
+				fmt.Println()
+			}
+		}
 		if len(ns.StaleThreads) > 0 {
 			issues++
 			fmt.Printf("⚠ %d stale thread record(s) — heartbeat aged out (OS-dead ones are reapable).\n", len(ns.StaleThreads))
