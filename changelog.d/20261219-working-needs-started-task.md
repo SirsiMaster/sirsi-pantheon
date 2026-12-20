@@ -1,2 +1,0 @@
-### Fixed
-- **Fleet board no longer shows a lane WORKING because someone filed or edited a pending/blocked row on it.** `observe` now gives `supervision.Classify` the newest update among in-progress and done rows only (status evidence that a row was worked); `touched_ago` and lane ordering still use any non-retired update. A lane with only a fresh pending row reads IDLE_WITH_WORK and no longer inflates `lanes_working`. Known limit: editing the text of an in-progress row still counts. Refs: Ra fabric lane, supervision (ADR-057).
