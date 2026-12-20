@@ -62,3 +62,28 @@ test('literal search guidance stays actionable without manufacturing an empty re
  await c.start({query:'archive-drift'});assert.equal(c.state.data,retained);
  await c.start({query:'---'});assert.equal(c.state.error,message);assert.equal(c.state.data,null);c.dispose();
 });
+
+test('disk growth presents exact safe measurements and refuses rounded integers',()=>{
+ const growth={schema:'sirsi.maat.disk-growth-alert.v1',before_at:'2026-12-01T00:00:00Z',after_at:'2026-12-02T00:00:00Z',before_allocated_bytes:10,after_allocated_bytes:110,bytes_per_day:100,threshold_bytes_per_day:1,max_depth:0,excluded_count:1};
+ const normal=ui.caseBasis({disk_growth_alert:growth});
+ assert.match(normal,/10 → 110 bytes; 100 bytes\/day; threshold 1 bytes\/day/);
+ assert.match(normal,/not guaranteed reclaimable/);assert.match(normal,/no cleanup is authorized/);
+ const unsafe=JSON.parse('{"schema":"sirsi.maat.disk-growth-alert.v1","before_at":"a","after_at":"b","before_allocated_bytes":10,"after_allocated_bytes":9007199254740993,"bytes_per_day":9007199254740993,"threshold_bytes_per_day":1,"max_depth":0,"excluded_count":0}');
+ const basis=ui.caseBasis({disk_growth_alert:unsafe});assert.match(basis,/exact measurements unavailable/);assert.doesNotMatch(basis,/9007199254740992/);
+ const receipt=ui.caseReceiptJSON({disk_growth_alert:unsafe});assert.match(receipt,/Exact integer unavailable/);assert.doesNotMatch(receipt,/9007199254740992/);
+ assert.match(ui.caseBasis({disk_growth_alert:{schema:'future.v2'}}),/unsupported advisory format/);
+ const future=JSON.parse('{"schema":"future.v2","nested":{"observations":[9007199254740993]}}');
+ const futureReceipt=ui.caseReceiptJSON({disk_growth_alert:future});
+ assert.match(futureReceipt,/Exact integer unavailable/);assert.doesNotMatch(futureReceipt,/9007199254740992/);
+});
+
+test('mounted history does not render rounded nested future receipt numbers',async()=>{
+ const beforeDoc=global.document,beforeFetch=global.fetch;global.document={createElement:t=>new Node(t)};
+ const p=page();p.cases=[JSON.parse('{"id":"future","why":"retained evidence","disk_growth_alert":{"schema":"future.v2","values":[{"bytes":9007199254740993}]}}')];
+ global.fetch=async url=>url.startsWith('/api/maat/casebook')?response(p):response({items:[],total:0,withheld:0,coverage:{}});
+ const root=new Node('root');let dispose;
+ try{dispose=ui.mount(root);for(let i=0;i<10;i++)await Promise.resolve();
+  assert.match(text(root),/unsupported advisory format/);assert.match(text(root),/Exact integer unavailable/);
+  assert.match(text(root),/retained evidence/);assert.doesNotMatch(text(root),/9007199254740992/);
+ }finally{if(dispose)dispose();global.document=beforeDoc;global.fetch=beforeFetch}
+});

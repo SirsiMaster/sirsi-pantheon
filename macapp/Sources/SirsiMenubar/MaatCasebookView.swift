@@ -3195,6 +3195,15 @@ private struct MaatCaseDetailView: View {
                     if !entry.affected.isEmpty { detailSection("Affected", entry.affected) }
                     if !entry.requester.isEmpty { detailSection("Requested by", entry.requester) }
                     if !entry.evidence.isEmpty { detailSection("Evidence", entry.evidence) }
+                    if let growth = entry.diskGrowthAlert {
+                        ForEach(maatDiskGrowthDetails(growth)) { detail in
+                            detailSection(detail.title, detail.value, selectable: detail.selectable)
+                        }
+                        Text(growth.disclosure)
+                            .sirsiFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
 					if let systemOne = entry.systemOne {
 						detailSection("System One gate", "\(systemOne.gate.capitalized) · \(Int(systemOne.confidence * 100))% confidence · feather \(systemOne.featherWeight)/100")
 						detailSection("Screen subject", "\(systemOne.subject.kind) \(systemOne.subject.ref) · \(systemOne.subject.headSHA)")
@@ -4954,11 +4963,12 @@ struct MaatCase: Decodable, Identifiable {
     let failureMemoryReceipt: MaatPreflightReceiptReference?
     let failureMemoryIncidentKeys: [String]
     let binaryDriftInactiveDisposition: MaatBinaryDriftInactiveDisposition?
+    let diskGrowthAlert: MaatDiskGrowthAlert?
 
     init(id: String, time: String, kind: String, category: String, status: String,
          priority: MaatCasePriority, requester: String, resource: String,
          affected: String, determination: String, assessed: String, why: String,
-         evidence: String, resolution: String = "", verifiedRepairEvidence: String = "", repairOutcomeEvidence: String = "", pendingRepairAttemptEvidence: String = "", nextAction: MaatCaseNextAction? = nil, systemOne: MaatSystemOneVerdict? = nil, systemOneCalibration: MaatSystemOneCalibration? = nil, failureMemoryReceipt: MaatPreflightReceiptReference? = nil, failureMemoryIncidentKeys: [String] = [], binaryDriftInactiveDisposition: MaatBinaryDriftInactiveDisposition? = nil) {
+         evidence: String, resolution: String = "", verifiedRepairEvidence: String = "", repairOutcomeEvidence: String = "", pendingRepairAttemptEvidence: String = "", nextAction: MaatCaseNextAction? = nil, systemOne: MaatSystemOneVerdict? = nil, systemOneCalibration: MaatSystemOneCalibration? = nil, failureMemoryReceipt: MaatPreflightReceiptReference? = nil, failureMemoryIncidentKeys: [String] = [], binaryDriftInactiveDisposition: MaatBinaryDriftInactiveDisposition? = nil, diskGrowthAlert: MaatDiskGrowthAlert? = nil) {
         self.id = id
         self.time = time
         self.kind = kind
@@ -4982,6 +4992,7 @@ struct MaatCase: Decodable, Identifiable {
         self.failureMemoryReceipt = failureMemoryReceipt
         self.failureMemoryIncidentKeys = failureMemoryIncidentKeys
         self.binaryDriftInactiveDisposition = binaryDriftInactiveDisposition
+        self.diskGrowthAlert = diskGrowthAlert
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -4996,6 +5007,7 @@ struct MaatCase: Decodable, Identifiable {
         case failureMemoryReceipt = "failure_memory_receipt"
         case failureMemoryIncidentKeys = "failure_memory_incident_keys"
         case binaryDriftInactiveDisposition = "binary_drift_inactive_disposition"
+        case diskGrowthAlert = "disk_growth_alert"
     }
 
     init(from decoder: Decoder) throws {
@@ -5023,6 +5035,7 @@ struct MaatCase: Decodable, Identifiable {
         failureMemoryReceipt = try values.decodeIfPresent(MaatPreflightReceiptReference.self, forKey: .failureMemoryReceipt)
         failureMemoryIncidentKeys = try values.decodeIfPresent([String].self, forKey: .failureMemoryIncidentKeys) ?? []
         binaryDriftInactiveDisposition = try values.decodeIfPresent(MaatBinaryDriftInactiveDisposition.self, forKey: .binaryDriftInactiveDisposition)
+        diskGrowthAlert = try values.decodeIfPresent(MaatDiskGrowthAlert.self, forKey: .diskGrowthAlert)
     }
 
     var searchText: String {
@@ -5040,9 +5053,90 @@ struct MaatCase: Decodable, Identifiable {
             systemOne?.subject.headSHA ?? "",
             systemOneCalibration?.screenEvidence ?? "",
             systemOneCalibration?.frontierEvidence ?? "",
+            diskGrowthAlert?.v1?.alertKey ?? "",
+            diskGrowthAlert?.v1?.beforeSHA256 ?? "",
+            diskGrowthAlert?.v1?.afterSHA256 ?? "",
+            diskGrowthAlert?.v1?.reportSHA256 ?? "",
         ]
         return (caseFields + nextActionFields + systemOneFields).joined(separator: " ")
     }
+}
+
+// Decode known receipt versions without presenting an unknown future schema
+// as though its measurements had the semantics of version 1.
+struct MaatDiskGrowthAlert: Decodable {
+    let schema: String
+    let v1: MaatDiskGrowthV1?
+    let invalid: Bool
+
+    private enum CodingKeys: String, CodingKey { case schema }
+
+    init(from decoder: Decoder) throws {
+        let values = try? decoder.container(keyedBy: CodingKeys.self)
+        let decodedSchema = try? values?.decode(String.self, forKey: .schema)
+        schema = decodedSchema ?? "Unavailable"
+        v1 = schema == "sirsi.maat.disk-growth-alert.v1" ? try? MaatDiskGrowthV1(from: decoder) : nil
+        invalid = decodedSchema == nil || (schema == "sirsi.maat.disk-growth-alert.v1" && v1 == nil)
+    }
+
+    var disclosure: String {
+        if invalid { return "This advisory is malformed or incomplete. No measurement or cleanup conclusion was inferred; inspect the original receipt." }
+        if v1 == nil { return "This advisory format is not supported by this version. No measurement or cleanup conclusion was inferred." }
+        return "Estimates are not guaranteed reclaimable. Snapshot hashes correlate supplied files; they do not authenticate them. This advisory does not authorize cleanup."
+    }
+}
+
+struct MaatDiskGrowthV1: Decodable {
+    let alertKey: String
+    let beforeSHA256: String
+    let afterSHA256: String
+    let reportSHA256: String
+    let beforeAt: String
+    let afterAt: String
+    let beforeAllocatedBytes: Int64
+    let afterAllocatedBytes: Int64
+    let bytesPerDay: Int64
+    let thresholdBytesPerDay: Int64
+    let maxDepth: Int
+    let excludedCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case alertKey = "alert_key"
+        case beforeSHA256 = "before_sha256"
+        case afterSHA256 = "after_sha256"
+        case reportSHA256 = "report_sha256"
+        case beforeAt = "before_at"
+        case afterAt = "after_at"
+        case beforeAllocatedBytes = "before_allocated_bytes"
+        case afterAllocatedBytes = "after_allocated_bytes"
+        case bytesPerDay = "bytes_per_day"
+        case thresholdBytesPerDay = "threshold_bytes_per_day"
+        case maxDepth = "max_depth"
+        case excludedCount = "excluded_count"
+    }
+}
+
+struct MaatDiskGrowthDetail: Identifiable {
+    let title: String
+    let value: String
+    let selectable: Bool
+    var id: String { title }
+}
+
+func maatDiskGrowthDetails(_ alert: MaatDiskGrowthAlert) -> [MaatDiskGrowthDetail] {
+    var details = [MaatDiskGrowthDetail(title: "Advisory format", value: alert.schema, selectable: true)]
+    guard let g = alert.v1 else { return details }
+    details += [
+        MaatDiskGrowthDetail(title: "Observation interval", value: "\(g.beforeAt) → \(g.afterAt)", selectable: false),
+        MaatDiskGrowthDetail(title: "Allocated estimates", value: "\(g.beforeAllocatedBytes) → \(g.afterAllocatedBytes) bytes", selectable: false),
+        MaatDiskGrowthDetail(title: "Growth rate", value: "\(g.bytesPerDay) bytes/day · threshold \(g.thresholdBytesPerDay) bytes/day", selectable: false),
+        MaatDiskGrowthDetail(title: "Scan scope", value: "Maximum depth \(g.maxDepth) (0 means unlimited) · \(g.excludedCount) exclusions", selectable: false),
+        MaatDiskGrowthDetail(title: "Observation key", value: g.alertKey, selectable: true),
+        MaatDiskGrowthDetail(title: "Earlier snapshot SHA-256", value: g.beforeSHA256, selectable: true),
+        MaatDiskGrowthDetail(title: "Later snapshot SHA-256", value: g.afterSHA256, selectable: true),
+        MaatDiskGrowthDetail(title: "Report SHA-256", value: g.reportSHA256, selectable: true),
+    ]
+    return details
 }
 
 struct MaatSystemOneVerdict: Decodable {

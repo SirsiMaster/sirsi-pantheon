@@ -41,7 +41,14 @@ advisory when one exists. The ordinary comparison output includes the root and
 exclusions and is not itself redacted. No OS toast, scheduled scan, automatic
 notification delivery, or file cleanup is performed by this component.
 
+The casebook CLI and MCP tool read the same typed advisory; the dashboard and
+native case detail display its versioned measurements and evidence. A browser
+cannot represent every 64-bit integer exactly, so it directs the user to the
+CLI receipt instead of presenting rounded measurements. Unknown or malformed
+native advisory shapes remain visible as unavailable without hiding other cases.
+These are source-level surfaces, not proof of an installed version or delivery.
+
 Replacement implementations must preserve first-wins deduplication, strict
 history/readback behavior, privacy and the unknown-outcome boundary. Remaining
-work includes scheduled collection, product notification delivery, MCP/TUI/
-native/dashboard projection, retention, signed publication and installed proof.
+work includes scheduled collection, product notification delivery, TUI projection,
+retention, signed publication and installed proof.
