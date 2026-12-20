@@ -126,6 +126,12 @@ type LaneInput struct {
 	// automatic wake mechanism. Startability (Routable) and liveness
 	// (ActiveThreads) are different properties and must not be conflated.
 	ActiveThreads int
+	// WatcherAlive reports a live watcher PROCESS for this lane. Thread-record
+	// liveness (ActiveThreads) and watcher-process liveness are distinct: a
+	// re-registered thread can leave the record stale while the loop still runs,
+	// and a record can read fresh with no loop behind it. Either one alone clears
+	// the "nothing can reach this lane" claim.
+	WatcherAlive bool
 }
 
 // DefaultWorkWindow is how recently a lane must have mutated a task record to

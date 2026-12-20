@@ -85,6 +85,9 @@ func escalateStuckLanes(repoRoot string) ([]supervision.Escalation, error) {
 			},
 			Routable:      l.Routable,
 			ActiveThreads: threadCounts[l.Agent],
+			// Probe the process only for lanes that could be escalated at all:
+			// pgrep per lane per pass is not free.
+			WatcherAlive: !l.Routable && l.Inbox > 0 && router.WatcherAliveByAgent(l.Agent),
 		})
 		states[l.Agent] = supervision.LaneState(l.State)
 	}
