@@ -1,12 +1,19 @@
 package setup
 
 import (
+	"context"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
 )
 
 // Surface is a user-facing way to drive Pantheon. The underlying capabilities
@@ -120,13 +127,21 @@ const menubarPlistLabel = "ai.sirsi.pantheon"
 
 // menubarPlistContent renders the LaunchAgent for a known absolute binary path.
 //
-// It execs the resolved binary directly rather than relying on a login-shell
-// `command -v sirsi-menubar` lookup with an /opt/homebrew fallback: that lookup
-// fails (exit 127) whenever the binary lives somewhere not on the launchd login
-// PATH (e.g. ~/.local/bin) and the hardcoded Homebrew path is absent — the exact
-// reason the menubar silently never started. A login shell still wraps the exec
-// so the menubar inherits a full PATH for the `sirsi` subprocesses it spawns.
-func menubarPlistContent(binPath string) string {
+// Register the executable directly, without shell interpolation. PATH keeps
+// absolute installer entries first, then adds standard user and Homebrew paths.
+// It is captured at installation and does not evaluate later login-shell changes.
+func menubarPlistContent(binPath string) (string, error) {
+	if !filepath.IsAbs(binPath) || filepath.Clean(binPath) != binPath || !menubarXMLSafe(binPath) {
+		return "", fmt.Errorf("invalid menubar executable path")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve menubar home: %w", err)
+	}
+	path, err := menubarSearchPath(os.Getenv("PATH"), home)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -135,11 +150,13 @@ func menubarPlistContent(binPath string) string {
 	<string>ai.sirsi.pantheon</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/bin/zsh</string>
-		<string>-l</string>
-		<string>-c</string>
-		<string>exec %q</string>
+		<string>%s</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>%s</string>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -152,7 +169,40 @@ func menubarPlistContent(binPath string) string {
 	<string>Interactive</string>
 </dict>
 </plist>
-`, binPath)
+`, html.EscapeString(binPath), html.EscapeString(path)), nil
+}
+
+func menubarXMLSafe(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || r&0xffff == 0xfffe || r&0xffff == 0xffff {
+			return false
+		}
+	}
+	return true
+}
+
+func menubarSearchPath(raw, home string) (string, error) {
+	if !menubarXMLSafe(raw) || !menubarXMLSafe(home) {
+		return "", fmt.Errorf("invalid character in menubar PATH")
+	}
+	parts := strings.Split(raw, string(os.PathListSeparator))
+	if filepath.IsAbs(home) && !strings.ContainsRune(home, os.PathListSeparator) {
+		parts = append(parts, filepath.Join(home, ".local", "bin"))
+	}
+	parts = append(parts, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
+	seen := make(map[string]bool)
+	var paths []string
+	for _, part := range parts {
+		if !filepath.IsAbs(part) || seen[part] {
+			continue
+		}
+		seen[part] = true
+		paths = append(paths, part)
+	}
+	return strings.Join(paths, string(os.PathListSeparator)), nil
 }
 
 // MenubarBinaryPath returns the resolved path to the sirsi-menubar binary, or
@@ -226,6 +276,21 @@ func MenubarInstalled() bool {
 	return runtime.GOOS == "darwin" && fileExists(menubarPlistPath())
 }
 
+func menubarQuarantined() (bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, err
+	}
+	_, err = os.Lstat(liveness.MenubarQuarantineMarkerPath(home))
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
 // InstallMenubar writes the LaunchAgent and loads it so the menu bar app starts
 // now and at every login. macOS only.
 func InstallMenubar() InstallResult {
@@ -234,32 +299,76 @@ func InstallMenubar() InstallResult {
 		res.Status, res.Message = StatusSkipped, "menubar is macOS only"
 		return res
 	}
-	bin := MenubarBinaryPath()
-	if bin == "" {
-		res.Status = StatusFailed
-		res.Message = "sirsi-menubar binary not found on PATH or beside sirsi"
+	home, err := os.UserHomeDir()
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar home unavailable"
 		return res
 	}
-	// Stabilize the macOS TCC identity BEFORE loading. Two compounding causes
-	// made the menubar re-prompt for Full Disk Access on every reinstall:
-	//  (1) ad-hoc `codesign --sign -` has no Team ID, so TCC saw a new identity
-	//      each re-sign — addressed by signing with a stable --identifier; AND
-	//  (2) the menubar shipped as a BARE Mach-O at ~/.local/bin, which carries
-	//      only a content-hash TCC identity, so every rebuild looked like a new
-	//      app. The structural fix for (2) is to install a real .app bundle with
-	//      a stable CFBundleIdentifier so TCC keys Full Disk Access on the bundle
-	//      id and one grant survives reinstalls; the LaunchAgent then points at
-	//      the bundled executable. Falls back to signing the bare binary if
-	//      bundle creation fails (never worse than before). Failure is non-fatal.
-	target := bin
-	// The .pkg owns /Applications/Pantheon.app (same bundle id, Developer ID signed, updated
-	// with every release): point the LaunchAgent there and don't keep a second, stale copy.
-	if installed := installerMenubarExec(installerAppsDir); installed != "" {
-		target = installed
-	} else if bundleExec, err := installMenubarAppBundle(bin); err == nil && bundleExec != "" {
-		target = bundleExec
-	} else {
-		stableSignMenubarTCC(bin)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = liveness.WithMenubarLifecycleLock(ctx, home, func() error {
+		res = installMenubar(inspectCurrentMenubarLifecycle, bootstrapCurrentMenubar)
+		return nil
+	})
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar lifecycle lock unavailable: "+err.Error()
+	}
+	return res
+}
+
+func bootstrapCurrentMenubar(path string) error {
+	uid := os.Getuid()
+	if uid <= 0 || os.Geteuid() != uid {
+		return fmt.Errorf("menubar launch requires the current GUI user")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", fmt.Sprintf("gui/%d", uid), path).Run()
+}
+
+func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error) InstallResult {
+	res := InstallResult{Surface: SurfaceMenubar}
+	if runtime.GOOS != "darwin" {
+		res.Status, res.Message = StatusSkipped, "menubar is macOS only"
+		return res
+	}
+	quarantined, err := menubarQuarantined()
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar quarantine state unavailable"
+		return res
+	}
+	if quarantined {
+		res.Status, res.Message = StatusSkipped, "menubar is quarantined; existing stop intent was preserved"
+		return res
+	}
+	// Prefer the installer-owned app. Selection checks the executable path, not
+	// its signature. A standalone fallback is used as-is: setup must not rewrite
+	// or re-sign a user binary or application bundle.
+	target := installerMenubarExec(installerAppsDir)
+	bin := ""
+	if target == "" {
+		bin = MenubarBinaryPath()
+		if bin == "" {
+			res.Status = StatusFailed
+			res.Message = "sirsi-menubar binary not found in Pantheon.app, on PATH or beside sirsi"
+			return res
+		}
+	}
+	if inspect == nil || bootstrap == nil {
+		res.Status, res.Message = StatusFailed, "menubar state inspection unavailable"
+		return res
+	}
+	state, err := inspect()
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar state inspection unavailable"
+		return res
+	}
+	if err := menubarFreshInstallDecision(state); err != nil {
+		res.Status, res.Message = StatusSkipped, err.Error()
+		return res
+	}
+	if bin != "" {
+		target = bin
 	}
 
 	path := menubarPlistPath()
@@ -267,20 +376,82 @@ func InstallMenubar() InstallResult {
 		res.Status, res.Message = StatusFailed, err.Error()
 		return res
 	}
-	if err := os.WriteFile(path, []byte(menubarPlistContent(target)), 0o644); err != nil {
+	state, err = inspect()
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar state inspection unavailable before install"
+		return res
+	}
+	if err := menubarFreshInstallDecision(state); err != nil {
+		res.Status, res.Message = StatusSkipped, err.Error()
+		return res
+	}
+	content, err := menubarPlistContent(target)
+	if err != nil {
 		res.Status, res.Message = StatusFailed, err.Error()
 		return res
 	}
-	// Reload: unload first so a re-install picks up changes; ignore unload error
-	// (it fails when not yet loaded, which is fine).
-	_ = exec.Command("launchctl", "unload", path).Run()
-	if err := exec.Command("launchctl", "load", path).Run(); err != nil {
-		res.Status = StatusFailed
-		res.Message = "wrote LaunchAgent but launchctl load failed: " + err.Error()
+	if err := publishFreshMenubarPlist(path, []byte(content)); err != nil {
+		res.Status, res.Message = StatusFailed, "menubar agent publication failed: "+err.Error()
 		return res
 	}
-	res.Status, res.Message = StatusOK, "menu bar app installed and started"
+	quarantined, err = menubarQuarantined()
+	if err != nil {
+		res.Status, res.Message = StatusFailed, "menubar quarantine state unavailable after install; no load attempted"
+		return res
+	}
+	if quarantined {
+		res.Status, res.Message = StatusSkipped, "menubar was quarantined during setup; no load attempted"
+		return res
+	}
+	if err := bootstrap(path); err != nil {
+		res.Status = StatusFailed
+		res.Message = "menubar launch outcome unknown; inspect the existing agent before retrying"
+		return res
+	}
+	state, err = inspect()
+	if err != nil || state.Quarantined || !state.Canonical.PlistPresent ||
+		(state.Canonical.Loaded != "running" && state.Canonical.Loaded != "stopped") ||
+		state.Canonical.LoadedPlistPath != path || state.Canonical.LoadedProgram != target ||
+		(state.Canonical.Disabled != "false" && state.Canonical.Disabled != "unset") ||
+		state.Legacy.Loaded != "absent" || state.Legacy.PlistPresent ||
+		(state.Legacy.Disabled != "false" && state.Legacy.Disabled != "unset") {
+		res.Status, res.Message = StatusFailed, "menubar agent registration could not be verified; inspect before retrying"
+		return res
+	}
+	if state.Canonical.Loaded != "running" {
+		res.Status, res.Message = StatusFailed, "menubar agent registered but is not running; inspect before retrying"
+		return res
+	}
+	res.Status, res.Message = StatusOK, "menu bar agent registered; UI launch requested"
 	return res
+}
+
+// publishFreshMenubarPlist writes a complete same-directory temporary file and
+// creates the final name without replacing an existing entry. It does not
+// establish launchd state or fence unrelated writers of ancestor directories.
+func publishFreshMenubarPlist(path string, content []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".pantheon-menubar-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Link(tmp, path)
 }
 
 // menubarTCCIdentifier is the stable code-signing identifier the menubar binary
@@ -289,17 +460,6 @@ func InstallMenubar() InstallResult {
 // so the dev binary (~/.local/bin/sirsi-menubar) and the bundled app share one
 // TCC identity rather than accreting a new grant per build.
 const menubarTCCIdentifier = "ai.sirsi.pantheon"
-
-// stableSignMenubarTCC re-signs the menubar with a stable identifier. Best-effort
-// on darwin only; ad-hoc (no cert needed). A churning hash-identifier is the root
-// cause of the "menubar keeps asking for Full Disk Access" complaint.
-func stableSignMenubarTCC(bin string) {
-	if runtime.GOOS != "darwin" {
-		return
-	}
-	_ = exec.Command("codesign", "--force", "--sign", "-",
-		"--identifier", menubarTCCIdentifier, bin).Run()
-}
 
 // menubarAppName is the .app bundle the menubar installs into.
 const menubarAppName = "Sirsi Menubar.app"
@@ -511,8 +671,114 @@ func SaveActiveSurface(s Surface) error {
 // records the choice as the new preference. CLI is a no-op (the caller is
 // already the CLI). Returns a human message describing what happened.
 func LaunchSurface(s Surface) (string, error) {
-	if err := SaveActiveSurface(s); err != nil {
-		return "", err
+	guiBin := ""
+	if s == SurfaceGUI && runtime.GOOS == "darwin" {
+		guiBin = GUIBinaryPath()
+	}
+	install := func() InstallResult { return installMenubar(inspectCurrentMenubarLifecycle, bootstrapCurrentMenubar) }
+	if runtime.GOOS == "darwin" && (s == SurfaceMenubar || (s == SurfaceGUI && guiBin == "")) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("menubar home unavailable: %w", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var message string
+		err = liveness.WithMenubarLifecycleLock(ctx, home, func() error {
+			var launchErr error
+			message, launchErr = launchSurfaceResolved(s, inspectCurrentMenubarLifecycle, guiBin, install, launchMenubarOnce)
+			return launchErr
+		})
+		return message, err
+	}
+	return launchSurfaceResolved(s, inspectCurrentMenubarLifecycle, guiBin, install, launchMenubarOnce)
+}
+
+func launchSurface(s Surface, inspect func() (MenubarLifecycleState, error)) (string, error) {
+	return launchSurfaceWithInstall(s, inspect, nil)
+}
+
+func launchSurfaceWithInstall(s Surface, inspect func() (MenubarLifecycleState, error), install func() InstallResult) (string, error) {
+	return launchSurfaceWithOperations(s, inspect, install, nil)
+}
+
+func launchSurfaceWithOperations(s Surface, inspect func() (MenubarLifecycleState, error), install func() InstallResult, launch func(string) error) (string, error) {
+	var guiBin string
+	if s == SurfaceGUI && runtime.GOOS == "darwin" {
+		guiBin = GUIBinaryPath()
+	}
+	return launchSurfaceResolved(s, inspect, guiBin, install, launch)
+}
+
+func launchMenubarOnce(program string) error {
+	if !filepath.IsAbs(program) || filepath.Clean(program) != program || !menubarXMLSafe(program) {
+		return fmt.Errorf("invalid menubar executable path")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path, err := menubarSearchPath(os.Getenv("PATH"), home)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(program)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "PATH=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	cmd.Env = append(cmd.Env, "PATH="+path)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start menubar: %w", err)
+	}
+	if err := cmd.Process.Release(); err != nil {
+		return fmt.Errorf("menubar started but process release failed; outcome unknown: %w", err)
+	}
+	return nil
+}
+
+// The public wrapper holds the lifecycle lock when this can touch menubar.
+func launchSurfaceResolved(s Surface, inspect func() (MenubarLifecycleState, error), guiBin string, install func() InstallResult, launch func(string) error) (string, error) {
+	// GUI falls back to the menubar when no separate GUI binary is available;
+	// that fallback must honor the same stand-down as menubar.
+	if runtime.GOOS == "darwin" && (s == SurfaceMenubar || (s == SurfaceGUI && guiBin == "")) {
+		quarantined, err := menubarQuarantined()
+		if err != nil {
+			return "", fmt.Errorf("menubar quarantine state unavailable: %w", err)
+		}
+		if quarantined {
+			return "", fmt.Errorf("menubar is quarantined; existing stop intent was preserved")
+		}
+		if inspect == nil {
+			return "", fmt.Errorf("menubar state inspection unavailable")
+		}
+		state, err := inspect()
+		if err != nil {
+			return "", fmt.Errorf("menubar state inspection unavailable")
+		}
+		expectedProgram := installerMenubarExec(installerAppsDir)
+		if expectedProgram == "" {
+			expectedProgram = MenubarBinaryPath()
+		}
+		if !filepath.IsAbs(expectedProgram) || filepath.Clean(expectedProgram) != expectedProgram || !menubarXMLSafe(expectedProgram) {
+			expectedProgram = ""
+		}
+		alreadyRunning, err := menubarDirectLaunchDecision(state, menubarPlistPath(), expectedProgram)
+		if err != nil {
+			return "", err
+		}
+		if alreadyRunning {
+			if err := SaveActiveSurface(s); err != nil {
+				return "", err
+			}
+			return "Menubar agent is already running; UI visibility has not been verified.", nil
+		}
+	}
+	if s != SurfaceGUI && s != SurfaceMenubar {
+		if err := SaveActiveSurface(s); err != nil {
+			return "", err
+		}
 	}
 	switch s {
 	case SurfaceCLI:
@@ -529,27 +795,48 @@ func LaunchSurface(s Surface) (string, error) {
 		if runtime.GOOS != "darwin" {
 			return "", fmt.Errorf("the GUI surface is macOS only")
 		}
-		if bin := GUIBinaryPath(); bin != "" {
-			if err := exec.Command(bin).Start(); err != nil {
+		if guiBin != "" {
+			if err := exec.Command(guiBin).Start(); err != nil {
 				return "", fmt.Errorf("launch sirsi-gui: %w", err)
+			}
+			if err := SaveActiveSurface(s); err != nil {
+				return "", fmt.Errorf("GUI launch requested, but save preference: %w", err)
 			}
 			return "GUI surface launched — the Pantheon window is opening.", nil
 		}
-		// No GUI binary present; fall back to the menu bar app.
-		_ = exec.Command("open", "-a", "Pantheon").Start()
-		return "sirsi-gui not installed — opened the menu bar app instead.", nil
+		// GUI fallback is one-time and does not install a persistent agent.
+		program := installerMenubarExec(installerAppsDir)
+		if program == "" {
+			program = MenubarBinaryPath()
+		}
+		if program == "" || launch == nil {
+			return "", fmt.Errorf("menubar executable or launch operation unavailable")
+		}
+		if err := launch(program); err != nil {
+			return "", err
+		}
+		if err := SaveActiveSurface(s); err != nil {
+			return "", fmt.Errorf("menubar launch requested, but save preference: %w", err)
+		}
+		return "sirsi-gui not installed — requested the menu bar app instead.", nil
 	case SurfaceMenubar:
 		if runtime.GOOS != "darwin" {
 			return "", fmt.Errorf("the menubar surface is macOS only")
 		}
 		// Ensure it is installed, then it is already running via the LaunchAgent.
-		if !MenubarInstalled() {
-			if r := InstallMenubar(); r.Status != StatusOK {
-				return "", fmt.Errorf("%s", r.Message)
-			}
+		if MenubarInstalled() {
+			return "", fmt.Errorf("menubar configuration changed during inspection; inspect before retrying")
 		}
-		_ = exec.Command("open", "-a", "Pantheon").Start()
-		return "Menubar surface active — look for the Pantheon glyph in your menu bar.", nil
+		if install == nil {
+			return "", fmt.Errorf("menubar install operation unavailable")
+		}
+		if r := install(); r.Status != StatusOK {
+			return "", fmt.Errorf("%s", r.Message)
+		}
+		if err := SaveActiveSurface(s); err != nil {
+			return "", fmt.Errorf("menubar launch requested, but save preference: %w", err)
+		}
+		return "Menubar launch requested — look for the Pantheon glyph in your menu bar.", nil
 	}
 	return "", fmt.Errorf("unknown surface %q", s)
 }

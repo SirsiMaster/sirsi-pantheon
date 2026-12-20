@@ -1,0 +1,1 @@
+- Add local menubar launch-agent inspection and improve setup's handling of existing, disabled, and quarantined configurations. This source work remains under qualification; observation is non-atomic and does not establish UI responsiveness.

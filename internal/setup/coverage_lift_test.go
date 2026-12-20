@@ -1,8 +1,11 @@
 package setup
 
 import (
+	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -122,12 +125,104 @@ func TestSurfaceTitleDetailAll(t *testing.T) {
 }
 
 func TestMenubarPlistContent(t *testing.T) {
-	out := menubarPlistContent("/opt/space dir/sirsi-menubar")
+	t.Setenv("PATH", "/usr/local/bin:/opt/custom & tools")
+	out, err := menubarPlistContent("/opt/space & dir/$(unexpected)/sirsi-menubar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plist struct{ XMLName xml.Name }
+	if err := xml.Unmarshal([]byte(out), &plist); err != nil || plist.XMLName.Local != "plist" {
+		t.Fatalf("invalid plist XML: %v", err)
+	}
 	if !strings.Contains(out, "ai.sirsi.pantheon") {
 		t.Error("plist missing label")
 	}
-	if !strings.Contains(out, `exec "/opt/space dir/sirsi-menubar"`) {
-		t.Errorf("plist must exec the quoted binary path:\n%s", out)
+	if strings.Contains(out, "/bin/zsh") || !strings.Contains(out, `<string>/opt/space &amp; dir/$(unexpected)/sirsi-menubar</string>`) {
+		t.Errorf("plist must use a directly registered and XML-escaped binary path:\n%s", out)
+	}
+	if !strings.Contains(out, `<string>/usr/local/bin:/opt/custom &amp; tools:`) || !strings.Contains(out, "/opt/homebrew/bin") {
+		t.Errorf("plist must retain absolute installer paths and Homebrew:\n%s", out)
+	}
+}
+
+func TestMenubarSearchPathAndInvalidXMLCharacters(t *testing.T) {
+	path, err := menubarSearchPath(":relative:/custom/bin::/usr/bin", "/Users/fixture")
+	if err != nil || path != "/custom/bin:/usr/bin:/Users/fixture/.local/bin:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/sbin:/sbin" {
+		t.Fatalf("unexpected search path %q: %v", path, err)
+	}
+	for _, invalid := range []string{"/tmp/invalid\x01path", "/tmp/invalid\npath", "/tmp/\xff"} {
+		if _, err := menubarPlistContent(invalid); err == nil {
+			t.Errorf("accepted invalid executable path %q", invalid)
+		}
+		if _, err := menubarSearchPath(invalid, "/Users/fixture"); err == nil {
+			t.Errorf("accepted invalid PATH %q", invalid)
+		}
+	}
+}
+
+func TestMenubarPlistDirectProgramFindsUserToolWithRestrictedPath(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("plutil is macOS only")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	userBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(userBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, userBin, "sirsi", "#!/bin/sh\nexit 0\n")
+	result := filepath.Join(home, "found-tool")
+	menubar := writeExecutable(t, home, "fixture-menubar", "#!/bin/sh\ncommand -v sirsi > \"$FIXTURE_OUTPUT\"\n")
+	content, err := menubarPlistContent(menubar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plist := filepath.Join(home, "fixture.plist")
+	if err := os.WriteFile(plist, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", "--", plist).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		ProgramArguments     []string          `json:"ProgramArguments"`
+		EnvironmentVariables map[string]string `json:"EnvironmentVariables"`
+	}
+	if err := json.Unmarshal(encoded, &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.ProgramArguments) != 1 || config.ProgramArguments[0] != menubar {
+		t.Fatalf("unexpected program arguments: %v", config.ProgramArguments)
+	}
+	cmd := exec.Command(config.ProgramArguments[0])
+	cmd.Env = []string{"PATH=" + config.EnvironmentVariables["PATH"], "FIXTURE_OUTPUT=" + result}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(result)
+	if err != nil || strings.TrimSpace(string(got)) != filepath.Join(userBin, "sirsi") {
+		t.Fatalf("fixture could not find user tool: %q %v", got, err)
+	}
+}
+
+func TestMenubarSearchPathPreservesInstallerPrecedence(t *testing.T) {
+	home, configured := t.TempDir(), t.TempDir()
+	userBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(userBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := writeExecutable(t, configured, "fixture-tool", "#!/bin/sh\nexit 0\n")
+	writeExecutable(t, userBin, "fixture-tool", "#!/bin/sh\nexit 0\n")
+	path, err := menubarSearchPath(configured, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", path)
+	got, err := exec.LookPath("fixture-tool")
+	if err != nil || got != want {
+		t.Fatalf("lookup = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -245,7 +340,7 @@ func TestInstallMenubar_NoBinary(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	restrictPATH(t) // no sirsi-menubar anywhere
 
-	res := InstallMenubar()
+	res := installMenubar(fixtureFreshMenubarState, fixtureBootstrap)
 	if runtime.GOOS != "darwin" {
 		if res.Status != StatusSkipped {
 			t.Fatalf("Status = %v, want Skipped off darwin", res.Status)
@@ -271,14 +366,14 @@ func TestInstallMenubar_LaunchAgentDirBlocked(t *testing.T) {
 	// ~/Library is a file → MkdirAll for LaunchAgents fails before launchctl.
 	os.WriteFile(filepath.Join(home, "Library"), []byte("x"), 0o644)
 
-	res := InstallMenubar()
+	res := installMenubar(fixtureFreshMenubarState, fixtureBootstrap)
 	if res.Status != StatusFailed {
 		t.Fatalf("res = %+v, want mkdir failure", res)
 	}
-	// The bundle scaffold still happened under the temp home.
+	// A refused setup must not rewrite or scaffold a user application bundle.
 	bundleExec := filepath.Join(home, "Applications", "Sirsi Menubar.app", "Contents", "MacOS", "sirsi-menubar")
-	if !fileExists(bundleExec) {
-		t.Error("expected app bundle scaffold under temp ~/Applications")
+	if fileExists(bundleExec) {
+		t.Error("setup unexpectedly scaffolded a user application bundle")
 	}
 }
 
@@ -301,7 +396,7 @@ func TestInstallMenubar_BundleFallbackThenWriteFail(t *testing.T) {
 	os.Chmod(la, 0o555)
 	t.Cleanup(func() { os.Chmod(la, 0o755) })
 
-	res := InstallMenubar()
+	res := installMenubar(fixtureFreshMenubarState, fixtureBootstrap)
 	if res.Status != StatusFailed {
 		t.Fatalf("res = %+v, want plist write failure", res)
 	}

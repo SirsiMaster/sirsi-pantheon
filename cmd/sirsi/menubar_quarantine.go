@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/setup"
 )
 
 // `sirsi menubar quarantine` / `unquarantine` — the sanctioned way to set or
@@ -24,9 +28,10 @@ var menubarCmd = &cobra.Command{
 
 var menubarQuarantineCmd = &cobra.Command{
 	Use:   "quarantine",
-	Short: "Stop the menubar and tell liveness-watch to stand down",
-	Long: `Stops the SwiftUI menubar (if running) and writes the quarantine marker
-liveness-watch checks BEFORE alerting on a down menubar. Without this, "the
+	Short: "Record menubar quarantine and request a best-effort stop",
+	Long: `Writes the quarantine marker and requests a best-effort stop of the old
+menubar process. The stop is not verified and launchd may restart a job.
+Liveness-watch checks the marker before alerting on a down menubar. Without it, "the
 menubar isn't running" has always meant "relaunch it" — there was no way to
 say "I stopped this on purpose."
 
@@ -41,9 +46,47 @@ var menubarUnquarantineCmd = &cobra.Command{
 	RunE:  runMenubarUnquarantine,
 }
 
+var menubarInspectCmd = newMenubarInspectCmd(setup.ObserveMenubarLifecycle, func() bool { return JsonOutput })
+
+func newMenubarInspectCmd(observe func() (setup.MenubarLifecycleState, error), jsonMode func() bool) *cobra.Command {
+	return &cobra.Command{
+		Use:   "inspect",
+		Short: "Inspect the local menubar launch agents without changing them",
+		Long:  "Reads the current user's launchd state, disabled overrides, plist presence and quarantine marker. Observations are not atomic and do not establish UI responsiveness.",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runMenubarInspection(cmd.OutOrStdout(), observe, jsonMode())
+		},
+	}
+}
+
 func init() {
-	menubarCmd.AddCommand(menubarQuarantineCmd, menubarUnquarantineCmd)
+	menubarCmd.AddCommand(menubarQuarantineCmd, menubarUnquarantineCmd, menubarInspectCmd)
 	rootCmd.AddCommand(menubarCmd)
+}
+
+func runMenubarInspection(w io.Writer, observe func() (setup.MenubarLifecycleState, error), asJSON bool) error {
+	started := time.Now().UTC()
+	state, err := observe()
+	finished := time.Now().UTC()
+	if err != nil {
+		return fmt.Errorf("inspect menubar: %w", err)
+	}
+	return writeMenubarInspection(w, state, started, finished, asJSON)
+}
+
+func writeMenubarInspection(w io.Writer, state setup.MenubarLifecycleState, started, finished time.Time, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(w).Encode(struct {
+			Schema       string                      `json:"schema"`
+			Atomic       bool                        `json:"atomic"`
+			ObservedFrom string                      `json:"observed_from_utc"`
+			ObservedTo   string                      `json:"observed_until_utc"`
+			State        setup.MenubarLifecycleState `json:"state"`
+		}{"sirsi.menubar.observation.v1", false, started.Format(time.RFC3339Nano), finished.Format(time.RFC3339Nano), state})
+	}
+	_, err := fmt.Fprintf(w, "Menubar observation (non-atomic; UI responsiveness not tested)\nQuarantined: %t\nCurrent agent: %s; disabled override: %s; plist present: %t\nLegacy agent: %s; disabled override: %s; plist present: %t\n", state.Quarantined, state.Canonical.Loaded, state.Canonical.Disabled, state.Canonical.PlistPresent, state.Legacy.Loaded, state.Legacy.Disabled, state.Legacy.PlistPresent)
+	return err
 }
 
 func runMenubarQuarantine(cmd *cobra.Command, _ []string) error {
@@ -51,18 +94,75 @@ func runMenubarQuarantine(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
 	}
-	// Best-effort graceful stop — quarantine is meaningful even if nothing is
-	// currently running, so a failed kill here is not fatal to writing the marker.
-	_ = exec.Command("pkill", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = quarantineMenubar(ctx, home, func() error {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		return exec.CommandContext(stopCtx, "/usr/bin/pkill", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run()
+	})
+	if err != nil {
+		return fmt.Errorf("menubar quarantine: %w", err)
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Menubar quarantine recorded; process stop is not verified. Liveness alerts resume after `sirsi menubar unquarantine`.")
+	return nil
+}
 
-	path := liveness.MenubarQuarantineMarkerPath(home)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("menubar quarantine: %w", err)
+func quarantineMenubar(ctx context.Context, home string, stop func() error) error {
+	if stop == nil {
+		return fmt.Errorf("menubar stop operation unavailable")
 	}
-	if err := os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
-		return fmt.Errorf("menubar quarantine: %w", err)
+	return liveness.WithMenubarLifecycleLock(ctx, home, func() error {
+		path := liveness.MenubarQuarantineMarkerPath(home)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := publishMenubarQuarantineMarker(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
+			return err
+		}
+		// The marker remains even if the old best-effort stop cannot be verified.
+		_ = stop()
+		return nil
+	})
+}
+
+// The signal is marker presence. Never truncate a pre-existing inode, and do
+// not publish the final name until this process has completed the staged file.
+func publishMenubarQuarantineMarker(path string, content []byte) error {
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("quarantine marker is not a regular file")
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Menubar quarantined. liveness-watch will not alert on it until `sirsi menubar unquarantine`.\n")
+	f, err := os.CreateTemp(filepath.Dir(path), ".menubar-quarantine-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmp, path); err != nil {
+		if !os.IsExist(err) {
+			return fmt.Errorf("quarantine marker publication outcome unknown: %w", err)
+		}
+		info, statErr := os.Lstat(path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("quarantine marker appeared with an unsafe type")
+		}
+	}
 	return nil
 }
 
@@ -71,8 +171,15 @@ func runMenubarUnquarantine(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("menubar unquarantine: %w", err)
 	}
-	path := liveness.MenubarQuarantineMarkerPath(home)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := liveness.WithMenubarLifecycleLock(ctx, home, func() error {
+		path := liveness.MenubarQuarantineMarkerPath(home)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}); err != nil {
 		return fmt.Errorf("menubar unquarantine: %w", err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Quarantine cleared. liveness-watch will alert on its next tick if the menubar is down.\n")
