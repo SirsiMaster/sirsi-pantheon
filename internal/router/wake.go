@@ -1953,6 +1953,41 @@ func escapeXML(s string) string {
 	).Replace(s)
 }
 
+// wakePlistRequired are the markers every plist the CURRENT template writes
+// carries and an older sirsi's did not (alphabetical keys, HOME-only
+// EnvironmentVariables): a plist lacking one runs a loop that degrades to
+// WATCH-ONLY because launchd's minimal PATH cannot resolve the lane's CLI.
+var wakePlistRequired = []string{
+	"<key>PATH</key>",
+	"<key>ThrottleInterval</key>",
+	"<key>StandardErrorPath</key>",
+	"<key>KeepAlive</key>",
+	"wake-loop",
+}
+
+// WakePlistMissingKeys reports which required markers the INSTALLED plist for
+// agentID lacks. Read-only: it never rewrites, boots out or restarts anything,
+// because InstallWakeLaunchAgent is idempotent by content and the armed-watcher
+// guard refuses replacement behind a live loop, so a stale plist survives
+// forever unless something says so. Nothing installed returns nil, nil.
+func WakePlistMissingKeys(agentID string) ([]string, error) {
+	path := filepath.Join(launchAgentsDir(), WakeLaunchAgentLabel(agentID)+".plist")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var missing []string
+	for _, k := range wakePlistRequired {
+		if !strings.Contains(string(data), k) {
+			missing = append(missing, k)
+		}
+	}
+	return missing, nil
+}
+
 // WakeLaunchAgentInstalled reports whether the per-agent pull-loop LaunchAgent
 // plist for agentID is present on disk. Exported so thread-scoped callers can show
 // install status without re-deriving the label/dir convention.
