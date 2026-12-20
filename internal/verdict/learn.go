@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +27,10 @@ type Pattern struct {
 	LastAction Action    `json:"last_action"`
 	LastBy     string    `json:"last_by"`
 	Updated    time.Time `json:"updated"`
+	// OwnerNoGo is set by an owner refusal and survives every lane answer;
+	// only a later owner "go" (with a decision reference) clears it.
+	OwnerNoGo bool   `json:"owner_nogo,omitempty"`
+	OwnerRef  string `json:"owner_ref,omitempty"` // router item or decision id behind the last owner answer
 }
 
 // Confidence is the Laplace-smoothed share of weighted "go" answers.
@@ -70,30 +75,64 @@ func (s *Store) Save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(s.path), ".authority-*.tmp")
+	if err != nil {
 		return fmt.Errorf("write authority store: %w", err)
 	}
-	return os.Rename(tmp, s.path)
+	defer os.Remove(f.Name()) // no-op after a successful rename
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fmt.Errorf("write authority store: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), s.path) // CreateTemp files are 0600
+}
+
+// Mutate runs the whole read-modify-write under an exclusive lock, so two
+// concurrent recorders cannot lose each other's decisions.
+func Mutate(path string, fn func(*Store) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create authority dir: %w", err)
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open authority lock: %w", err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock authority store: %w", err)
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) //nolint:errcheck
+	s, err := Load(path)
+	if err != nil {
+		return err
+	}
+	if err := fn(s); err != nil {
+		return err
+	}
+	return s.Save()
 }
 
 // Record learns one verdict. by is "owner" or the answering lane/app id; owner
-// names who the path belongs to (kept when empty). exact skips generalizing.
+// names who the path belongs to (kept when empty). generalize opts into the
+// dated/hashed-sibling pattern; the default is the exact path. ref is the
+// decision reference an owner answer must carry (verified by the caller).
 // Returns the updated pattern.
-func (s *Store) Record(norm string, a Action, by, owner string, exact bool, now time.Time) (Pattern, error) {
+func (s *Store) Record(norm string, a Action, by, owner, ref string, generalize bool, now time.Time) (Pattern, error) {
 	if a != Go && a != NoGo {
 		return Pattern{}, fmt.Errorf("only go or nogo can be recorded, got %q", a)
 	}
 	if by == "" {
 		return Pattern{}, fmt.Errorf("a verdict needs who gave it (--by)")
 	}
-	glob := escapeGlob(norm)
-	if !exact {
-		glob = Generalize(norm)
+	if by == "owner" && ref == "" {
+		return Pattern{}, fmt.Errorf("an owner verdict needs its decision reference (--owner-ref)")
 	}
-	w := 1
-	if by == "owner" {
-		w = OwnerWeight
+	glob := escapeGlob(norm)
+	if generalize {
+		glob = Generalize(norm)
 	}
 	i := s.index(glob)
 	if i < 0 {
@@ -101,6 +140,18 @@ func (s *Store) Record(norm string, a Action, by, owner string, exact bool, now 
 		i = len(s.Patterns) - 1
 	}
 	p := &s.Patterns[i]
+	if p.OwnerNoGo && !(by == "owner" && a == Go) {
+		return *p, fmt.Errorf("the owner refused %s (%s); only an owner go with a decision reference reverses it", p.Glob, p.OwnerRef)
+	}
+	w := 1
+	if by == "owner" {
+		w = OwnerWeight
+		p.OwnerRef = ref
+		if p.OwnerNoGo && a == Go {
+			p.NoGoWeight = 0 // an authorized reversal retires the refusal it reverses
+		}
+		p.OwnerNoGo = a == NoGo
+	}
 	if a == Go {
 		p.GoWeight += w
 	} else {
@@ -123,16 +174,28 @@ func (s *Store) AddNever(norm string) {
 	s.Never = append(s.Never, norm)
 }
 
-// Match returns the pattern for norm or its nearest ancestor that has one.
+// Match returns the pattern that governs norm. A refusal (no-go) matching norm
+// or any ancestor always wins over a grant, whatever the insertion order or
+// depth; otherwise the nearest matching pattern governs, and among equals the
+// most confident.
 func (s *Store) Match(norm string) *Pattern {
+	var best *Pattern
+	bestAt := ""
 	for c := norm; c != "~" && c != "/" && c != "."; c = filepath.Dir(c) {
 		for i := range s.Patterns {
-			if ok, _ := filepath.Match(s.Patterns[i].Glob, c); ok {
-				return &s.Patterns[i]
+			p := &s.Patterns[i]
+			if ok, _ := filepath.Match(p.Glob, c); !ok {
+				continue
+			}
+			if p.LastAction == NoGo {
+				return p
+			}
+			if best == nil || (c == bestAt && p.Confidence() > best.Confidence()) {
+				best, bestAt = p, c
 			}
 		}
 	}
-	return nil
+	return best
 }
 
 func (s *Store) index(glob string) int {
@@ -151,13 +214,17 @@ var (
 )
 
 // Generalize turns one concrete path into the pattern its siblings share:
-// dates, build numbers and hashes become "*", so a verdict on
-// ~/wt/fw-loadtest-20261208 also covers fw-loadtest-20261209.
+// dates, build numbers and hashes inside a name become "*", so a verdict on
+// ~/wt/fw-loadtest-20261208 also covers fw-loadtest-20261209. A component that
+// is nothing but a number or hash is left exact (a bare "*" matches anything).
+// Opt-in only: Record generalizes when asked.
 func Generalize(norm string) string {
 	parts := strings.Split(escapeGlob(norm), "/")
 	for i, seg := range parts {
-		seg = hexRun.ReplaceAllString(seg, "*")
-		parts[i] = digitRun.ReplaceAllString(seg, "*")
+		g := digitRun.ReplaceAllString(hexRun.ReplaceAllString(seg, "*"), "*")
+		if strings.Trim(g, "*") != "" { // a component that is only a number/hash stays exact
+			parts[i] = g
+		}
 	}
 	return strings.Join(parts, "/")
 }

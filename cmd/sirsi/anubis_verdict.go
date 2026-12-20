@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -17,14 +18,15 @@ import (
 // authorized cleanup patterns (ADR-121). It decides and records; it never
 // deletes. Cleaning stays with `sirsi anubis clean` or the tool's own command.
 var (
-	verdictSensitive bool
-	verdictGo        bool
-	verdictNoGo      bool
-	verdictNever     bool
-	verdictBy        string
-	verdictOwner     string
-	verdictExact     bool
-	verdictTop       int
+	verdictSensitive  bool
+	verdictGo         bool
+	verdictNoGo       bool
+	verdictNever      bool
+	verdictBy         string
+	verdictOwner      string
+	verdictGeneralize bool
+	verdictOwnerRef   string
+	verdictTop        int
 )
 
 var anubisVerdictCmd = &cobra.Command{
@@ -87,7 +89,7 @@ var verdictRecordCmd = &cobra.Command{
 		if picked != 1 {
 			return fmt.Errorf("pass exactly one of --go, --nogo or --never")
 		}
-		store, probe, err := openVerdict()
+		home, err := os.UserHomeDir()
 		if err != nil {
 			return err
 		}
@@ -95,10 +97,16 @@ var verdictRecordCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		norm := verdict.Normalize(abs, probe.Home)
+		norm := verdict.Normalize(abs, home)
+		storePath := verdict.DefaultStorePath(home)
+		if verdictBy == "owner" && verdictOwnerRef != "" {
+			// The owner's word needs a decision that exists on the router.
+			if err := exec.Command("sirsi", "router", "show", verdictOwnerRef).Run(); err != nil {
+				return fmt.Errorf("owner decision reference %q is not a router item: %w", verdictOwnerRef, err)
+			}
+		}
 		if verdictNever {
-			store.AddNever(norm)
-			if err := store.Save(); err != nil {
+			if err := verdict.Mutate(storePath, func(s *verdict.Store) error { s.AddNever(norm); return nil }); err != nil {
 				return err
 			}
 			fmt.Printf("𓁢 %s is on the never list\n", norm)
@@ -108,11 +116,13 @@ var verdictRecordCmd = &cobra.Command{
 		if verdictNoGo {
 			action = verdict.NoGo
 		}
-		p, err := store.Record(norm, action, verdictBy, verdictOwner, verdictExact, time.Now())
+		var p verdict.Pattern
+		err = verdict.Mutate(storePath, func(s *verdict.Store) error {
+			var e error
+			p, e = s.Record(norm, action, verdictBy, verdictOwner, verdictOwnerRef, verdictGeneralize, time.Now())
+			return e
+		})
 		if err != nil {
-			return err
-		}
-		if err := store.Save(); err != nil {
 			return err
 		}
 		if JsonOutput {
@@ -213,7 +223,8 @@ func init() {
 	f.BoolVar(&verdictNever, "never", false, "never clean this path or anything under it")
 	f.StringVar(&verdictBy, "by", "", `who gave the verdict: "owner" or the owning lane/app id`)
 	f.StringVar(&verdictOwner, "owner", "", "the lane or app the path belongs to")
-	f.BoolVar(&verdictExact, "exact", false, "learn this exact path, not its dated/hashed siblings")
+	f.BoolVar(&verdictGeneralize, "generalize", false, "also cover dated/hashed siblings of this path (default: this exact path only)")
+	f.StringVar(&verdictOwnerRef, "owner-ref", "", "router item id of the owner's decision (required with --by owner)")
 	verdictLearnCmd.Flags().IntVar(&verdictTop, "top", 15, "how many folders to show (0 = all)")
 	anubisVerdictCmd.AddCommand(verdictWeighCmd, verdictRecordCmd, verdictPatternsCmd, verdictLearnCmd)
 	anubisCmd.AddCommand(anubisVerdictCmd)

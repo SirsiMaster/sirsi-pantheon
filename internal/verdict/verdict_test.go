@@ -3,6 +3,7 @@ package verdict
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ func fakeProbe() Probe {
 		Home:        "/h",
 		Now:         func() time.Time { return now },
 		Validate:    func(string) error { return nil },
+		Resolve:     func(p string) (string, error) { return p, nil },
+		Contains:    func(string) error { return nil },
 		NewestWrite: func(string, int) (time.Time, error) { return now.Add(-72 * time.Hour), nil },
 		GitTracked:  func(string) bool { return false },
 		InUse:       func(string) bool { return false },
@@ -27,7 +30,7 @@ func fakeProbe() Probe {
 
 func authorized(glob string) *Store {
 	s := &Store{}
-	if _, err := s.Record(glob, Go, "owner", "gradle", true, now); err != nil {
+	if _, err := s.Record(glob, Go, "owner", "gradle", "ref-1", false, now); err != nil {
 		panic(err)
 	}
 	return s
@@ -61,10 +64,27 @@ func TestWeigh(t *testing.T) {
 			func(p *Probe) { p.GitTracked = func(string) bool { return true } }, false, NoGo},
 		{"open file refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) { p.InUse = func(string) bool { return true } }, false, NoGo},
-		{"native cache ignores recent writes", "/h/.npm", authorized("~/.npm"),
+		{"native cache still refused on recent writes", "/h/.npm", authorized("~/.npm"),
 			func(p *Probe) {
 				p.NewestWrite = func(string, int) (time.Time, error) { return now, nil }
-			}, false, Go},
+			}, false, NoGo},
+		{"native cache authorized", "/h/.npm", authorized("~/.npm"), nil, false, Go},
+		{"parent of protected material refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
+			func(p *Probe) { p.Contains = func(string) error { return errors.New("holds ~/.ssh") } }, false, NoGo},
+		{"link to protected target refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
+			func(p *Probe) {
+				p.Resolve = func(string) (string, error) { return "/h/.ssh", nil }
+				p.Validate = func(s string) error {
+					if s == "/h/.ssh" {
+						return errors.New("BLOCKED")
+					}
+					return nil
+				}
+			}, false, NoGo},
+		{"link to personal folder refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
+			func(p *Probe) { p.Resolve = func(string) (string, error) { return "/h/Documents/x", nil } }, false, NoGo},
+		{"unresolvable path refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
+			func(p *Probe) { p.Resolve = func(string) (string, error) { return "", errors.New("gone") } }, false, NoGo},
 		{"native cache defers while its tool runs", "/h/.npm", authorized("~/.npm"),
 			func(p *Probe) { p.Running = func(string) bool { return true } }, false, Defer},
 	}
@@ -96,22 +116,85 @@ func TestNeverListBeatsAuthority(t *testing.T) {
 func TestNoGoIsStickyUntilReversed(t *testing.T) {
 	s := authorized("~/.gradle/caches")
 	for i := 0; i < 5; i++ { // lane answers cannot outvote a later no-go
-		_, _ = s.Record("~/.gradle/caches", Go, "lane", "", true, now)
+		_, _ = s.Record("~/.gradle/caches", Go, "lane", "", "", false, now)
 	}
-	_, _ = s.Record("~/.gradle/caches", NoGo, "gradle-lane", "", true, now)
+	_, _ = s.Record("~/.gradle/caches", NoGo, "gradle-lane", "", "", false, now)
 	if v := Weigh("/h/.gradle/caches", s, fakeProbe(), false); v.Action != NoGo {
 		t.Fatalf("after a no-go got %s", v.Action)
 	}
-	_, _ = s.Record("~/.gradle/caches", Go, "owner", "", true, now)
+	_, _ = s.Record("~/.gradle/caches", Go, "owner", "", "ref-2", false, now)
 	if v := Weigh("/h/.gradle/caches", s, fakeProbe(), false); v.Action != Go {
 		t.Fatalf("owner reversal not honored: %s (%.2f)", v.Action, v.Confidence)
+	}
+}
+
+func TestOwnerRefusalSurvivesLaneGo(t *testing.T) {
+	s := &Store{}
+	if _, err := s.Record("~/x", NoGo, "owner", "", "", false, now); err == nil {
+		t.Fatal("owner verdict accepted without a decision reference")
+	}
+	_, _ = s.Record("~/x", NoGo, "owner", "", "ref-1", false, now)
+	if _, err := s.Record("~/x", Go, "lane", "", "", false, now); err == nil {
+		t.Fatal("lane go overwrote an owner no-go")
+	}
+	if v := Weigh("/h/x", s, fakeProbe(), false); v.Action != NoGo {
+		t.Fatalf("owner refusal lost: %s", v.Action)
+	}
+	if _, err := s.Record("~/x", Go, "owner", "", "ref-2", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if v := Weigh("/h/x", s, fakeProbe(), false); v.Action != Go {
+		t.Fatalf("owner reversal not honored: %s (%.2f)", v.Action, v.Confidence)
+	}
+}
+
+// An exact refusal wins over a generalized grant in either insertion order.
+func TestRefusalBeatsGeneralizedGoEitherOrder(t *testing.T) {
+	for _, refuseFirst := range []bool{true, false} {
+		s := &Store{}
+		grant := func() { _, _ = s.Record("~/wt/run-20261208", Go, "owner", "", "r", true, now) }
+		refusal := func() { _, _ = s.Record("~/wt/run-20261209", NoGo, "lane", "", "", false, now) }
+		if refuseFirst {
+			refusal()
+			grant()
+		} else {
+			grant()
+			refusal()
+		}
+		if v := Weigh("/h/wt/run-20261209", s, fakeProbe(), false); v.Action != NoGo {
+			t.Fatalf("refuseFirst=%v: got %s via %s", refuseFirst, v.Action, v.Pattern)
+		}
+		if v := Weigh("/h/wt/run-20261210", s, fakeProbe(), false); v.Action != Go {
+			t.Fatalf("refuseFirst=%v: sibling got %s", refuseFirst, v.Action)
+		}
+	}
+}
+
+func TestMutateKeepsConcurrentDecisions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a", "authority.json")
+	done := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			done <- Mutate(path, func(s *Store) error {
+				_, err := s.Record("~/p"+string(rune('a'+i)), Go, "lane", "", "", false, now)
+				return err
+			})
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, _ := Load(path); len(s.Patterns) != 8 {
+		t.Fatalf("lost decisions: %d of 8", len(s.Patterns))
 	}
 }
 
 func TestLaneLearnsSlowly(t *testing.T) {
 	s := &Store{}
 	for i := 1; i <= 8; i++ {
-		_, _ = s.Record("~/build/out", Go, "fw-lane", "finalwishes", true, now)
+		_, _ = s.Record("~/build/out", Go, "fw-lane", "finalwishes", "", false, now)
 		want := Ask
 		if i == 8 { // (8+1)/(8+2) = 0.90
 			want = Go
@@ -124,10 +207,10 @@ func TestLaneLearnsSlowly(t *testing.T) {
 
 func TestRecordRejects(t *testing.T) {
 	s := &Store{}
-	if _, err := s.Record("~/x", Ask, "owner", "", true, now); err == nil {
+	if _, err := s.Record("~/x", Ask, "owner", "", "r", false, now); err == nil {
 		t.Fatal("recorded an ask")
 	}
-	if _, err := s.Record("~/x", Go, "", "", true, now); err == nil {
+	if _, err := s.Record("~/x", Go, "", "", "", false, now); err == nil {
 		t.Fatal("recorded a verdict with no author")
 	}
 }
@@ -138,6 +221,7 @@ func TestGeneralize(t *testing.T) {
 		"~/e3run/run-a1b2c3d4e5f6a7b8":                  "~/e3run/run-*",
 		"~/.gradle/caches":                              "~/.gradle/caches",
 		"~/odd[name]":                                   `~/odd\[name\]`,
+		"~/wt/20261208":                                 "~/wt/20261208", // bare number stays exact
 	}
 	for in, want := range cases {
 		if got := Generalize(in); got != want {
@@ -145,7 +229,15 @@ func TestGeneralize(t *testing.T) {
 		}
 	}
 	s := &Store{}
-	_, _ = s.Record("~/wt/fw-loadtest-20261208", Go, "owner", "", false, now)
+	_, _ = s.Record("~/wt/fw-loadtest-20261208", Go, "owner", "", "r", true, now)
+	if len(s.Patterns) != 1 {
+		t.Fatal("no pattern recorded")
+	}
+	e := &Store{}
+	_, _ = e.Record("~/wt/fw-loadtest-20261208", Go, "owner", "", "r", false, now)
+	if e.Match("~/wt/fw-loadtest-20261209") != nil {
+		t.Fatal("default record generalized")
+	}
 	if s.Match("~/wt/fw-loadtest-20261209") == nil {
 		t.Fatal("generalized pattern did not cover a sibling")
 	}
@@ -160,7 +252,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	if err != nil || len(s.Patterns) != 0 {
 		t.Fatalf("missing store: %v %v", s, err)
 	}
-	_, _ = s.Record("~/.npm", Go, "owner", "npm", true, now)
+	_, _ = s.Record("~/.npm", Go, "owner", "npm", "r", false, now)
 	s.AddNever("~/.sirsi/hardware-admin")
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
@@ -214,14 +306,61 @@ func TestProbesFailClosed(t *testing.T) {
 	if !matches("true") {
 		t.Fatal("exit 0 must count as a match")
 	}
+	if !matches("sh", "-c", "echo diagnostics >&2; exit 1") { // lsof: exit 1 + stderr = could not look everywhere
+		t.Fatal("exit 1 with diagnostics must count as a match")
+	}
+}
+
+func TestInUseSeesNestedHandleAndFile(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("no lsof")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir()) // Weigh hands probes the real path
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(root, "a", "b")
+	if err := mkdir(deep); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(deep, "open.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inUse(root) {
+		t.Fatal("nested open handle not seen")
+	}
+	if !inUse(f.Name()) {
+		t.Fatal("open regular file not seen")
+	}
+	f.Close()
+	if inUse(root) {
+		t.Fatal("closed tree reported in use")
+	}
+}
+
+func TestGitTrackedFailsClosed(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	if err := mkdir(filepath.Join(root, "x", "repo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "x", "repo", ".git"), []byte("gitdir: /nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !gitTracked(filepath.Join(root, "x")) {
+		t.Fatal("repository nested below the candidate not seen")
+	}
 }
 
 func TestNativeFor(t *testing.T) {
-	if n, ok := NativeFor("~/go/pkg/mod/cache"); !ok || n.Command != "go clean -modcache" {
-		t.Fatalf("go modcache not recognized: %+v", n)
+	if n, ok := NativeFor("~/.npm/_cacache"); !ok || n.Command != "npm cache clean --force" {
+		t.Fatalf("npm cache not recognized: %+v", n)
 	}
-	if _, ok := NativeFor("~/go/src"); ok {
-		t.Fatal("source tree treated as a cache")
+	if _, ok := NativeFor("~/go/pkg/mod"); ok {
+		t.Fatal("go module cache must have no cleaner")
 	}
 	if len(Natives()) == 0 {
 		t.Fatal("no natives listed")

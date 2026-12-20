@@ -10,7 +10,7 @@
 The 2026-12-17 to 2026-12-19 cleanup of three Macs (M5, M1, Studio) was done by an agent following hand rules. Each removal had to:
 - pass a fixed floor (protected paths, personal files, recent writes, git-tracked files, open files, other lanes' worktrees);
 - get an answer from the owning lane or app;
-- prefer that tool's own clean command (`go clean -modcache`, `npm cache clean`, `pnpm store prune`, `brew cleanup`);
+- prefer that tool's own clean command (`npm cache clean`, `pnpm store prune`, `brew cleanup`);
 - defer when the tool was running a build;
 - go to the owner on a card.
 
@@ -47,6 +47,7 @@ Add `internal/verdict` and `sirsi anubis verdict {weigh,record,patterns,learn}`:
 
 ## Limits (A35)
 
-- `InUse` sees open files only at a directory's top level. The 24 h floor covers active trees, but the check alone does not claim "nothing in this tree is open".
+- `InUse` uses `lsof +D` (whole tree) for directories and the file itself for files. Anything but a clean exit-1 with no output (diagnostics, timeout, missing tool) reads as "in use". The 24 h write floor applies to tool-managed caches too.
+- Review 2026-12-20 (codex-pantheon) changes: protected material inside a path, or behind a link, refuses the whole path; git probing fails closed except on a clean "not a git repository" and sees repos nested below the candidate; learning is exact by default (`--generalize` opts in, bare numeric components never become `*`); any applicable refusal wins over a grant; owner answers need `--owner-ref` (a router item that must exist), an owner refusal stands until an owner go reverses it; the store is updated under a file lock. The Go module cache has no cleaner here (Ra's call).
 - Paths outside `$HOME` not covered by `ValidatePath` return `ask` until a verdict is recorded for them. They never return `go` by default.
 - Learning is per machine until step 3 ships.

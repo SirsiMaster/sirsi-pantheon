@@ -24,7 +24,7 @@ sirsi anubis verdict record ~/Development/.worktrees/fw-loadtest-20261208 --nogo
 sirsi anubis verdict record ~/.sirsi/hardware-admin --never --by owner
 ```
 
-This teaches Anubis a verdict. `--by` says who answered: `owner`, or the app or team id. Dated and numbered siblings are learned as one pattern, so the second example above also covers `fw-loadtest-20261209`. Add `--exact` to learn only the one path.
+This teaches Anubis a verdict. `--by` says who answered: `owner`, or the app or team id. A verdict covers exactly the path you name. Add `--generalize` to also cover its dated and numbered siblings (so a verdict on `fw-loadtest-20261208` also covers `fw-loadtest-20261209`). An `--by owner` answer must carry `--owner-ref <router item id>`; an owner no-go stands until an owner go reverses it, and a no-go always beats a matching go.
 
 ```bash
 sirsi anubis verdict patterns

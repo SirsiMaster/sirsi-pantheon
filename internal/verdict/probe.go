@@ -1,11 +1,15 @@
 package verdict
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/cleaner"
@@ -24,6 +28,8 @@ func DefaultProbe() (Probe, error) {
 		Home:        home,
 		Now:         time.Now,
 		Validate:    cleaner.ValidatePath,
+		Resolve:     filepath.EvalSymlinks,
+		Contains:    containsProtected,
 		NewestWrite: newestWrite,
 		GitTracked:  gitTracked,
 		InUse:       inUse,
@@ -57,44 +63,93 @@ func newestWrite(path string, depth int) (time.Time, error) {
 	return newest, nil
 }
 
+// gitTracked reports whether path is, holds, or sits in tracked git material.
+// Only a clean "not a git repository" answer and a clean empty listing count as
+// untracked; a missing git, timeout, dubious-ownership or corrupt-index error
+// all read as tracked. Repositories nested below path (including linked
+// worktrees, whose .git is a file) also count.
 func gitTracked(path string) bool {
+	if _, err := exec.LookPath("git"); err != nil {
+		return true
+	}
+	deadline := time.Now().Add(probeTimeout)
+	nested := false
+	walkErr := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return context.DeadlineExceeded
+		}
+		if d.Name() == ".git" {
+			nested = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if nested || walkErr != nil {
+		return true
+	}
 	dir := path
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		dir = filepath.Dir(path)
 	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return true
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	// Outside any repository git exits non-zero: nothing there is tracked.
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--", path).Output()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "--", path)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return true
 	}
-	return err == nil && len(out) > 0
+	if err != nil {
+		return !strings.Contains(stderr.String(), "not a git repository")
+	}
+	return len(out) > 0
 }
 
-// inUse reports an open file directly inside path (lsof +d, one level). It
-// does not see handles deeper in the tree; the recent-write floor covers
-// active trees.
+// containsProtected walks path and returns the first protected entry or link
+// target inside it. A walk that cannot finish refuses (fail closed).
+func containsProtected(path string) error {
+	deadline := time.Now().Add(probeTimeout)
+	return filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("scan of %s timed out", path)
+		}
+		return cleaner.ValidatePath(p) // resolves links to their targets too
+	})
+}
+
+// inUse reports an open handle on path itself or anywhere under it: +D walks
+// the whole tree for a directory; a regular file is the lsof operand itself.
 func inUse(path string) bool {
-	return matches("lsof", "-t", "+d", path)
+	flag := "+D"
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		flag = "--"
+	}
+	return matches("lsof", "-t", flag, path)
 }
 
 func running(pattern string) bool {
 	return matches("pgrep", "-f", pattern)
 }
 
-// matches runs a lookup that exits 0 on a match and 1 on none. Anything else
-// (missing tool, timeout, error) counts as a match: fail closed.
+// matches runs a lookup that exits 0 on a match and 1 on none. Only exit 1 with
+// empty stdout and stderr is a clean no-match: lsof also exits 1 when it printed
+// diagnostics (it could not look everywhere), and that, a missing tool, a
+// timeout or any other error counts as a match: fail closed.
 func matches(name string, args ...string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	err := exec.CommandContext(ctx, name, args...).Run()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil {
-		return false
-	}
-	return true
+	// lsof +D can exit 1 while still listing holders, so any output is a match too.
+	return !(errors.As(err, &exit) && exit.ExitCode() == 1 && ctx.Err() == nil && stderr.Len() == 0 && stdout.Len() == 0)
 }

@@ -63,9 +63,11 @@ type Probe struct {
 	Home        string
 	Now         func() time.Time
 	Validate    func(path string) error                         // protected-path check
+	Resolve     func(path string) (string, error)               // symlink-resolved real path
+	Contains    func(path string) error                         // error if anything under path is protected
 	NewestWrite func(path string, depth int) (time.Time, error) // newest mtime, depth-limited
 	GitTracked  func(path string) bool                          // any tracked file at or under path
-	InUse       func(path string) bool                          // open handle at the path's top level
+	InUse       func(path string) bool                          // open handle at or anywhere under the path
 	Running     func(pattern string) bool                       // a process matching pattern is running
 }
 
@@ -89,31 +91,45 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err := p.Validate(abs); err != nil {
 		return refuse(v, "protected path: "+err.Error())
 	}
-	for _, dir := range personal {
-		if under(norm, "~/"+dir) {
-			return refuse(v, "personal folder ~/"+dir+" is out of scope")
+	// The path as the filesystem sees it: a link to protected, personal or
+	// never-listed material is judged by its target.
+	real, err := p.Resolve(abs)
+	if err != nil {
+		return refuse(v, "cannot resolve path: "+err.Error())
+	}
+	if err := p.Validate(real); err != nil {
+		return refuse(v, "protected target: "+err.Error())
+	}
+	// Anything protected INSIDE the path (a parent of protected material, or a
+	// link in the tree pointing at it) refuses the whole path.
+	if err := p.Contains(real); err != nil {
+		return refuse(v, "contains protected material: "+err.Error())
+	}
+	for _, n := range []string{norm, Normalize(real, p.Home)} {
+		for _, dir := range personal {
+			if under(n, "~/"+dir) {
+				return refuse(v, "personal folder ~/"+dir+" is out of scope")
+			}
+		}
+		for _, never := range s.Never {
+			if under(n, never) {
+				return refuse(v, "on the never list: "+never)
+			}
 		}
 	}
-	for _, never := range s.Never {
-		if under(norm, never) {
-			return refuse(v, "on the never list: "+never)
-		}
+	// A tool-managed cache is cleaned BY its tool, but the tool does not make
+	// an actively written tree safe: the recent-write floor applies to all.
+	newest, err := p.NewestWrite(abs, 2)
+	if err != nil {
+		return refuse(v, "cannot read modification times: "+err.Error())
 	}
-	// A path with its own clean command is cleaned BY its tool, which manages
-	// its own live writes; the recent-write floor applies to everything else.
-	if !hasNative {
-		newest, err := p.NewestWrite(abs, 2)
-		if err != nil {
-			return refuse(v, "cannot read modification times: "+err.Error())
-		}
-		if p.Now().Sub(newest) < RecentWindow {
-			return refuse(v, "written in the last 24 hours ("+newest.Format(time.RFC3339)+")")
-		}
+	if p.Now().Sub(newest) < RecentWindow {
+		return refuse(v, "written in the last 24 hours ("+newest.Format(time.RFC3339)+")")
 	}
-	if p.GitTracked(abs) {
+	if p.GitTracked(real) { // probes get the real path: lsof reports real paths only
 		return refuse(v, "holds git-tracked files (source or another lane's worktree)")
 	}
-	if p.InUse(abs) {
+	if p.InUse(real) {
 		return refuse(v, "a process has a file open in it")
 	}
 

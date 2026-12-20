@@ -24,7 +24,7 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 
 - `Store.Record` adds a verdict. An answer from `owner` weighs 10 and an answer from a lane weighs 1. Confidence is `(go+1)/(go+nogo+2)`.
 - One owner yes reaches 0.92. A lane needs 8 consistent answers to reach 0.90.
-- `Generalize` replaces dates, build numbers and hashes with `*`, so a verdict on `fw-loadtest-20261208` also covers `fw-loadtest-20261209`. Pass `exact` to learn only the one path.
+- `Generalize` replaces dates, build numbers and hashes with `*`, so a verdict on `fw-loadtest-20261208` also covers `fw-loadtest-20261209`. It is opt-in (`generalize`); the default learns the exact path, and a component that is only a number or hash is never turned into `*`.
 - `TakeSnapshot` and `Growth` learn where a machine's disk space goes between runs. They never measure personal folders.
 
 ## Tool-owned caches
@@ -40,6 +40,6 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 
 ## Known limits
 
-- `InUse` sees open files only at the top level of a directory (`lsof +d`). The recent-write floor is what covers active trees.
+- `InUse` walks the whole tree (`lsof +D`) or uses the file as the operand; exit 1 with output or diagnostics counts as in use. `Weigh` hands probes the symlink-resolved path.
 - Paths outside `$HOME` that `ValidatePath` does not protect return `ask`, never `go`, until a verdict is recorded for them.
 - A pattern learned on one Mac is not yet shared with other Macs. Fleet sharing belongs to Scarab and Scales.

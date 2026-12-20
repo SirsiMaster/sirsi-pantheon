@@ -12,7 +12,6 @@ type Native struct {
 }
 
 var natives = []Native{
-	{"~/go/pkg/mod", "go clean -modcache", `go (build|test|run|vet|mod|generate)`},
 	{"~/Library/Caches/go-build", "go clean -cache", `go (build|test|run|vet|generate)`},
 	{"~/.npm", "npm cache clean --force", `npm (install|ci|run|exec|update)`},
 	{"~/Library/pnpm", "pnpm store prune", `pnpm (install|add|run|update)`},
