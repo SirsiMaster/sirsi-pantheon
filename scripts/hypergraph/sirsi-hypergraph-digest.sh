@@ -146,7 +146,7 @@ EGRESS_SAFE = {
   "totals",                  # counts only
   "per_type_event_counts",   # event-type mix; no repo or host identity
   "anchors",                 # counts only
-  "anchor_health",           # verdict + reason; reason text is path-scrubbed below
+  "anchor_health",           # verdict + reason; all string fields path-scrubbed below (projection_path broke the M5)
   "step_cost_ms",            # timings
   "digest_sha256",           # hash of the whole body
   "structure_summary",       # counts + max age; names no repo
@@ -164,9 +164,11 @@ if _unclassified:
         "Every field must be declared EGRESS_SAFE or LOCAL_ONLY before it can ship.")
 
 _home = os.path.expanduser("~")
-# anchor_health.reason is EGRESS_SAFE free text that can name a path under $HOME.
-if isinstance(_health.get("reason"), str):
-    _health["reason"] = _health["reason"].replace(_home, "~")
+# anchor_health is EGRESS_SAFE but its string fields can name paths under $HOME
+# (reason; projection_path on the M5), so scrub every top-level string value.
+for _k, _v in _health.items():
+    if isinstance(_v, str):
+        _health[_k] = _v.replace(_home, "~")
 payload = json.dumps(body, sort_keys=True, separators=(",",":"))
 # H8 is an EGRESS guard, so it checks only EGRESS_SAFE fields. Checking the whole
 # body made it unsatisfiable whenever a LOCAL_ONLY field named a path under $HOME

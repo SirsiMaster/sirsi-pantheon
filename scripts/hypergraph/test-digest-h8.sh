@@ -12,7 +12,7 @@ cat >"$H/.local/bin/hypergraph" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
   "status --repo") echo '{"events":3,"projected_repos":{"sirsi://x":3},"projected_types":{"a":3},"structure_freshness":[{"repo":"'"$HOME"'/Development/x","age_days":1}]}' ;;
-  "hcs check") echo '{"healthy":false,"reason":"node refused; see '"$HOME"'/.sirsi/hedera.log"}' ;;
+  "hcs check") echo '{"healthy":false,"reason":"node refused; see '"$HOME"'/.sirsi/hedera.log","projection_path":"'"$HOME"'/.sirsi/hypergraph/projection.db"}' ;;
   "hcs status") echo "2 / 3 events anchored" ;;
 esac
 STUB
@@ -31,6 +31,7 @@ safe = {"schema","produced_at","totals","per_type_event_counts","anchors","ancho
 leak = json.dumps({k: v for k, v in body.items() if k in safe})
 assert home not in leak and "h8user" not in leak, leak
 assert body["anchor_health"]["reason"] == "node refused; see ~/.sirsi/hedera.log", body["anchor_health"]
+assert body["anchor_health"]["projection_path"] == "~/.sirsi/hypergraph/projection.db", body["anchor_health"]
 PY
 
 # Negative: the home path in an EGRESS_SAFE field must still be refused.
