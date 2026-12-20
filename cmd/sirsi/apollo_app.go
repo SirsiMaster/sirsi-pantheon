@@ -32,8 +32,9 @@ func setApolloAppDependencies(deps apolloAppDependencies) {
 }
 
 func runInstalledApolloAppChat(cmd *cobra.Command, messages []apollo.ChatMessage) error {
-	if !cmd.Flags().Changed("precision") || !cmd.Flags().Changed("mode") {
-		return fmt.Errorf("installed Qwen requires explicit --precision %s and --mode plain|flash-max|mlx-certified (flash aliases flash-max)", apollo.InstalledAppPrecision)
+	mode := apolloMode
+	if !cmd.Flags().Changed("mode") {
+		mode = "flash"
 	}
 	// Native conversation IDs do not apply to the app's OpenAI text request.
 	// Refuse rather than silently imply authenticated native-session binding.
@@ -46,7 +47,7 @@ func runInstalledApolloAppChat(cmd *cobra.Command, messages []apollo.ChatMessage
 		return fmt.Errorf("locate installed Apollo app: %w", err)
 	}
 	result, err := deps.chat(cmd.Context(), home, apollo.InstalledAppRequest{
-		Model: apolloModelID, Precision: apolloPrecision, Mode: apolloMode,
+		Model: apolloModelID, Mode: mode,
 		Messages: messages, MaxOutputTokens: apolloMaxOutput,
 	})
 	if err != nil {

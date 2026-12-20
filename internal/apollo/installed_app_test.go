@@ -11,50 +11,104 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 type appRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f appRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+const fixtureRoute = InstalledAppModel + "@apollo:2.3.14"
+
+var fixtureModelList = `{"data":[{"id":"` + InstalledAppModel + `","model":"` + InstalledAppModel + `","engine":"apollo:2.3.33","backend":"apollo"}]}`
+
 func appRequestFixture() InstalledAppRequest {
-	return InstalledAppRequest{Model: "qwen3.5-9b", Mode: "plain", Precision: InstalledAppPrecision, MaxOutputTokens: 64, Messages: []ChatMessage{{Role: "user", Content: "fixture only"}}}
+	return InstalledAppRequest{Model: InstalledAppModel, Mode: "plain", MaxOutputTokens: 64, Messages: []ChatMessage{{Role: "user", Content: "fixture only"}}}
 }
 
-func appResponseFixture(tier string) string {
-	drafter := `"Apollo head apollo-qwen3.5-9b-mtp-clean-s416-smart4"`
-	if tier == "plain" {
+func appResponseFixture(mode string) string {
+	drafter := `"Apollo head fixture"`
+	if mode == "plain" {
 		drafter = "null"
 	}
-	return `{"model":"` + InstalledAppModel + `","apollo":{"model":"` + InstalledAppModel + `","engine":"apollo-qwen","tier":"` + tier + `","drafter":` + drafter + `},"choices":[{"index":0,"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`
+	return `{"model":"` + InstalledAppModel + `","apollo":{"mode":"` + mode + `","arithmetic":"MLX-certified","exact":true,"guarantee":"exact","drafter":` + drafter + `},"choices":[{"index":0,"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`
+}
+
+// fakeApp is an in-process stand-in for the installed app. It never opens a
+// socket, so no test can reach the real loopback port.
+type fakeApp struct {
+	t                    *testing.T
+	list                 string
+	listStatus, chatCode int
+	chat                 string
+	gets, posts          int
+	wire                 installedAppWireRequest
+}
+
+func newFakeApp(t *testing.T, chat string) *fakeApp {
+	return &fakeApp{t: t, list: fixtureModelList, listStatus: 200, chatCode: 200, chat: chat}
+}
+
+func (f *fakeApp) client() *http.Client {
+	return &http.Client{Transport: appRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" {
+			f.t.Fatalf("credential sent: %v", r)
+		}
+		reply := func(code int, body string) (*http.Response, error) {
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.String() == installedAppEndpoint+"/models":
+			f.gets++
+			return reply(f.listStatus, f.list)
+		case r.Method == http.MethodPost && r.URL.String() == installedAppEndpoint+"/chat/completions":
+			f.posts++
+			if err := json.NewDecoder(r.Body).Decode(&f.wire); err != nil {
+				f.t.Fatal(err)
+			}
+			return reply(f.chatCode, f.chat)
+		}
+		f.t.Fatalf("unbound request: %s %s", r.Method, r.URL)
+		return nil, nil
+	})}
 }
 
 func TestInstalledAppModesWireAndResponse(t *testing.T) {
-	for _, tc := range []struct{ mode, tier string }{{"plain", "plain"}, {"flash", "flash-max"}, {"flash-max", "flash-max"}, {"mlx-certified", "mlx-certified"}} {
-		t.Run(tc.mode, func(t *testing.T) {
+	for _, mode := range []string{"plain", "flash"} {
+		t.Run(mode, func(t *testing.T) {
 			in := appRequestFixture()
-			in.Mode = tc.mode
-			calls := 0
-			client := &http.Client{Transport: appRoundTrip(func(r *http.Request) (*http.Response, error) {
-				calls++
-				if r.URL.String() != installedAppEndpoint+"/chat/completions" || r.Method != "POST" || r.Header.Get("Authorization") != "" {
-					t.Fatalf("unbound request: %v", r)
-				}
-				var wire installedAppWireRequest
-				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
-					t.Fatal(err)
-				}
-				if wire.Model != fixtureRoute || wire.Apollo.Mode != tc.tier || wire.Stream || wire.Temperature != 0 || wire.Template.EnableThinking || wire.MaxTokens != 64 {
-					t.Fatalf("wire = %+v", wire)
-				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(appResponseFixture(tc.tier))), Header: make(http.Header)}, nil
-			})}
-			got, err := chatInstalledApp(context.Background(), client, fixtureRoute, in)
+			in.Mode = mode
+			app := newFakeApp(t, appResponseFixture(mode))
+			got, err := chatInstalledApp(context.Background(), app.client(), in)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if calls != 1 || got.Route != fixtureRoute || got.Tier != tc.tier || got.Mode != tc.mode || got.Precision != InstalledAppPrecision || got.Text != "fixture answer" || got.AdmissionOwner != "installed Apollo service" || got.Guarantee != "" || got.Exact != nil {
-				t.Fatalf("calls=%d result=%+v", calls, got)
+			w := app.wire
+			if app.gets != 1 || app.posts != 1 || w.Model != InstalledAppModel || w.Apollo.Mode != mode || w.Stream || w.Temperature != 0 || w.MaxTokens != 64 {
+				t.Fatalf("gets=%d posts=%d wire=%+v", app.gets, app.posts, w)
+			}
+			if got.Route != InstalledAppModel || got.Tier != mode || got.Mode != mode || got.Text != "fixture answer" || got.Guarantee != "exact" || !got.Exact || got.AdmissionOwner != "installed Apollo service" {
+				t.Fatalf("result=%+v", got)
+			}
+		})
+	}
+}
+
+func TestInstalledAppAcceptsOnlySharedModelNames(t *testing.T) {
+	for name, model := range map[string]string{"exact": InstalledAppModel, "versioned": InstalledAppModel + "@apollo:2.3.33"} {
+		t.Run(name, func(t *testing.T) {
+			app := newFakeApp(t, strings.Replace(appResponseFixture("plain"), `"model":"`+InstalledAppModel+`"`, `"model":"`+model+`"`, 1))
+			if _, err := chatInstalledApp(context.Background(), app.client(), appRequestFixture()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for name, model := range map[string]string{"foreign": "mlx-community/gemma-4-12B-it-8bit", "retired": "mlx-community/Qwen3.5-9B-4bit", "other suffix": InstalledAppModel + "@mlx-lm", "prefix only": InstalledAppModel + "x"} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			app := newFakeApp(t, strings.Replace(appResponseFixture("plain"), `"model":"`+InstalledAppModel+`"`, `"model":"`+model+`"`, 1))
+			if _, err := chatInstalledApp(context.Background(), app.client(), appRequestFixture()); err == nil {
+				t.Fatalf("accepted reply from %s", model)
 			}
 		})
 	}
@@ -65,11 +119,13 @@ func TestInstalledAppRequestRefusalsBeforeHTTP(t *testing.T) {
 		name   string
 		mutate func(*InstalledAppRequest)
 	}{
-		{"Gemma", func(r *InstalledAppRequest) { r.Model = "mlx-community/gemma-4-12B-it-8bit" }},
+		{"other Gemma", func(r *InstalledAppRequest) { r.Model = "mlx-community/gemma-4-12B-it-8bit" }},
+		{"retired Qwen", func(r *InstalledAppRequest) { r.Model = "mlx-community/Qwen3.5-9B-4bit" }},
+		{"retired short alias", func(r *InstalledAppRequest) { r.Model = "qwen3.5-9b" }},
 		{"foreign model", func(r *InstalledAppRequest) { r.Model = "qwen3.8-27b" }},
-		{"wrong precision", func(r *InstalledAppRequest) { r.Precision = "Q8" }},
-		{"empty precision", func(r *InstalledAppRequest) { r.Precision = "" }},
 		{"omitted mode", func(r *InstalledAppRequest) { r.Mode = "" }},
+		{"retired flash-max", func(r *InstalledAppRequest) { r.Mode = "flash-max" }},
+		{"retired mlx-certified", func(r *InstalledAppRequest) { r.Mode = "mlx-certified" }},
 		{"unsupported mode", func(r *InstalledAppRequest) { r.Mode = "auto" }},
 		{"zero output", func(r *InstalledAppRequest) { r.MaxOutputTokens = 0 }},
 		{"excess output", func(r *InstalledAppRequest) { r.MaxOutputTokens = 4097 }},
@@ -81,9 +137,12 @@ func TestInstalledAppRequestRefusalsBeforeHTTP(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := appRequestFixture()
 			tc.mutate(&in)
-			client := &http.Client{Transport: appRoundTrip(func(*http.Request) (*http.Response, error) { t.Fatal("invalid request reached HTTP"); return nil, nil })}
-			if _, err := chatInstalledApp(context.Background(), client, fixtureRoute, in); err == nil {
+			app := newFakeApp(t, appResponseFixture("plain"))
+			if _, err := chatInstalledApp(context.Background(), app.client(), in); err == nil {
 				t.Fatal("accepted unsupported request")
+			}
+			if app.gets != 0 || app.posts != 0 {
+				t.Fatalf("invalid request reached HTTP: gets=%d posts=%d", app.gets, app.posts)
 			}
 		})
 	}
@@ -95,11 +154,13 @@ func TestInstalledAppResponseRefusals(t *testing.T) {
 		name, body string
 		status     int
 	}{
-		{"model drift", strings.Replace(base, InstalledAppModel, "foreign", 1), 200},
-		{"tier drift", strings.Replace(base, `"tier":"plain"`, `"tier":"flash-max"`, 1), 200},
-		{"plain drafter", strings.Replace(base, `"drafter":null`, `"drafter":"head"`, 1), 200},
-		{"missing drafter", strings.Replace(base, `,"drafter":null`, "", 1), 200},
-		{"engine drift", strings.Replace(base, "apollo-qwen", "mlx-lm", 1), 200},
+		{"wrong mode", strings.Replace(base, `"mode":"plain"`, `"mode":"flash"`, 1), 200},
+		{"missing mode", strings.Replace(base, `"mode":"plain",`, "", 1), 200},
+		{"exact false", strings.Replace(base, `"exact":true`, `"exact":false`, 1), 200},
+		{"exact missing", strings.Replace(base, `"exact":true,`, "", 1), 200},
+		{"guarantee not exact", strings.Replace(base, `"guarantee":"exact"`, `"guarantee":"deterministic"`, 1), 200},
+		{"guarantee missing", strings.Replace(base, `"guarantee":"exact",`, "", 1), 200},
+		{"foreign model", strings.Replace(base, `"model":"`+InstalledAppModel+`"`, `"model":"foreign"`, 1), 200},
 		{"missing content", strings.Replace(base, `"content":"fixture answer"`, `"other":"fixture answer"`, 1), 200},
 		{"incomplete", strings.Replace(base, `"finish_reason":"stop"`, `"finish_reason":null`, 1), 200},
 		{"tool output", strings.Replace(base, `"content":"fixture answer"`, `"content":"fixture answer","tool_calls":[{}]`, 1), 200},
@@ -111,25 +172,66 @@ func TestInstalledAppResponseRefusals(t *testing.T) {
 		{"redirect", base, 307},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := 0
-			client := &http.Client{Transport: appRoundTrip(func(*http.Request) (*http.Response, error) {
-				calls++
-				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: make(http.Header)}, nil
-			})}
-			if _, err := chatInstalledApp(context.Background(), client, fixtureRoute, appRequestFixture()); err == nil {
+			app := newFakeApp(t, tc.body)
+			app.chatCode = tc.status
+			if _, err := chatInstalledApp(context.Background(), app.client(), appRequestFixture()); err == nil {
 				t.Fatal("accepted bad response")
 			}
-			if calls != 1 {
-				t.Fatalf("retried %d times", calls)
+			if app.posts != 1 {
+				t.Fatalf("retried %d times", app.posts)
 			}
 		})
+	}
+}
+
+// A model that is not listed must never get a completion: a completion is what
+// would make Apollo load it ("no model should be automatically loaded").
+func TestInstalledAppSendsNoCompletionUnlessModelListed(t *testing.T) {
+	for _, tc := range []struct {
+		name, list string
+		status     int
+	}{
+		{"not listed", `{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","backend":"apollo"}]}`, 200},
+		{"empty list", `{"data":[]}`, 200},
+		{"wrong backend", `{"data":[{"id":"` + InstalledAppModel + `","backend":"mlx-lm"}]}`, 200},
+		{"retired Qwen only", `{"data":[{"id":"mlx-community/Qwen3.5-9B-4bit","backend":"apollo-qwen"}]}`, 200},
+		{"list refused", fixtureModelList, 503},
+		{"malformed list", `{`, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newFakeApp(t, appResponseFixture("plain"))
+			app.list, app.listStatus = tc.list, tc.status
+			if _, err := chatInstalledApp(context.Background(), app.client(), appRequestFixture()); err == nil || !strings.Contains(err.Error(), "no request sent") {
+				t.Fatalf("err=%v", err)
+			}
+			if app.gets != 1 || app.posts != 0 {
+				t.Fatalf("gets=%d posts=%d: a completion was sent for an unlisted model", app.gets, app.posts)
+			}
+		})
+	}
+}
+
+// The retired model name must not come back.
+func TestInstalledAppModelIsTheSharedGemma(t *testing.T) {
+	if InstalledAppModel != gemma.SharedModel {
+		t.Fatalf("InstalledAppModel = %q, want gemma.SharedModel %q", InstalledAppModel, gemma.SharedModel)
+	}
+	for _, id := range []string{"qwen3.5-9b", "mlx-community/Qwen3.5-9B-4bit", "mlx-community/Qwen3.5-9B-4bit@apollo:2.3.14"} {
+		if IsInstalledAppModel(id) {
+			t.Fatalf("retired model %s accepted", id)
+		}
+	}
+	profile := installedAppProfile("2.3.14")
+	b, _ := json.Marshal(profile)
+	if strings.Contains(strings.ToLower(string(b)), "qwen") || strings.Join(profile.Modes, ",") != "plain,flash" {
+		t.Fatalf("profile still names Qwen or retired modes: %s", b)
 	}
 }
 
 func TestInstalledAppTransportFailureNotRetried(t *testing.T) {
 	calls := 0
 	client := &http.Client{Transport: appRoundTrip(func(r *http.Request) (*http.Response, error) { calls++; return nil, errors.New("fixture disconnect") })}
-	if _, err := chatInstalledApp(context.Background(), client, fixtureRoute, appRequestFixture()); err == nil || calls != 1 {
+	if _, err := chatInstalledApp(context.Background(), client, appRequestFixture()); err == nil || calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, calls)
 	}
 }
@@ -141,7 +243,7 @@ func TestInstalledAppCatalogPreservesGemma(t *testing.T) {
 		t.Fatalf("legacy engine changed: %+v", got)
 	}
 	profile := got[1].InstalledProfile
-	if got[1].ResidentModel != "" || profile == nil || profile.Model != InstalledAppModel || profile.Route != fixtureRoute || profile.Precision != InstalledAppPrecision || got[1].Endpoint != installedAppEndpoint {
+	if got[1].ID != "apollo-app-gemma" || got[1].ResidentModel != "" || profile == nil || profile.Model != InstalledAppModel || profile.Route != fixtureRoute || got[1].Endpoint != installedAppEndpoint {
 		t.Fatalf("unbound app profile %+v", got[1])
 	}
 }
@@ -168,19 +270,22 @@ func TestInstalledAppHTTPTransportCannotLeaveLoopback(t *testing.T) {
 
 func TestInstalledAppCancellationIsNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	calls := 0
+	app := newFakeApp(t, "")
+	inner := app.client().Transport
+	posts := 0
 	client := &http.Client{Transport: appRoundTrip(func(r *http.Request) (*http.Response, error) {
-		calls++
+		if r.Method == http.MethodGet {
+			return inner.RoundTrip(r)
+		}
+		posts++
 		cancel()
 		<-r.Context().Done()
 		return nil, r.Context().Err()
 	})}
-	if _, err := chatInstalledApp(ctx, client, fixtureRoute, appRequestFixture()); err == nil || !errors.Is(err, context.Canceled) || calls != 1 {
-		t.Fatalf("err=%v calls=%d", err, calls)
+	if _, err := chatInstalledApp(ctx, client, appRequestFixture()); err == nil || !errors.Is(err, context.Canceled) || posts != 1 {
+		t.Fatalf("err=%v posts=%d", err, posts)
 	}
 }
-
-const fixtureRoute = InstalledAppModel + "@apollo:2.3.14"
 
 func TestInstalledAppSignatureBinding(t *testing.T) {
 	// An unsigned bundle with a valid version refuses (and so does any Mac without codesign).
@@ -221,13 +326,13 @@ func TestInstalledAppSignatureBinding(t *testing.T) {
 }
 
 func TestInstalledAppModelIDs(t *testing.T) {
-	for _, id := range []string{"qwen3.5-9b", InstalledAppModel, fixtureRoute, InstalledAppModel + "@apollo:2.2.0", InstalledAppModel + "@apollo:2.3.9"} {
+	for _, id := range []string{InstalledAppModel, fixtureRoute, InstalledAppModel + "@apollo:2.2.0", InstalledAppModel + "@apollo:2.3.9"} {
 		if !IsInstalledAppModel(id) {
 			t.Fatalf("missing explicit alias %s", id)
 		}
 		in := appRequestFixture()
 		in.Model = id
-		if wire, err := appWireRequest(in, fixtureRoute); err != nil || wire.Model != fixtureRoute {
+		if wire, err := appWireRequest(in); err != nil || wire.Model != InstalledAppModel {
 			t.Fatalf("%s sent as %q (%v)", id, wire.Model, err)
 		}
 	}
@@ -235,33 +340,5 @@ func TestInstalledAppModelIDs(t *testing.T) {
 		if IsInstalledAppModel(id) {
 			t.Fatalf("accepted %s", id)
 		}
-	}
-}
-
-func TestInstalledAppReportsConsistentGuarantee(t *testing.T) {
-	for _, tc := range []struct {
-		tier, guarantee, exact, want string
-	}{
-		{"flash-max", "deterministic", "false", "deterministic"},
-		{"flash-max", "exact", "true", ""},
-		{"mlx-certified", "exact", "true", "exact"},
-		{"plain", "exact", "false", ""},
-	} {
-		t.Run(tc.tier+"/"+tc.guarantee, func(t *testing.T) {
-			in := appRequestFixture()
-			in.Mode = tc.tier
-			fixture := strings.Replace(appResponseFixture(tc.tier), `"drafter":`,
-				`"guarantee":"`+tc.guarantee+`","exact":`+tc.exact+`,"drafter":`, 1)
-			client := &http.Client{Transport: appRoundTrip(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fixture))}, nil
-			})}
-			got, err := chatInstalledApp(context.Background(), client, fixtureRoute, in)
-			if err != nil || got.Guarantee != tc.want || (got.Exact == nil) != (tc.want == "") {
-				t.Fatalf("result=%+v error=%v", got, err)
-			}
-			if got.Exact != nil && *got.Exact != (tc.exact == "true") {
-				t.Fatalf("exact=%t, expected %s", *got.Exact, tc.exact)
-			}
-		})
 	}
 }

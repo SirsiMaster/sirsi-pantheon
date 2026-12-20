@@ -131,7 +131,7 @@ func Collect(home string) (Catalog, error) {
 }
 
 func withInstalledAppEngine(engines []Engine, profile InstalledAppProfile) []Engine {
-	return append(engines, Engine{ID: "apollo-app-qwen35-9b", MachineID: "this-mac", Name: "Installed Apollo " + profile.Version + " Qwen", Provider: "Apollo", Endpoint: profile.Endpoint, State: "configured", InstalledProfile: &profile})
+	return append(engines, Engine{ID: "apollo-app-gemma", MachineID: "this-mac", Name: "Installed Apollo " + profile.Version + " Gemma", Provider: "Apollo", Endpoint: profile.Endpoint, State: "configured", InstalledProfile: &profile})
 }
 
 // BuildPlan validates a user-selected resource envelope without reserving

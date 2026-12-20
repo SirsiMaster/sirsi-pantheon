@@ -18,16 +18,16 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 const (
-	InstalledAppModel     = "mlx-community/Qwen3.5-9B-4bit"
-	InstalledAppPrecision = "Q4-affine-g64-bf16"
-	installedAppEndpoint  = "http://127.0.0.1:8520/v1"
-	installedAppRevision  = "8b2b98c00a6b4d291155e4890773ca8f769aee53"
-	// Public checkpoint identity, not a transport credential. A named digest
-	// keeps its role distinct from credential-shaped assignment syntax.
-	qwenVocabularySHA256 = "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+	// The shared Gemma. Apollo checks its own checkpoint, tokenizer and template,
+	// so Pantheon pins none of them: the signed app, the model id in the
+	// /v1/models list and the exact-arithmetic fields of the reply are the check.
+	InstalledAppModel    = gemma.SharedModel
+	installedAppEndpoint = "http://127.0.0.1:8520/v1"
 	// The app is bound by its code signature, not per-release file hashes:
 	// bundle id ai.sirsi.apollo, signed by a Developer ID Application leaf
 	// (Apple Developer ID CA) of team 9D382WV988. codesign --strict --deep
@@ -45,32 +45,24 @@ var (
 // InstalledAppProfile is the signed installed app's binding, not a resident-model
 // observation or a numerical certification. Precision includes activation dtype.
 type InstalledAppProfile struct {
-	Version            string   `json:"version"`
-	Model              string   `json:"model"`
-	Route              string   `json:"route"`
-	Precision          string   `json:"precision"`
-	Endpoint           string   `json:"endpoint"`
-	Modes              []string `json:"modes"`
-	CheckpointRevision string   `json:"checkpoint_revision"`
-	TokenizerSHA256    string   `json:"tokenizer_sha256"`
-	TemplateSHA256     string   `json:"template_sha256"`
+	Version  string   `json:"version"`
+	Model    string   `json:"model"`
+	Route    string   `json:"route"`
+	Endpoint string   `json:"endpoint"`
+	Modes    []string `json:"modes"`
 }
 
 func installedAppProfile(version string) InstalledAppProfile {
 	return InstalledAppProfile{
 		Version: version, Model: InstalledAppModel, Route: InstalledAppModel + "@apollo:" + version,
-		Precision: InstalledAppPrecision, Endpoint: installedAppEndpoint,
-		Modes:              []string{"plain", "flash-max", "mlx-certified", "flash"},
-		CheckpointRevision: installedAppRevision,
-		TokenizerSHA256:    qwenVocabularySHA256,
-		TemplateSHA256:     "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+		Endpoint: installedAppEndpoint, Modes: []string{"plain", "flash"},
 	}
 }
 
-// IsInstalledAppModel accepts the short and exact model IDs and any
-// model@apollo:X.Y.Z route. The route is always sent as the installed app's own.
+// IsInstalledAppModel accepts the exact shared model id and any
+// model@apollo:X.Y.Z route. The request itself always names the bare model id.
 func IsInstalledAppModel(model string) bool {
-	return model == "qwen3.5-9b" || model == InstalledAppModel || installedAppRoutePattern.MatchString(model)
+	return model == InstalledAppModel || installedAppRoutePattern.MatchString(model)
 }
 
 // InstalledApp reads only fixed installation locations. It accepts no profile,
@@ -115,8 +107,7 @@ func verifyInstalledApp(bundle string) (string, error) {
 
 type InstalledAppRequest struct {
 	Model           string
-	Precision       string
-	Mode            string
+	Mode            string // "plain" or "flash"
 	Messages        []ChatMessage
 	MaxOutputTokens uint32
 }
@@ -139,33 +130,28 @@ type InstalledAppResult struct {
 	Contract       string `json:"contract"`
 	Route          string `json:"route"`
 	Model          string `json:"model"`
-	Precision      string `json:"precision"`
 	Mode           string `json:"mode"`
 	Tier           string `json:"tier"`
-	Guarantee      string `json:"guarantee,omitempty"`
-	Exact          *bool  `json:"exact,omitempty"`
+	Guarantee      string `json:"guarantee"`
+	Exact          bool   `json:"exact"`
 	Text           string `json:"text"`
 	FinishReason   string `json:"finish_reason"`
 	AdmissionOwner string `json:"admission_owner"`
 }
 
-func appWireRequest(in InstalledAppRequest, route string) (installedAppWireRequest, error) {
+func appWireRequest(in InstalledAppRequest) (installedAppWireRequest, error) {
 	var out installedAppWireRequest
-	if !IsInstalledAppModel(in.Model) || in.Precision != InstalledAppPrecision || in.MaxOutputTokens == 0 || in.MaxOutputTokens > 4096 {
-		return out, fmt.Errorf("Apollo app request requires Qwen3.5-9B, precision %s and 1..4096 output tokens", InstalledAppPrecision)
+	if !IsInstalledAppModel(in.Model) || in.MaxOutputTokens == 0 || in.MaxOutputTokens > 4096 {
+		return out, fmt.Errorf("Apollo app request requires %s and 1..4096 output tokens", InstalledAppModel)
 	}
-	tier := in.Mode
-	if tier == "flash" {
-		tier = "flash-max"
-	}
-	if tier != "plain" && tier != "flash-max" && tier != "mlx-certified" {
-		return out, fmt.Errorf("Apollo app mode must be plain, flash-max (alias flash), or mlx-certified (no tier fallback)")
+	if in.Mode != "plain" && in.Mode != "flash" {
+		return out, fmt.Errorf("Apollo app mode must be plain or flash (no mode fallback)")
 	}
 	if len(in.Messages) != 1 || in.Messages[0].Role != "user" || len(in.Messages[0].Content) == 0 || len(in.Messages[0].Content) > 32768 || !utf8.ValidString(in.Messages[0].Content) {
 		return out, fmt.Errorf("Apollo app requires one UTF-8 user message of 1..32768 bytes")
 	}
-	out.Model, out.Messages, out.MaxTokens = route, in.Messages, in.MaxOutputTokens
-	out.Apollo.Mode = tier
+	out.Model, out.Messages, out.MaxTokens = InstalledAppModel, in.Messages, in.MaxOutputTokens
+	out.Apollo.Mode = in.Mode
 	return out, nil
 }
 
@@ -173,16 +159,15 @@ func appWireRequest(in InstalledAppRequest, route string) (installedAppWireReque
 // or resolves a hostname. Context cancellation closes the request; the existing
 // Apollo service owns model admission/cancellation/cleanup, not native fences.
 func ChatInstalledApp(ctx context.Context, home string, in InstalledAppRequest) (InstalledAppResult, error) {
-	if _, err := appWireRequest(in, ""); err != nil {
+	if _, err := appWireRequest(in); err != nil {
 		return InstalledAppResult{}, err
 	}
-	profile, err := InstalledApp(home)
-	if err != nil {
+	if _, err := InstalledApp(home); err != nil {
 		return InstalledAppResult{}, err
 	}
 	client := installedAppHTTPClient()
 	defer client.CloseIdleConnections()
-	return chatInstalledApp(ctx, client, profile.Route, in)
+	return chatInstalledApp(ctx, client, in)
 }
 
 func installedAppHTTPClient() *http.Client {
@@ -197,10 +182,15 @@ func installedAppHTTPClient() *http.Client {
 
 // The transport seam is private and only tests replace it. The URL is fixed even
 // in fixtures; no production caller can provide an alternate endpoint/client.
-func chatInstalledApp(ctx context.Context, client *http.Client, route string, in InstalledAppRequest) (InstalledAppResult, error) {
+func chatInstalledApp(ctx context.Context, client *http.Client, in InstalledAppRequest) (InstalledAppResult, error) {
 	var result InstalledAppResult
-	wire, err := appWireRequest(in, route)
+	wire, err := appWireRequest(in)
 	if err != nil {
+		return result, err
+	}
+	// GET /v1/models loads nothing. Without a listed shared Gemma no completion
+	// is sent, so a missing model can never trigger a load.
+	if err := installedAppModelListed(ctx, client); err != nil {
 		return result, err
 	}
 	raw, err := json.Marshal(wire)
@@ -230,12 +220,9 @@ func chatInstalledApp(ctx context.Context, client *http.Client, route string, in
 	var body struct {
 		Model  string `json:"model"`
 		Apollo struct {
-			Engine    string          `json:"engine"`
-			Model     string          `json:"model"`
-			Tier      string          `json:"tier"`
-			Drafter   json.RawMessage `json:"drafter"`
-			Guarantee string          `json:"guarantee"`
-			Exact     *bool           `json:"exact"`
+			Mode      string `json:"mode"`
+			Guarantee string `json:"guarantee"`
+			Exact     *bool  `json:"exact"`
 		} `json:"apollo"`
 		Choices []struct {
 			Index   int `json:"index"`
@@ -250,13 +237,16 @@ func chatInstalledApp(ctx context.Context, client *http.Client, route string, in
 	if err := json.Unmarshal(data, &body); err != nil {
 		return result, fmt.Errorf("decode Apollo app response: %w", err)
 	}
-	var drafter string
-	drafterOK := bytes.Equal(bytes.TrimSpace(body.Apollo.Drafter), []byte("null"))
-	if wire.Apollo.Mode != "plain" {
-		drafterOK = json.Unmarshal(body.Apollo.Drafter, &drafter) == nil && drafter != ""
+	// NOT YET CONFIRMED from a live reply: whether the top-level model carries an
+	// "@apollo:<version>" suffix. Both forms are accepted until one is seen.
+	if body.Model != InstalledAppModel && !strings.HasPrefix(body.Model, InstalledAppModel+"@apollo:") {
+		return result, fmt.Errorf("Apollo app answered with model %q, not %s", body.Model, InstalledAppModel)
 	}
-	if body.Model != InstalledAppModel || body.Apollo.Model != InstalledAppModel || body.Apollo.Engine != "apollo-qwen" || body.Apollo.Tier != wire.Apollo.Mode || !drafterOK {
-		return result, fmt.Errorf("Apollo app response model/tier/drafter differs from the explicit binding")
+	if body.Apollo.Mode != wire.Apollo.Mode {
+		return result, fmt.Errorf("Apollo app answered in mode %q, not the requested %q", body.Apollo.Mode, wire.Apollo.Mode)
+	}
+	if body.Apollo.Exact == nil || !*body.Apollo.Exact || body.Apollo.Guarantee != "exact" {
+		return result, fmt.Errorf("Apollo app reply is not marked exact")
 	}
 	if len(body.Choices) != 1 || body.Choices[0].Index != 0 {
 		return result, fmt.Errorf("Apollo app returned an invalid choice set")
@@ -265,12 +255,38 @@ func chatInstalledApp(ctx context.Context, client *http.Client, route string, in
 	if c.Message.Role != "assistant" || c.Message.Content == nil || (len(c.Message.ToolCalls) != 0 && string(c.Message.ToolCalls) != "null" && string(c.Message.ToolCalls) != "[]") || (c.Finish != "stop" && c.Finish != "length") {
 		return result, fmt.Errorf("Apollo app returned an incomplete or unsupported text completion")
 	}
-	// Older Apollo builds can label Flash-Max as exact. A guarantee is
-	// reportable only when the server's fields agree and fit the served tier.
-	guarantee, exact := body.Apollo.Guarantee, body.Apollo.Exact
-	if exact == nil || !((*exact && guarantee == "exact" && body.Apollo.Tier != "flash-max") ||
-		(!*exact && guarantee == "deterministic")) {
-		guarantee, exact = "", nil
+	return InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Route: wire.Model, Model: body.Model, Mode: in.Mode, Tier: body.Apollo.Mode, Guarantee: "exact", Exact: true, Text: *c.Message.Content, FinishReason: c.Finish, AdmissionOwner: "installed Apollo service"}, nil
+}
+
+// installedAppModelListed asks GET /v1/models, which loads nothing, and requires
+// an entry for the shared model served by the "apollo" backend. Engine versions
+// are not compared; they change with every Apollo release.
+func installedAppModelListed(ctx context.Context, client *http.Client) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, installedAppEndpoint+"/models", nil)
+	if err != nil {
+		return fmt.Errorf("prepare Apollo app model list: %w", err)
 	}
-	return InstalledAppResult{Contract: "sirsi.apollo.installed-loopback.v1", Route: wire.Model, Model: body.Model, Precision: in.Precision, Mode: in.Mode, Tier: body.Apollo.Tier, Guarantee: guarantee, Exact: exact, Text: *c.Message.Content, FinishReason: c.Finish, AdmissionOwner: "installed Apollo service"}, nil
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("Apollo app model list failed; no request sent: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Apollo app model list refused: HTTP %d; no request sent", resp.StatusCode)
+	}
+	var list struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Backend string `json:"backend"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list); err != nil {
+		return fmt.Errorf("decode Apollo app model list; no request sent: %w", err)
+	}
+	for _, m := range list.Data {
+		if m.ID == InstalledAppModel && m.Backend == "apollo" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the installed Apollo app does not list %s on its apollo backend; no request sent", InstalledAppModel)
 }
