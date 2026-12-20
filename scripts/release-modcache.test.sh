@@ -41,6 +41,8 @@ check "$T/full" > /dev/null || { echo 'FAIL: restored go.sum must pass' >&2; exi
 # release-prime-modcache.sh must refuse, before any priming, when the installed Ma'at
 # supervisor is missing, not executable, or differs from the commit's admitted-run.py.
 # Temp repo + temp HOME: never the real ~/.local/bin or ~/.sirsi/release-modcache.
+# A git hook exports GIT_DIR; without this the fixture commits would hit the real repo.
+unset $(git rev-parse --local-env-vars)
 P=$T/prime; H=$T/home; mkdir -p "$P/cmd/x" "$P/scripts/maat" "$H/.local/bin"
 printf 'module example.test/p\n\ngo 1.22\n' > "$P/go.mod"; : > "$P/go.sum"
 printf 'package main\n\nfunc main() {}\n' > "$P/cmd/x/main.go"
