@@ -98,7 +98,11 @@ func (rl *Relay) watchImage(ctx context.Context, exe string, start relayImage, i
 		if wait > 0 {
 			wait--
 		}
-		cur, regular, trusted := relayImageStat(exe)
+		stat := relayImageStat
+		if rl.imageStatFn != nil {
+			stat = rl.imageStatFn
+		}
+		cur, regular, trusted := stat(exe)
 		// Missing, unreadable, non-executable or unchanged: nothing to act on.
 		if !regular || cur == start {
 			prev = nil
