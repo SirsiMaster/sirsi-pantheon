@@ -104,6 +104,7 @@ func TestCheckRunnerHealth(t *testing.T) {
 		ghRunners      []GHRunner
 		ghErr          error
 		actionsOK      bool
+		actionsUnknown bool // status page unreadable: operational carries no information
 		wantWedged     []string
 		wantSuppressed []string
 		wantUnknown    []string
@@ -167,13 +168,14 @@ func TestCheckRunnerHealth(t *testing.T) {
 			actionsOK: true,
 		},
 		{
-			// Actions status unreachable → fail-open → treat as operational → genuine wedge fires.
-			// A network failure must NOT suppress a genuine wedge.
-			name:       "Actions status fail-open = wedge fires even when endpoint unreachable",
-			labelPIDs:  map[string]int{labelA: 1150},
-			ghRunners:  []GHRunner{{Name: "m5-sirsi", Status: "offline"}},
-			actionsOK:  true, // defaultActionsOperational returns true on error
-			wantWedged: []string{"m5-sirsi"},
+			// Actions status unreachable: an outage of GitHub itself is the likeliest
+			// cause, so the local runner must not be blamed. Unknown, not wedged.
+			name:           "Actions status unreachable = unknown, never wedged",
+			labelPIDs:      map[string]int{labelA: 1150},
+			ghRunners:      []GHRunner{{Name: "m5-sirsi", Status: "offline"}},
+			actionsOK:      true, // the value an unreadable probe must NOT be trusted for
+			actionsUnknown: true,
+			wantUnknown:    []string{"m5-sirsi"},
 		},
 	}
 
@@ -181,7 +183,7 @@ func TestCheckRunnerHealth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setDiscoverRunnersFn(func() map[string]int { return tc.labelPIDs })
 			setGHRunnersFn(func(string) ([]GHRunner, error) { return tc.ghRunners, tc.ghErr })
-			setActionsOperationalFn(func() bool { return tc.actionsOK })
+			setActionsOperationalFn(func() (bool, bool) { return tc.actionsOK, !tc.actionsUnknown })
 
 			results := CheckRunnerHealth()
 
@@ -275,7 +277,7 @@ func TestProbeRunnerWedge(t *testing.T) {
 		setGHRunnersFn(func(string) ([]GHRunner, error) {
 			return []GHRunner{{Name: "m5-sirsi", Status: "online"}}, nil
 		})
-		setActionsOperationalFn(func() bool { return true })
+		setActionsOperationalFn(func() (bool, bool) { return true, true })
 		f := ProbeRunnerWedge()
 		if !f.OK {
 			t.Errorf("expected OK, got: %v", f.Detail)
@@ -287,7 +289,7 @@ func TestProbeRunnerWedge(t *testing.T) {
 		setGHRunnersFn(func(string) ([]GHRunner, error) {
 			return []GHRunner{{Name: "m5-sirsi", Status: "offline"}}, nil
 		})
-		setActionsOperationalFn(func() bool { return true }) // operational → genuine wedge
+		setActionsOperationalFn(func() (bool, bool) { return true, true }) // operational → genuine wedge
 		f := ProbeRunnerWedge()
 		if f.OK {
 			t.Error("expected not-OK for wedged runner")
@@ -319,7 +321,7 @@ func TestProbeRunnerWedge(t *testing.T) {
 				{Name: "m5-sirsi-2", Status: "offline", Busy: true},
 			}, nil
 		})
-		setActionsOperationalFn(func() bool { return false }) // major_outage
+		setActionsOperationalFn(func() (bool, bool) { return false, true }) // major_outage
 		f := ProbeRunnerWedge()
 		if !f.OK {
 			t.Errorf("expected OK (suppressed) during Actions outage, got not-OK: %v", f.Detail)
@@ -335,7 +337,7 @@ func TestProbeRunnerWedge(t *testing.T) {
 	t.Run("GH API error = OK (fail-open)", func(t *testing.T) {
 		setDiscoverRunnersFn(func() map[string]int { return map[string]int{labelA: 1150} })
 		setGHRunnersFn(func(string) ([]GHRunner, error) { return nil, errors.New("api error") })
-		setActionsOperationalFn(func() bool { return true })
+		setActionsOperationalFn(func() (bool, bool) { return true, true })
 		f := ProbeRunnerWedge()
 		if !f.OK {
 			t.Errorf("expected OK when API fails (fail-open), got: %v", f.Detail)
@@ -347,24 +349,28 @@ func TestProbeRunnerWedge(t *testing.T) {
 		setGHRunnersFn(func(string) ([]GHRunner, error) {
 			return []GHRunner{{Name: "m5-sirsi", Status: "offline"}}, nil
 		})
-		setActionsOperationalFn(func() bool { return true })
+		setActionsOperationalFn(func() (bool, bool) { return true, true })
 		f := ProbeRunnerWedge()
 		if !f.OK {
 			t.Errorf("expected OK for cleanly-stopped runner (no PID), got: %v", f.Detail)
 		}
 	})
 
-	t.Run("Actions status fail-open = still wedge if endpoint unreachable", func(t *testing.T) {
-		// If the githubstatus endpoint is unreachable, defaultActionsOperational returns
-		// true (fail-open). A network error must NOT suppress a genuine wedge.
+	t.Run("Actions status unreachable = no wedge alarm, no blame", func(t *testing.T) {
+		// If the githubstatus endpoint is unreachable, the probe says "don't know".
+		// That is correlated with GitHub being down, so the local runner is not
+		// accused: the finding is OK, titled nothing, and says no verdict.
 		setDiscoverRunnersFn(func() map[string]int { return map[string]int{labelA: 1150} })
 		setGHRunnersFn(func(string) ([]GHRunner, error) {
 			return []GHRunner{{Name: "m5-sirsi", Status: "offline"}}, nil
 		})
-		setActionsOperationalFn(func() bool { return true }) // fail-open default
+		setActionsOperationalFn(func() (bool, bool) { return true, false })
 		f := ProbeRunnerWedge()
-		if f.OK {
-			t.Error("expected wedge alarm (fail-open on status → treat as operational → wedge fires)")
+		if !f.OK || f.Title != "" {
+			t.Errorf("expected OK with no alert title when the status page is unreadable, got OK=%v title=%q", f.OK, f.Title)
+		}
+		if !strings.Contains(f.Detail, "no verdict") {
+			t.Errorf("expected 'no verdict' in detail, got: %q", f.Detail)
 		}
 	})
 }

@@ -1,0 +1,1 @@
+- Fix the CI runner wedge check blaming the local runner when GitHub's Actions status page cannot be read: an unreadable page now gives no verdict (`RunnerStateUnknown`) instead of "operational", so a GitHub outage is no longer reported as a wedged local runner. Refs: A35.

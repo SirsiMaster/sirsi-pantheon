@@ -63,7 +63,8 @@ type GHRunner struct {
 type RunnerHealthState int
 
 const (
-	// RunnerStateUnknown — GH API unavailable; cannot make a verdict.
+	// RunnerStateUnknown — GH API or the Actions status page unavailable; cannot
+	// make a verdict (never reported as wedged or suppressed).
 	RunnerStateUnknown RunnerHealthState = iota
 	// RunnerStateHealthy — runner status is consistent (online, or stopped).
 	RunnerStateHealthy
@@ -213,21 +214,25 @@ func defaultGHRunners(repo string) ([]GHRunner, error) {
 }
 
 // actionsOperationalFn probes the GitHub Actions component status (Rule A16/A21).
-// Returns true when the Actions component is fully operational, false when
-// degraded or in outage. Fail-open: returns true on any error so a network
-// failure does NOT suppress a genuine wedge alarm.
+// Returns (operational, known). known is false when the status page could not
+// be read or parsed, or has no "Actions" component: then operational carries
+// no information and the caller must not attribute a wedge (or an outage) to
+// anyone. A failed probe is correlated with GitHub itself being down, so
+// reading it as "operational" would blame the local runner in exactly the
+// window where the two are hardest to tell apart (A35: scope the check to the
+// claim).
 var (
 	actionsOperationalMu sync.RWMutex
 	actionsOperationalFn = defaultActionsOperational
 )
 
-func getActionsOperationalFn() func() bool {
+func getActionsOperationalFn() func() (operational, known bool) {
 	actionsOperationalMu.RLock()
 	defer actionsOperationalMu.RUnlock()
 	return actionsOperationalFn
 }
 
-func setActionsOperationalFn(fn func() bool) {
+func setActionsOperationalFn(fn func() (operational, known bool)) {
 	actionsOperationalMu.Lock()
 	defer actionsOperationalMu.Unlock()
 	if fn == nil {
@@ -236,30 +241,31 @@ func setActionsOperationalFn(fn func() bool) {
 	actionsOperationalFn = fn
 }
 
-// defaultActionsOperational fetches githubstatus.com and returns true iff the
-// "Actions" component reports "operational". Fail-open (returns true) on any
-// fetch or parse error — a network failure must NOT suppress a genuine wedge.
-func defaultActionsOperational() bool {
+// defaultActionsOperational fetches githubstatus.com. operational is true iff
+// the "Actions" component reports "operational"; known is false on any fetch,
+// read, parse or missing-component failure (the answer is then "don't know",
+// not "fine").
+func defaultActionsOperational() (operational, known bool) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Get(githubStatusURL)
 	if err != nil {
-		return true // fail-open
+		return false, false
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return true
+		return false, false
 	}
 	var sr ghStatusResponse
 	if err := json.Unmarshal(body, &sr); err != nil {
-		return true
+		return false, false
 	}
 	for _, c := range sr.Components {
 		if c.Name == "Actions" {
-			return c.Status == "operational"
+			return c.Status == "operational", true
 		}
 	}
-	return true // component not found — fail-open
+	return false, false // component not found
 }
 
 // CheckRunnerHealth returns one RunnerHealth per self-hosted runner found on
@@ -287,8 +293,8 @@ func CheckRunnerHealth() []RunnerHealth {
 
 	// ponytail: single fetch shared across all runners in one pass; only fired
 	// when the first offline-with-PID runner is encountered.
-	actionsOKKnown := false
-	actionsOK := true // default fail-open
+	probed := false
+	actionsOK, actionsKnown := true, false
 
 	var results []RunnerHealth
 	for label, pid := range labelPIDs {
@@ -302,11 +308,14 @@ func CheckRunnerHealth() []RunnerHealth {
 			state = RunnerStateUnknown
 		case pid > 0 && gh.Status == "offline":
 			// Potential wedge — need the Actions component status to decide.
-			if !actionsOKKnown {
-				actionsOK = getActionsOperationalFn()()
-				actionsOKKnown = true
+			if !probed {
+				actionsOK, actionsKnown = getActionsOperationalFn()()
+				probed = true
 			}
-			if actionsOK {
+			if !actionsKnown {
+				// Could not read the status page: neither wedged nor suppressed.
+				state = RunnerStateUnknown
+			} else if actionsOK {
 				state = RunnerStateWedged
 			} else {
 				state = RunnerStateSuppressed
@@ -362,7 +371,11 @@ func ProbeRunnerWedge() Finding {
 			suppressed = append(suppressed, r)
 			details = append(details, fmt.Sprintf("%s: PID %d alive, GH=offline, Actions=degraded/outage (suppressed)", r.Name, r.ListenerPID))
 		case RunnerStateUnknown:
-			details = append(details, fmt.Sprintf("%s: PID %d, GH=unknown (API unavailable)", r.Name, r.ListenerPID))
+			gh := r.GHStatus
+			if gh == "" {
+				gh = "unknown"
+			}
+			details = append(details, fmt.Sprintf("%s: PID %d, GH=%s, no verdict (GitHub API or Actions status page unavailable)", r.Name, r.ListenerPID, gh))
 		default:
 			busy := ""
 			if r.GHBusy {
