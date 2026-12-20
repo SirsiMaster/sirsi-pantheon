@@ -541,8 +541,13 @@ func WakePassFiltered(routerRoot string, now time.Time, allow func(work.Item) bo
 		}
 
 		if health.ConsumerDelivered {
-			// Declared consumer path: not an outage, not spawnable here, and no
-			// annotation to write.
+			// Declared consumer path: not an outage and not spawnable here. An item
+			// an earlier pass marked wake-unavailable carries a FALSE mark for this
+			// lane: clear it once (same only-on-change rule as the armed branch, so
+			// a steady state writes nothing).
+			if item.WakeStatus == WakeStatusUnavailable {
+				setWake(item.ID, work.WakeAnnotation{Status: WakeStatusArmed})
+			}
 			rep.Armed = append(rep.Armed, WakeOutcome{ItemID: item.ID, AgentID: agentID, Detail: health.Detail})
 			continue
 		}
