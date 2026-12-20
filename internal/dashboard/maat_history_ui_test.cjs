@@ -70,11 +70,12 @@ test('disk growth presents exact safe measurements and refuses rounded integers'
  assert.match(normal,/not guaranteed reclaimable/);assert.match(normal,/no cleanup is authorized/);
  const unsafe=JSON.parse('{"schema":"sirsi.maat.disk-growth-alert.v1","before_at":"a","after_at":"b","before_allocated_bytes":10,"after_allocated_bytes":9007199254740993,"bytes_per_day":9007199254740993,"threshold_bytes_per_day":1,"max_depth":0,"excluded_count":0}');
  const basis=ui.caseBasis({disk_growth_alert:unsafe});assert.match(basis,/exact measurements unavailable/);assert.doesNotMatch(basis,/9007199254740992/);
- const receipt=ui.caseReceiptJSON({disk_growth_alert:unsafe});assert.match(receipt,/Exact integer unavailable/);assert.doesNotMatch(receipt,/9007199254740992/);
+ const receipt=ui.caseReceiptJSON({disk_growth_alert:unsafe});assert.match(receipt,/Exact number unavailable/);assert.doesNotMatch(receipt,/9007199254740992/);
  assert.match(ui.caseBasis({disk_growth_alert:{schema:'future.v2'}}),/unsupported advisory format/);
- const future=JSON.parse('{"schema":"future.v2","nested":{"observations":[9007199254740993]}}');
+ const future=JSON.parse('{"schema":"future.v2","nested":{"observations":[9007199254740993,1.0000000000000001]}}');
  const futureReceipt=ui.caseReceiptJSON({disk_growth_alert:future});
- assert.match(futureReceipt,/Exact integer unavailable/);assert.doesNotMatch(futureReceipt,/9007199254740992/);
+ assert.match(futureReceipt,/Exact number unavailable/);assert.doesNotMatch(futureReceipt,/9007199254740992/);
+ assert.equal(JSON.parse(futureReceipt).disk_growth_alert.nested.observations[1],'Exact number unavailable in browser; inspect the CLI receipt.');
 });
 
 test('mounted history does not render rounded nested future receipt numbers',async()=>{
@@ -83,7 +84,7 @@ test('mounted history does not render rounded nested future receipt numbers',asy
  global.fetch=async url=>url.startsWith('/api/maat/casebook')?response(p):response({items:[],total:0,withheld:0,coverage:{}});
  const root=new Node('root');let dispose;
  try{dispose=ui.mount(root);for(let i=0;i<10;i++)await Promise.resolve();
-  assert.match(text(root),/unsupported advisory format/);assert.match(text(root),/Exact integer unavailable/);
+  assert.match(text(root),/unsupported advisory format/);assert.match(text(root),/Exact number unavailable/);
   assert.match(text(root),/retained evidence/);assert.doesNotMatch(text(root),/9007199254740992/);
  }finally{if(dispose)dispose();global.document=beforeDoc;global.fetch=beforeFetch}
 });

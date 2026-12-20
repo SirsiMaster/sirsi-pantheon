@@ -104,8 +104,9 @@
  function caseReceiptJSON(c){
   const copy=Object.assign({},c),g=c&&c.disk_growth_alert;
   if(g!==undefined){
+   const known=g&&g.schema==='sirsi.maat.disk-growth-alert.v1';
    const exact=v=>{
-    if(typeof v==='number'&&!Number.isSafeInteger(v))return 'Exact integer unavailable in browser; inspect the CLI receipt.';
+    if(typeof v==='number'&&(!known||!Number.isSafeInteger(v)))return 'Exact number unavailable in browser; inspect the CLI receipt.';
     if(Array.isArray(v))return v.map(exact);
     if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,exact(x)]));
     return v;
