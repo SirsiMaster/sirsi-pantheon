@@ -13,7 +13,9 @@
 package router
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"strconv"
@@ -178,6 +180,9 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 	// This is what bounds a future variant whose gate logic is wrong.
 	eval(gateSpawnCeiling)
 	over, n := spawnCeilingReached(agentID, time.Now())
+	if over && n < 0 { // unreadable/malformed ledger: held closed (reason already logged)
+		return closed(gateSpawnCeiling, "dispatch ledger unusable; ceiling held closed")
+	}
 	if over {
 		if !latch.ceilingLogged {
 			latch.ceilingLogged = true
@@ -271,6 +276,10 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 // disable it (negative control for the exactly-one-spawn test).
 var consumerAdmissionLock = lockConsumerAdmission
 
+// consumerAdmissionLockExisting is the exit cleanup's lock: same flock, never
+// creates the file. A var only as a test seam.
+var consumerAdmissionLockExisting = lockExistingConsumerAdmission
+
 // admitAfterAdoptMiss, when non-nil, runs between the adopt check and the
 // spawn inside admitConsumer. Test seam: widens the race window deterministically.
 var admitAfterAdoptMiss func()
@@ -325,8 +334,8 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
 	return &consumerRun{pid: pid, startedAt: startedAt}
 }
 
-// admitConsumer is the coexistence boundary for dispatchers other than
-// RunWakeLoop's own loop: it holds a blocking per-agent flock across
+// admitConsumer is the ONE spawn path for every dispatcher — the wake loop and
+// the informer alike: it holds a blocking per-agent flock across
 // adopt-or-spawn and the marker publish, so a second caller always blocks until
 // the first has either adopted or spawned-and-recorded, then re-checks under
 // the same lock. adopted=true means a live consumer was found rather than
@@ -366,4 +375,60 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	run.startedAt = startedAt
 	return run, false, nil
+}
+
+// releaseMarkerOnExit starts the exit cleanup of a run this process spawned.
+// The lock function is captured here, on the caller's goroutine, so the cleanup
+// goroutine reads no package-level seam.
+func releaseMarkerOnExit(routerRoot, agentID string, run *consumerRun) {
+	lock := consumerAdmissionLockExisting
+	go func() {
+		<-run.done
+		releaseConsumerMarker(lock, routerRoot, agentID, run)
+	}()
+}
+
+// releaseConsumerMarker is the exit cleanup of a run this process spawned: it
+// removes the agent's marker ONLY if it still names this run (pid and start
+// signature). Another dispatcher may have published a successor's marker since;
+// deleting that would let the next admission spawn a duplicate.
+//
+// It takes the same admission flock as admitConsumer, so the read-compare-remove
+// cannot interleave with a publish. Deadlock-free: it runs on its own goroutine
+// after run.done (never inside admitConsumer, which holds the lock while it waits
+// on a rolled-back child's done, and returns no run to clean up in that case) and
+// holds the lock only for one read and one unlink. If the lock cannot be taken the
+// marker is left in place: a dead pid's marker is cleared by the next admission,
+// whereas a wrong delete cannot be undone.
+func releaseConsumerMarker(lock func(string) (func(), error), routerRoot, agentID string, run *consumerRun) {
+	path := consumerPIDFilePath(routerRoot, agentID)
+	// Marker already gone: nothing to release.
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	// lock must never create: the lock file is made by the admission that published
+	// the marker and never removed, so a missing one means the root is being torn
+	// down and there is nothing to arbitrate (recreating it fails a concurrent RemoveAll).
+	unlock, err := lock(consumerAdmissionLockPath(routerRoot, agentID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		log.Printf("router: %s pid %d exited but its marker was left in place (admission lock: %v)", agentID, run.pid, err)
+		return
+	}
+	defer unlock()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
+	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
+	startedAt := ""
+	if len(lines) > 1 {
+		startedAt = strings.TrimSpace(lines[1])
+	}
+	if perr == nil && pid == run.pid && startedAt == strings.TrimSpace(run.startedAt) {
+		clearConsumerPIDFile(routerRoot, agentID)
+	}
 }

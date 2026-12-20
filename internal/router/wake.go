@@ -1140,17 +1140,33 @@ func consumerPIDFilePath(routerRoot, agentID string) string {
 }
 
 // writeConsumerPIDFile records the just-dispatched consumer's (pid, startedAt)
-// so a restarted loop can find it. It returns the write error: RunWakeLoop's
-// dispatch site deliberately ignores it (a failure only costs the
-// restart-survives-dispatch guarantee, never the dispatch itself), while
-// admitConsumer treats it as fatal and rolls the spawn back.
+// so a restarted loop or a second dispatcher can find it. It returns the write
+// error; admitConsumer (the only spawn path, wake loop and informer alike) treats
+// it as fatal and rolls the spawn back. The write is atomic (temp file in the same
+// directory, then rename) so a reader never sees a torn marker. The temp name ends
+// in ".tmp-*", outside consumerslots' `wake-consumer-*.pid` glob.
 func writeConsumerPIDFile(routerRoot, agentID string, pid int, startedAt string) error {
 	path := consumerPIDFilePath(routerRoot, agentID)
-	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"+startedAt+"\n"), 0o644)
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.WriteString(strconv.Itoa(pid) + "\n" + startedAt + "\n")
+	cerr := tmp.Close()
+	err = errors.Join(werr, cerr, os.Chmod(tmp.Name(), 0o644))
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
-// clearConsumerPIDFile removes the marker once the dispatching process has
-// confirmed (via Wait) that the consumer exited.
+// clearConsumerPIDFile removes the marker unconditionally. Callers must hold the
+// admission lock and know the marker is theirs or dead; an exiting run's cleanup
+// uses releaseConsumerMarker (admission.go), which removes it only if it still
+// names that run.
 func clearConsumerPIDFile(routerRoot, agentID string) {
 	_ = os.Remove(consumerPIDFilePath(routerRoot, agentID))
 }
@@ -1635,7 +1651,11 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					agentID, run.pid, run.err, run.tail)
 			}
 			baseLedger, baseErr := readLaneLedger(routerRoot, agentID, time.Now().Add(-laneLedgerWindow))
-			next, derr := dispatchConsumer(consumer)
+			// Spawn through admission (adopt-or-spawn + marker publish under the
+			// per-agent flock) so a live informer consumer is adopted, never
+			// duplicated. A lock or marker-publish failure takes the
+			// start-failure path below.
+			next, adopted, derr := admitConsumer(routerRoot, agentID, consumer)
 			if derr != nil {
 				// A command that fails to START will fail identically next tick, so
 				// hold the slot for one retry window rather than tight-looping. This
@@ -1650,6 +1670,14 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					return nil
 				case <-time.After(dispatchFailureBackoff):
 				}
+			} else if adopted {
+				// Another dispatcher's live consumer: track it, but its dispatch
+				// depth is unknown (-1 scores as progress, never fruitless) and it
+				// is not a spawn of ours, so it is not recorded in the rate ledger.
+				run = next
+				run.depthAtDispatch = -1
+				scored = false
+				log.Printf("wake-loop %s: adopted live consumer pid %d (depth %d)", agentID, run.pid, depth)
 			} else {
 				run = next
 				run.depthAtDispatch = depth
@@ -1662,15 +1690,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				}
 				run.observe(items, tload)
 				scored = false
-				// #642: durable marker so a restarted loop adopts this child
-				// instead of duplicating it. Best-effort here (see
-				// writeConsumerPIDFile); admitConsumer is the fail-closed variant.
-				run.startedAt = getPIDStartFn()(run.pid) // identity for a later terminateConsumer
-				_ = writeConsumerPIDFile(routerRoot, agentID, run.pid, run.startedAt)
-				go func(r *consumerRun) {
-					<-r.done
-					clearConsumerPIDFile(routerRoot, agentID)
-				}(run)
+				// #642: admitConsumer published the durable marker (fail-closed) and
+				// set run.startedAt. On exit, drop the marker only if it is still ours.
+				releaseMarkerOnExit(routerRoot, agentID, run)
 				noteConsumerDispatched(agentID, time.Now())
 				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
 					agentID, run.pid, consumer.Argv, depth)

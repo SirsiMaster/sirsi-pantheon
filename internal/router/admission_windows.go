@@ -8,3 +8,9 @@ package router
 func lockConsumerAdmission(path string) (unlock func(), err error) {
 	return func() {}, nil
 }
+
+// lockExistingConsumerAdmission mirrors the unix sibling (never creates); with no
+// locking on Windows it is the same no-op.
+func lockExistingConsumerAdmission(path string) (unlock func(), err error) {
+	return func() {}, nil
+}

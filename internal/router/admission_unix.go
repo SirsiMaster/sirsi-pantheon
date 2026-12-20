@@ -18,7 +18,19 @@ func lockConsumerAdmission(path string) (unlock func(), err error) {
 	if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
 		return nil, fmt.Errorf("create admission lock dir: %w", mkErr)
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	return flockAdmission(path, os.O_CREATE)
+}
+
+// lockExistingConsumerAdmission is lockConsumerAdmission that never creates
+// anything: a missing lock file (or directory) is fs.ErrNotExist, meaning there is
+// nothing to arbitrate. The exit cleanup uses it so it can never recreate a file
+// in a router root that is being removed.
+func lockExistingConsumerAdmission(path string) (unlock func(), err error) {
+	return flockAdmission(path, 0)
+}
+
+func flockAdmission(path string, createFlag int) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|createFlag, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open admission lock %s: %w", path, err)
 	}

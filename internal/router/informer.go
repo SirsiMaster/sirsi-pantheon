@@ -235,8 +235,11 @@ func serveInformer(ctx context.Context, routerRoot string, reg *Registry,
 	for _, l := range lanes {
 		events, err := subscribe(ctx, l.agentID)
 		if err != nil {
-			log.Printf("informer %s: subscribe: %v", l.agentID, err)
-			continue
+			// Still serve the lane: with a nil channel it runs on the periodic
+			// backstop (and, on a remote store, its authority stays unattested, which
+			// holds dispatch) rather than being silently unserved.
+			log.Printf("informer %s: subscribe: %v; serving on the %s backstop only", l.agentID, err, informerBackstop)
+			events = nil
 		}
 		wg.Add(1)
 		go func(l *informerLane) {
@@ -292,7 +295,11 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 			return
 		case _, ok := <-events:
 			if !ok {
-				return
+				// The subscription ended while ctx is live. Do not end the lane (it would
+				// look healthy and never dispatch again): stay on the periodic backstop.
+				// A nil channel never fires, so the select does not spin on the closed one.
+				log.Printf("informer %s: event channel closed; serving on the %s backstop only", l.agentID, informerBackstop)
+				events = nil
 			}
 		case <-authKick:
 		case <-time.After(informerBackstop):
@@ -410,10 +417,7 @@ func (l *informerLane) pass(now time.Time) {
 	}
 	run.depthAtDispatch = depth
 	run.observe(items, tload)
-	go func(r *consumerRun) {
-		<-r.done
-		clearConsumerPIDFile(l.routerRoot, l.agentID)
-	}(run)
+	releaseMarkerOnExit(l.routerRoot, l.agentID, run)
 	noteConsumerDispatched(l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
 	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
