@@ -13,8 +13,13 @@ import (
 	"time"
 )
 
+// probeFixtureName is the base name probeBinaryContext gives the longer
+// menubarProbeTimeout. Fixtures that are not about the 200 ms budget use it so a
+// busy host starting the freshly written script cannot kill them.
+const probeFixtureName = "sirsi-menubar"
+
 func TestProbeBinaryContextAcceptsOneCompleteVersionIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "version")
+	path := filepath.Join(t.TempDir(), probeFixtureName)
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '{\"binary\":\"sirsi\",\"version\":\"1.2.3\"}\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +35,7 @@ func TestProbeBinaryContextRejectsIncompleteOrTrailingJSON(t *testing.T) {
 		"trailing":   "{\"binary\":\"sirsi\",\"version\":\"1.2.3\"} {}",
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "version")
+			path := filepath.Join(t.TempDir(), probeFixtureName)
 			body := "#!/bin/sh\nprintf " + strconv.Quote(payload) + "\n"
 			if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
@@ -43,9 +48,9 @@ func TestProbeBinaryContextRejectsIncompleteOrTrailingJSON(t *testing.T) {
 }
 
 func TestProbeBinaryContextRejectsOversizedVersionEnvelope(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "oversized")
-	// printf is a shell builtin, so the 64 KiB + 1-byte fixture does not
-	// spend the production 200 ms probe budget starting an external producer.
+	path := filepath.Join(t.TempDir(), probeFixtureName)
+	// printf is a shell builtin, so the 64 KiB + 1-byte fixture needs no
+	// external producer.
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%65537s' ''\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +62,7 @@ func TestProbeBinaryContextRejectsOversizedVersionEnvelope(t *testing.T) {
 func TestProbeBinaryContextBoundsChildRetainingStdout(t *testing.T) {
 	root := t.TempDir()
 	pidFile := filepath.Join(root, "child.pid")
-	path := filepath.Join(root, "retaining-child")
+	path := filepath.Join(root, probeFixtureName)
 	body := "#!/bin/sh\n/bin/sleep 0.5 &\necho $! > " + strconv.Quote(pidFile) + "\nprintf '{\"binary\":\"sirsi\",\"version\":\"1.2.3\"}'\nexit 0\n"
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
