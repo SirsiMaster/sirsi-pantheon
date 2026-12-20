@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultModelID = "mlx-community/gemma-2-27b-it-bf16-4bit"
+	defaultModelID = SharedModel
 	defaultVenvRel = ".venvs/mlx"
 	defaultMaxTok  = 256
 )

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 // Config controls which local inference engine backs the common Gemma tools.
@@ -23,13 +25,13 @@ import (
 //	sne_url = http://localhost:11434/v1
 type Config struct {
 	Engine      string  // "mlx", "sne", "sne-native-v2", or "omlx"; empty preserves legacy autodetection
-	ModelID     string  // e.g. "mlx-community/gemma-2-27b-it-4bit"
+	ModelID     string  // default gemma.SharedModel
 	VenvPath    string  // absolute path to the Python venv root
 	MaxTokens   int     // default max tokens per generation
 	Temperature float64 // default sampling temperature
 	// SNE seam — when non-empty, sirsi-gemma uses SNERunner instead of MLXRunner.
 	SNEURL   string // base URL of SNE's OpenAI-compatible API, e.g. "http://localhost:11434/v1"
-	SNEModel string // model name forwarded to SNE (default: "gemma-2-27b-it")
+	SNEModel string // model name forwarded to SNE (default: gemma.SharedModel)
 	// SNENativeV2URL is the recovered native-v2 service endpoint. Pantheon only
 	// consumes its OpenAI-compatible ABI; SNE owns its launch and qualification.
 	SNENativeV2URL   string
@@ -47,7 +49,7 @@ type Config struct {
 func DefaultConfig() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
-		ModelID:     "mlx-community/gemma-2-27b-it-bf16-4bit",
+		ModelID:     gemma.SharedModel,
 		VenvPath:    filepath.Join(home, ".venvs", "mlx"),
 		MaxTokens:   1024,
 		Temperature: 0.7,

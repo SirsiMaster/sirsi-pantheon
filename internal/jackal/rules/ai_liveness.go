@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/jackal"
 )
 
@@ -111,19 +112,25 @@ func sirsiGemmaLivePaths(homeDir string) []string {
 	hubRoot := filepath.Join(homeDir, ".cache", "huggingface", "hub")
 	seen := make(map[string]struct{})
 	var out []string
+	add := func(modelID string) {
+		// mlx-community/gemma-4-12B-it-qat-mxfp8 → models--mlx-community--gemma-4-12B-it-qat-mxfp8
+		p := filepath.Join(hubRoot, "models--"+strings.ReplaceAll(modelID, "/", "--"))
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	// The two models shared byte-identically across every Mac are always live,
+	// whatever a Mac's conf says (or whether it has one).
+	add(gemma.SharedModel)
+	add(gemma.SharedQwen)
 	for _, conf := range confs {
 		lines, err := readFileLines(conf)
 		if err != nil {
 			continue // conf absent or unreadable — not an error
 		}
 		for _, modelID := range lines {
-			// mlx-community/gemma-4-12B-it-qat-mxfp8 → models--mlx-community--gemma-4-12B-it-qat-mxfp8
-			dirName := "models--" + strings.ReplaceAll(modelID, "/", "--")
-			p := filepath.Join(hubRoot, dirName)
-			if _, ok := seen[p]; !ok {
-				seen[p] = struct{}{}
-				out = append(out, p)
-			}
+			add(modelID)
 		}
 	}
 	return out

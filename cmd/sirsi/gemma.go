@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/provider"
 	"github.com/spf13/cobra"
 )
@@ -118,38 +118,22 @@ func gemmaSelectedLocalEndpoint(home string) (base, model string) {
 	if p == nil {
 		return "", ""
 	}
-	model = gemmaResolveModel(home)
-	if gemmaExplicitModel(home) == "" && strings.TrimSpace(p.Model) != "" {
+	// Flag, env or a non-empty conf beats the profile's model (as before); the
+	// profile's model is used only when none is set, else the shared resolver.
+	switch {
+	case gemma.Explicit(home, gemmaModelFlag, gemmaUseMax) != "":
+		model = gemma.Explicit(home, gemmaModelFlag, gemmaUseMax)
+	case strings.TrimSpace(p.Model) != "":
 		model = p.Model
+	default:
+		model = gemmaResolveModel(home)
 	}
 	return strings.TrimSuffix(strings.TrimRight(p.Endpoint, "/"), "/v1"), model
 }
 
-// gemmaResolveModel mirrors the worker: flag > env > ~/.sirsi/gemma-model[-max].conf > fallback.
+// gemmaResolveModel: flag > env > conf if Apollo lists it > Apollo's shared Gemma > conf > shared default.
 func gemmaResolveModel(home string) string {
-	if m := gemmaExplicitModel(home); m != "" {
-		return m
-	}
-	return "mlx-community/gemma-2-27b-it-bf16-4bit"
-}
-
-func gemmaExplicitModel(home string) string {
-	if gemmaModelFlag != "" {
-		return gemmaModelFlag
-	}
-	if m := os.Getenv("GEMMA_MODEL"); m != "" {
-		return m
-	}
-	conf := ".sirsi/gemma-model.conf"
-	if gemmaUseMax {
-		conf = ".sirsi/gemma-model-max.conf"
-	}
-	if b, err := os.ReadFile(filepath.Join(home, conf)); err == nil {
-		if m := strings.TrimSpace(string(b)); m != "" {
-			return m
-		}
-	}
-	return ""
+	return gemma.ResolveModel(home, gemmaModelFlag, gemmaUseMax)
 }
 
 func gemmaShortModel(m string) string {

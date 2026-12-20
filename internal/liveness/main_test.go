@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 // TestMain pins the store path for the whole package. Run() dispatches through
@@ -32,6 +34,10 @@ func TestMain(m *testing.M) {
 	// exercise the mlx_active_bytes path stub it explicitly and restore this
 	// default in t.Cleanup.
 	setBrokerMLXBytesFn(func() (int64, bool) { return 0, false })
+
+	// Model-name resolution asks Apollo (default 127.0.0.1:8520); a developer
+	// box runs a real one. Never let a test reach it.
+	gemma.SetApolloBase(func(string) string { return "" })
 
 	code := m.Run()
 	_ = os.RemoveAll(dir)
