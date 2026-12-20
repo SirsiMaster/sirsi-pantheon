@@ -132,7 +132,13 @@ func TestInformerExitCleanupSparesSuccessorMarker(t *testing.T) {
 	root := informerEnv(t)
 	agent := "cleanup-inf"
 	writeItem(t, root, "20261219-000004-ci", "owner", agent, "open", "open", time.Now().UTC(), time.Time{})
-	rc := admissionConsumer(t, "sleep 1")
+	// The consumer lives until the test releases it. A fixed lifetime ("sleep 1")
+	// made the first marker check race the consumer's own exit: under -race (or load)
+	// lane.pass outlasts it, the exit cleanup legitimately removes the marker, and
+	// the check reads pid 0.
+	release := filepath.Join(t.TempDir(), "release")
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	rc := admissionConsumer(t, "while [ ! -e "+release+" ]; do sleep 0.05; done")
 	lane := newInformerLane(root, agent, rc)
 	lane.pass(time.Now())
 	if lane.run == nil || lane.run.done == nil {
@@ -142,6 +148,9 @@ func TestInformerExitCleanupSparesSuccessorMarker(t *testing.T) {
 		t.Fatalf("marker names %d, want the spawned run %d", got, lane.run.pid)
 	}
 	succ := successorMarker(t, root, agent)
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	<-lane.run.done
 	time.Sleep(300 * time.Millisecond) // the exit-cleanup goroutine
 	if got := markerPID(t, root, agent); got != succ {

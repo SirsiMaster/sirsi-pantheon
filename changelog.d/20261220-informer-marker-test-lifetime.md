@@ -1,0 +1,1 @@
+- `TestInformerExitCleanupSparesSuccessorMarker` keeps its consumer alive until the test releases it, instead of `sleep 1`. Under `-race` or load `lane.pass` outlasted the consumer, whose exit cleanup correctly removed its own marker before the first check read it ("marker names 0"). No product change.
