@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,25 @@ func routerRelayPinWarning() string {
 		if env, loaded := relayJobEnvFn(target); loaded && !strings.Contains(env, routerstore.EnvSPKIPin) {
 			return fmt.Sprintf("relay %s is running without %s, so it holds the host token and does not pin the router service's TLS key", target, routerstore.EnvSPKIPin)
 		}
+	}
+	return ""
+}
+
+var relayBackgroundSpawnRE = regexp.MustCompile(`(?mi)^\s*spawn type = background\b`)
+
+// routerRelayGuardWarning flags a system relay whose live spawn type is background (launchd throttles
+// it) or that has no guard daemon behind it. Read-only; the launchctl output carries the host token and
+// is only matched, never printed.
+func routerRelayGuardWarning() string {
+	env, loaded := relayJobEnvFn("system/" + router.RelayLaunchAgentLabel)
+	if !loaded {
+		return ""
+	}
+	if relayBackgroundSpawnRE.MatchString(env) {
+		return "relay system/" + router.RelayLaunchAgentLabel + " runs with spawn type background, so launchd throttles it; its plist must be ProcessType Standard"
+	}
+	if _, guarded := relayJobEnvFn("system/" + router.RelayGuardLabel); !guarded {
+		return "no relay guard: " + router.RelayGuardLabel + " is not loaded, so a relay that is booted out stays down; run `sudo /usr/local/libexec/sirsi-pantheon/sirsi router relay guard install`"
 	}
 	return ""
 }
@@ -248,6 +268,10 @@ var routerDoctorCmd = &cobra.Command{
 			fmt.Printf("⚠ split-brain risk: %s\n\n", w)
 		}
 		if w := routerRelayPinWarning(); w != "" {
+			issues++
+			fmt.Printf("⚠ %s\n\n", w)
+		}
+		if w := routerRelayGuardWarning(); w != "" {
 			issues++
 			fmt.Printf("⚠ %s\n\n", w)
 		}
