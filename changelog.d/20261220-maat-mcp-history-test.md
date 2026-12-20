@@ -1,0 +1,1 @@
+- test(maat): Check bounded work and progress when a time-limited MCP history query requires continuation, instead of assuming it always completes within 80 requests. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A6.
