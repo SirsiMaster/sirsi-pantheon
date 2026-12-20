@@ -65,12 +65,15 @@ func TestKillGroupAfterGrace(t *testing.T) {
 		{"same leader ignores SIGTERM", -1, PIDAlive, "s", "s", true},
 		{"leader gone, children remain", -1, PIDGone, "", "s", true},
 		{"leader gone at SIGTERM, children remain", -1, PIDGone, "", "", true},
+		{"leader state unknown", -1, PIDUnknown, "s", "s", false},
+		{"leader state unknown, no baseline", -1, PIDUnknown, "", "", false},
+		{"leader defunct, children remain", -1, PIDDefunct, "", "s", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sent := fakeKill(t, tc.goneAfter)
 			fakeHolder(t, tc.state, tc.holder)
-			killGroupAfterGrace(4242, tc.base, 100*time.Millisecond)
+			killGroupAfterGrace(4242, tc.base, false, 100*time.Millisecond)
 			var killed bool
 			for _, s := range sent() {
 				killed = killed || s == syscall.SIGKILL
@@ -82,10 +85,26 @@ func TestKillGroupAfterGrace(t *testing.T) {
 	}
 }
 
+// An owned child needs no identity: unknown state, no baseline, still killed.
+func TestKillGroupAfterGrace_OwnedIgnoresIdentity(t *testing.T) {
+	for _, st := range []PIDState{PIDUnknown, PIDAlive, PIDGone} {
+		sent := fakeKill(t, -1)
+		fakeHolder(t, st, "")
+		killGroupAfterGrace(4242, "", true, 100*time.Millisecond)
+		var killed bool
+		for _, s := range sent() {
+			killed = killed || s == syscall.SIGKILL
+		}
+		if !killed {
+			t.Fatalf("owned child not killed with state %q: %v", st, sent())
+		}
+	}
+}
+
 func TestTerminateConsumer_RefusesRecycledPID(t *testing.T) {
 	sent := fakeKill(t, -1)
 	fakeHolder(t, PIDAlive, "Mon Jan  1 00:00:00 2099")
-	if err := terminateConsumer(4242, "Tue Feb  2 00:00:00 2088"); err == nil {
+	if err := terminateConsumer(4242, "Tue Feb  2 00:00:00 2088", false); err == nil {
 		t.Fatal("expected an error for a pid now held by a different process")
 	}
 	if s := sent(); len(s) != 0 {
@@ -144,7 +163,7 @@ func TestTerminateConsumer_KillsChildOfExitedLeader(t *testing.T) {
 	pid, done := startConsumerGroup(t, `sh -c 'trap "" TERM; echo $$ > `+ready+`; exec sleep 60' & exit 0`)
 	<-done
 	waitFile(t, ready)
-	if err := terminateConsumer(pid, ""); err != nil {
+	if err := terminateConsumer(pid, "", true); err != nil {
 		t.Fatal(err)
 	}
 	waitGroupGone(t, pid)
@@ -158,7 +177,7 @@ func TestTerminateConsumer_KillsSIGTERMIgnoringLeader(t *testing.T) {
 	if b, _ := os.ReadFile(ready); strings.TrimSpace(string(b)) != strconv.Itoa(pid) {
 		t.Fatalf("leader pid %q != %d", b, pid)
 	}
-	if err := terminateConsumer(pid, PIDStartTimeOf(pid)); err != nil {
+	if err := terminateConsumer(pid, PIDStartTimeOf(pid), true); err != nil {
 		t.Fatal(err)
 	}
 	select {

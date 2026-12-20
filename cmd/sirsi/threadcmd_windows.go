@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -23,6 +24,16 @@ func processAlive(pid int) bool {
 	}
 	s := string(out)
 	return len(strings.TrimSpace(s)) > 0 && !strings.Contains(s, "No tasks")
+}
+
+// processOwnedByCurrentUser: no cheap owner probe on Windows; the command-line
+// match in killRouterWatcher is the only identity check there.
+func processOwnedByCurrentUser(int) bool { return true }
+
+// pidfileTrusted: a regular file (not a symlink); ownership is not checked on Windows.
+func pidfileTrusted(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // terminateProcess sends a graceful kill (taskkill /PID <pid> /F) on Windows.

@@ -105,6 +105,15 @@ func PIDStartTimeOf(pid int) string {
 	return getPIDStartFn()(pid)
 }
 
+// PIDCommandOf returns the command line of pid, or "" when it cannot be read
+// or pid is invalid. Callers matching identity must treat "" as no match.
+func PIDCommandOf(pid int) string {
+	if pid < minAgentPID {
+		return ""
+	}
+	return getPIDCommandFn()(pid)
+}
+
 // pidCommandFn is the injectable command-line prober (Rule A16). It gives the
 // reaper a cheap identity check beyond "some process exists at this PID".
 var (

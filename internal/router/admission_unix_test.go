@@ -70,7 +70,7 @@ func twoAdmissions(t *testing.T, lockDisabled bool) (spawns int) {
 			spawns++
 		}
 		defer func(r res) {
-			_ = terminateConsumer(r.run.pid, r.run.startedAt)
+			_ = terminateConsumer(r.run.pid, r.run.startedAt, r.run.done != nil)
 			if r.run.done != nil {
 				<-r.run.done
 			}

@@ -46,7 +46,7 @@ func TestInformer_IncompleteReadNeverCountsTowardStall(t *testing.T) {
 			wakeLoopConsumerStall = time.Minute
 			defer func() { wakeLoopConsumerStall = oldStall }()
 			var kills []string
-			stallTerminateFn = func(p int, st string) error { kills = append(kills, strconv.Itoa(p)+"|"+st); return nil }
+			stallTerminateFn = func(p int, st string, _ bool) error { kills = append(kills, strconv.Itoa(p)+"|"+st); return nil }
 			defer func() { stallTerminateFn = terminateConsumer }()
 
 			lane := newInformerLane(root, "inc-agent", rc)
@@ -111,7 +111,7 @@ func TestInformer_SpawnedRunCarriesStartIdentityToTheKill(t *testing.T) {
 	defer func() { wakeLoopConsumerStall = oldStall }()
 	var gotPID int
 	var gotStart string
-	stallTerminateFn = func(p int, st string) error { gotPID, gotStart = p, st; return nil }
+	stallTerminateFn = func(p int, st string, _ bool) error { gotPID, gotStart = p, st; return nil }
 	defer func() { stallTerminateFn = terminateConsumer }()
 
 	lane := newInformerLane(root, "id-agent", rc)
