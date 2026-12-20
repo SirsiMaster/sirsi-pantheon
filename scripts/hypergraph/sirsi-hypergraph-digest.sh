@@ -163,10 +163,17 @@ if _unclassified:
         f"REFUSING to write digest: unclassified field(s) {sorted(_unclassified)}. "
         "Every field must be declared EGRESS_SAFE or LOCAL_ONLY before it can ship.")
 
-payload = json.dumps(body, sort_keys=True, separators=(",",":"))
 _home = os.path.expanduser("~")
-if _home in payload or os.path.basename(_home) in payload:
-    raise SystemExit(f"REFUSING to write digest: it contains the home path or username ({_home}). H8 egress guard.")
+# anchor_health.reason is EGRESS_SAFE free text that can name a path under $HOME.
+if isinstance(_health.get("reason"), str):
+    _health["reason"] = _health["reason"].replace(_home, "~")
+payload = json.dumps(body, sort_keys=True, separators=(",",":"))
+# H8 is an EGRESS guard, so it checks only EGRESS_SAFE fields. Checking the whole
+# body made it unsatisfiable whenever a LOCAL_ONLY field named a path under $HOME
+# (the repo root is $HOME), refusing every tick for days.
+_egress = json.dumps({k: v for k, v in body.items() if k in EGRESS_SAFE}, sort_keys=True)
+if _home in _egress or os.path.basename(_home) in _egress:
+    raise SystemExit(f"REFUSING to write digest: an EGRESS_SAFE field contains the home path or username ({_home}). H8 egress guard.")
 body["digest_sha256"] = hashlib.sha256(payload.encode()).hexdigest()
 tmp = digest_path + ".tmp"
 open(tmp,"w").write(json.dumps(body, indent=1, sort_keys=True))
@@ -187,7 +194,9 @@ GEN_RC=$?
 # The Python side already writes atomically (tmp + os.replace), so a refusal
 # leaves no partial artifact; what was missing was the process telling anyone.
 if [ "$GEN_RC" -ne 0 ]; then
-  echo "[$(ts)] DIGEST GENERATION REFUSED (rc=$GEN_RC) - no artifact written; previous digest.json is now STALE" >>"$LOG"
+  # Also to stderr: launchd's StandardErrorPath is what watchers read, and a
+  # refusal logged only to $LOG stayed invisible for six days.
+  echo "[$(ts)] DIGEST GENERATION REFUSED (rc=$GEN_RC) - no artifact written; previous digest.json is now STALE" | tee -a "$LOG" >&2
   exit "$GEN_RC"
 fi
 
