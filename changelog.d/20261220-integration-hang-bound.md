@@ -1,0 +1,1 @@
+- CLI integration tests bound a hung subprocess at 6x their nominal budget instead of failing on a loaded host (TestHorusStats, TestDeityCommands and the other runSirsi callers assert on output, not startup speed).

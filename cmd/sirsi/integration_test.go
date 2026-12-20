@@ -177,10 +177,17 @@ func runSirsi(t *testing.T, timeout time.Duration, args ...string) (stdout, stde
 	return runSirsiWithEnv(t, timeout, nil, args...)
 }
 
+// hangBound turns a test's nominal timeout into the bound for a HUNG subprocess.
+// These tests assert on what the binary prints, never on how fast it starts, so
+// a tight wall-clock budget only converts a loaded host (23 wake loops, parallel
+// subprocesses) into a failure that an idle re-run hides. The bound stays finite
+// so a real hang still fails.
+func hangBound(timeout time.Duration) time.Duration { return timeout * 6 }
+
 func runSirsiWithEnv(t *testing.T, timeout time.Duration, env []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), hangBound(timeout))
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, testBinary, args...)
@@ -265,7 +272,7 @@ func isolatedHomeEnv(t *testing.T) []string {
 // directory (a t.TempDir()), because every call sharing a dir shares a store.
 func runSirsiInDir(t *testing.T, dir string, timeout time.Duration, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), hangBound(timeout))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, testBinary, args...)
 	cmd.Dir = dir
