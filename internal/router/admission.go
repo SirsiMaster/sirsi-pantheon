@@ -253,8 +253,14 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 		run.stalled = true
 		lastError := fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
 			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), shown)
+		// done != nil: this process forked the child and has not reaped it.
+		err := stallTerminateFn(run.pid, run.startedAt, run.done != nil)
+		if err != nil {
+			lastError = fmt.Sprintf("stale consumer pid %d NOT terminated (%v): no durable router action "+
+				"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, err, now.Sub(run.progressAt).Round(time.Second), shown)
+		}
 		log.Printf("%s: %s — last output: %s", prefix, lastError, run.tail)
-		if err := stallTerminateFn(run.pid, run.startedAt); err != nil {
+		if err != nil {
 			log.Printf("%s: terminate stale consumer pid %d: %v", prefix, run.pid, err)
 		}
 		return lastError
@@ -355,7 +361,7 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 	}
 	startedAt := getPIDStartFn()(run.pid)
 	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
-		if terr := terminateConsumer(run.pid, startedAt); terr != nil {
+		if terr := terminateConsumer(run.pid, startedAt, true); terr != nil {
 			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
 		}
 		<-run.done

@@ -9,4 +9,4 @@ import "syscall"
 func detachedSysProcAttr() *syscall.SysProcAttr { return nil }
 
 // terminateConsumer: no process groups on Windows; the stall gate only logs.
-func terminateConsumer(int, string) error { return nil }
+func terminateConsumer(int, string, bool) error { return nil }
