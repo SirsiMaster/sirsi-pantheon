@@ -116,16 +116,28 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 			oldLog := oldBuf.String()
 
 			newBuf = captureLog(t)
-			stallTerminateFn = func(p int, st string) error { newKills = append(newKills, strconv.Itoa(p)+"|"+st); return killErr }
+			stallTerminateFn = func(p int, st string, _ bool) error {
+				newKills = append(newKills, strconv.Itoa(p)+"|"+st)
+				return killErr
+			}
 			noteIncompleteQueueRead(newRun2, s.lerr)
 			if msg := applyConsumerStall("wake-loop agent-x", newRun2, s.items, s.tl, s.lerr, 3, now, wakeLoopConsumerStall); msg != "" {
 				newErr = msg
 			}
 			stallTerminateFn = terminateConsumer
-			if newBuf.String() != oldLog {
+			// The ONE deliberate divergence from the frozen code: a refused kill is
+			// no longer reported as "terminated" (it names the error instead).
+			wantErr, wantLog := oldErr, oldLog
+			if killErr != nil {
+				fix := func(x string) string {
+					return strings.Replace(x, "terminated: no durable", "NOT terminated ("+killErr.Error()+"): no durable", 1)
+				}
+				wantErr, wantLog = fix(oldErr), fix(oldLog)
+			}
+			if newBuf.String() != wantLog {
 				t.Fatalf("step %d: log bytes differ\n old %q\n new %q", i, oldLog, newBuf.String())
 			}
-			if oldErr != newErr || !reflect.DeepEqual(oldKills, newKills) ||
+			if wantErr != newErr || !reflect.DeepEqual(oldKills, newKills) ||
 				oldRun.stalled != newRun2.stalled || oldRun.progressMark != newRun2.progressMark ||
 				!oldRun.progressAt.Equal(newRun2.progressAt) || oldRun.acted != newRun2.acted {
 				t.Fatalf("step %d: state differs\n old err=%q kills=%v run=%+v\n new err=%q kills=%v run=%+v",
@@ -140,7 +152,7 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 
 func TestApplyConsumerStall_NilRunNeverKills(t *testing.T) {
 	called := false
-	stallTerminateFn = func(int, string) error { called = true; return nil }
+	stallTerminateFn = func(int, string, bool) error { called = true; return nil }
 	defer func() { stallTerminateFn = terminateConsumer }()
 	if msg := applyConsumerStall("x", nil, nil, TaskLoad{}, nil, 1, time.Now().Add(24*time.Hour), time.Nanosecond); msg != "" || called {
 		t.Fatalf("nil run must be a no-op, got msg=%q called=%v", msg, called)
@@ -216,7 +228,7 @@ func TestInformer_NeverKillsAPidItDidNotStart(t *testing.T) {
 	wakeLoopConsumerStall = time.Nanosecond
 	defer func() { wakeLoopConsumerStall = oldStall }()
 	var killed []int
-	stallTerminateFn = func(p int, _ string) error { killed = append(killed, p); return nil }
+	stallTerminateFn = func(p int, _ string, _ bool) error { killed = append(killed, p); return nil }
 	defer func() { stallTerminateFn = terminateConsumer }()
 
 	// No consumer configured -> the lane never starts one and l.run stays nil.
@@ -324,7 +336,7 @@ func TestInformer_AdoptedRunCarriesStartIdentityToTheKill(t *testing.T) {
 		start string
 	}
 	kills := make(chan kill, 4)
-	stallTerminateFn = func(p int, st string) error { kills <- kill{p, st}; return nil }
+	stallTerminateFn = func(p int, st string, _ bool) error { kills <- kill{p, st}; return nil }
 	defer func() { stallTerminateFn = terminateConsumer }()
 
 	lane := newInformerLane(root, "adopt-agent", nil)

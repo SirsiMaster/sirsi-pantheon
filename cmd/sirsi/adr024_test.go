@@ -146,7 +146,9 @@ func TestADR024_SelfRegisterSupersedesDiscoverBridge(t *testing.T) {
 
 	// Plant a live "bridge" the discover path would have spawned: a real
 	// process whose PID lives in the per-thread watcher pidfile.
-	bridge := exec.Command("sleep", "30")
+	// Its command line must read as this thread's watch-router: killRouterWatcher
+	// signals nothing else (a bare `sleep` is a stranger at a recorded pid).
+	bridge := exec.Command("/bin/sh", "-c", "sleep 30 & wait", "sirsi", "thread", "watch-router", "--thread", first.ThreadID)
 	if err := bridge.Start(); err != nil {
 		t.Fatalf("start bridge stand-in: %v", err)
 	}

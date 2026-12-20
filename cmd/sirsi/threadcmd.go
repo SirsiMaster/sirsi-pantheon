@@ -38,15 +38,49 @@ func watcherPidfile(threadID string) string {
 // killRouterWatcher stays: watchers armed BY A SURFACE still need stopping on
 // close/suspend, and the pidfile contract is unchanged.
 
+// Seams for tests (never signal a real process): the command-line prober is the
+// router package's own, the rest are the platform primitives.
+var (
+	watcherCommandFn   = router.PIDCommandOf
+	watcherOwnedFn     = processOwnedByCurrentUser
+	watcherTerminateFn = terminateProcess
+)
+
+// isWatcherFor reports whether cmdline is `... watch-router ... --thread <id>`
+// for exactly this thread id (whole tokens, never a substring or prefix).
+func isWatcherFor(cmdline, threadID string) bool {
+	var cmd, thread bool
+	f := strings.Fields(cmdline)
+	for i, a := range f {
+		cmd = cmd || a == "watch-router"
+		thread = thread || a == "--thread="+threadID || (a == "--thread" && i+1 < len(f) && f[i+1] == threadID)
+	}
+	return cmd && thread
+}
+
 // killRouterWatcher cleanly stops the fs-watcher for a thread, if any.
+//
+// The pidfile lives in world-writable /tmp, so its content is a claim, not a
+// fact. A pidfile that is a symlink, not a regular file, or not ours is neither
+// read nor removed. A pid is signaled only if it is plausible (not init, not
+// us), belongs to the current user, and its command line is our watch-router
+// for exactly this thread id; otherwise nothing is sent and the stale pidfile
+// is just removed. Residual: the pid can still be reused between the check and
+// the signal (kill takes a number, not a handle) — microseconds, and the
+// stranger would also have to be ours with a watch-router command line.
 func killRouterWatcher(threadID string) {
 	pf := watcherPidfile(threadID)
+	if !pidfileTrusted(pf) {
+		return
+	}
 	data, err := os.ReadFile(pf)
 	if err != nil {
 		return
 	}
-	if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
-		_ = terminateProcess(pid)
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil &&
+		pid > 1 && pid != os.Getpid() &&
+		watcherOwnedFn(pid) && isWatcherFor(watcherCommandFn(pid), threadID) {
+		_ = watcherTerminateFn(pid)
 	}
 	_ = os.Remove(pf)
 }

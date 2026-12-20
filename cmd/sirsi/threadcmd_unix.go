@@ -2,7 +2,33 @@
 
 package main
 
-import "syscall"
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// processOwnedByCurrentUser reports whether pid runs as the current user
+// (false when it cannot be determined).
+func processOwnedByCurrentUser(pid int) bool {
+	out, err := exec.Command("ps", "-o", "uid=", "-p", strconv.Itoa(pid)).Output()
+	uid, perr := strconv.Atoi(strings.TrimSpace(string(out)))
+	return err == nil && perr == nil && uid == os.Getuid()
+}
+
+// pidfileTrusted reports whether path is a regular file (never a symlink)
+// owned by the current user. /tmp is sticky, so such a file cannot be swapped
+// by anyone else between this check and the read.
+func pidfileTrusted(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
 
 // processAlive reports whether a process with the given PID is alive
 // (responds to signal 0). Used for fs-watcher pidfile dedup + parent-PID
