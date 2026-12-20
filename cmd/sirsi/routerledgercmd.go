@@ -536,25 +536,22 @@ func readTaskFile(value string) (string, error) {
 
 var taskListOpen, taskListClaimable bool
 
-// filterTasks applies --open (non-terminal rows) and --claimable (rows the lane
-// itself could lease now: TaskEligibility.Dispatchable, the same row predicate
-// the wake-loop count and claim use). eligible is only called for open rows.
-func filterTasks(tasks []routerstore.Task, open, claimable bool, eligible func(agent, id string) (bool, error)) ([]routerstore.Task, error) {
+// claimableTextCap is the most rows --claimable prints as text; --json is complete.
+const claimableTextCap = 50
+
+// filterTasks applies --open (non-terminal rows) or, with claimable, the rows the
+// lane itself could lease now (TaskEligibility.Dispatchable) computed from the
+// listed rows plus one dispatchable count: see routerstore.DispatchableTasks.
+// tasks must be the full list. eligible is only a rare per-row fallback.
+func filterTasks(tasks []routerstore.Task, claimable bool, agent string, count func() (int, error), eligible func(id string) (bool, error)) ([]routerstore.Task, error) {
+	if claimable {
+		return routerstore.DispatchableTasks(tasks, agent, count, eligible)
+	}
 	out := []routerstore.Task{}
 	for _, t := range tasks {
-		if routerstore.IsTerminalTaskStatus(t.Status) {
-			continue
+		if !routerstore.IsTerminalTaskStatus(t.Status) {
+			out = append(out, t)
 		}
-		if claimable {
-			ok, err := eligible(t.Agent, t.TaskID)
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				continue
-			}
-		}
-		out = append(out, t)
 	}
 	return out, nil
 }
@@ -562,6 +559,15 @@ func filterTasks(tasks []routerstore.Task, open, claimable bool, eligible func(a
 // writeTaskLines is the short form used when a filter is active: id, status,
 // blocked_by (or "claimable" under --claimable, "-" if none), subject cut to 120.
 func writeTaskLines(out io.Writer, tasks []routerstore.Task, claimable bool) {
+	more := 0
+	if claimable && len(tasks) > claimableTextCap {
+		more, tasks = len(tasks)-claimableTextCap, tasks[:claimableTextCap]
+	}
+	defer func() {
+		if more > 0 {
+			fmt.Fprintf(out, "… %d more claimable rows not shown; --json lists all\n", more)
+		}
+	}()
 	for _, t := range tasks {
 		third := t.BlockedBy
 		if claimable {
@@ -585,7 +591,9 @@ var routerTaskListCmd = &cobra.Command{
   --claimable  only rows the lane itself could lease now (needs <agent>)
 
 With either flag each task is one line: id, status, blocked_by ("-" if none;
-"claimable" under --claimable), subject cut to 120 characters.`,
+"claimable" under --claimable), subject cut to 120 characters. As text,
+--claimable prints at most 50 rows, then one line saying how many more there
+are; --json always lists all of them.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer warnUndelivered(cmd)
 		agent := ""
@@ -606,8 +614,11 @@ With either flag each task is one line: id, status, blocked_by ("-" if none;
 		}
 		filtered := taskListOpen || taskListClaimable
 		if filtered {
-			tasks, err = filterTasks(tasks, taskListOpen, taskListClaimable, func(a, id string) (bool, error) {
-				e, eerr := f.Store().TaskEligibility(a, id)
+			tasks, err = filterTasks(tasks, taskListClaimable, agent, func() (int, error) {
+				st, rerr := f.Store().RunnableFor(agent)
+				return st.DispatchableLedgerTasks, rerr
+			}, func(id string) (bool, error) {
+				e, eerr := f.Store().TaskEligibility(agent, id)
 				return e.Dispatchable, eerr
 			})
 			if err != nil {
