@@ -819,6 +819,8 @@ type Relay struct {
 	readDirFn func(string) ([]os.DirEntry, error)
 	// Instance-local fixture seam; nil always uses the retained native marker.
 	maintenanceStartup func(context.Context) (io.Closer, error)
+	// Instance-local seam for the self-refresh executable stat; nil uses relayImageStat.
+	imageStatFn func(string) (relayImage, bool, bool)
 	// Instance-local filesystem seam; nil uses os.Remove.
 	removeInflightFn func(string) error
 	// ServeDrained is a one-shot lifecycle boundary for each relay instance.

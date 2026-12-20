@@ -1,0 +1,1 @@
+- The relay self-refresh half-written-install test no longer races a writer goroutine against the check interval, so it stops failing on loaded CI runners. It now feeds a changing file identity to the watch directly, then proves the same watch does act once the file holds still.
