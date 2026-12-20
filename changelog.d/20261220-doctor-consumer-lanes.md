@@ -1,0 +1,1 @@
+- `router doctor` and the wake pass no longer report consumer-delivered lanes (wake.mechanism none with a declared consumer.command) as "wake disabled" or mark their items wake-unavailable; the declaration is reported as the normal delivery path.

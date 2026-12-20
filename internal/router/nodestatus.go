@@ -184,6 +184,11 @@ type AgentWakeHealth struct {
 	Adapter   string `json:"adapter,omitempty"` // adapter that fires when Ready (PR#2 wake pass)
 	Ready     bool   `json:"ready"`
 	Detail    string `json:"detail,omitempty"`
+	// ConsumerDelivered: no wake mechanism, but the lane declares a consumer
+	// path (consumer.command / resident) that the wake loop drives. Not an
+	// outage and not a wake adapter: the wake pass must neither spawn it nor
+	// mark its items wake-unavailable.
+	ConsumerDelivered bool `json:"consumer_delivered,omitempty"`
 }
 
 // LaunchAgentHealth reports installed macOS helpers that affect Pantheon
