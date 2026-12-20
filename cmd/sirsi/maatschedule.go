@@ -234,10 +234,7 @@ resources) or resource=PID (one). Multi-resource does not combine with
 		if err != nil {
 			// A timed-out wait prints its reason_code the same way, then exits non-zero.
 			if maatJSON && res.ReasonCode == schedule.ReasonWaitTimeout {
-				_ = emitJSON(struct {
-					schedule.ReserveResult
-					Error string `json:"error"`
-				}{res, err.Error()})
+				_ = emitJSON(waitTimeoutJSON(res, err))
 			}
 			// A waiter-first refusal under --json prints the structured reason on
 			// stdout (no reservation) and STILL returns the error: same exit 1 and
@@ -283,6 +280,22 @@ resources) or resource=PID (one). Multi-resource does not combine with
 		}
 		return nil
 	},
+}
+
+// waitTimeoutJSON is the timed-out wait's result. The caller holds nothing then, so
+// the only reservation it carries is the blocking lane's: its "id" is renamed
+// "holder_reservation_id" so a script that takes the first "id" finds none, rather
+// than one it must not release. Every other key is unchanged.
+func waitTimeoutJSON(res schedule.ReserveResult, err error) map[string]any {
+	raw, _ := json.Marshal(res)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	if c, ok := out["conflict"].(map[string]any); ok {
+		c["holder_reservation_id"] = c["id"]
+		delete(c, "id")
+	}
+	out["error"] = err.Error()
+	return out
 }
 
 // printFloorGrant prints a bounded floor-share grant: a grant, not a
@@ -415,6 +428,29 @@ var maatWhoCmd = &cobra.Command{
 	},
 }
 
+// Only a reservation's holder may heartbeat, extend or release it. An operator
+// with close:any authority acts on another lane's reservation with --override
+// and a --reason, which the service records in the audience log.
+var (
+	maatOverride       bool
+	maatOverrideReason string
+)
+
+func init() {
+	for _, c := range []*cobra.Command{maatHeartbeatCmd, maatExtendCmd, maatReleaseCmd} {
+		c.Flags().BoolVar(&maatOverride, "override", false, "operator override of the holder-only rule (needs --reason and close:any authority)")
+		c.Flags().StringVar(&maatOverrideReason, "reason", "", "why the override is needed (required with --override; audited)")
+	}
+}
+
+// maatMutate runs one holder-only mutation, as an audited operator override when asked.
+func maatMutate(l *schedule.Ledger, action, id, value string, plain func() (*schedule.Reservation, error)) (*schedule.Reservation, error) {
+	if !maatOverride {
+		return plain()
+	}
+	return l.Override(maatOverrideReason, action, id, value)
+}
+
 var maatHeartbeatCmd = &cobra.Command{
 	Use: "heartbeat <id>", Short: "Refresh a reservation's lease so it does not expire", Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -422,7 +458,7 @@ var maatHeartbeatCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		r, err := l.Heartbeat(args[0])
+		r, err := maatMutate(l, "heartbeat", args[0], "", func() (*schedule.Reservation, error) { return l.Heartbeat(args[0]) })
 		if err != nil {
 			return err
 		}
@@ -444,7 +480,7 @@ var maatExtendCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		r, err := l.Extend(args[0], resEstEnd)
+		r, err := maatMutate(l, "extend", args[0], resEstEnd, func() (*schedule.Reservation, error) { return l.Extend(args[0], resEstEnd) })
 		if err != nil {
 			return err
 		}
@@ -483,9 +519,9 @@ var maatReleaseCmd = &cobra.Command{
 		}
 		var r *schedule.Reservation
 		if cmd.Flags().Changed("exit-code") {
-			r, err = l.ReleaseExit(args[0], maatReleaseExitCode)
+			r, err = maatMutate(l, "release", args[0], fmt.Sprintf("exit=%d", maatReleaseExitCode), func() (*schedule.Reservation, error) { return l.ReleaseExit(args[0], maatReleaseExitCode) })
 		} else {
-			r, err = l.Release(args[0])
+			r, err = maatMutate(l, "release", args[0], "", func() (*schedule.Reservation, error) { return l.Release(args[0]) })
 		}
 		if err != nil {
 			return err

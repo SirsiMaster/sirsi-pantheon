@@ -73,9 +73,13 @@ type Reservation struct {
 	ID       string `json:"id"`
 	Resource string `json:"resource"` // machine id or rail, e.g. "m1", "rail-a", "ci-runners@m5"
 	Holder   string `json:"holder"`   // agent id
-	Work     string `json:"work"`     // series/arm, e.g. "H6.2/sr-A-fwd"
-	Regime   Regime `json:"regime"`
-	Priority int    `json:"priority"`
+	// ReservedBy is the authenticated agent whose session created the row,
+	// stamped by the service (never the client) so a holder name that differs
+	// from its caller's agent id (--holder) can still be released by its creator.
+	ReservedBy string `json:"reserved_by,omitempty"`
+	Work       string `json:"work"` // series/arm, e.g. "H6.2/sr-A-fwd"
+	Regime     Regime `json:"regime"`
+	Priority   int    `json:"priority"`
 	// Cores is an ADVISORY core count: Ma'at itself never limits CPU. 0 means
 	// "the whole machine" (the pre-fair-share default). Callers enforce it
 	// themselves — GOMAXPROCS, a worker-pool cap, `nice` — same as Regime is

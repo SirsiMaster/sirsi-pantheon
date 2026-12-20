@@ -69,6 +69,13 @@ A floor-share grant is an active reservation. Its text output includes the
 reservation ID, which you can use with `sirsi maat release <id>` when the work
 is finished. JSON output continues to include the reservation object.
 
+Only the holder (or the agent that reserved it) can release, heartbeat or extend a
+reservation; the router service refuses anyone else. An operator with the `close:any`
+capability and a registered thread can act on another lane's reservation with
+`--override --reason "<why>"`; the reason is recorded in the audience log. A timed-out
+`--wait --json` result names the blocking lane's reservation as
+`conflict.holder_reservation_id`, never `id`, because you hold nothing then.
+
 ```bash
 sirsi maat reserve m5 --holder me --work cells --regime loaded --queue --wait 1800 --json
 ```
