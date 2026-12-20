@@ -48,14 +48,44 @@ func SetApolloBase(fn func(home string) string) (restore func()) {
 	return func() { apolloMu.Lock(); apolloBase = old; apolloMu.Unlock() }
 }
 
+// ConfModel is the Mac's own choice: ~/.sirsi/gemma-model.conf, or with largest
+// set ~/.sirsi/gemma-model-max.conf. Empty when absent or blank.
+func ConfModel(home string, largest bool) string {
+	conf := "gemma-model.conf"
+	if largest {
+		conf = "gemma-model-max.conf"
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".sirsi", conf))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// Explicit is what the operator set on this Mac, with no Apollo involved:
+// flag > GEMMA_MODEL > conf. Empty when none is set.
+func Explicit(home, flag string, largest bool) string {
+	if m := strings.TrimSpace(flag); m != "" {
+		return m
+	}
+	if m := strings.TrimSpace(os.Getenv("GEMMA_MODEL")); m != "" {
+		return m
+	}
+	return ConfModel(home, largest)
+}
+
 // ResolveModel is the one place Pantheon decides which model name to send.
 //
-//	flag > GEMMA_MODEL > Apollo's /v1/models > ~/.sirsi/gemma-model.conf > SharedModel
+//	flag > GEMMA_MODEL > conf, if Apollo lists that exact id
+//	     > Apollo's shared Gemma (SharedModel, else the first plain "gemma" id)
+//	     > conf (Apollo unreachable or lists no Gemma) > SharedModel
 //
-// With largest set, ~/.sirsi/gemma-model-max.conf is the operator's explicit "largest
-// model" choice and wins over Apollo. Asking Apollo is a read-only GET of
-// /v1/models: it never loads a model or sends a completion, and any failure
-// falls through silently.
+// A Mac's own choice (right-sizing through the conf, A32) counts when Apollo can
+// serve it; a stale conf naming a model Apollo lacks is ignored. With largest
+// set, ~/.sirsi/gemma-model-max.conf is the operator's explicit "largest model"
+// choice and wins outright. Asking Apollo is ONE read-only GET of /v1/models:
+// it never loads a model or sends a completion, and any failure falls through
+// silently.
 func ResolveModel(home, flag string, largest bool) string {
 	if m := strings.TrimSpace(flag); m != "" {
 		return m
@@ -63,45 +93,53 @@ func ResolveModel(home, flag string, largest bool) string {
 	if m := strings.TrimSpace(os.Getenv("GEMMA_MODEL")); m != "" {
 		return m
 	}
-	conf := "gemma-model.conf"
-	if largest {
-		conf = "gemma-model-max.conf"
+	conf := ConfModel(home, largest)
+	if largest && conf != "" {
+		return conf
 	}
-	var fromConf string
-	if b, err := os.ReadFile(filepath.Join(home, ".sirsi", conf)); err == nil {
-		fromConf = strings.TrimSpace(string(b))
+	ids := apolloModels(home)
+	for _, id := range ids {
+		if conf != "" && id == conf {
+			return conf
+		}
 	}
-	if largest && fromConf != "" {
-		return fromConf
+	first := ""
+	for _, id := range ids {
+		if id == SharedModel {
+			return id
+		}
+		if first == "" && strings.Contains(strings.ToLower(id), "gemma") {
+			first = id
+		}
 	}
-	if m := apolloGemma(home); m != "" {
-		return m
+	if first != "" {
+		return first
 	}
-	if fromConf != "" {
-		return fromConf
+	if conf != "" {
+		return conf
 	}
 	return SharedModel
 }
 
-// apolloGemma returns SharedModel when Apollo lists it, else the first plain id
-// (no "@engine" suffix) containing "gemma", else "".
-func apolloGemma(home string) string {
+// apolloModels returns Apollo's plain model ids (no "@engine" duplicates), or
+// nil on any failure.
+func apolloModels(home string) []string {
 	apolloMu.RLock()
 	base := apolloBase(home)
 	apolloMu.RUnlock()
 	if base == "" {
-		return ""
+		return nil
 	}
 	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Get(base + "/v1/models")
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return nil
 	}
 	var list struct {
 		Data []struct {
@@ -109,19 +147,13 @@ func apolloGemma(home string) string {
 		} `json:"data"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&list) != nil {
-		return ""
+		return nil
 	}
-	first := ""
+	var ids []string
 	for _, m := range list.Data {
-		if strings.Contains(m.ID, "@") {
-			continue
-		}
-		if m.ID == SharedModel {
-			return m.ID
-		}
-		if first == "" && strings.Contains(strings.ToLower(m.ID), "gemma") {
-			first = m.ID
+		if !strings.Contains(m.ID, "@") {
+			ids = append(ids, m.ID)
 		}
 	}
-	return first
+	return ids
 }

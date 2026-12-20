@@ -118,16 +118,20 @@ func gemmaSelectedLocalEndpoint(home string) (base, model string) {
 	if p == nil {
 		return "", ""
 	}
-	// A selected profile names its own model; only an explicit flag or env wins.
-	if gemmaModelFlag == "" && os.Getenv("GEMMA_MODEL") == "" && strings.TrimSpace(p.Model) != "" {
+	// Flag, env or a non-empty conf beats the profile's model (as before); the
+	// profile's model is used only when none is set, else the shared resolver.
+	switch {
+	case gemma.Explicit(home, gemmaModelFlag, gemmaUseMax) != "":
+		model = gemma.Explicit(home, gemmaModelFlag, gemmaUseMax)
+	case strings.TrimSpace(p.Model) != "":
 		model = p.Model
-	} else {
+	default:
 		model = gemmaResolveModel(home)
 	}
 	return strings.TrimSuffix(strings.TrimRight(p.Endpoint, "/"), "/v1"), model
 }
 
-// gemmaResolveModel: flag > env > Apollo's list > ~/.sirsi/gemma-model[-max].conf > shared default.
+// gemmaResolveModel: flag > env > conf if Apollo lists it > Apollo's shared Gemma > conf > shared default.
 func gemmaResolveModel(home string) string {
 	return gemma.ResolveModel(home, gemmaModelFlag, gemmaUseMax)
 }

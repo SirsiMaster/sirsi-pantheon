@@ -74,7 +74,7 @@ func snePort() int {
 // sneModel names the served model. Apollo.app's router routes by model id and
 // rejects the placeholder "local", which only the retired broker accepted, so
 // when Apollo.app provides the local model the shared resolver names it
-// (GEMMA_MODEL > Apollo's list > conf > the shared Gemma). Without Apollo (the
+// (GEMMA_MODEL > conf if Apollo lists it > Apollo's Gemma > conf > the shared Gemma). Without Apollo (the
 // legacy broker), "local" is still the broker's own name.
 func sneModel() (string, error) {
 	home, err := os.UserHomeDir()

@@ -524,7 +524,7 @@ func ProbeGemmaGeneration(home string) (GemmaStatus, string) {
 		return GemmaDown, detail
 	}
 
-	model := gemma.ResolveModel(home, "", false)
+	model := gemma.ResolveModel(home, "", false) // env > conf if Apollo lists it > Apollo's Gemma > conf > shared
 	status, detail, timedOut := probeGemmaAttempt(port, model)
 	if timedOut {
 		// Busy vs wedged: let the blocking generation drain, then retry once.

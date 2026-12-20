@@ -13,6 +13,7 @@ import (
 func TestResolveModel(t *testing.T) {
 	const other = "mlx-community/gemma-4-31B-it-qat-4bit"
 	const qwen = "sirsi/Qwen4-35B-A3B-abliterated-4bit-g64"
+	const small = "mlx-community/gemma-4-4B-it-4bit"
 	list := func(ids ...string) string {
 		s := `{"data":[`
 		for i, id := range ids {
@@ -37,7 +38,10 @@ func TestResolveModel(t *testing.T) {
 		{name: "engine-suffixed gemma alone is not a plain id", body: list(qwen, other+"@apollo:2.3.33"), want: SharedModel},
 		{name: "only Qwen present falls through to the constant", body: list(qwen), want: SharedModel},
 		{name: "only Qwen present falls through to the conf", body: list(qwen), conf: "mlx-community/some-conf-model\n", want: "mlx-community/some-conf-model"},
-		{name: "Apollo beats the conf", body: list(SharedModel), conf: "mlx-community/some-conf-model\n", want: SharedModel},
+		{name: "conf names a listed smaller Gemma: conf wins", body: list(SharedModel, small), conf: small + "\n", want: small},
+		{name: "conf names an unlisted model: shared Gemma wins", body: list(SharedModel, small), conf: "mlx-community/some-conf-model\n", want: SharedModel},
+		{name: "conf names an unlisted model, other Gemma only: that Gemma wins", body: list(qwen, other), conf: "mlx-community/some-conf-model\n", want: other},
+		{name: "Apollo down: conf wins", conf: small + "\n", want: small},
 		{name: "server down falls through to the conf", conf: "mlx-community/some-conf-model\n", want: "mlx-community/some-conf-model"},
 		{name: "server down, no conf, the constant", want: SharedModel},
 		{name: "malformed JSON falls through", body: "{not json", want: SharedModel},
