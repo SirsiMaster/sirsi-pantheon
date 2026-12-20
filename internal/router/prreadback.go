@@ -198,6 +198,7 @@ func (p *PRReadback) call(ctx context.Context, deadline time.Time, args ...strin
 type prListRow struct {
 	Number     int    `json:"number"`
 	HeadRefOid string `json:"headRefOid"`
+	BaseRefOid string `json:"baseRefOid"`
 	UpdatedAt  string `json:"updatedAt"`
 }
 
@@ -228,7 +229,7 @@ func (p *PRReadback) repo(ctx context.Context, deadline time.Time, r string) err
 	}
 	defer p.cleanup(dir)
 	out, err := p.call(ctx, deadline, "pr", "list", "-R", prReadbackOrg+r, "--state", "open", "--limit", "100",
-		"--json", "number,headRefOid,updatedAt")
+		"--json", "number,headRefOid,baseRefOid,updatedAt")
 	if err != nil {
 		return err
 	}
@@ -248,7 +249,7 @@ func (p *PRReadback) repo(ctx context.Context, deadline time.Time, r string) err
 	}
 	listed := map[int]bool{}
 	for _, row := range rows {
-		if row.Number <= 0 || !prShaRe.MatchString(row.HeadRefOid) {
+		if row.Number <= 0 || !prShaRe.MatchString(row.HeadRefOid) || !prShaRe.MatchString(row.BaseRefOid) {
 			continue // validated before it touches a path
 		}
 		listed[row.Number] = true
@@ -265,7 +266,10 @@ func (p *PRReadback) repo(ctx context.Context, deadline time.Time, r string) err
 		if st, err := os.Lstat(diff); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 			continue
 		}
-		d, err := p.call(ctx, deadline, "pr", "diff", strconv.Itoa(row.Number), "-R", prReadbackOrg+r)
+		// Pinned to the listed shas: `gh pr diff` answers for whatever the head is now,
+		// which after a push would leave this file named for a commit it does not hold.
+		d, err := p.call(ctx, deadline, "api", "repos/"+prReadbackOrg+r+"/compare/"+row.BaseRefOid+"..."+row.HeadRefOid,
+			"-H", "Accept: application/vnd.github.diff")
 		if err == nil && len(d) == 0 {
 			err = errors.New("gh pr diff: empty reply")
 		}

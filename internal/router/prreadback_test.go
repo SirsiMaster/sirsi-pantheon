@@ -15,6 +15,8 @@ const (
 	shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	shaC = "cccccccccccccccccccccccccccccccccccccccc"
+
+	shaBase = "dddddddddddddddddddddddddddddddddddddddd"
 )
 
 type fakePR struct {
@@ -29,6 +31,8 @@ type fakeGH struct {
 	listRaw  string          // overrides the list reply when set
 	failList bool
 	calls    []string
+
+	afterList func() // runs after a list reply, to simulate a push in between
 }
 
 func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
@@ -47,8 +51,11 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 		rows := []map[string]any{}
 		for n := 1; n < 100; n++ {
 			if p, ok := f.prs[n]; ok && p.state == "OPEN" {
-				rows = append(rows, map[string]any{"number": n, "headRefOid": p.head, "updatedAt": p.updated})
+				rows = append(rows, map[string]any{"number": n, "headRefOid": p.head, "baseRefOid": shaBase, "updatedAt": p.updated})
 			}
+		}
+		if f.afterList != nil {
+			defer f.afterList()
 		}
 		return json.Marshal(rows)
 	case args[1] == "view":
@@ -57,8 +64,12 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 		p := f.prs[n]
 		return json.Marshal(map[string]any{"number": n, "state": p.state, "headRefOid": p.head, "updatedAt": p.updated,
 			"title": "t", "statusCheckRollup": []map[string]string{{"status": p.checkStatus}}})
-	case args[1] == "diff":
-		return []byte("diff --git a b\n"), nil
+	case args[1] == "diff": // gh pr diff answers for whatever the head is NOW
+		var n int
+		fmt.Sscan(args[2], &n)
+		return []byte("diff --git a b\nfor " + f.prs[n].head + "\n"), nil
+	case args[0] == "api":
+		return []byte("diff --git a b\nfor " + strings.TrimPrefix(args[1], "repos/SirsiMaster/r1/compare/") + "\n"), nil
 	}
 	return nil, fmt.Errorf("unexpected %v", args)
 }
@@ -116,11 +127,30 @@ func TestPRReadbackNewHeadFetchesOneNewDiff(t *testing.T) {
 	f.prs[1].head, f.prs[1].updated = shaB, "u2"
 	f.calls = nil
 	p.Pass()
-	if f.count("pr view") != 1 || f.count("pr diff") != 1 {
+	if f.count("pr view") != 1 || f.count("compare/") != 1 {
 		t.Fatalf("want 1 view + 1 diff, got %v", f.calls)
 	}
 	if !exists(filepath.Join(rd, "1-"+shaB+".diff")) || !exists(filepath.Join(rd, "1-"+shaA+".diff")) {
 		t.Fatal("new diff written, old kept")
+	}
+}
+
+// A push between the list call and the diff call must not leave a diff named
+// after the old head holding the new head's content.
+func TestPRReadbackDiffIsPinnedToTheListedShas(t *testing.T) {
+	f := newFake()
+	f.afterList = func() { f.prs[1].head = shaB }
+	p, rd, _ := newRB(t, f)
+	p.Pass()
+	if f.count("pr diff") != 0 || f.count("compare/"+shaBase+"..."+shaA) != 1 {
+		t.Fatalf("want one pinned compare call, got %v", f.calls)
+	}
+	b, err := os.ReadFile(filepath.Join(rd, "1-"+shaA+".diff"))
+	if err != nil || !strings.Contains(string(b), shaBase+"..."+shaA) || strings.Contains(string(b), shaB) {
+		t.Fatalf("diff named for %s must hold exactly that commit's range: %q %v", shaA, b, err)
+	}
+	if f.count("Accept: application/vnd.github.diff") != 1 {
+		t.Fatalf("missing diff Accept header: %v", f.calls)
 	}
 }
 
@@ -131,7 +161,7 @@ func TestPRReadbackRunningChecksRefetchJSONOnly(t *testing.T) {
 	p.Pass()
 	f.calls = nil
 	p.Pass()
-	if f.count("pr view") != 1 || f.count("pr diff") != 0 {
+	if f.count("pr view") != 1 || f.count("compare/") != 0 {
 		t.Fatalf("running checks: one view, no diff; got %v", f.calls)
 	}
 	f.prs[1].checkStatus = "COMPLETED"
@@ -171,7 +201,7 @@ func TestPRReadbackRefusesBadNumberAndSha(t *testing.T) {
 	f.listRaw = fmt.Sprintf(`[{"number":0,"headRefOid":"%s","updatedAt":"u"},{"number":-3,"headRefOid":"%s","updatedAt":"u"},{"number":7,"headRefOid":"../../etc/passwd","updatedAt":"u"},{"number":8,"headRefOid":"%s","updatedAt":"u"}]`, shaA, shaA, "ABC")
 	p, rd, _ := newRB(t, f)
 	p.Pass()
-	if f.count("pr view") != 0 || f.count("pr diff") != 0 {
+	if f.count("pr view") != 0 || f.count("compare/") != 0 {
 		t.Fatalf("bad rows must cost no fetch: %v", f.calls)
 	}
 	es, _ := os.ReadDir(rd)
