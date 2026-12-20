@@ -1,1 +1,0 @@
-- `sirsi router doctor` reports wake LaunchAgent plists that predate the current template (missing PATH, ThrottleInterval, error log, KeepAlive or the wake-loop argv). Report-only: it never rewrites or restarts a lane.

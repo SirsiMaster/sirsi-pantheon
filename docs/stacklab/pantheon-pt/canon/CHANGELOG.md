@@ -1,5 +1,20 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-20 — v0.24.204 release candidate
+
+- `router task complete` is now idempotent: retrying a completion that already committed (reply lost) with the same receipt succeeds instead of reporting "lease token invalid", which invited retries that burned attempts.
+- `sirsi router doctor` reports wake LaunchAgent plists that predate the current template (missing PATH, ThrottleInterval, error log, KeepAlive or the wake-loop argv). Report-only: it never rewrites or restarts a lane.
+- `scripts/fleet/gh` now prints its read-only PR copy hint (stderr only) whenever `gh` fails inside a Codex sandbox (`CODEX_SANDBOX` set, or the network flag); `scripts/maat/fabric-run.sh` bounds the SSH origin reservation label to the Ma'at 128-character cap (prefix + id head + 12 hex of sha256) so a long router item id is no longer refused; short ids and the remote `--work` are unchanged.
+- Thread-registry save now attempts every changed row even when one loses its compare-and-swap fence, then reports the lost fence, instead of persisting an arbitrary prefix and dropping the rest.
+- Peer relay repair opens a router item only when a repair did not work (the attempt failed, or the beacon is still silent 5 minutes after a repair that reported success). A repair that worked is only logged and shown in `router peer-status`. The item can never close itself because the duty is a headless worker, so the closing path and its "closes itself" promise are gone. At most one item per outage.
+- Supervisor duties with a cadence equal to the tick (the 1 minute peer repair) are no longer skipped on about every other pass for a few milliseconds of wake jitter; a 5 second slack on the cadence check brings the repair to about 3 to 4 minutes of silence instead of about 5.
+- `TestDarwinKill_ForcesAfterGraceWhenSigtermIgnored` waits for the shell to install its SIGTERM trap before calling Kill, removing a load-dependent race.
+- CLI integration tests bound a hung subprocess at 6x their nominal budget instead of failing on a loaded host (TestHorusStats, TestDeityCommands and the other runSirsi callers assert on output, not startup speed).
+- `SuspendThread`, `ResumeThread` and `CompactTerminalThreads` now redo on a lost lifecycle fence (bounded, like the reap passes) instead of failing the caller on the first lost compare-and-swap.
+- Lane escalation no longer pages the owner that a lane is stopped when a live watcher process (`<agent>-watcher`) is running it, even if the thread registry shows no fresh record (third suppression guard, watcher-process liveness).
+- `router doctor` and the wake pass no longer report consumer-delivered lanes (wake.mechanism none with a declared consumer.command) as "wake disabled" or mark their items wake-unavailable; the declaration is reported as the normal delivery path.
+- `sirsi router doctor` lists result bodies that closed more than 3 items in 24h and how many of those items the body never names (informational candidate list, not counted as an issue).
+
 ## 2026-12-20 — v0.24.203 release candidate
 
 - Fix the CI runner wedge check blaming the local runner when GitHub's Actions status page cannot be read: an unreadable page now gives no verdict (`RunnerStateUnknown`) instead of "operational", so a GitHub outage is no longer reported as a wedged local runner. Refs: A35.
