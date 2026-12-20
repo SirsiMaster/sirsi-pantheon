@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/guard"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
 )
@@ -70,12 +71,11 @@ func snePort() int {
 	return p
 }
 
-// sneModel names the served model from ~/.sirsi/gemma-model.conf (the file the
-// liveness probe also reads). Apollo.app's router routes by model id and
-// rejects the placeholder "local", which only the retired broker accepted. So
-// when Apollo.app provides the local model, a missing, unreadable or blank
-// selection is an error: the dashboard never invents a model. Without Apollo
-// (the legacy broker), "local" is still the broker's own name.
+// sneModel names the served model. Apollo.app's router routes by model id and
+// rejects the placeholder "local", which only the retired broker accepted, so
+// when Apollo.app provides the local model the shared resolver names it
+// (GEMMA_MODEL > Apollo's list > conf > the shared Gemma). Without Apollo (the
+// legacy broker), "local" is still the broker's own name.
 func sneModel() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -86,23 +86,18 @@ func sneModel() (string, error) {
 	if perr != nil {
 		return "", fmt.Errorf("local model selection: %w", perr)
 	}
-	// Same precedence as liveness.resolveModel and the worker/CLI: GEMMA_MODEL, then the conf file.
+	if provided {
+		return gemma.ResolveModel(home, "", false), nil
+	}
 	if m := strings.TrimSpace(os.Getenv("GEMMA_MODEL")); m != "" {
 		return m, nil
 	}
-	b, rerr := os.ReadFile(filepath.Join(home, ".sirsi", "gemma-model.conf"))
-	if rerr == nil {
+	if b, rerr := os.ReadFile(filepath.Join(home, ".sirsi", "gemma-model.conf")); rerr == nil {
 		if m := strings.TrimSpace(string(b)); m != "" {
 			return m, nil
 		}
 	}
-	if !provided {
-		return "local", nil
-	}
-	if rerr != nil && !os.IsNotExist(rerr) {
-		return "", fmt.Errorf("Apollo.app provides the local model but ~/.sirsi/gemma-model.conf is unreadable: %w", rerr)
-	}
-	return "", fmt.Errorf("Apollo.app provides the local model but no model is selected in ~/.sirsi/gemma-model.conf")
+	return "local", nil
 }
 
 type askRequest struct {

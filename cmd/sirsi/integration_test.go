@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 // testBinary holds the path to the compiled sirsi binary, built once in TestMain.
@@ -46,6 +48,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MAAT_SUBMIT_HELPER") == "1" {
 		os.Exit(m.Run())
 	}
+
+	// Model-name resolution asks Apollo (default 127.0.0.1:8520); tests in this
+	// binary must never reach a real one.
+	gemma.SetApolloBase(func(string) string { return "" })
 
 	// Give positive archive fixtures physical temporary homes on macOS, whose
 	// default /var temp path is a symlink. Do not canonicalize product inputs

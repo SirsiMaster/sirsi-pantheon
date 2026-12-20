@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/provider"
 	"github.com/spf13/cobra"
 )
@@ -118,38 +118,18 @@ func gemmaSelectedLocalEndpoint(home string) (base, model string) {
 	if p == nil {
 		return "", ""
 	}
-	model = gemmaResolveModel(home)
-	if gemmaExplicitModel(home) == "" && strings.TrimSpace(p.Model) != "" {
+	// A selected profile names its own model; only an explicit flag or env wins.
+	if gemmaModelFlag == "" && os.Getenv("GEMMA_MODEL") == "" && strings.TrimSpace(p.Model) != "" {
 		model = p.Model
+	} else {
+		model = gemmaResolveModel(home)
 	}
 	return strings.TrimSuffix(strings.TrimRight(p.Endpoint, "/"), "/v1"), model
 }
 
-// gemmaResolveModel mirrors the worker: flag > env > ~/.sirsi/gemma-model[-max].conf > fallback.
+// gemmaResolveModel: flag > env > Apollo's list > ~/.sirsi/gemma-model[-max].conf > shared default.
 func gemmaResolveModel(home string) string {
-	if m := gemmaExplicitModel(home); m != "" {
-		return m
-	}
-	return "mlx-community/gemma-2-27b-it-bf16-4bit"
-}
-
-func gemmaExplicitModel(home string) string {
-	if gemmaModelFlag != "" {
-		return gemmaModelFlag
-	}
-	if m := os.Getenv("GEMMA_MODEL"); m != "" {
-		return m
-	}
-	conf := ".sirsi/gemma-model.conf"
-	if gemmaUseMax {
-		conf = ".sirsi/gemma-model-max.conf"
-	}
-	if b, err := os.ReadFile(filepath.Join(home, conf)); err == nil {
-		if m := strings.TrimSpace(string(b)); m != "" {
-			return m
-		}
-	}
-	return ""
+	return gemma.ResolveModel(home, gemmaModelFlag, gemmaUseMax)
 }
 
 func gemmaShortModel(m string) string {

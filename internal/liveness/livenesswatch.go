@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/guard"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/platform"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/reaper"
@@ -523,7 +524,7 @@ func ProbeGemmaGeneration(home string) (GemmaStatus, string) {
 		return GemmaDown, detail
 	}
 
-	model := resolveModel(home)
+	model := gemma.ResolveModel(home, "", false)
 	status, detail, timedOut := probeGemmaAttempt(port, model)
 	if timedOut {
 		// Busy vs wedged: let the blocking generation drain, then retry once.
@@ -738,19 +739,6 @@ func suppressGemmaDown(status GemmaStatus, plistPresent bool) bool {
 	return status == GemmaDown && !plistPresent
 }
 
-// resolveModel mirrors the worker/CLI: env > ~/.sirsi/gemma-model.conf > fallback.
-func resolveModel(home string) string {
-	if m := os.Getenv("GEMMA_MODEL"); m != "" {
-		return m
-	}
-	if b, err := os.ReadFile(filepath.Join(home, ".sirsi/gemma-model.conf")); err == nil {
-		if m := strings.TrimSpace(string(b)); m != "" {
-			return m
-		}
-	}
-	return "mlx-community/gemma-2-27b-it-bf16-4bit"
-}
-
 // approximateModelGB returns a rough RAM estimate for a Gemma model based on
 // its name — enough to classify "fits" vs "too large" without any network or
 // disk I/O beyond the conf file. Returns 0 for unknown names.
@@ -865,7 +853,7 @@ func extractModelGen(idLower string) string {
 //
 // RSS is never used here.
 func rightSizeAdvice(home string, availableGB float64) string {
-	model := resolveModel(home)
+	model := gemma.ResolveModel(home, "", false)
 	var modelGB float64
 	measured := false
 

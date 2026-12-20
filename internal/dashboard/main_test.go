@@ -3,6 +3,8 @@ package dashboard
 import (
 	"os"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 // TestMain points os.TempDir at a private short directory so the singleton
@@ -13,6 +15,8 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// Model-name resolution asks Apollo (default 127.0.0.1:8520); never reach a real one.
+	gemma.SetApolloBase(func(string) string { return "" })
 	old, had := os.LookupEnv("TMPDIR")
 	_ = os.Setenv("TMPDIR", dir)
 	code := m.Run()

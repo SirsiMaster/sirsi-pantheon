@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/gemma"
 )
 
 // SNERunner calls an OpenAI-compatible /v1/chat/completions endpoint. SNE and
@@ -42,10 +44,10 @@ type SNERunner struct {
 }
 
 // NewSNERunner constructs a runner pointed at baseURL.
-// model defaults to "gemma-2-27b-it" when empty.
+// model defaults to gemma.SharedModel when empty.
 func NewSNERunner(baseURL, model string) *SNERunner {
 	if model == "" {
-		model = "gemma-2-27b-it"
+		model = gemma.SharedModel
 	}
 	return &SNERunner{
 		backend: "sne",

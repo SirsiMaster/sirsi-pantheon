@@ -47,7 +47,7 @@ run_bounded() {
   fi
 }
 MLX=$HOME/.venvs/mlx/bin/mlx_lm.generate
-MODEL=${GEMMA_MODEL:-$( [ -f "$HOME/.sirsi/gemma-model.conf" ] && cat "$HOME/.sirsi/gemma-model.conf" || echo "mlx-community/gemma-4-12B-it-8bit" )}
+MODEL=${GEMMA_MODEL:-$( [ -f "$HOME/.sirsi/gemma-model.conf" ] && cat "$HOME/.sirsi/gemma-model.conf" || echo "sirsi/gemma-4-12B-it-abliterated-8bit" )}
 REPO=$HOME/Development/sirsi-pantheon
 SIRSI=${SIRSI_BIN:-$HOME/.local/bin/sirsi}
 # NOTE: $REPO/.agents/idea-router/items is the LEGACY archive. Dispatch went
