@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func TestMaatGrowthTUIShowsExactReceiptAndContainsBadAdvisories(t *testing.T) {
@@ -78,5 +80,24 @@ func TestMaatGrowthTUIShowsExactReceiptAndContainsBadAdvisories(t *testing.T) {
 		if len([]rune(line)) > MinWidth-2 || strings.Contains(line, "malformed") {
 			t.Fatalf("large exact value would be clipped or rejected: %s", line)
 		}
+	}
+}
+
+// Independent integration control through the application's actual key registry.
+func TestGrowthDetailRealKeyDispatch(t *testing.T) {
+	app := newTestApp(t)
+	app.active = 4
+	app.width, app.height = MinWidth, MinHeight
+	s := app.activeScreen().(*activityScreen)
+	s.showMaat, s.maatState, s.maatSelected, s.maatDetail = true, stateReady, 0, 0
+	s.maatReport = historyFixture("snapshot", "query", "")
+	s.maatReport.Cases[0].DiskGrowthAlert = []byte(`{"schema":"future.v2"}`)
+	app.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if s.maatDetailScroll != 1 {
+		t.Fatalf("down did not reach detail: %d", s.maatDetailScroll)
+	}
+	app.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if s.maatDetail != -1 {
+		t.Fatal("enter did not close detail")
 	}
 }
