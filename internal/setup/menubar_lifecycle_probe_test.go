@@ -176,3 +176,22 @@ func TestMenubarProbeLeafSymlinkAndCancellation(t *testing.T) {
 		t.Fatal("accepted canceled context")
 	}
 }
+
+func TestMenubarProbeRequiresExistingAccountHome(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(home, "missing")
+	calls := 0
+	runner := func(context.Context, io.Writer, ...string) error { calls++; return nil }
+	if _, err := InspectMenubarLifecycle(context.Background(), missing, 501, runner); err == nil || calls != 0 {
+		t.Fatalf("missing home: err=%v runner calls=%d", err, calls)
+	}
+	if err := validateMenubarAccountHome(home, missing); err == nil {
+		t.Fatal("accepted a home different from the account home")
+	}
+	if err := validateMenubarAccountHome(home, home); err != nil {
+		t.Fatalf("matching existing home: %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -64,6 +65,9 @@ func InspectMenubarLifecycle(ctx context.Context, home string, uid int, run Menu
 	var result MenubarLifecycleState
 	if run == nil || uid < 0 || !filepath.IsAbs(home) || filepath.Clean(home) != home {
 		return result, errors.New("invalid menubar probe arguments")
+	}
+	if err := validateMenubarAccountHome(home, home); err != nil {
+		return result, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -187,6 +191,19 @@ func menubarSectionOpens(line string) bool {
 	return strings.HasSuffix(line, " = {") || strings.HasSuffix(line, " => {")
 }
 
+// The launchd GUI domain belongs to the real account, not an arbitrary HOME.
+// This does not make the following filesystem reads atomic with this check.
+func validateMenubarAccountHome(home, accountHome string) error {
+	if !filepath.IsAbs(home) || filepath.Clean(home) != home || home != accountHome {
+		return errors.New("menubar account home is unavailable or mismatched")
+	}
+	info, err := os.Lstat(home)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("menubar account home is unavailable or not a directory")
+	}
+	return nil
+}
+
 func inspectCurrentMenubarLifecycle() (MenubarLifecycleState, error) {
 	if runtime.GOOS != "darwin" {
 		return MenubarLifecycleState{}, errors.New("menubar inspection is macOS only")
@@ -197,6 +214,13 @@ func inspectCurrentMenubarLifecycle() (MenubarLifecycleState, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
+		return MenubarLifecycleState{}, err
+	}
+	account, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil || account == nil {
+		return MenubarLifecycleState{}, errors.New("menubar account home lookup unavailable")
+	}
+	if err := validateMenubarAccountHome(home, account.HomeDir); err != nil {
 		return MenubarLifecycleState{}, err
 	}
 	run := func(ctx context.Context, out io.Writer, args ...string) error {
