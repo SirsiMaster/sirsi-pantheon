@@ -231,6 +231,16 @@ func (s *SQLiteStore) completeTaskLeaseTx(agent, taskID, token string, receipt R
 		return fmt.Errorf("routerstore: task lease update: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
+		// A retry of a completion that already COMMITTED (the first reply was
+		// lost) finds the lease cleared, so the fence matches nothing. Reporting
+		// "lease token invalid" there tells the caller to retry, which burns
+		// attempts toward a ceiling with no operator reset. The row already says
+		// done with this exact receipt: that is success, not a lease failure.
+		var status, ref string
+		qerr := tx.QueryRow(`SELECT status,result_ref FROM tasks WHERE agent=? AND task_id=?;`, agent, taskID).Scan(&status, &ref)
+		if qerr == nil && status == "done" && ref == receipt.String() {
+			return nil
+		}
 		return ErrLeaseInvalid
 	}
 	if err = s.putReceiptTx(tx, agent, taskID, receipt, reuseOK); err != nil {
