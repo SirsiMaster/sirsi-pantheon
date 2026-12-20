@@ -111,6 +111,29 @@ func setEnv(env []string, key, value string) []string {
 	return append(out, key+"="+value)
 }
 
+// consumerBaseEnv is the environment every consumer the router starts for lane
+// cfg.ID begins with: the launcher's, MINUS its own identity (SIRSI_AGENT_ID,
+// SIRSI_THREAD_ID), plus the lane's. A worker takes its identity from the lane it
+// serves, never from whichever process happened to start it: the informer runs as
+// `ra`, and a worker of claude-nexus that inherited SIRSI_AGENT_ID=ra had every
+// `task claim-id claude-nexus` refused. SIRSI_THREAD_ID is dropped too, since a
+// thread belongs to one lane; bindConsumerThread sets the bound one. A value the
+// lane declares in cfg.Env is applied afterwards and wins. setEnv leaves one entry
+// per key, because which duplicate a process sees is platform dependent.
+func consumerBaseEnv(cfg AgentConfig, routerRoot string) []string {
+	parent := os.Environ()
+	env := make([]string, 0, len(parent)+3)
+	for _, kv := range parent {
+		if strings.HasPrefix(kv, "SIRSI_AGENT_ID=") || strings.HasPrefix(kv, "SIRSI_THREAD_ID=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = setEnv(env, "SIRSI_AGENT_ID", cfg.ID)
+	env = setEnv(env, EnvConsumerAgent, cfg.ID)
+	return setEnv(env, EnvConsumerRoot, routerRoot)
+}
+
 const (
 	ConsumerModeCommand        = "command"
 	ConsumerModeResident       = "resident"
@@ -261,10 +284,7 @@ func ResolveConsumer(cfg AgentConfig, routerRoot string) (*ResolvedConsumer, str
 			cfg.ID, consumerAgentPlaceholder)
 	}
 
-	env := append(os.Environ(),
-		EnvConsumerAgent+"="+cfg.ID,
-		EnvConsumerRoot+"="+routerRoot,
-	)
+	env := consumerBaseEnv(cfg, routerRoot)
 	for k, v := range cfg.Env {
 		env = setEnv(env, k, rebaseForeignHome(v))
 	}
@@ -381,12 +401,9 @@ func resolveResidentConsumer(cfg AgentConfig, routerRoot string) (*ResolvedConsu
 		}
 	}
 
-	env := append(os.Environ(),
-		EnvConsumerAgent+"="+cfg.ID,
-		EnvConsumerRoot+"="+routerRoot,
-	)
+	env := consumerBaseEnv(cfg, routerRoot)
 	for k, v := range cfg.Env {
-		env = append(env, k+"="+v)
+		env = setEnv(env, k, v)
 	}
 	return &ResolvedConsumer{Env: env, Cwd: cfg.Cwd, Resident: true, HealthCheck: health}, ""
 }
