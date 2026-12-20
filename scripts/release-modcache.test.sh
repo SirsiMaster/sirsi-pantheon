@@ -37,4 +37,32 @@ sed -i.bak 's/ h1:[^ ]*$/ h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$T/
 if check "$T/full" > /dev/null 2>&1; then echo 'FAIL: go.sum mismatch must fail' >&2; exit 1; fi
 cp "$T/go.sum.good" "$T/proj/go.sum"
 check "$T/full" > /dev/null || { echo 'FAIL: restored go.sum must pass' >&2; exit 1; }
+
+# release-prime-modcache.sh must refuse, before any priming, when the installed Ma'at
+# supervisor is missing, not executable, or differs from the commit's admitted-run.py.
+# Temp repo + temp HOME: never the real ~/.local/bin or ~/.sirsi/release-modcache.
+# A git hook exports GIT_DIR; without this the fixture commits would hit the real repo.
+unset $(git rev-parse --local-env-vars)
+P=$T/prime; H=$T/home; mkdir -p "$P/cmd/x" "$P/scripts/maat" "$H/.local/bin"
+printf 'module example.test/p\n\ngo 1.22\n' > "$P/go.mod"; : > "$P/go.sum"
+printf 'package main\n\nfunc main() {}\n' > "$P/cmd/x/main.go"
+printf '#!/bin/sh\necho supervisor\n' > "$P/scripts/maat/admitted-run.py"
+git -C "$P" init -q && git -C "$P" add . && git -C "$P" -c user.name=t -c user.email=t@example.invalid commit -qm fx
+printf '# dirty working tree must not count\n' >> "$P/scripts/maat/admitted-run.py"
+SUP=$H/.local/bin/sirsi-maat-run
+prime() { (cd "$P" && HOME="$H" bash "$ROOT/scripts/release-prime-modcache.sh" HEAD 2>&1); }
+no_prime() { [[ ! -e $H/.sirsi/release-modcache ]] || { echo "FAIL: $1: priming started" >&2; exit 1; }; }
+if err=$(prime); then echo 'FAIL: missing supervisor must fail' >&2; exit 1; fi
+grep -q 'sirsi-maat-run' <<< "$err" || { echo "FAIL: missing: no clear line: $err" >&2; exit 1; }
+no_prime missing
+git -C "$P" show HEAD:scripts/maat/admitted-run.py > "$SUP"; chmod 600 "$SUP"
+if err=$(prime); then echo 'FAIL: non-executable supervisor must fail' >&2; exit 1; fi
+no_prime non-executable
+printf '# old\n' >> "$SUP"; chmod 700 "$SUP"
+if err=$(prime); then echo 'FAIL: differing supervisor must fail' >&2; exit 1; fi
+grep -q 'does not match' <<< "$err" && grep -q 'scripts/maat/README.md' <<< "$err" || { echo "FAIL: differ: no clear fix line: $err" >&2; exit 1; }
+no_prime differing
+git -C "$P" show HEAD:scripts/maat/admitted-run.py > "$SUP"
+out=$(prime) || { echo "FAIL: matching supervisor must proceed: $out" >&2; exit 1; }
+grep -q 'complete for' <<< "$out" || { echo "FAIL: matching: no completion line: $out" >&2; exit 1; }
 echo 'release modcache preflight fixtures PASS'
