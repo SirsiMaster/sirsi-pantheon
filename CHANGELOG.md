@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.207] — 2026-12-20
+
+- The shared informer now gives each worker it starts the lane's real thread id (the live wake-loop thread on this host) instead of the unreplaced `{{thread}}` text, and sets `SIRSI_THREAD_ID`, so workers can claim ledger tasks. With no live thread (or a failed lookup) it holds that lane, logs one HELD line per change and retries on the normal backstop instead of starting a worker with no identity.
+
+- The installed Apollo app check (`sirsi apollo chat`) now uses the shared Gemma instead of the retired Qwen: it drops the pinned checkpoint, tokenizer, template and precision, keeps the code-signature check, accepts modes `plain` and `flash` (default `flash`), asks `GET /v1/models` first and sends no completion if the model is not listed, and requires an exact reply in the requested mode. The catalog engine id is now `apollo-app-gemma`; `--precision` is ignored on this route.
+
 ## [0.24.206] — 2026-12-20
 
 - Every place Pantheon names its default Gemma now uses one name, `sirsi/gemma-4-12B-it-abliterated-8bit`, chosen by one shared function (`internal/gemma.ResolveModel`): flag, then env, then the Mac's `gemma-model.conf` if Apollo's `/v1/models` list contains that exact id, then Apollo's shared Gemma, then the conf (Apollo down or no Gemma listed), then that name. Asking Apollo is one read-only list request that never loads a model. `--max` keeps its own conf first. The cleaner also now always protects the two shared models (the Gemma above and the Qwen) in the HuggingFace cache, whatever a Mac's conf says.
