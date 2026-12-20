@@ -61,6 +61,41 @@ sirsi router unquarantine
 
 It does not stop running sessions; pair it with `sirsi router quarantine-worker` for that. It survives a supervisor restart.
 
+## Relay guard (the backstop for `ai.sirsi.router.relay`)
+
+KeepAlive does nothing for a job that is not loaded. On 2026-12-19 a bootout whose bootstrap raced the asynchronous teardown left the M1 relay unloaded for 26 minutes. `ai.sirsi.router.relay-guard` is a second root LaunchDaemon (`sirsi router relay guard`, KeepAlive, RunAtLoad, ProcessType Standard) that checks launchd every 5 s and depends on nothing the relay provides.
+
+| It sees | It does |
+|---|---|
+| relay not loaded on 2 consecutive checks | verifies the plist (regular, not a symlink, root-owned, 0600, parses, right label and program), `launchctl bootstrap system <plist>`; retries with backoff 5/10/20/30 s forever; success only when loaded **and** a pid appears on a later check |
+| loaded, no pid for over a minute | `kickstart -k` |
+| an unclaimed window: polls that see a request in some `req/` at least 5 s old add up to 45 s (150 s if any `inflight/` held a file at one of those polls; at least 5 polls either way) since the last relay activity | `kickstart -k`, at most once per 5 minutes; after 2 restarts with no activity in between it stops and reports `restarts did not help` until the relay shows activity |
+| plist missing or invalid | restores the last-known-good copy and logs `RESTORED` |
+| bootstrap of a valid plist failing for over a minute | restores the last-known-good copy if it differs |
+| a valid plist that merely differs from the copy | nothing: the copy never overwrites a valid plist |
+
+Why the stall signal is safe: a live relay claims a request (rename into `inflight/`) within about 150 ms, before it forwards, and every client withdraws its own request after 30 s and retries. So a frozen relay on a busy Mac never leaves one old file; it leaves a steady supply of 5–30 s old ones. The guard adds up the time of the polls that saw such a request, across different files. Activity (any change in the newest `inflight/`, `outbox/` or `res/` modification time, in any lane) resets the window. Claimed work in `inflight/` does not reset it but raises the bar from 45 s to 150 s: a frozen relay on a busy Mac nearly always holds claimed work, and a live relay under a slow cloud still claims new requests (a claim changes an `inflight/` folder), with each forward bounded by the relay's 25 s client timeout (about 50 s with a re-dial) and at most 8 forwards at once per lane, so 150 s with waiting requests and not one claim, hold or answer in any lane is above two forward timeouts plus 30 s and is not a slow cloud; an empty poll between two requests neither adds nor resets; a gap of over 30 s between the guard's own polls (sleep, or the guard starved) adds nothing, resets the window and starts a 60 s grace. A slow cloud keeps claiming and answering, which is activity; no internet moves it to `outbox/` under a live relay; an idle Mac has no requests; a wedged lane beside lanes that keep working keeps changing directories; a healthy relay under constant traffic never has a 5 s old request when the guard looks. A restart marks in-flight requests outcome-unknown, so with work in flight it waits for the higher bar. It would rather miss a partial stall than restart a working relay. Files present in a window that already earned a restart never count again, so an unreadable leftover cannot loop.
+
+Files: `/Library/LaunchDaemons/ai.sirsi.router.relay-guard.plist` (0644, no secrets); `/var/db/sirsi-relay-guard/` (root 0700: `last-known-good.plist`, `rejected.plist`, `hold`, `guard.lock`, `last-kick`, `stall-window`); `/var/log/sirsi-relay-guard/` (root:wheel 0755, created by install: `relay-guard.log` with state changes only, 256 KiB cap and one `.1`; `status.json`, 0644, with state, last action, reason, time, counts and `unclaimed_seconds`; `guard.err`; no secrets). `/var/sirsipantheon` is owned by `_sirsipantheon`, so root never writes there: the guard checks that the log folder is a real directory owned by root and not writable by group or others before every write, and writes nothing if the check fails. The relay plist's `--spool` may be spelled `/var/sirsipantheon/relay` or `/private/var/sirsipantheon/relay` (the Studio's); any other path is "wrong program". A plist with no `ProcessType` key is valid.
+
+**The copy holds the host token.** The guard refreshes `last-known-good.plist` (0600, file to file, `O_NOFOLLOW`) only after the relay has run 10+ minutes on the current plist. **When you rotate or revoke the host token, delete `/var/db/sirsi-relay-guard/last-known-good.plist` and `rejected.plist` (or let the guard refresh after 10 healthy minutes on the new plist)**, or a revoked token could come back.
+
+Install or refresh (root, from the signed system copy; idempotent; replaces a running guard):
+
+```bash
+sudo /usr/local/libexec/sirsi-pantheon/sirsi router relay guard install
+```
+
+The pkg has no postinstall script today (`scripts/build-pkg.sh` passes no `--scripts`, and the package contract checks would need updating), so a pkg update does not install it. After an update the running guard notices its own binary was replaced and exits so launchd starts the new one; rerun `guard install` after a re-sign if it crash-loops (launchd pins a launch constraint at bootstrap).
+
+Rollback: `sudo launchctl bootout system/ai.sirsi.router.relay-guard; sudo rm /Library/LaunchDaemons/ai.sirsi.router.relay-guard.plist; sudo rm -r /var/db/sirsi-relay-guard`. The relay is untouched.
+
+Intentional relay stop (maintenance): `sudo sirsi router relay guard hold --minutes 20`. At most 30 minutes from the file's mtime, whatever it says inside. End early with `sudo rm /var/db/sirsi-relay-guard/hold`. The installer's own relay refresh holds `/Library/LaunchDaemons/.ai.sirsi.router.relay.plist.lifecycle-lock`; while it is held the guard does nothing.
+
+Remote backstop, one fixed command from another Mac: `ssh <user>@<mac> /usr/local/libexec/sirsi-pantheon/sirsi router relay guard --once` evaluates and repairs once with the resident guard's own decision code and lock (about 25 s), reloads the guard daemon if it is not loaded, prints one JSON line (a frozen relay needs longer than 25 s to prove, so `--once` also acts when the resident guard's fresh `stall-window` record says stalled) `{"state","action","reason"}`. Exit codes: 0 healthy, 10 repaired, 11 held, 12 tried and failed, 13 cannot act. Not root, it re-executes itself through `/usr/bin/sudo -n` with no environment. A relay that is loaded with a pid is never restarted just because the caller could not reach the Mac.
+
+`sirsi router doctor` warns when the system relay's live spawn type is background or the guard is not loaded.
+
 ## Danger
 
 `sirsi router migrate-store` mirrors the source into the destination and **deletes** what the destination holds. Never point it at a live service.

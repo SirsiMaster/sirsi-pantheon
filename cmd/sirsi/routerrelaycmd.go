@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
@@ -148,7 +149,60 @@ persistence ambiguity is refused without a pathname-based fallback.`,
 	},
 }
 
+var relayGuardOnce bool
+var relayGuardHoldMinutes int
+
+var routerRelayGuardCmd = &cobra.Command{
+	Use:   "guard",
+	Short: "Backstop for the relay LaunchDaemon: re-bootstraps it if unloaded, restores a bad plist, restarts a stalled one (root daemon ai.sirsi.router.relay-guard)",
+	Long: `Run by the root LaunchDaemon ai.sirsi.router.relay-guard; it depends on nothing the relay provides.
+With --once it makes one bounded evaluation and repair (about 25 s), prints one JSON line
+{"state","action","reason"} and exits 0 healthy, 10 repaired, 11 held, 12 tried and failed,
+13 cannot act. Not root, it re-executes itself through /usr/bin/sudo -n with that fixed argument list.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if relayGuardOnce {
+			code, line := router.RunRelayGuardOnce()
+			fmt.Fprintln(cmd.OutOrStdout(), line)
+			os.Exit(code)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return router.RunRelayGuard(ctx)
+	},
+}
+
+var routerRelayGuardInstallCmd = &cobra.Command{
+	Use:   "install",
+	Short: "Install or refresh the relay guard LaunchDaemon (root; run from /usr/local/libexec/sirsi-pantheon/sirsi); replaces a running guard",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := router.InstallRelayGuard(); err != nil {
+			return err
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "relay guard installed and running: "+router.RelayGuardLabel)
+		return nil
+	},
+}
+
+var routerRelayGuardHoldCmd = &cobra.Command{
+	Use:   "hold",
+	Short: "Pause the relay guard for maintenance (root; at most 30 minutes; delete /var/db/sirsi-relay-guard/hold to end it early)",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := router.WriteRelayGuardHold(time.Duration(relayGuardHoldMinutes) * time.Minute); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "relay guard held for %d minute(s), capped at 30\n", relayGuardHoldMinutes)
+		return nil
+	},
+}
+
 func init() {
+	routerRelayGuardCmd.Flags().BoolVar(&relayGuardOnce, "once", false, "one bounded evaluation and repair; one JSON line; exit 0/10/11/12/13")
+	routerRelayGuardHoldCmd.Flags().IntVar(&relayGuardHoldMinutes, "minutes", 15, "hold length in minutes (max 30)")
+	routerRelayGuardCmd.AddCommand(routerRelayGuardInstallCmd, routerRelayGuardHoldCmd)
+	routerRelayCmd.AddCommand(routerRelayGuardCmd)
 	routerRelayServeCmd.Flags().StringVar(&relaySpool, "spool", "", "spool directory (default ~/.sirsi/relay)")
 	routerRelayInstallCmd.Flags().StringVar(&relaySpool, "spool", "", "spool directory (default ~/.sirsi/relay)")
 	routerRelayRepairOutboxCmd.Flags().StringVar(&relaySpool, "spool", "", "spool directory (default ~/.sirsi/relay)")
