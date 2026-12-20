@@ -1155,3 +1155,28 @@ func TestProbeGemmaFindingNamesTheBinary(t *testing.T) {
 		}
 	}
 }
+
+// A deliberate owner quarantine must never be reported as a failed restore
+// (which blames memory pressure): the marker suppresses it even though the
+// plist is still installed.
+func TestProbeGemma_OwnerQuarantineIsNotAFailedRestore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	installFakeBrokerPlist(t, home) // plist present: the old heuristic would alarm
+	if err := os.MkdirAll(filepath.Join(home, ".sirsi"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if f := probeGemma(home); f.OK {
+		t.Fatalf("control: without the marker a down installed broker must alarm, got OK (%s)", f.Detail)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".sirsi", "gemma-quarantine"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := probeGemma(home)
+	if !f.OK || f.Fixable {
+		t.Fatalf("quarantined broker must be OK and not fixable, got OK=%v fixable=%v", f.OK, f.Fixable)
+	}
+	if !strings.Contains(f.Detail, "owner-quarantined") {
+		t.Errorf("detail should name the quarantine, got %q", f.Detail)
+	}
+}

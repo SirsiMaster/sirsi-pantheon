@@ -1,0 +1,1 @@
+- Liveness watch no longer reports an owner-quarantined gemma broker as a failed restore (which blamed memory pressure): the `~/.sirsi/gemma-quarantine` marker now suppresses the down finding even when the plist is still installed.
