@@ -180,6 +180,9 @@ jobs:
       - name: Go build cache cap script (fake cache only)
         run: sh scripts/ci/trim-go-cache.test.sh
 
+      - name: Runner quiet-window hook (fake sirsi only)
+        run: sh scripts/ci/runner-quiet-window.test.sh
+
   # The Go suite runs as four parallel shards (owner 2026-11-27: PR checks took
   # 15-19 min, almost all of it one serial `go test ./...`). The three slowest
   # packages each get their own job; everything else shares the fourth. The
