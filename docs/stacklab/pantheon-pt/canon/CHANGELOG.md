@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-20 — v0.24.208 release candidate
+
+- Every consumer the router starts for a lane (informer or wake loop) now runs as that lane: `SIRSI_AGENT_ID` is set to the lane's id instead of inheriting the launcher's (the informer's `ra` made `task claim-id claude-nexus` refuse), an inherited `SIRSI_THREAD_ID` is dropped unless a thread is bound, and the worker's environment keeps one entry per key. A value a lane declares in its registry `env` still wins.
+- fix(registry): the standard wake instruction tells workers to list the rows they can claim (`task list --claimable`) instead of reading the whole ledger, which gets cut off, and to claim with `--ttl 30m` and renew. Workers were missing claimable work, and leases that expired used up a row's three tries. Refs: PANTHEON_RULES.md A35
+
 ## 2026-12-20 — v0.24.207 release candidate
 
 - The shared informer now gives each worker it starts the lane's real thread id (the live wake-loop thread on this host) instead of the unreplaced `{{thread}}` text, and sets `SIRSI_THREAD_ID`, so workers can claim ledger tasks. With no live thread (or a failed lookup) it holds that lane, logs one HELD line per change and retries on the normal backstop instead of starting a worker with no identity.
