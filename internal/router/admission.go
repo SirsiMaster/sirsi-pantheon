@@ -331,6 +331,7 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
 		clearConsumerPIDFile(routerRoot, agentID)
 		return nil
 	}
+	noteOwnConsumer(pid, startedAt)
 	return &consumerRun{pid: pid, startedAt: startedAt}
 }
 
@@ -374,6 +375,7 @@ func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consu
 		return nil, false, fmt.Errorf("publish consumer marker for %s (pid %d): %w", agentID, run.pid, werr)
 	}
 	run.startedAt = startedAt
+	noteOwnConsumer(run.pid, startedAt)
 	return run, false, nil
 }
 
