@@ -1,0 +1,1 @@
+Add a read-only `sirsi menubar inspect` command to observe local launch agents, disabled overrides, and quarantine state. Observations are non-atomic and do not prove that the interface is responsive.
