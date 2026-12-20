@@ -299,6 +299,9 @@ jobs:
           /usr/bin/python3 -B scripts/maat/fabric-endpoints.test.py -v
           /usr/bin/python3 -B scripts/maat/fabric-run.test.py -v
 
+      - name: Merge-freshness warning (fake gh only)
+        run: /bin/bash scripts/maat/merge-freshness.test.sh
+
       - name: Public artifact modes, native replacement, and Bash 3.2 package argv (model-free)
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_artifact_modes.py' -v
