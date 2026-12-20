@@ -134,7 +134,7 @@ other machine notices. The host name a node presents is its `hostname`.
 Adding a machine is therefore: mint a token, set `SIRSI_ROUTER_URL` and
 `SIRSI_ROUTER_TOKEN` on it, and `sirsi thread register`.
 
-### Lane-to-Mac pin enforcement (off by default)
+### Lane-to-Mac pin enforcement (off by default in the binary, on in `deploy.sh`)
 
 An operator can pin a lane to a Mac (`sirsi router lane-pin set|retire|list`). By default the service only counts
 whether a `Wait` comes from the pinned Mac. Setting `SIRSI_ROUTER_LANE_PIN_ENFORCE=true` on the service (read once at

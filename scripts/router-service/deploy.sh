@@ -25,6 +25,7 @@ read -r CPU MEM CONC MIN MAX <<<"$(sed 's/[a-z]*=//g' <<<"$SIZE")"
   --add-cloudsql-instances="$PROJECT:$REGION:$INSTANCE" \
   --network=default --subnet=default --vpc-egress=private-ranges-only \
   --set-secrets="SIRSI_ROUTER_SERVE_TOKEN=sirsi-router-bootstrap-token:latest,SIRSI_ROUTER_STORE=sirsi-router-service-dsn:latest,SIRSI_ROUTER_GITHUB_TOKEN=ADMIN_GITHUB_PAT:latest" \
+  --update-env-vars="SIRSI_ROUTER_LANE_PIN_ENFORCE=true" \
   --args="router,serve" \
   --min-instances="$MIN" --max-instances="$MAX" --cpu="$CPU" --memory="$MEM" --concurrency="$CONC" --timeout=90 \
   --labels="adr=062,workstream=router-service,source=$(git rev-parse --short=8 HEAD)"
