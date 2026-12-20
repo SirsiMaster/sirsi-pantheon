@@ -107,19 +107,19 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	}
 	for _, n := range []string{norm, Normalize(real, p.Home)} {
 		for _, dir := range personal {
-			if under(n, "~/"+dir) {
+			if under(n, "~/"+dir) || under("~/"+dir, n) {
 				return refuse(v, "personal folder ~/"+dir+" is out of scope")
 			}
 		}
 		for _, never := range s.Never {
-			if under(n, never) {
+			if under(n, never) || under(never, n) {
 				return refuse(v, "on the never list: "+never)
 			}
 		}
 	}
 	// A tool-managed cache is cleaned BY its tool, but the tool does not make
 	// an actively written tree safe: the recent-write floor applies to all.
-	newest, err := p.NewestWrite(abs, 2)
+	newest, err := p.NewestWrite(real, 2)
 	if err != nil {
 		return refuse(v, "cannot read modification times: "+err.Error())
 	}
@@ -176,7 +176,10 @@ func Normalize(abs, home string) string {
 	return abs
 }
 
-// under reports whether norm is dir or inside it.
+// under reports whether norm is dir or inside it, ignoring case: the default
+// macOS volume treats ~/documents and ~/Documents as one folder, and
+// EvalSymlinks does not correct the spelling.
 func under(norm, dir string) bool {
+	norm, dir = strings.ToLower(norm), strings.ToLower(dir)
 	return norm == dir || strings.HasPrefix(norm, dir+"/")
 }

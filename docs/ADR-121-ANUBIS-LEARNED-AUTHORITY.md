@@ -21,11 +21,11 @@ Anubis could scan, but it could not carry any of that judgment. Every cleanup st
 Add `internal/verdict` and `sirsi anubis verdict {weigh,record,patterns,learn}`:
 
 1. **Floor first.** The floor is deterministic and sits outside anything learned (ADR-070). Any hit is `nogo`, and no recorded verdict overrides it.
-2. **Learned authority second.** Each verdict is recorded against a generalized path pattern, with dates and hashes replaced by `*`.
+2. **Learned authority second.** Each verdict is recorded against the exact path; `--generalize` opts in to a pattern with dates and hashes replaced by `*`.
    - The owner's answer weighs 10 and a lane's or app's weighs 1. Confidence is Laplace-smoothed.
    - A pattern becomes `go` at 0.90, or 0.98 when the path is sensitive.
    - The most recent `nogo` wins until it is reversed.
-3. **The owning tool is asked first.** Caches with a native clean command get that command named in the verdict. Their own live writes don't block them, but a running build of that tool turns `go` into `defer`.
+3. **The owning tool is asked first.** Caches with a native clean command get that command named in the verdict. The 24 h recent-write floor still applies to them, and a running build of that tool turns `go` into `defer`.
 4. **Machine learning, plainly meant.** `learn` snapshots the size of each top-level home folder and reports growth between runs. That is how unexplained disk loss, such as the Studio's 148 GB in two days, shows up.
 5. **Decide, don't execute.** The package never deletes. Execution stays with the existing trash-first cleaner and the native commands, so Rule A1's dry-run guarantee is unchanged.
 
@@ -35,7 +35,7 @@ Add `internal/verdict` and `sirsi anubis verdict {weigh,record,patterns,learn}`:
 |---|---|---|
 | Where does learning live? | Extend Scales policy YAML; new package | New package. Scales thresholds are fleet metrics, not per-path verdicts. Exported patterns can feed Scales later. |
 | How is authority computed? | Count-based thresholds; a model; Laplace with owner weight | Laplace with owner weight. It is deterministic, explainable, and has no model on the safety path (A30: screens never become verdicts). |
-| Recent-write floor for caches? | Apply everywhere; exempt native-command caches | Exempt only caches cleaned by their own tool. Those tools manage their own live state; everything else keeps the 24 h floor. |
+| Recent-write floor for caches? | Apply everywhere; exempt native-command caches | Apply everywhere (changed in review 2026-12-20). A tool's own clean command does not make an actively written tree safe. |
 | Auto-execute on `go`? | Yes; no | No, not in this change. Wiring `go` verdicts into `anubis clean` is a follow-up that needs its own review. |
 
 ## Implementation order
@@ -48,6 +48,7 @@ Add `internal/verdict` and `sirsi anubis verdict {weigh,record,patterns,learn}`:
 ## Limits (A35)
 
 - `InUse` uses `lsof +D` (whole tree) for directories and the file itself for files. Anything but a clean exit-1 with no output (diagnostics, timeout, missing tool) reads as "in use". The 24 h write floor applies to tool-managed caches too.
-- Review 2026-12-20 (codex-pantheon) changes: protected material inside a path, or behind a link, refuses the whole path; git probing fails closed except on a clean "not a git repository" and sees repos nested below the candidate; learning is exact by default (`--generalize` opts in, bare numeric components never become `*`); any applicable refusal wins over a grant; owner answers need `--owner-ref` (a router item that must exist), an owner refusal stands until an owner go reverses it; the store is updated under a file lock. The Go module cache has no cleaner here (Ra's call).
+- Review 2026-12-20 (codex-pantheon) changes: protected material inside a path, or behind a link, refuses the whole path; git probing fails closed except on a clean "not a git repository" and sees repos nested below the candidate; learning is exact by default (`--generalize` opts in, bare numeric components never become `*`); any applicable refusal wins over a grant; owner answers need `--owner-ref`, a router item that exists, is `from: owner` and names the path (read via this binary, not PATH), and one ref cannot authorize two patterns; an owner refusal stands until an owner go reverses it; the store is updated under a file lock. The Go module cache has no cleaner here (Ra's call).
+- Review 2026-12-20 (claude-home) changes: the personal-folder and never-list floor ignores case and also refuses a parent of a listed path; untracked, non-ignored files in a repository count as git material; the recent-write check reads the link target. Known limits: the write scan looks two levels down; the three tree walks each stop at 20 s and then refuse, so very large caches (such as the Go build cache) will likely return `nogo` until measured; `lsof` without root cannot see other users' handles.
 - Paths outside `$HOME` not covered by `ValidatePath` return `ask` until a verdict is recorded for them. They never return `go` by default.
 - Learning is per machine until step 3 ships.

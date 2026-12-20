@@ -355,6 +355,85 @@ func TestGitTrackedFailsClosed(t *testing.T) {
 	}
 }
 
+func TestFloorIgnoresCaseAndRefusesParents(t *testing.T) {
+	s := authorized("~/documents/secret")
+	s.AddNever("~/.sirsi/hardware-admin")
+	for _, path := range []string{"/h/documents/secret", "/h/DOCUMENTS/secret", "/h/Library", "/h/.sirsi", "/h/.SIRSI/Hardware-Admin"} {
+		if v := Weigh(path, s, fakeProbe(), false); v.Action != NoGo {
+			t.Errorf("%s judged %s (%s), want nogo", path, v.Action, v.Reason)
+		}
+	}
+}
+
+func TestRecentWriteReadsTheTarget(t *testing.T) {
+	p := fakeProbe()
+	p.Resolve = func(string) (string, error) { return "/h/real", nil }
+	p.NewestWrite = func(path string, _ int) (time.Time, error) {
+		if path != "/h/real" {
+			return now.Add(-72 * time.Hour), nil // the link's own mtime: old
+		}
+		return now, nil
+	}
+	if v := Weigh("/h/.gradle/link", authorized("~/.gradle/link"), p, false); v.Action != NoGo {
+		t.Fatalf("recent write under a link target missed: %s", v.Action)
+	}
+}
+
+func TestOwnerRefMustBeOwnersAndNameThePath(t *testing.T) {
+	item := func(from, body string) func(string) (string, error) {
+		return func(ref string) (string, error) {
+			if ref == "missing" {
+				return "", errors.New("not found")
+			}
+			return "---\nfrom: \"" + from + "\"\n---\n" + body, nil
+		}
+	}
+	if err := CheckOwnerRef(item("owner", "clean /h/.gradle/caches"), "r1", "/h/.gradle/caches"); err != nil {
+		t.Fatalf("valid owner item refused: %v", err)
+	}
+	for name, show := range map[string]func(string) (string, error){
+		"not from owner": item("claude-home", "clean /h/.gradle/caches"),
+		"wrong path":     item("owner", "clean /h/other"),
+	} {
+		if err := CheckOwnerRef(show, "r1", "/h/.gradle/caches"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if err := CheckOwnerRef(item("owner", ""), "missing", "/x"); err == nil {
+		t.Error("missing item accepted")
+	}
+}
+
+func TestOwnerRefCannotBeReusedAcrossPatterns(t *testing.T) {
+	s := &Store{}
+	if _, err := s.Record("~/a", Go, "owner", "", "ref-1", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Record("~/b", Go, "owner", "", "ref-1", false, now); err == nil {
+		t.Fatal("one owner decision authorized two patterns")
+	}
+	if _, err := s.Record("~/a", Go, "owner", "", "ref-1", false, now); err != nil {
+		t.Fatalf("same pattern, same ref refused: %v", err)
+	}
+}
+
+func TestGitTrackedSeesUntrackedWork(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	if err := exec.Command("git", "-C", root, "init", "-q").Run(); err != nil {
+		t.Skip("git init failed")
+	}
+	f := filepath.Join(root, "wip.txt")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !gitTracked(f) {
+		t.Fatal("untracked, non-ignored file in a repository passed the git probe")
+	}
+}
+
 func TestNativeFor(t *testing.T) {
 	if n, ok := NativeFor("~/.npm/_cacache"); !ok || n.Command != "npm cache clean --force" {
 		t.Fatalf("npm cache not recognized: %+v", n)

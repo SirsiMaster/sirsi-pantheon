@@ -134,6 +134,13 @@ func (s *Store) Record(norm string, a Action, by, owner, ref string, generalize 
 	if generalize {
 		glob = Generalize(norm)
 	}
+	if by == "owner" {
+		for _, q := range s.Patterns {
+			if q.OwnerRef == ref && q.Glob != glob {
+				return Pattern{}, fmt.Errorf("owner decision %s already authorizes %s; each pattern needs its own", ref, q.Glob)
+			}
+		}
+	}
 	i := s.index(glob)
 	if i < 0 {
 		s.Patterns = append(s.Patterns, Pattern{Glob: glob})
@@ -227,6 +234,31 @@ func Generalize(norm string) string {
 		}
 	}
 	return strings.Join(parts, "/")
+}
+
+// CheckOwnerRef proves an owner answer: the router item must exist, come from
+// the owner, and name the path it authorizes. show returns the item's text.
+func CheckOwnerRef(show func(ref string) (string, error), ref string, paths ...string) error {
+	out, err := show(ref)
+	if err != nil {
+		return fmt.Errorf("owner decision %q is not a router item: %w", ref, err)
+	}
+	from := ""
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, "from:"); ok {
+			from = strings.Trim(strings.TrimSpace(v), `"`)
+			break
+		}
+	}
+	if from != "owner" {
+		return fmt.Errorf("router item %q is from %q, not the owner", ref, from)
+	}
+	for _, p := range paths {
+		if p != "" && strings.Contains(out, p) {
+			return nil
+		}
+	}
+	return fmt.Errorf("router item %q does not name %s", ref, strings.Join(paths, " or "))
 }
 
 func escapeGlob(s string) string { return globMeta.ReplaceAllString(s, `\$0`) }

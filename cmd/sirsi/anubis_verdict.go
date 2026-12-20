@@ -100,9 +100,17 @@ var verdictRecordCmd = &cobra.Command{
 		norm := verdict.Normalize(abs, home)
 		storePath := verdict.DefaultStorePath(home)
 		if verdictBy == "owner" && verdictOwnerRef != "" {
-			// The owner's word needs a decision that exists on the router.
-			if err := exec.Command("sirsi", "router", "show", verdictOwnerRef).Run(); err != nil {
-				return fmt.Errorf("owner decision reference %q is not a router item: %w", verdictOwnerRef, err)
+			// The owner's word needs a router item from the owner that names the path.
+			self, err := os.Executable() // this binary, never whichever sirsi is first on PATH
+			if err != nil {
+				return err
+			}
+			show := func(ref string) (string, error) {
+				out, err := exec.Command(self, "router", "show", ref).Output()
+				return string(out), err
+			}
+			if err := verdict.CheckOwnerRef(show, verdictOwnerRef, abs, norm); err != nil {
+				return err
 			}
 		}
 		if verdictNever {
