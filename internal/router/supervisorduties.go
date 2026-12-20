@@ -165,6 +165,11 @@ func supervisorDuties() []SupervisorDuty {
 		{Name: "build-rules", GoRun: func(routerRoot, repoRoot string) error {
 			return getBuildRulesSweepFn()(routerRoot, repoRoot)
 		}, Cadence: 24 * time.Hour},
+		// PR readback (2026-12-20): read-only local copies of open PRs for Codex lanes whose
+		// sandbox has no network. Only on Macs hosting a Codex wake loop; SIRSI_PR_READBACK=0 is off.
+		{Name: "pr-readback", GoRun: func(routerRoot, repoRoot string) error {
+			return getPRReadbackFn()(routerRoot, repoRoot)
+		}, Cadence: 5 * time.Minute},
 	}
 }
 

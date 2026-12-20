@@ -231,6 +231,7 @@ func init() {
 	router.SetPeerHealFn(router.RunPeerHealDuty)
 	// Wire the daily build-rules sweep (owner decision 2026-12-19, warn only, read-only).
 	router.SetBuildRulesSweepFn(func(_, _ string) error { return buildrules.RunDuty() })
+	router.SetPRReadbackFn(router.RunPRReadbackDuty)
 	router.SetReceiptRecheckFn(func(_, _ string) error {
 		f, err := openTaskFacade()
 		if err != nil {

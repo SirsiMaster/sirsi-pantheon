@@ -21,6 +21,11 @@ for t in "$(dirname "$0")/sirsi-gh-token" "$(dirname "$self")/sirsi-gh-token" "$
   [ -x "$t" ] && { tok=$t; break; }
 done
 [ -n "$tok" ] || { echo "gh wrapper: sirsi-gh-token not found" >&2; exit 127; }
-GH_TOKEN=$("$tok") || exit 1
+# Codex sandbox has no network: on failure, say where the read-only PR copies are.
+hint() { [ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" = 1 ] && echo "gh: no network in this sandbox; read-only PR copies are in ~/.sirsi/pr-readback (see UPDATED)" >&2; }
+GH_TOKEN=$("$tok") || { hint; exit 1; }
 export GH_TOKEN
-exec "$real" "$@"
+[ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" = 1 ] || exec "$real" "$@"
+"$real" "$@"; rc=$?
+[ "$rc" = 0 ] || hint
+exit "$rc"
