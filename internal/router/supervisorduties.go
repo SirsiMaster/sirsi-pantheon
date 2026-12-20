@@ -219,8 +219,12 @@ func dutyDue(routerRoot string, d SupervisorDuty, now time.Time) bool {
 	if err != nil {
 		return true // never attempted
 	}
-	return now.Sub(info.ModTime()) >= d.Cadence
+	return now.Sub(info.ModTime())+dutyTickSlack >= d.Cadence
 }
+
+// dutyTickSlack: passes start on a ticker, so two stamps one tick apart differ by the wake jitter. Without
+// slack a duty whose cadence equals the tick is skipped on about every other pass and really runs every 2 minutes.
+const dutyTickSlack = 5 * time.Second
 
 // touchDutyStamp records an attempt (success or failure) so a failing script
 // retries on its cadence, not hot-looped every tick.

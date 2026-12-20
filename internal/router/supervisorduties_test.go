@@ -116,6 +116,22 @@ func TestRunSupervisorDuties_CadenceGating(t *testing.T) {
 	}
 }
 
+// TestDutyDue_ToleratesTickJitter: passes start on a 60 s ticker with a few ms of wake jitter, so a 1 minute
+// duty stamped at pass start must not be skipped when the next pass starts a hair early (2026-12-20 drill:
+// peer repair acted at 4m56s of silence instead of ~3m).
+func TestDutyDue_ToleratesTickJitter(t *testing.T) {
+	root := t.TempDir()
+	d := SupervisorDuty{Name: "peer-relay-heal", Cadence: time.Minute}
+	now := time.Now()
+	touchDutyStamp(root, d, now)
+	if !dutyDue(root, d, now.Add(time.Minute-50*time.Millisecond)) {
+		t.Fatal("a pass starting 50ms early skipped a 1 minute duty")
+	}
+	if dutyDue(root, d, now.Add(30*time.Second)) {
+		t.Fatal("a pass 30s after the last run must still be skipped")
+	}
+}
+
 // TestRunSupervisorDuties_ErrorIsolated proves one failing duty never stops
 // the others and never fails the pass — its error is reported on the result.
 func TestRunSupervisorDuties_ErrorIsolated(t *testing.T) {

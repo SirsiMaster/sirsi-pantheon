@@ -27,6 +27,9 @@ const (
 	PeerHealSilentAfter = 3 * time.Minute
 	// PeerHealStagger delays each lower-ranked peer so a failing elected peer is followed by the next.
 	PeerHealStagger = 3 * time.Minute
+	// PeerHealFollowUp is how long after a repair that reported success the beacon may stay silent before
+	// the repair counts as not having worked (counted on our own awake clock, like the silence itself).
+	PeerHealFollowUp = 5 * time.Minute
 	// PeerHealMinGap is the least time between two attempts on one peer.
 	PeerHealMinGap = 15 * time.Minute
 	// PeerHealWindow and PeerHealMaxPerWindow stop a repair loop: 3 real attempts per hour per peer.
@@ -60,10 +63,10 @@ type PeerRunResult struct {
 	Err  error
 }
 
-// PeerNotifier opens at most one router item per outage and closes it with a final line.
+// PeerNotifier opens at most one router item per outage, and only when a repair did not work. Nothing closes
+// it: the duty runs as a headless worker, which may not answer router items.
 type PeerNotifier interface {
 	Open(title, body string) (id string, err error)
-	Close(id, note string) error
 }
 
 // PeerSnapshotPeer is one peer as the last pass saw it (what `router peer-status` prints).
@@ -109,6 +112,9 @@ type peerState struct {
 	attempts []time.Time
 	hard     []time.Time // attempts that were not just "unreachable"
 	itemID   string
+
+	repaired    bool          // the last attempt reported "repaired" and the beacon has not moved since
+	afterRepair time.Duration // our awake time since that repair with the beacon still unchanged
 }
 
 func (p *PeerHealer) logf(f string, a ...any) {
@@ -178,9 +184,15 @@ func (p *PeerHealer) Tick(ctx context.Context) {
 			s.seen = v
 		case !v.Equal(s.seen):
 			s.seen, s.quiet, s.beaten = v, 0, true
-			p.recovered(id, s, now)
+			if s.repaired || s.itemID != "" {
+				p.logf("peer-heal: %s is beating again at %s", id, now.UTC().Format("15:04Z"))
+			}
+			s.repaired, s.afterRepair, s.itemID = false, 0, "" // the outage is over; the next one gets its own item
 		default:
 			s.quiet += elapsed
+			if s.repaired {
+				s.afterRepair += elapsed
+			}
 		}
 	}
 
@@ -195,6 +207,11 @@ func (p *PeerHealer) Tick(ctx context.Context) {
 		}
 		if act, _ := p.verdict(id, s, live, now); act {
 			p.act(ctx, id, s, now)
+		}
+		if s.repaired && s.afterRepair >= PeerHealFollowUp {
+			s.repaired = false
+			p.openItem(id, s, fmt.Sprintf("%s repaired the relay of %s, but its beacon is still silent %s later. Horus may be down on it, or the repair did not hold: check it by hand.",
+				p.Self, id, s.afterRepair.Round(time.Minute)))
 		}
 	}
 	p.save(p.snapshot(ids, live, now))
@@ -311,7 +328,8 @@ func (p *PeerHealer) outcome(id string, s *peerState, res PeerRunResult, now tim
 	case res.Exit == guardHealthy:
 		what = "relay healthy, beacon silent (Horus down or parked?)"
 	case res.Exit == guardRepaired:
-		what, openItem = "relay repaired", true
+		what = "relay repaired"
+		s.repaired, s.afterRepair = true, 0 // an item opens only if the beacon stays silent for PeerHealFollowUp
 	case res.Exit == guardHeld:
 		what = "held by its maintenance hold"
 	case res.Exit == guardFailed:
@@ -324,36 +342,30 @@ func (p *PeerHealer) outcome(id string, s *peerState, res PeerRunResult, now tim
 		what = fmt.Sprintf("unexpected exit %d", res.Exit)
 	}
 	p.logf("peer-heal: %s silent %s: %s (exit %d, guard state %s, action %s) via %s", id, s.quiet.Round(time.Second), what, res.Exit, state, action, p.Self)
-	if !openItem || s.itemID != "" || p.Notify == nil {
+	if !openItem {
 		return
 	}
-	title := fmt.Sprintf("peer-heal: %s relay silent since %s", id, s.seen.UTC().Format("15:04Z"))
-	body := fmt.Sprintf("%s asked %s to run its relay guard at %s: %s (exit %d). The beacon is the horus-supervisor heartbeat; this item closes itself when it beats again.",
+	body := fmt.Sprintf("%s asked %s to run its relay guard at %s: %s (exit %d). The beacon is the horus-supervisor heartbeat.",
 		p.Self, id, now.UTC().Format("15:04Z"), what, res.Exit)
 	if res.Err != nil {
 		body = fmt.Sprintf("%s wanted to repair %s (its relay beacon stopped at %s) but could not reach it to ask: %s. Check the ssh route from %s, or repair %s by hand.",
 			p.Self, id, s.seen.UTC().Format("15:04Z"), cleanText(res.Err.Error(), 160), p.Self, id)
 	}
+	p.openItem(id, s, body)
+}
+
+// openItem opens the one router item for this outage. Nothing closes it: the duty is a headless worker.
+func (p *PeerHealer) openItem(id string, s *peerState, body string) {
+	if s.itemID != "" || p.Notify == nil {
+		return
+	}
+	title := fmt.Sprintf("peer-heal: %s relay silent since %s", id, s.seen.UTC().Format("15:04Z"))
 	itemID, err := p.Notify.Open(title, body)
 	if err != nil {
 		p.logf("peer-heal: could not open the outage item for %s: %v", id, err)
 		return
 	}
 	s.itemID = itemID
-}
-
-// recovered closes the outage item once the peer's beacon moves again.
-func (p *PeerHealer) recovered(id string, s *peerState, now time.Time) {
-	if s.itemID == "" {
-		return
-	}
-	note := fmt.Sprintf("peer-heal: %s is beating again at %s.", id, now.UTC().Format("15:04Z"))
-	if err := p.Notify.Close(s.itemID, note); err != nil {
-		p.logf("peer-heal: could not close the outage item for %s: %v", id, err)
-		return
-	}
-	p.logf("%s", note)
-	s.itemID = ""
 }
 
 // cleanText reduces untrusted text to printable ASCII of at most max bytes, for logs and item bodies.
