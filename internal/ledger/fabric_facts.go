@@ -1,6 +1,10 @@
 package ledger
 
-import "sort"
+import (
+	"sort"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
+)
 
 // FabricFacts is computed once before any shape adapter. Raw status gauges
 // and canonical task liveness are distinct from supervised lane classification.
@@ -151,7 +155,7 @@ func fabricFacts(s Snapshot) FabricFacts {
 func IdleFabricLanes(lanes []FabricLane) int {
 	n := 0
 	for _, lane := range lanes {
-		if lane.State == "IDLE_WITH_WORK" {
+		if lane.State == routerstore.LaneIdleWithWork {
 			n++
 		}
 	}

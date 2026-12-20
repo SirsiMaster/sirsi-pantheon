@@ -26,6 +26,7 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/notify"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/platform"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	modversion "github.com/SirsiMaster/sirsi-pantheon/internal/version"
 	"github.com/fsnotify/fsnotify"
 )
@@ -438,7 +439,7 @@ func onReady() {
 					fmt.Sprintf("  %d messages pending", board.Messages.Open),
 				}
 				for _, lane := range board.Lanes {
-					if lane.State == "IDLE_WITH_WORK" || lane.State == "BLOCKED" {
+					if lane.State == routerstore.LaneIdleWithWork || lane.State == routerstore.LaneBlocked {
 						rows = append(rows, fmt.Sprintf("  ⚠ %s — %s", lane.Agent, lane.State))
 					}
 				}
