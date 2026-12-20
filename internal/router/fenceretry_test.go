@@ -126,16 +126,16 @@ func TestRetryOnLostFenceErrSurfacesPersistentContention(t *testing.T) {
 // derived from fresh state.
 func loseFenceTimes(t *testing.T, n int) *int {
 	t.Helper()
-	orig := saveThreadRegistryFn
+	orig := getSaveThreadRegistryFn()
 	calls := 0
-	saveThreadRegistryFn = func(root string, reg *ThreadRegistry) error {
+	setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
 		calls++
 		if calls <= n {
 			return fmt.Errorf("thread mutation %w", ErrLostLifecycleFence)
 		}
 		return orig(root, reg)
-	}
-	t.Cleanup(func() { saveThreadRegistryFn = orig })
+	})
+	t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
 	return &calls
 }
 

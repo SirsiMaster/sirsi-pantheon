@@ -625,7 +625,26 @@ func retryOnLostFenceErr(pass func() error) error {
 
 // saveThreadRegistryFn is the save seam for the mutators that retry a lost fence,
 // so a test can inject ErrLostLifecycleFence without a racing writer.
-var saveThreadRegistryFn = SaveThreadRegistry
+var (
+	saveThreadRegistryMu sync.RWMutex
+	saveThreadRegistryFn = SaveThreadRegistry
+)
+
+func getSaveThreadRegistryFn() func(string, *ThreadRegistry) error {
+	saveThreadRegistryMu.RLock()
+	defer saveThreadRegistryMu.RUnlock()
+	return saveThreadRegistryFn
+}
+
+// setSaveThreadRegistryFn installs a save double (nil restores the real save).
+func setSaveThreadRegistryFn(fn func(string, *ThreadRegistry) error) {
+	saveThreadRegistryMu.Lock()
+	defer saveThreadRegistryMu.Unlock()
+	if fn == nil {
+		fn = SaveThreadRegistry
+	}
+	saveThreadRegistryFn = fn
+}
 
 // SaveThreadRegistry writes threads.json atomically.
 // ownsRecordHost reports whether a thread record on recordHost belongs to this
@@ -885,7 +904,7 @@ func CompactTerminalThreads(routerRoot string, now time.Time) (int, error) {
 		if n == 0 {
 			return nil
 		}
-		return saveThreadRegistryFn(routerRoot, reg)
+		return getSaveThreadRegistryFn()(routerRoot, reg)
 	})
 	return n, err
 }
@@ -1443,7 +1462,7 @@ func SuspendThread(routerRoot, threadID string, payload *SuspendPayload) (*Threa
 		t.Status = ThreadStatusSuspended
 		t.SuspendPayload = p
 		t.LastSeenAt = time.Now().UTC()
-		if err := saveThreadRegistryFn(routerRoot, reg); err != nil {
+		if err := getSaveThreadRegistryFn()(routerRoot, reg); err != nil {
 			return err
 		}
 		out = t
@@ -1494,7 +1513,7 @@ func ResumeThread(routerRoot, threadID string) (*Thread, error) {
 			if err := store.ResumeThreadCAS(records[0], suspendedAt); err != nil {
 				return err
 			}
-		} else if err := saveThreadRegistryFn(routerRoot, reg); err != nil {
+		} else if err := getSaveThreadRegistryFn()(routerRoot, reg); err != nil {
 			return err
 		}
 		t.SuspendPayload = payload // re-attach for the caller (not persisted)
