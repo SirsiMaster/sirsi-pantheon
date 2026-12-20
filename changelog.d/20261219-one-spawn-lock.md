@@ -4,6 +4,8 @@ When a lane is served by both the old wake loop and the new informer, they must 
 
 `ListenNotify` now opens the FIFO synchronously and returns the error, refuses a non-FIFO at the path (EOF from a regular file spun a goroutine at 100% CPU), and closes the channel after a run of persistent read errors. The informer no longer ends a lane when its event channel closes or its subscribe fails: it logs and stays on the periodic backstop (a remote lane's authority stays unattested, which holds dispatch).
 
+Over a remote store, `ListenNotifyAttested` no longer hammers the service while an inbox is non-empty: `Wait` answers "woke" at once in that case, so consecutive wakes are now paced 2s, 4s, 8s, 16s, capped at 30s (a not-woke answer or an error resets it; ctx cancel interrupts the wait). The first pulse is still immediate, the lane-pin attestation is still reported on every `Wait` and stays inside its 60s freshness window (30s cap plus one round trip), and a new item arriving on an already non-empty inbox is seen up to 30s later.
+
 The hourly spawn ceiling no longer fails open: only a missing ledger counts as zero. An unreadable file, a read that stopped early, or a malformed line holds the gate closed with a logged reason and never compacts or removes the file. A permanently corrupt ledger recovers without a human by mtime: every append refreshes it, so a file untouched for a whole window holds no entry inside it and is moved aside to `<ledger>.corrupt`.
 
 Refs: ADR-065, PANTHEON_RULES.md A35, #636

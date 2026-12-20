@@ -883,6 +883,28 @@ func (rs *RemoteStore) ListenNotify(ctx context.Context, agent string) (<-chan s
 // ListenNotifyAttested is ListenNotify that also reports every Wait's outcome to onWait (which may be nil). The
 // first poll is short so a caller waiting on its first attestation is not held for a full long-poll.
 func (rs *RemoteStore) ListenNotifyAttested(ctx context.Context, agent string, onWait func(*LanePinAttestation, error)) (<-chan struct{}, error) {
+	return listenNotifyLoop(ctx, agent, onWait, rs.WaitAttested)
+}
+
+// Backoff between back-to-back woke Waits (vars only so a test can shrink them).
+var (
+	notifyWokeBackoffBase = 2 * time.Second
+	notifyWokeBackoffCap  = 30 * time.Second
+)
+
+type waitAttestedFn func(ctx context.Context, agent string, timeout time.Duration) (bool, *LanePinAttestation, error)
+
+// listenNotifyLoop is ListenNotifyAttested over an injectable Wait.
+//
+// Consecutive "woke" answers are paced 2s, 4s, 8s, 16s, then 30s (the cap). Two
+// consequences, both deliberate:
+//   - A NEW item arriving on an already non-empty inbox is seen up to 30s later
+//     (the pulse for the first item was already delivered; the lane is working it).
+//   - laneAuth stays fresh: its attestation window is informerAttestFresh = 2*25s+10s
+//     = 60s, and attestations arrive every Wait. The longest gap between two Waits is
+//     max(cap + one Wait round trip, a 25s long-poll) = ~30s + RTT, well inside 60s,
+//     so the cap must never exceed ~50s minus the slowest expected round trip.
+func listenNotifyLoop(ctx context.Context, agent string, onWait func(*LanePinAttestation, error), wait waitAttestedFn) (<-chan struct{}, error) {
 	ch := make(chan struct{}, 1)
 	go func() {
 		defer close(ch)
@@ -890,16 +912,18 @@ func (rs *RemoteStore) ListenNotifyAttested(ctx context.Context, agent string, o
 		if onWait != nil {
 			poll = time.Second
 		}
+		wokes := 0
 		for {
 			if ctx.Err() != nil {
 				return
 			}
-			woke, att, err := rs.WaitAttested(ctx, agent, poll)
+			woke, att, err := wait(ctx, agent, poll)
 			poll = NotifyPollInterval
 			if onWait != nil && ctx.Err() == nil {
 				onWait(att, err)
 			}
 			if err != nil {
+				wokes = 0
 				select {
 				case <-ctx.Done():
 					return
@@ -908,11 +932,27 @@ func (rs *RemoteStore) ListenNotifyAttested(ctx context.Context, agent string, o
 				continue
 			}
 			if !woke {
+				wokes = 0
 				continue
 			}
 			select {
 			case ch <- struct{}{}:
 			default:
+			}
+			// Wait answers "woke" at once for as long as the inbox is non-empty, so
+			// pace the next one: base, 2x, 4x... capped. A not-woke answer or an
+			// error resets it; ctx cancel interrupts the wait.
+			d := notifyWokeBackoffBase << min(wokes, 20)
+			if d > notifyWokeBackoffCap || d <= 0 {
+				d = notifyWokeBackoffCap
+			}
+			wokes++
+			t := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
 			}
 		}
 	}()
