@@ -1,1 +1,0 @@
-Fixed the relay's pooled-read "OUTCOME UNKNOWN" error text, which contained "401" and made the Ma'at runner classify a transient relay failure as a hard denial (exit 78) instead of retrying. The message no longer uses denial words; the runner's denial check is unchanged.

@@ -1,1 +1,0 @@
-Fixed a router liveness check that could retire a live worker supervisor when its command did not contain its logical agent's model name. Worker reaping still checks PID and process start time; interactive surface command checks are unchanged.
