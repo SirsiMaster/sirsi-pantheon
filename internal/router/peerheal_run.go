@@ -126,7 +126,7 @@ func sshRunnerWith(command string) func(context.Context, string) PeerRunResult {
 	}
 }
 
-// dispatchPeerNotifier opens one item to ra per outage, deduped by title, and closes it with a final line.
+// dispatchPeerNotifier opens one item to ra per outage, deduped by title. It never closes it (see PeerNotifier).
 type dispatchPeerNotifier struct{ routerRoot string }
 
 func (n dispatchPeerNotifier) Open(title, body string) (string, error) {
@@ -149,15 +149,6 @@ func (n dispatchPeerNotifier) Open(title, body string) (string, error) {
 		return "", err
 	}
 	return res.ID, nil
-}
-
-func (n dispatchPeerNotifier) Close(id, note string) error {
-	f, err := dispatch.OpenRoot(n.routerRoot)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	return f.Store().CloseItem(id, note)
 }
 
 // BeaconRow is one horus-supervisor thread row as the live loader returns it. The raw machine id is used only

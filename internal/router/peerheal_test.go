@@ -12,7 +12,6 @@ import (
 type fakePeerNotifier struct {
 	opened []string // titles
 	bodies []string
-	closed []string // notes
 	err    error
 }
 
@@ -23,11 +22,6 @@ func (f *fakePeerNotifier) Open(title, body string) (string, error) {
 	f.opened = append(f.opened, title)
 	f.bodies = append(f.bodies, body)
 	return "item-" + title, nil
-}
-
-func (f *fakePeerNotifier) Close(_, note string) error {
-	f.closed = append(f.closed, note)
-	return nil
 }
 
 type peerHarness struct {
@@ -110,8 +104,8 @@ func TestPeerHealRepairsSilentPeerAfterThreeMinutes(t *testing.T) {
 	if len(p.runs) != 1 || p.runs[0] != "M1" {
 		t.Fatalf("runs = %v, want one repair of M1 at 3 minutes", p.runs)
 	}
-	if len(p.notif.opened) != 1 || !strings.Contains(p.notif.opened[0], "M1") {
-		t.Fatalf("want one outage item naming M1, got %v", p.notif.opened)
+	if len(p.notif.opened) != 0 {
+		t.Fatalf("a repair that worked is only logged, got items %v", p.notif.opened)
 	}
 }
 
@@ -323,7 +317,7 @@ func TestPeerHealOutcomes(t *testing.T) {
 		wantItem bool
 	}{
 		{"healthy-no-item", PeerRunResult{Exit: 0}, false},
-		{"repaired-item", PeerRunResult{Exit: 10}, true},
+		{"repaired-log-only", PeerRunResult{Exit: 10}, false},
 		{"held-no-item", PeerRunResult{Exit: 11}, false},
 		{"failed-item", PeerRunResult{Exit: 12}, true},
 		{"cannot-act-item", PeerRunResult{Exit: 13}, true},
@@ -363,27 +357,40 @@ func TestPeerHealUnreachableDoesNotUseTheHourlyStop(t *testing.T) {
 	}
 }
 
-func TestPeerHealClosesItemWhenPeerBeatsAgain(t *testing.T) {
+func TestPeerHealRepairThatHoldsOpensNoItem(t *testing.T) {
 	p := newPeerHarness(t, "M5")
 	p.result = PeerRunResult{Exit: 10}
 	p.silentM1()
 	p.quietTick(3*time.Minute, "M5", "M5-Studio")
-	if len(p.notif.opened) != 1 {
-		t.Fatal("no item opened")
+	p.quietTick(time.Minute, "M1", "M5", "M5-Studio") // beating again
+	p.quietTick(10*time.Minute, "M1", "M5", "M5-Studio")
+	if len(p.notif.opened) != 0 {
+		t.Fatalf("repair worked, no item expected: %v", p.notif.opened)
 	}
-	p.quietTick(time.Minute, "M1", "M5", "M5-Studio")
-	if len(p.notif.closed) != 1 || !strings.Contains(p.notif.closed[0], "M1") {
-		t.Fatalf("closing line missing: %v", p.notif.closed)
+}
+
+func TestPeerHealRepairThatDoesNotHoldOpensOneItemAfterFollowUp(t *testing.T) {
+	p := newPeerHarness(t, "M5")
+	p.result = PeerRunResult{Exit: 10}
+	p.silentM1()
+	p.quietTick(3*time.Minute, "M5", "M5-Studio") // repaired
+	p.quietTick(4*time.Minute, "M5", "M5-Studio")
+	if len(p.notif.opened) != 0 {
+		t.Fatalf("item opened before the follow-up time: %v", p.notif.opened)
 	}
-	p.quietTick(time.Minute, "M1", "M5", "M5-Studio")
-	if len(p.notif.closed) != 1 {
-		t.Fatal("closed twice")
+	p.quietTick(time.Minute, "M5", "M5-Studio") // 5 minutes after the repair, still silent
+	p.quietTick(time.Minute, "M5", "M5-Studio")
+	if len(p.notif.opened) != 1 || !strings.Contains(p.notif.opened[0], "M1") {
+		t.Fatalf("want exactly one item naming M1, got %v", p.notif.opened)
+	}
+	if strings.Contains(p.notif.bodies[0], "closes itself") {
+		t.Fatalf("nothing closes the item, the text must not promise it: %q", p.notif.bodies[0])
 	}
 }
 
 func TestPeerHealItemFailureNeverStopsRepair(t *testing.T) {
 	p := newPeerHarness(t, "M5")
-	p.result = PeerRunResult{Exit: 10}
+	p.result = PeerRunResult{Exit: 12}
 	p.notif.err = errors.New("router down")
 	p.silentM1()
 	p.quietTick(3*time.Minute, "M5", "M5-Studio")
