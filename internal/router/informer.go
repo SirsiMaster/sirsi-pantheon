@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -272,6 +273,9 @@ type informerLane struct {
 	// quarantinedAt is when this process first saw the gate quarantine the lane;
 	// zero when not quarantined. In memory like fruitless, so a restart starts clean.
 	quarantinedAt time.Time
+	// threadHeld is the reason dispatch is held for want of a wake-loop thread; ""
+	// when not held. Kept so a hold logs once per change, not once per pass.
+	threadHeld string
 }
 
 func newInformerLane(routerRoot, agentID string, rc *ResolvedConsumer) *informerLane {
@@ -283,10 +287,10 @@ func (l *informerLane) serve(ctx context.Context, events <-chan struct{}) {
 	// a previous process is stale and must not read as current. If the lane is still
 	// wedged it is re-recorded after another run of no-progress dispatches.
 	setInformerQuarantine(l.agentID, "")
-	var authKick <-chan struct{} // a nil channel never fires: a local lane has no authority to gain
+	var authKick <-chan struct{}           // a nil channel never fires: a local lane has no authority to gain
+	setInformerDispatchHeld(l.agentID, "") // a record from a previous process is stale
 	if l.auth != nil {
 		authKick = l.auth.kick
-		setInformerDispatchHeld(l.agentID, "") // a record from a previous process is stale
 	}
 	if run := adoptRunningConsumer(l.routerRoot, l.agentID); run != nil {
 		run.depthAtDispatch = -1 // a previous process dispatched it: unknown, scored as progress
@@ -407,7 +411,20 @@ func (l *informerLane) pass(now time.Time) {
 		return
 	}
 
-	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, l.consumer)
+	// Bind a fresh copy of the consumer to the lane's live wake-loop thread. The
+	// lookup is a store round trip, so it runs only here, once a dispatch is
+	// otherwise certain, never on a quiet pass.
+	rc, ok := l.consumerWithThread()
+	if !ok {
+		return
+	}
+	// The lookup can be slow: authorization is re-read just before the spawn so a
+	// stale answer cannot let a dispatch through.
+	if l.auth != nil && !l.auth.authorized(time.Now()) {
+		return
+	}
+
+	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, rc)
 	if err != nil {
 		l.next = now.Add(dispatchFailureBackoff)
 		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)
@@ -424,8 +441,104 @@ func (l *informerLane) pass(now time.Time) {
 	run.observe(items, tload)
 	releaseMarkerOnExit(l.routerRoot, l.agentID, run)
 	noteConsumerDispatched(l.agentID, now)
-	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, l.consumer.Argv, depth)
+	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, rc.Argv, depth)
 	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
+}
+
+// informerThreadFn resolves the thread a dispatched worker runs under. A var ONLY
+// as a test seam; production is liveWakeThreadOnThisHost.
+var informerThreadFn = liveWakeThreadOnThisHost
+
+// liveWakeThreadOnThisHost returns the id of agentID's newest live wake-loop
+// thread on THIS host, or "" when there is none. It reads through the store the
+// informer already uses (a RemoteStore through the relay included) and writes
+// nothing: it never registers, adopts or heartbeats a thread.
+//
+// ponytail: the informer borrows the wake loop's thread, so it cannot serve a lane
+// whose wake loop is retired; it would have to register a thread of its own first
+// (and then own its heartbeat and reaping).
+func liveWakeThreadOnThisHost(routerRoot, agentID string) (string, error) {
+	reg, err := LoadLiveThreadRegistry(routerRoot)
+	if err != nil {
+		return "", err
+	}
+	return newestLiveWakeThread(reg.Threads, agentID, MachineID()), nil
+}
+
+// newestLiveWakeThread picks, among threads, the newest record that a wake loop of
+// agentID registered on this machine and whose process is alive by OS truth
+// (isLiveWatcher: non-terminal, not parked, PID alive for its recorded start). The
+// machine match is strict: an empty id on either side is no match, because the
+// list may be fabric-wide and a PID is only meaningful in its own host's table.
+func newestLiveWakeThread(threads map[string]*Thread, agentID, machine string) string {
+	var best *Thread
+	for _, t := range threads {
+		if t == nil || t.AgentID != agentID || t.Surface != surfaceWorker || t.WakeMechanism != WakeLaunchAgent ||
+			machine == "" || t.MachineID != machine || !isLiveWatcher(t) {
+			continue
+		}
+		if best == nil || t.StartedAt.After(best.StartedAt) {
+			best = t
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.ThreadID
+}
+
+// consumerWithThread returns a fresh copy of the lane's consumer bound to the
+// resolved thread; l.consumer stays the unbound template (bindConsumerThread
+// rewrites Argv in place, which would freeze the first id for good, and a wake
+// loop restart mints a new one). With no thread it returns false and holds, one
+// log line and one status record per change, retried on the normal backstop.
+//
+// A consumer whose argv carries no {{thread}} placeholder is not held: nothing in
+// its prompt needs the id, so it keeps the pre-binding behavior of running without
+// one, and still gets SIRSI_THREAD_ID whenever a thread exists.
+func (l *informerLane) consumerWithThread() (*ResolvedConsumer, bool) {
+	id, err := informerThreadFn(l.routerRoot, l.agentID)
+	why := ""
+	switch {
+	case err != nil:
+		why = "wake-loop thread lookup failed" // fixed text, so a flapping error logs once
+	case id == "":
+		why = "no live wake-loop thread on this host"
+	}
+	rc := *l.consumer
+	if why == "" {
+		rc.Argv = append([]string(nil), l.consumer.Argv...)
+		bindConsumerThread(&rc, id) // Env is rebuilt by setEnv, never shared with the template
+		if l.threadHeld != "" {
+			log.Printf("informer %s: wake-loop thread %s found: new dispatch resumes", l.agentID, id)
+			l.threadHeld = ""
+			setInformerDispatchHeld(l.agentID, "")
+		}
+		return &rc, true
+	}
+	if !consumerNeedsThread(l.consumer) {
+		return &rc, true
+	}
+	if why != l.threadHeld {
+		detail := ""
+		if err != nil {
+			detail = ": " + err.Error()
+		}
+		log.Printf("informer %s: new dispatch HELD: %s%s (a worker without a thread id cannot claim tasks)", l.agentID, why, detail)
+		l.threadHeld = why
+	}
+	setInformerDispatchHeld(l.agentID, why) // writes only on a change; re-asserted if another hold cleared it
+	return nil, false
+}
+
+// consumerNeedsThread reports whether the consumer's argv asks for the thread id.
+func consumerNeedsThread(rc *ResolvedConsumer) bool {
+	for _, a := range rc.Argv {
+		if strings.Contains(a, consumerThreadPlaceholder) {
+			return true
+		}
+	}
+	return false
 }
 
 // markDeliveryAttempted records the informer's push as a DELIVERY-ATTEMPT only
