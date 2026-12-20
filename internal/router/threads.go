@@ -623,6 +623,10 @@ func retryOnLostFenceErr(pass func() error) error {
 	return err
 }
 
+// saveThreadRegistryFn is the save seam for the mutators that retry a lost fence,
+// so a test can inject ErrLostLifecycleFence without a racing writer.
+var saveThreadRegistryFn = SaveThreadRegistry
+
 // SaveThreadRegistry writes threads.json atomically.
 // ownsRecordHost reports whether a thread record on recordHost belongs to this
 // host (selfHost) and may therefore be written or pruned here. A non-empty host
@@ -871,15 +875,19 @@ func loadRegistrationRegistry(routerRoot string) (*ThreadRegistry, error) {
 // start paid a full-history read for it); the supervisor now runs it once a day. Same predicate, same
 // save path, same retirement fences: only the place and the cadence changed.
 func CompactTerminalThreads(routerRoot string, now time.Time) (int, error) {
-	reg, err := LoadThreadRegistry(routerRoot)
-	if err != nil {
-		return 0, err
-	}
-	n := reg.PruneClosed(now, TerminalRetention)
-	if n == 0 {
-		return 0, nil
-	}
-	return n, SaveThreadRegistry(routerRoot, reg)
+	var n int
+	err := retryOnLostFenceErr(func() error {
+		reg, err := LoadThreadRegistry(routerRoot)
+		if err != nil {
+			return err
+		}
+		n = reg.PruneClosed(now, TerminalRetention)
+		if n == 0 {
+			return nil
+		}
+		return saveThreadRegistryFn(routerRoot, reg)
+	})
+	return n, err
 }
 
 // RunThreadCompactionDuty is the supervisor duty wrapper for CompactTerminalThreads.
@@ -1406,33 +1414,45 @@ func SuspendThread(routerRoot, threadID string, payload *SuspendPayload) (*Threa
 	if threadID == "" {
 		return nil, fmt.Errorf("thread_id is required")
 	}
-	reg, err := loadThreadRegistryOne(routerRoot, threadID)
+	var out *Thread
+	// Re-derived from a fresh load on every attempt, so redoing after a lost
+	// fence applies the transition to the concurrent writer's result.
+	err := retryOnLostFenceErr(func() error {
+		reg, err := loadThreadRegistryOne(routerRoot, threadID)
+		if err != nil {
+			return err
+		}
+		t, ok := reg.Threads[threadID]
+		if !ok {
+			return fmt.Errorf("thread %q not registered", threadID)
+		}
+		if t.Status == ThreadStatusSuspended {
+			out = t
+			return nil // idempotent
+		}
+		if t.Status.IsTerminal() {
+			return fmt.Errorf("thread %q is %s (terminal) and cannot be suspended", threadID, t.Status)
+		}
+		p := payload
+		if p == nil {
+			p = &SuspendPayload{}
+		}
+		if p.SuspendedAt.IsZero() {
+			p.SuspendedAt = time.Now().UTC()
+		}
+		t.Status = ThreadStatusSuspended
+		t.SuspendPayload = p
+		t.LastSeenAt = time.Now().UTC()
+		if err := saveThreadRegistryFn(routerRoot, reg); err != nil {
+			return err
+		}
+		out = t
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	t, ok := reg.Threads[threadID]
-	if !ok {
-		return nil, fmt.Errorf("thread %q not registered", threadID)
-	}
-	if t.Status == ThreadStatusSuspended {
-		return t, nil // idempotent
-	}
-	if t.Status.IsTerminal() {
-		return nil, fmt.Errorf("thread %q is %s (terminal) and cannot be suspended", threadID, t.Status)
-	}
-	if payload == nil {
-		payload = &SuspendPayload{}
-	}
-	if payload.SuspendedAt.IsZero() {
-		payload.SuspendedAt = time.Now().UTC()
-	}
-	t.Status = ThreadStatusSuspended
-	t.SuspendPayload = payload
-	t.LastSeenAt = time.Now().UTC()
-	if err := SaveThreadRegistry(routerRoot, reg); err != nil {
-		return nil, err
-	}
-	return t, nil
+	return out, nil
 }
 
 // ResumeThread transitions a suspended thread back to active (ADR-025), clearing
@@ -1443,40 +1463,48 @@ func ResumeThread(routerRoot, threadID string) (*Thread, error) {
 	if threadID == "" {
 		return nil, fmt.Errorf("thread_id is required")
 	}
-	reg, err := loadThreadRegistryOne(routerRoot, threadID)
+	var out *Thread
+	err := retryOnLostFenceErr(func() error {
+		reg, err := loadThreadRegistryOne(routerRoot, threadID)
+		if err != nil {
+			return err
+		}
+		t, ok := reg.Threads[threadID]
+		if !ok {
+			return fmt.Errorf("thread %q not registered", threadID)
+		}
+		if t.Status != ThreadStatusSuspended {
+			return fmt.Errorf("thread %q is %s, not suspended; nothing to resume", threadID, t.Status)
+		}
+		payload := t.SuspendPayload
+		suspendedAt := reg.baseline[threadID].LastSeenAt
+		t.Status = ThreadStatusActive
+		t.LastSeenAt = time.Now().UTC()
+		t.SuspendPayload = nil
+		if routercfg.StoreWake() {
+			store, err := openThreadStore()
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			records, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{threadID: t}})
+			if err != nil {
+				return err
+			}
+			if err := store.ResumeThreadCAS(records[0], suspendedAt); err != nil {
+				return err
+			}
+		} else if err := saveThreadRegistryFn(routerRoot, reg); err != nil {
+			return err
+		}
+		t.SuspendPayload = payload // re-attach for the caller (not persisted)
+		out = t
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	t, ok := reg.Threads[threadID]
-	if !ok {
-		return nil, fmt.Errorf("thread %q not registered", threadID)
-	}
-	if t.Status != ThreadStatusSuspended {
-		return nil, fmt.Errorf("thread %q is %s, not suspended; nothing to resume", threadID, t.Status)
-	}
-	payload := t.SuspendPayload
-	suspendedAt := reg.baseline[threadID].LastSeenAt
-	t.Status = ThreadStatusActive
-	t.LastSeenAt = time.Now().UTC()
-	t.SuspendPayload = nil
-	if routercfg.StoreWake() {
-		store, err := openThreadStore()
-		if err != nil {
-			return nil, err
-		}
-		defer store.Close()
-		records, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{threadID: t}})
-		if err != nil {
-			return nil, err
-		}
-		if err := store.ResumeThreadCAS(records[0], suspendedAt); err != nil {
-			return nil, err
-		}
-	} else if err := SaveThreadRegistry(routerRoot, reg); err != nil {
-		return nil, err
-	}
-	t.SuspendPayload = payload // re-attach for the caller (not persisted)
-	return t, nil
+	return out, nil
 }
 
 // ReconcileReapedLookback bounds how far back a reaped record is still eligible
