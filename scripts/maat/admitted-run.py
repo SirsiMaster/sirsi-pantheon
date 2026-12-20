@@ -1894,6 +1894,10 @@ def main():
         raise InterruptedError('Supervisor interrupted')
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    # A closed app or dropped session stops the owned child like TERM/INT.
+    # A run started with SIGHUP already ignored (nohup) stays deliberately detached.
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, interrupted)
     target = folder/('pending.json' if args.scope == 'local' else 'terminal.json')
     fd = os.open(target, os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as output:

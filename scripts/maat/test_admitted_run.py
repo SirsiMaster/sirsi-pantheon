@@ -2486,6 +2486,94 @@ class CompletionReadbackTests(unittest.TestCase):
         self.assertEqual(backend.released, ['fixture-id'])
 
 
+_SIGHUP_DRIVER = r'''
+import datetime as dt, importlib.util, os, sys
+spec = importlib.util.spec_from_file_location('runner', sys.argv[1])
+runner = importlib.util.module_from_spec(spec); spec.loader.exec_module(runner)
+state = sys.argv[2]
+class Fake:
+    row = None
+    def registered(self, agent, thread): pass
+    def lookup(self, resource): return self.row
+    def reserve(self, resource, agent, work):
+        self.row = dict(id='fixture-id', resource=resource, holder=agent, work=work, status='active',
+                        share='full', regime='build', lease_ttl_sec=240, exempt_pid=os.getpid(),
+                        heartbeat_at=dt.datetime.now(dt.timezone.utc).isoformat())
+        return dict(granted=True, reservation=self.row)
+    def heartbeat(self, identity): pass
+    def release(self, identity, exit_code=None):
+        open(os.path.join(state, 'released'), 'w').write(identity)
+    def close_executor(self): pass
+class NotNative:  # a type, so isinstance(backend, Native) stays False for the fake
+    def __new__(cls, *a, **k): return Fake()
+runner.Native = NotNative
+runner.local_resource = lambda: 'm5'
+payload = 'import os,time;open(%r,"w").write(str(os.getpid()));time.sleep(120)' % os.path.join(state, 'payload.pid')
+sys.argv = ['admitted-run.py', '--scope', 'fabric', '--agent', 'lane', '--thread', 'thread',
+            '--work', 'sighup-fixture', '--timeout', '100', '--', sys.executable, '-c', payload]
+sys.exit(runner.main())
+'''
+
+
+class SighupTests(unittest.TestCase):
+    """Real runner process, fake registry, throwaway HOME: never the live ledger."""
+
+    def start(self, hup):
+        import signal, time
+        self.state = tempfile.mkdtemp(prefix='sighup-state-')
+        self.addCleanup(lambda: subprocess.run(['/bin/rm', '-rf', self.state]))
+        env = dict(os.environ, HOME=self.state)
+        self.proc = subprocess.Popen(
+            [sys.executable, '-c', _SIGHUP_DRIVER, str(Path(runner.__file__)), self.state],
+            env=env, stderr=subprocess.PIPE, preexec_fn=lambda: signal.signal(signal.SIGHUP, hup))
+        self.pidfile = Path(self.state, 'payload.pid')
+        deadline = time.monotonic() + 30
+        while not self.pidfile.exists() or not self.pidfile.read_text():
+            if self.proc.poll() is not None:
+                self.fail('runner exited early: %r %r' % (self.proc.stderr.read(), [
+                    p.read_text() for p in Path(self.state).rglob('terminal.json')]))
+            self.assertLess(time.monotonic(), deadline, 'payload never started')
+            time.sleep(0.05)
+        self.payload = int(self.pidfile.read_text())
+        def reap():  # only processes this test started
+            for pid in (self.payload, self.proc.pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            self.proc.wait()
+            self.proc.stderr.close()
+        self.addCleanup(reap)
+
+    def terminal(self):
+        files = list(Path(self.state, '.sirsi/evidence/maat-runs').glob('*/terminal.json'))
+        self.assertEqual(len(files), 1)
+        return json.loads(files[0].read_text())
+
+    def test_sighup_stops_the_owned_child_writes_terminal_and_releases(self):
+        import signal
+        self.start(signal.SIG_DFL)
+        os.kill(self.proc.pid, signal.SIGHUP)
+        # No stderr read here: a surviving payload would hold the pipe open.
+        self.assertEqual(self.proc.wait(timeout=30), 78)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.payload, 0)
+        record = self.terminal()
+        self.assertEqual(record['status'], 'refused_or_stopped')
+        self.assertEqual(record['exit_code'], 78)
+        self.assertIn('Supervisor interrupted', record['reason'])
+        self.assertEqual(Path(self.state, 'released').read_text(), 'fixture-id')
+
+    def test_sighup_already_ignored_on_entry_stays_ignored(self):
+        import signal, time
+        self.start(signal.SIG_IGN)
+        os.kill(self.proc.pid, signal.SIGHUP)
+        time.sleep(1)
+        self.assertIsNone(self.proc.poll())
+        os.kill(self.payload, 0)
+        self.assertFalse(Path(self.state, 'released').exists())
+
+
 class TransportTests(unittest.TestCase):
     def test_relay_unavailable_maat_read_is_transient_without_local_fallback(self):
         native = runner.Native()
