@@ -1641,6 +1641,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				if usageLimited {
 					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
 				} else if unknownOutput {
+					log.Printf("wake-loop %s: consumer output incomplete; provider cause unknown (progress=%v exit=%v)", agentID, true, run.err)
 					if run.err != nil {
 						lane.LastOutcome = OutcomeExitedError
 					}
@@ -1652,6 +1653,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
 			} else if unknownOutput {
+				log.Printf("wake-loop %s: consumer output incomplete; provider cause unknown (progress=%v exit=%v)", agentID, false, run.err)
 				lane.LastOutcome = OutcomeNoProgress
 				if run.err != nil {
 					lane.LastOutcome = OutcomeExitedError
