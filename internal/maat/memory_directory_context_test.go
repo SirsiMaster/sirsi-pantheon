@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -418,6 +419,26 @@ func (c *gatedCancelContext) Err() error {
 
 func (c *gatedCancelContext) release() { c.once.Do(func() { close(c.resume) }) }
 
+func TestReceiptLockChildRejectsNonemptyRoot(t *testing.T) {
+	root := privateMemoryStoreRoot(t)
+	sentinel := filepath.Join(root, "preserve")
+	if err := os.WriteFile(sentinel, []byte("unchanged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD=1", "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT="+root)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || !strings.Contains(string(output), "isolated fixture root must be empty") {
+		t.Fatalf("nonempty root was not refused: err=%v output=%s", err, output)
+	}
+	data, err := os.ReadFile(sentinel)
+	if err != nil || string(data) != "unchanged" {
+		t.Fatalf("nonempty fixture contents changed: %q %v", data, err)
+	}
+}
+
 func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	const childEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD"
 	const rootEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT"
@@ -439,6 +460,26 @@ func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	root := os.Getenv(rootEnv)
 	if !filepath.IsAbs(root) {
 		t.Fatal("isolated fixture root must be an absolute parent-owned directory")
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil || canonical != root {
+		t.Fatal("isolated fixture root must be canonical and exist")
+	}
+	tempRoot, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(tempRoot, root)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatal("isolated fixture root must be inside the temporary directory")
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatal("isolated fixture root must be a private directory")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("isolated fixture root must be empty")
 	}
 	reader, err := OpenStore(root)
 	if err != nil {
