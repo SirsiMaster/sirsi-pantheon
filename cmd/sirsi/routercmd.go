@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -88,10 +89,40 @@ const inlineBodyLimit = 280
 // and skip this call entirely when false — see loadOrLiteralIfSet. Calling
 // this directly on a flag's zero-value default would refuse a case that was
 // never dangerous, only unset.
+// bodyFileRootEnv, when set, confines every @file the router CLI reads to that
+// directory. A lane whose input is untrusted (claude-mail reads email) sets it in
+// its consumer env so a mail-injected `--result @~/.config/gcloud/...` cannot
+// copy a key into a router item. Unset = unchanged behaviour for every other lane.
+const bodyFileRootEnv = "SIRSI_ROUTER_FILE_ROOT"
+
+// readBodyFile reads an @file body. Under SIRSI_ROUTER_FILE_ROOT the path must
+// stay inside that root (os.Root refuses absolute paths, "..", and symlinks
+// that escape it) and name a regular file; O_NONBLOCK keeps a FIFO from hanging.
+func readBodyFile(path string) ([]byte, error) {
+	root := os.Getenv(bodyFileRootEnv)
+	if root == "" {
+		return os.ReadFile(path)
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("%s=%s: %w", bodyFileRootEnv, root, err)
+	}
+	defer r.Close()
+	f, err := r.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("refused: @file must be inside %s: %w", root, err)
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("refused: @%s is not a regular file", path)
+	}
+	return io.ReadAll(f)
+}
+
 func loadOrLiteral(v string) (string, error) {
 	if strings.HasPrefix(v, "@") {
 		path := strings.TrimPrefix(v, "@")
-		data, err := os.ReadFile(path)
+		data, err := readBodyFile(path)
 		if err != nil {
 			return "", err
 		}

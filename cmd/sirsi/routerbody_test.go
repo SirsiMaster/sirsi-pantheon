@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -119,6 +120,43 @@ func TestNonEmptyBodyStillAcceptedBothPaths(t *testing.T) {
 	}
 	if got, err := loadOrLiteral("@" + path); err != nil || got != "real content" {
 		t.Errorf("non-empty file wrongly refused: %v", err)
+	}
+}
+
+// Under SIRSI_ROUTER_FILE_ROOT (the claude-mail lane), @file must stay inside the
+// root: a mail-injected `--result @<key path>` is refused before it is read, by
+// both readers (loadOrLiteral and the ledger's readTaskFile).
+func TestFileRootConfinesBodyFiles(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	secret := filepath.Join(dir, "secret.json")
+	if err := os.WriteFile(secret, []byte("KEYMATERIAL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "ok.md"), []byte("staged reply"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(bodyFileRootEnv, root)
+
+	for _, bad := range []string{secret, "../secret.json", "link.md", "pipe", "missing.md"} {
+		if got, err := loadOrLiteral("@" + bad); err == nil {
+			t.Errorf("loadOrLiteral(@%s) read %q; want refusal", bad, got)
+		}
+		if got, err := readTaskFile("@" + bad); err == nil {
+			t.Errorf("readTaskFile(@%s) read %q; want refusal", bad, got)
+		}
+	}
+	if got, err := loadOrLiteral("@ok.md"); err != nil || got != "staged reply" {
+		t.Errorf("staged file refused: %q %v", got, err)
 	}
 }
 
