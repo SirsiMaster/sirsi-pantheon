@@ -52,6 +52,14 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 			http.Error(w, "this console admits signed-in sirsi.ai tailnet users only", http.StatusForbidden)
 			return
 		}
+		// The retained receipt contains linkable local history. The tailnet
+		// entrance is shared with other signed-in users, so it does not inherit
+		// the workstation-local receipt reader's scope.
+		if r.URL.Path == maatHistoricalReceiptPath {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/healthz" {
 			// The board's fallback page checks consoles from another origin; it may
 			// read this one answer, which says nothing but "up".
