@@ -87,7 +87,9 @@ func scanRecent(path string, maxEntries, maxFDs int, timeout time.Duration, hook
 		if before.Mode&unix.S_IFMT != unix.S_IFDIR {
 			return fmt.Errorf("ancestor is not directory: %s", parts[i])
 		}
-		child, err := s.openDir(parent, parts[i], before)
+		// Ancestors are traversed, not enumerated: unrelated sibling writes can
+		// change their timestamps. Identity is still checked on open and restat.
+		child, err := s.openDir(parent, parts[i], before, false)
 		if err != nil {
 			return err
 		}
@@ -121,7 +123,7 @@ func (s *recentScanner) checkTime() error {
 func sameIdentity(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
-func (s *recentScanner) openDir(parent int, name string, expected unix.Stat_t) (*os.File, error) {
+func (s *recentScanner) openDir(parent int, name string, expected unix.Stat_t, checkMetadata bool) (*os.File, error) {
 	if s.fds >= s.maxFDs {
 		return nil, fmt.Errorf("recent-write descriptor limit")
 	}
@@ -136,7 +138,7 @@ func (s *recentScanner) openDir(parent int, name string, expected unix.Stat_t) (
 		s.closeDir(f)
 		return nil, fmt.Errorf("fstat %s: %w", name, err)
 	}
-	if !sameIdentity(expected, actual) || !sameMetadata(expected, actual) {
+	if !sameIdentity(expected, actual) || expected.Mode != actual.Mode || expected.Uid != actual.Uid || expected.Gid != actual.Gid || (checkMetadata && !sameMetadata(expected, actual)) {
 		s.closeDir(f)
 		return nil, fmt.Errorf("directory changed: %s", name)
 	}
@@ -162,7 +164,7 @@ func (s *recentScanner) entry(parent int, name string, before unix.Stat_t) error
 		s.hooks.afterStat(name)
 	}
 	if before.Mode&unix.S_IFMT == unix.S_IFDIR {
-		f, err := s.openDir(parent, name, before)
+		f, err := s.openDir(parent, name, before, true)
 		if err != nil {
 			return err
 		}
