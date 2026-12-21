@@ -30,7 +30,7 @@ func TestMaatKnowledgeHTTPQueryGuidanceBeforeProducer(t *testing.T) {
 		for _, key := range []string{"query", "q"} {
 			t.Run(tc.name+"/"+key, func(t *testing.T) {
 				response := httptest.NewRecorder()
-				server.apiMaatKnowledge(response, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?"+url.Values{key: []string{tc.text}}.Encode(), nil))
+				server.apiMaatKnowledge(response, knowledgeRequest("/api/maat/knowledge?"+url.Values{key: []string{tc.text}}.Encode()))
 				var body struct{ Code, Message string }
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
@@ -45,7 +45,7 @@ func TestMaatKnowledgeHTTPQueryGuidanceBeforeProducer(t *testing.T) {
 	// shape or unknown key is still a schema error, never a text-content error.
 	for _, query := range []string{"query=one&query=two", "query=one&q=two", "xquery=one", "query=one&quer=two"} {
 		response := httptest.NewRecorder()
-		server.apiMaatKnowledge(response, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?"+query, nil))
+		server.apiMaatKnowledge(response, knowledgeRequest("/api/maat/knowledge?"+query))
 		var body struct{ Code string }
 		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)

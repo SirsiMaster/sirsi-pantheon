@@ -81,7 +81,9 @@ func TestMaatKnowledge_ProjectionAndFilter(t *testing.T) {
 	}})
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/api/maat/knowledge?q=receipt")
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/maat/knowledge?q=receipt", nil)
+	req.Host = "127.0.0.1:9119"
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +104,9 @@ func TestMaatKnowledge_UnavailableIsHonest(t *testing.T) {
 	t.Parallel()
 	ts := testServer(t, Config{})
 	defer ts.Close()
-	resp, err := http.Get(ts.URL + "/api/maat/knowledge")
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/maat/knowledge", nil)
+	req.Host = "127.0.0.1:9119"
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
