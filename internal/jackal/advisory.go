@@ -290,9 +290,9 @@ func enrichFinding(f *Finding) {
 
 	// ── Git (Sirsi can fix these with git commands) ───────────────
 	case "git_stale_branches":
-		f.Advisory = "Local branch tracking a deleted remote. Safe to prune."
-		f.Remediation = "git branch -D <branch>"
-		f.CanFix = true
+		f.Advisory = "The locally recorded upstream ref is missing; remote state and branch work were not checked."
+		f.Remediation = "Review the branch and remote state independently"
+		f.CanFix = false
 	case "git_merged_branches":
 		f.Advisory = "Branch fully merged into main. Safe to delete."
 		f.Remediation = "git branch -d <branch>"
