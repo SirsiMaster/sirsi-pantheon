@@ -1,2 +1,0 @@
-- Git stale-branch scanning no longer fetches or prunes remote-tracking refs; missing locally recorded upstreams are warnings rather than proof of remote deletion.
-- Stale-branch advisories no longer recommend force deletion, and the stale-branch cleaner refuses unverified findings, including older saved findings.

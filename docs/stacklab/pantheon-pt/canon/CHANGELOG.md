@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.218 release candidate
+
+- The advisory recent-write scan tolerates unrelated ancestor timestamp changes while retaining checks for observed replacement and changes within the scanned tree; it is not an atomic snapshot.
+- Git stale-branch scanning no longer fetches or prunes remote-tracking refs; missing locally recorded upstreams are warnings rather than proof of remote deletion.
+- Stale-branch advisories no longer recommend force deletion, and the stale-branch cleaner refuses unverified findings, including older saved findings.
+- When Trash is requested, the standard DeleteFile helper refuses permanent fallback if the platform does not support Trash. Rule-specific cleaners are outside this change.
+
 ## 2026-12-21 — v0.24.217 release candidate
 
 - The relay's pooled HTTP/2 read client now waits 15 s (was 2 s) for a health-ping ack, so a slow or bufferbloated link no longer kills healthy connections mid-response ("http2: client connection lost"). Dead-connection detection after sleep is now about 17 s instead of 4 s.
