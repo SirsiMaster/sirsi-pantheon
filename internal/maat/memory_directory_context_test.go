@@ -55,6 +55,49 @@ func TestVerifyWriteJournalContext(t *testing.T) {
 		t.Fatalf("writer after canceled verification: %v", err)
 	}
 }
+
+func TestReadHistoricalReceiptContextPreservesCustodyAndReleasesLock(t *testing.T) {
+	root := privateMemoryStoreRoot(t)
+	reader, err := OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	writer, err := OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	receipt, err := reader.Preflight(testScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := reader.RetainPreflightReceipt(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := retained.Reference().ReceiptSHA256
+	if err := reader.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	got, err := reader.readPreflightReceiptLockedContext(context.Background(), digest)
+	reader.unlock()
+	gotDigest, digestErr := got.Digest()
+	if err != nil || digestErr != nil || gotDigest != digest {
+		t.Fatalf("verified receipt differs: got=%+v err=%v", got, err)
+	}
+	if err := reader.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.readPreflightReceiptLockedContext(&cancelAfterChecks{remaining: 6}, digest)
+	reader.unlock()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected cancellation while verifying journal, got %v", err)
+	}
+	if _, err := writer.PutEvidence([]byte("independent-writer-after-cancellation")); err != nil {
+		t.Fatalf("independent writer after lock release: %v", err)
+	}
+}
 func (*cancelAfterChecks) Value(any) any { return nil }
 
 func TestReadDirectoryNamesContext(t *testing.T) {
