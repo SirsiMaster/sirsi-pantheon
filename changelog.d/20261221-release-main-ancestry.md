@@ -1,1 +1,1 @@
-- The Pantheon tag release workflow checks its event commit against freshly fetched main before the native release job. This check applies to this workflow, not other publishers or a workflow altered in an untrusted tag.
+- The Pantheon tag release and TestFlight deployment workflows check their event commits against freshly fetched main before publication. This check does not cover other publishers or a workflow altered in an untrusted ref.

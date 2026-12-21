@@ -8,11 +8,13 @@ build, signature, notarization, or publication.
 
 The normal Pantheon tag workflow checks that its checked-out event commit is
 an ancestor of a freshly fetched `main` before the native release job starts.
-If the fetch or comparison fails, it stops before reserving a draft. This is
+The manually dispatched TestFlight deployment runs the same check before
+deployment; its separate unsigned build is unchanged. If the fetch or
+comparison fails, the tag workflow stops before reserving a draft. This is
 an observation of `main` at fetch time; a later branch rewrite is not fenced.
-The workflow is loaded from the tag, so this check cannot enforce policy on a
-tag whose workflow removes it, or on a separate publisher. Those paths require
-their own trusted controls.
+Each workflow is loaded from its selected ref, so this check cannot enforce
+policy on a ref whose workflow removes it, or on a separate publisher. Those
+paths require their own trusted controls.
 
 The source preflight returns a versioned `review_digest` binding its resolved
 project root, observed file fingerprint, and verdict. To record the reviewed

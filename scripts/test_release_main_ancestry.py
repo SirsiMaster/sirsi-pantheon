@@ -117,6 +117,13 @@ class ReleaseAncestry(unittest.TestCase):
         self.assertLess(workflow.index('bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"'),
                         workflow.index('scripts/reserve-release-draft.py'))
 
+    def test_gate_precedes_testflight_deployment(self):
+        workflow = (SCRIPT.parent.parent / '.github/workflows/ios.yml').read_text()
+        testflight = workflow[workflow.index('  testflight:\n'):]
+        self.assertIn('fetch-depth: 0', testflight)
+        self.assertLess(testflight.index('bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"'),
+                        testflight.index('run: fastlane beta'))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
