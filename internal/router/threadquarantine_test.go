@@ -291,13 +291,40 @@ func TestUnquarantineDoesNotReportReleaseWhenSaveFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if releaseErr == nil {
-		t.Fatal("expected the unwritable registry save to fail")
+	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "create temp threads.json") {
+		t.Fatalf("expected the unwritable registry save to fail, got %v", releaseErr)
 	}
 	if strings.Contains(string(out), "released from quarantine") {
 		t.Fatalf("reported an unsaved release: %q", out)
 	}
 	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
 		t.Fatalf("stored status = %s, want quarantined", got)
+	}
+}
+
+func TestUnquarantineReportsOneSuccessfulRelease(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("save-succeeds", "quarantined", time.Hour)
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	root := writeThreads(t, th)
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	_, releaseErr := UnquarantineThread(root, th.ThreadID)
+	_ = w.Close()
+	os.Stderr = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || releaseErr != nil {
+		t.Fatalf("read output: %v; unquarantine: %v", err, releaseErr)
+	}
+	if n := strings.Count(string(out), "released from quarantine"); n != 1 {
+		t.Fatalf("release messages = %d, want 1: %q", n, out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusActive {
+		t.Fatalf("stored status = %s, want active", got)
 	}
 }
