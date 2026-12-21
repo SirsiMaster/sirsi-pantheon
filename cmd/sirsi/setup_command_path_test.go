@@ -22,6 +22,8 @@ func TestSetupCommandInjectedOutcomes(t *testing.T) {
 		wantErr     bool
 	}{
 		{"failed ready", setup.StatusFailed, false, true, true},
+		{"failed incomplete", setup.StatusFailed, false, false, true},
+		{"unqualified ready", setup.StatusSkipped, false, true, true},
 		{"unqualified incomplete", setup.StatusSkipped, false, false, true},
 		{"quarantine intentional ready", setup.StatusSkipped, true, true, false},
 		{"quarantine intentional incomplete", setup.StatusSkipped, true, false, false},
