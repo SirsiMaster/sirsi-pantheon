@@ -185,6 +185,69 @@ func TestLocalFamilyContextPreservesProofAndCancels(t *testing.T) {
 	}
 }
 
+func TestLocalProofReadViewPropagatesCancellation(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	view, err := f.store.ReadLivenessFailure(f.intake.IncidentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	probe := &cancelAfterChecks{remaining: 100000}
+	if err := f.store.readView(probe).verifyEligibleLocalProofLocked(view.Incident.EvidenceSHA256, view.Incident.Key); err != nil {
+		t.Fatal(err)
+	}
+	checks := 100000 - probe.remaining
+	if checks < 10 {
+		t.Fatalf("expected nested proof reads to check context, got %d", checks)
+	}
+	canceled := &cancelAfterChecks{remaining: checks / 2}
+	if err := f.store.readView(canceled).verifyEligibleLocalProofLocked(view.Incident.EvidenceSHA256, view.Incident.Key); err == nil || !errors.Is(canceled.Err(), context.Canceled) {
+		t.Fatalf("canceled nested proof must be refused: err=%v", err)
+	}
+}
+
+func TestDispositionReadsPreserveCancellation(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	plan := f.preview(t, "accept-only")
+	if _, err := f.store.CommitLocalPreventionDisposition(plan.PlanSHA256, plan.PlanSHA256); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	leaf := plan.PlanSHA256 + ".disposition-v1.json"
+	probe := &cancelAfterChecks{remaining: 100000}
+	var intent localDispositionIntent
+	if err := f.store.readView(probe).readLocalAttemptLocked(leaf, &intent); err != nil {
+		t.Fatal(err)
+	}
+	checksBeforePlan := 100000 - probe.remaining
+	_, err := f.store.readView(&cancelAfterChecks{remaining: checksBeforePlan + 2}).readDispositionIntentLocked(plan.PlanSHA256)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation in retained plan read was masked: %v", err)
+	}
+
+	probe = &cancelAfterChecks{remaining: 100000}
+	view := f.store.readView(probe)
+	intent, err = view.readDispositionIntentLocked(plan.PlanSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := view.localDispositionRecords(intent); err != nil {
+		t.Fatal(err)
+	}
+	checksBeforeCompletion := 100000 - probe.remaining
+	completion := plan.PlanSHA256 + ".disposition-complete-v1.json"
+	err = f.store.readView(&cancelAfterChecks{remaining: checksBeforeCompletion + 1}).validateLocalAttemptNamespaceLocked([]string{completion}, nil, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation in completion read was masked: %v", err)
+	}
+}
+
 func TestPendingLivenessContextPreservesAttemptAndCancels(t *testing.T) {
 	f := beginLocalLifecycleFixture(t)
 	if err := f.store.lock(unix.LOCK_SH); err != nil {

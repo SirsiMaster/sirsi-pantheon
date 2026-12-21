@@ -394,7 +394,7 @@ func (s *Store) RawSelfUpdateReconciliations() ([]RawSelfUpdateReconciliation, e
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return nil, err
 	}
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +405,7 @@ func (s *Store) pendingRawSelfUpdateAttemptLocked() (RawSelfUpdateAttempt, error
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return RawSelfUpdateAttempt{}, err
 	}
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return RawSelfUpdateAttempt{}, err
 	}
@@ -463,7 +463,7 @@ func (s *Store) pendingRawSelfUpdateAttemptLocked() (RawSelfUpdateAttempt, error
 func (s *Store) rawSelfUpdateReconciliationsLocked(names []string) ([]RawSelfUpdateReconciliation, error) {
 	if names == nil {
 		var err error
-		names, err = readDirectoryNames(s.evidenceFD)
+		names, err = s.readDirectoryNames(s.evidenceFD)
 		if err != nil {
 			return nil, err
 		}
@@ -636,7 +636,7 @@ func (s *Store) writeRawSelfUpdateRecord(kind, id string, value any) error {
 }
 
 func (s *Store) readRawSelfUpdateAttemptLocked(id string) (RawSelfUpdateAttempt, error) {
-	data, err := readExact(s.evidenceFD, rawSelfUpdateEvidenceName("started", id))
+	data, err := s.readExact(s.evidenceFD, rawSelfUpdateEvidenceName("started", id))
 	if err != nil {
 		return RawSelfUpdateAttempt{}, err
 	}
@@ -648,7 +648,7 @@ func (s *Store) readRawSelfUpdateAttemptLocked(id string) (RawSelfUpdateAttempt,
 }
 
 func (s *Store) readRawSelfUpdateInvocationLocked(id string) (RawSelfUpdateInvocation, error) {
-	data, err := readExact(s.evidenceFD, rawSelfUpdateEvidenceName("invocation", id))
+	data, err := s.readExact(s.evidenceFD, rawSelfUpdateEvidenceName("invocation", id))
 	if err != nil {
 		return RawSelfUpdateInvocation{}, err
 	}
@@ -665,7 +665,7 @@ func (s *Store) readRawSelfUpdateInvocationLocked(id string) (RawSelfUpdateInvoc
 }
 
 func (s *Store) readRawSelfUpdateOutcomeLocked(id string) (RawSelfUpdateOutcome, error) {
-	data, err := readExact(s.evidenceFD, rawSelfUpdateEvidenceName("outcome", id))
+	data, err := s.readExact(s.evidenceFD, rawSelfUpdateEvidenceName("outcome", id))
 	if err != nil {
 		return RawSelfUpdateOutcome{}, err
 	}
@@ -677,7 +677,7 @@ func (s *Store) readRawSelfUpdateOutcomeLocked(id string) (RawSelfUpdateOutcome,
 }
 
 func (s *Store) readRawSelfUpdateProjectionReceiptLocked(id string) (RawSelfUpdateProjectionReceipt, error) {
-	data, err := readExact(s.evidenceFD, rawSelfUpdateProjectionReceiptName(id))
+	data, err := s.readExact(s.evidenceFD, rawSelfUpdateProjectionReceiptName(id))
 	if err != nil {
 		return RawSelfUpdateProjectionReceipt{}, err
 	}

@@ -232,7 +232,7 @@ func (s *Store) writeBinaryUpdateEvidence(kind string, value any) error {
 // readBinaryUpdateEvidenceLocked finds one create-only, digest-named action
 // record by its typed operation id. Ambiguous or corrupt leaves fail closed.
 func (s *Store) readBinaryUpdateEvidenceLocked(kind, operationID string) ([]byte, error) {
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func (s *Store) readBinaryUpdateEvidenceLocked(kind, operationID string) ([]byte
 		if !validDigest(digest) {
 			return nil, errors.New("maat memory: malformed binary-update evidence name")
 		}
-		data, err := readExact(s.evidenceFD, name)
+		data, err := s.readExact(s.evidenceFD, name)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +423,7 @@ func (s *Store) pendingBinaryUpdateAttemptLocked() (BinaryUpdateAttempt, error) 
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return BinaryUpdateAttempt{}, err
 	}
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return BinaryUpdateAttempt{}, err
 	}
@@ -436,7 +436,7 @@ func (s *Store) pendingBinaryUpdateAttemptLocked() (BinaryUpdateAttempt, error) 
 			if !validDigest(digest) {
 				return BinaryUpdateAttempt{}, errors.New("maat memory: malformed binary-update attempt name")
 			}
-			b, err := readExact(s.evidenceFD, name)
+			b, err := s.readExact(s.evidenceFD, name)
 			if err != nil {
 				return BinaryUpdateAttempt{}, err
 			}
@@ -457,7 +457,7 @@ func (s *Store) pendingBinaryUpdateAttemptLocked() (BinaryUpdateAttempt, error) 
 			if !validDigest(digest) {
 				return BinaryUpdateAttempt{}, errors.New("maat memory: malformed binary-update outcome name")
 			}
-			b, err := readExact(s.evidenceFD, name)
+			b, err := s.readExact(s.evidenceFD, name)
 			if err != nil {
 				return BinaryUpdateAttempt{}, err
 			}
@@ -478,7 +478,7 @@ func (s *Store) pendingBinaryUpdateAttemptLocked() (BinaryUpdateAttempt, error) 
 			if !validDigest(digest) {
 				return BinaryUpdateAttempt{}, errors.New("maat memory: malformed binary-update invocation name")
 			}
-			b, err := readExact(s.evidenceFD, name)
+			b, err := s.readExact(s.evidenceFD, name)
 			if err != nil {
 				return BinaryUpdateAttempt{}, err
 			}
@@ -499,7 +499,7 @@ func (s *Store) pendingBinaryUpdateAttemptLocked() (BinaryUpdateAttempt, error) 
 			if !validDigest(digest) {
 				return BinaryUpdateAttempt{}, errors.New("maat memory: malformed binary-update claim-ownership name")
 			}
-			b, err := readExact(s.evidenceFD, name)
+			b, err := s.readExact(s.evidenceFD, name)
 			if err != nil {
 				return BinaryUpdateAttempt{}, err
 			}
@@ -908,7 +908,7 @@ func (s *Store) binaryUpdateReconciliationsLocked(caseEvidence string) ([]Binary
 	if _, err := s.pendingBinaryUpdateAttemptLocked(); err != nil && !errors.Is(err, ErrNoIncompleteBinaryUpdateAttempt) {
 		return nil, err
 	}
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return nil, err
 	}
@@ -921,7 +921,7 @@ func (s *Store) binaryUpdateReconciliationsLocked(caseEvidence string) ([]Binary
 		if !validDigest(digest) {
 			return nil, errors.New("maat memory: malformed binary-update attempt name")
 		}
-		data, err := readExact(s.evidenceFD, name)
+		data, err := s.readExact(s.evidenceFD, name)
 		if err != nil {
 			return nil, err
 		}
@@ -998,7 +998,7 @@ func (s *Store) pendingBinaryUpdateProjectionDebtsLocked() ([]BinaryUpdateProjec
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return nil, err
 	}
-	names, err := readDirectoryNames(s.evidenceFD)
+	names, err := s.readDirectoryNames(s.evidenceFD)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,7 +1011,7 @@ func (s *Store) pendingBinaryUpdateProjectionDebtsLocked() ([]BinaryUpdateProjec
 		if !validDigest(digest) {
 			return nil, errors.New("maat memory: malformed binary-update projection name")
 		}
-		data, err := readExact(s.evidenceFD, name)
+		data, err := s.readExact(s.evidenceFD, name)
 		if err != nil {
 			return nil, err
 		}

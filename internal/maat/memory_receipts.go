@@ -207,7 +207,7 @@ func (s *Store) tryReadPreflightReceiptContext(ctx context.Context, digest strin
 }
 
 func (s *Store) preflightReceiptReadLocked(digest string) (PreflightReceiptRead, error) {
-	return s.preflightReceiptReadLockedContext(context.Background(), digest)
+	return s.preflightReceiptReadLockedContext(s.readContextOrBackground(), digest)
 }
 
 func (s *Store) preflightReceiptReadLockedContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
@@ -236,7 +236,7 @@ func (s *Store) preflightReceiptReadLockedContext(ctx context.Context, digest st
 }
 
 func (s *Store) readPreflightReceiptLocked(digest string) (PreflightReceipt, error) {
-	return s.readPreflightReceiptLockedContext(context.Background(), digest)
+	return s.readPreflightReceiptLockedContext(s.readContextOrBackground(), digest)
 }
 
 func (s *Store) readPreflightReceiptLockedContext(ctx context.Context, digest string) (PreflightReceipt, error) {
@@ -249,7 +249,7 @@ func (s *Store) readPreflightReceiptLockedContext(ctx context.Context, digest st
 // Caller has validated the full WAL, or exactly one known prepared local
 // reconciliation target; this helper never relaxes the object's own custody.
 func (s *Store) readPreflightReceiptObjectLocked(digest string) (PreflightReceipt, error) {
-	return s.readPreflightReceiptObjectLockedContext(context.Background(), digest)
+	return s.readPreflightReceiptObjectLockedContext(s.readContextOrBackground(), digest)
 }
 
 func (s *Store) readPreflightReceiptObjectLockedContext(ctx context.Context, digest string) (PreflightReceipt, error) {
@@ -372,7 +372,7 @@ func decodePreflightReceipt(data []byte) (PreflightReceipt, error) {
 // Requires the exact canonical WAL pair for these bytes, not merely an
 // unrelated valid journal. Callers hold the shared or exclusive store lock.
 func (s *Store) verifyCommittedBytes(namespace, leaf string, data []byte) error {
-	return s.verifyCommittedBytesContext(context.Background(), namespace, leaf, data)
+	return s.verifyCommittedBytesContext(s.readContextOrBackground(), namespace, leaf, data)
 }
 
 func (s *Store) verifyCommittedBytesContext(ctx context.Context, namespace, leaf string, data []byte) error {
@@ -419,7 +419,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 		return false, err
 	}
 	expected, _ := json.Marshal(intent)
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
@@ -429,7 +429,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 	if !bytes.Equal(prepared, expected) {
 		return false, errors.New("maat memory: prepared receipt intent differs from exact target and bytes")
 	}
-	commit, err := readExact(s.writesFD, intent.Key+".committed.json")
+	commit, err := s.readExact(s.writesFD, intent.Key+".committed.json")
 	if err == nil {
 		expectedCommit, _ := json.Marshal(writeCommit{Schema: MemorySchema, IntentKey: intent.Key})
 		if !bytes.Equal(commit, expectedCommit) {
@@ -443,7 +443,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 	if _, err := s.verifyWriteJournalAllow(intent.Key); err != nil {
 		return false, err
 	}
-	target, err := readExact(s.evidenceFD, digest)
+	target, err := s.readExact(s.evidenceFD, digest)
 	if errors.Is(err, unix.ENOENT) && allowMissingTarget {
 		target = data
 	} else if err != nil {
@@ -476,7 +476,7 @@ func (s *Store) RecoverPreflightReceipt(digest string) (PreflightReceiptRead, er
 }
 
 func (s *Store) recoverPreflightReceiptLocked(digest string) (PreflightReceiptRead, error) {
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return PreflightReceiptRead{}, fmt.Errorf("maat memory: complete retained receipt bytes required for recovery: %w", err)
 	}
@@ -492,7 +492,7 @@ func (s *Store) recoverPreflightReceiptLocked(digest string) (PreflightReceiptRe
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}

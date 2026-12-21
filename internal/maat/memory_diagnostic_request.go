@@ -57,7 +57,7 @@ func (s *Store) readDiagnosticRequestLocked(id string) (DiagnosticRequest, error
 	if err != nil {
 		return expected, err
 	}
-	raw, err := readExact(s.attemptsFD, id+diagnosticRequestSuffix)
+	raw, err := s.readExact(s.attemptsFD, id+diagnosticRequestSuffix)
 	if err != nil {
 		return expected, err
 	}
@@ -69,14 +69,14 @@ func (s *Store) readDiagnosticRequestLocked(id string) (DiagnosticRequest, error
 }
 func (s *Store) requestBindingLocked(request DiagnosticRequest) (diagnosticRequestBinding, error) {
 	var value diagnosticRequestBinding
-	raw, err := readExact(s.attemptsFD, request.ID+diagnosticRequestBindingSuffix)
+	raw, err := s.readExact(s.attemptsFD, request.ID+diagnosticRequestBindingSuffix)
 	if err != nil {
 		return value, err
 	}
 	if decodeDiagnosticCanonical(raw, &value) != nil || value.Request != request || !validDigest(value.RecordID) {
 		return value, errors.New("maat diagnostic: invalid request/record binding")
 	}
-	startRaw, err := readExact(s.attemptsFD, request.ID+diagnosticRequestStartSuffix)
+	startRaw, err := s.readExact(s.attemptsFD, request.ID+diagnosticRequestStartSuffix)
 	if err != nil {
 		return value, err
 	}
@@ -87,7 +87,7 @@ func (s *Store) requestBindingLocked(request DiagnosticRequest) (diagnosticReque
 	return value, nil
 }
 func (s *Store) requestFencedLocked(request DiagnosticRequest) (bool, error) {
-	raw, err := readExact(s.attemptsFD, request.ID+diagnosticRequestFenceSuffix)
+	raw, err := s.readExact(s.attemptsFD, request.ID+diagnosticRequestFenceSuffix)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -175,7 +175,7 @@ func (s *Store) beginDiagnosticRequestOwned(id string) (*DiagnosticRequestSessio
 	if fenced {
 		return nil, errors.New("maat diagnostic: request is durably fenced; inspect its outcome")
 	}
-	if _, err = readExact(s.attemptsFD, id+diagnosticRequestStartSuffix); !errors.Is(err, os.ErrNotExist) {
+	if _, err = s.readExact(s.attemptsFD, id+diagnosticRequestStartSuffix); !errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("maat diagnostic: request already consumed or start unverifiable; lookup/resolve only")
 	}
 	if err = s.writeDiagnosticRequest(id+diagnosticRequestStartSuffix, request); err != nil {
@@ -272,7 +272,7 @@ func (s *Store) readDiagnosticRequestOutcomeAtLocked(request DiagnosticRequest, 
 	if fenced {
 		read.State = "fenced_not_recorded"
 	}
-	if _, err = readExact(s.attemptsFD, id+diagnosticRequestStartSuffix); err == nil {
+	if _, err = s.readExact(s.attemptsFD, id+diagnosticRequestStartSuffix); err == nil {
 		if err = s.validateDiagnosticRequestLeafLocked(id + diagnosticRequestStartSuffix); err != nil {
 			return read, err
 		}
@@ -436,7 +436,7 @@ func (s *Store) validateDiagnosticRequestLeafLocked(name string) error {
 			_, err = s.requestBindingLocked(request)
 			return err
 		}
-		raw, err := readExact(s.attemptsFD, name)
+		raw, err := s.readExact(s.attemptsFD, name)
 		if err != nil {
 			return err
 		}
@@ -449,7 +449,7 @@ func (s *Store) validateDiagnosticRequestLeafLocked(name string) error {
 	return errors.New("maat diagnostic: unknown request leaf")
 }
 func (s *Store) verifyDiagnosticRequestFenceLocked(recordID string) error {
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return err
 	}

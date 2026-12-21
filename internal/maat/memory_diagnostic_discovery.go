@@ -105,7 +105,7 @@ func (s *Store) QueryDiagnosticDiscovery(query DiagnosticDiscoveryQuery) (Diagno
 	if err != nil {
 		return DiagnosticDiscoveryPage{}, err
 	}
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return DiagnosticDiscoveryPage{}, err
 	}

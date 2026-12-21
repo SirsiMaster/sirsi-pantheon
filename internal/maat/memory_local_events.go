@@ -94,13 +94,13 @@ func localManagedWatchIncident(i Incident) bool {
 }
 
 func (s *Store) localEventsLocked() ([]LocalPreventionEvent, error) {
-	names, err := readDirectoryNames(s.transitionFD)
+	names, err := s.readDirectoryNames(s.transitionFD)
 	if err != nil {
 		return nil, err
 	}
 	events := []LocalPreventionEvent{}
 	for _, name := range names {
-		data, err := readExact(s.transitionFD, name)
+		data, err := s.readExact(s.transitionFD, name)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +126,7 @@ func (s *Store) localEventsLocked() ([]LocalPreventionEvent, error) {
 }
 
 func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (LocalPreventionHead, []LocalPreventionEvent, error) {
-	return s.localFamilyLockedContext(context.Background(), i, events)
+	return s.localFamilyLockedContext(s.readContextOrBackground(), i, events)
 }
 
 // Context checks here are cooperative: deeper proof readers and individual
@@ -135,6 +135,7 @@ func (s *Store) localFamilyLockedContext(ctx context.Context, i Incident, events
 	if err := ctx.Err(); err != nil {
 		return LocalPreventionHead{}, nil, err
 	}
+	s = s.readView(ctx)
 	if !localManagedWatchIncident(i) || i.Status != IncidentActive || i.validate() != nil {
 		return LocalPreventionHead{}, nil, errors.New("maat memory: unsupported local incident family")
 	}
@@ -231,7 +232,7 @@ func (s *Store) verifyEligibleLocalProofLocked(digest, incidentKey string) error
 	if err := s.verifyLocalFailureProofLocked(digest); err != nil {
 		return err
 	}
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return err
 	}
@@ -255,7 +256,7 @@ func (s *Store) linkLocalFailureLocked(i Incident, at time.Time) (LocalPreventio
 	if err != nil {
 		return LocalPreventionHead{}, err
 	}
-	existing, readErr := readExact(s.incidentFD, i.Key+".json")
+	existing, readErr := s.readExact(s.incidentFD, i.Key+".json")
 	if errors.Is(readErr, unix.ENOENT) || readErr == nil && bytes.Equal(existing, expected) {
 		if err := s.localPhaseLocked("incidents", s.incidentFD, i.Key+".json", expected); err != nil {
 			return LocalPreventionHead{}, err
@@ -263,7 +264,7 @@ func (s *Store) linkLocalFailureLocked(i Incident, at time.Time) (LocalPreventio
 	} else if readErr != nil {
 		return LocalPreventionHead{}, readErr
 	}
-	data, err := readExact(s.incidentFD, i.Key+".json")
+	data, err := s.readExact(s.incidentFD, i.Key+".json")
 	if err != nil {
 		return LocalPreventionHead{}, err
 	}
@@ -332,7 +333,7 @@ func (s *Store) readLivenessFailureLocked(key string) (LivenessFailureView, erro
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return LivenessFailureView{}, err
 	}
-	data, err := readExact(s.incidentFD, key+".json")
+	data, err := s.readExact(s.incidentFD, key+".json")
 	if err != nil {
 		return LivenessFailureView{}, err
 	}
@@ -356,7 +357,7 @@ func (s *Store) readLivenessFailureLocked(key string) (LivenessFailureView, erro
 			proofDigest = event.EvidenceSHA256
 		}
 	}
-	proofBytes, err := readExact(s.evidenceFD, proofDigest)
+	proofBytes, err := s.readExact(s.evidenceFD, proofDigest)
 	if err != nil {
 		return LivenessFailureView{}, err
 	}
@@ -387,14 +388,14 @@ func (s *Store) readLivenessFailureLocked(key string) (LivenessFailureView, erro
 // tuple. All other pending writes remain unverifiable; original introductions
 // and committed chain nodes are never overwritten to finish an intake.
 func (s *Store) localEventsForIntakeLocked(key, proof string, at time.Time) ([]LocalPreventionEvent, *LocalPreventionEvent, error) {
-	names, err := readDirectoryNames(s.transitionFD)
+	names, err := s.readDirectoryNames(s.transitionFD)
 	if err != nil {
 		return nil, nil, err
 	}
 	events := []LocalPreventionEvent{}
 	var pending *LocalPreventionEvent
 	for _, name := range names {
-		data, err := readExact(s.transitionFD, name)
+		data, err := s.readExact(s.transitionFD, name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -426,7 +427,7 @@ func (s *Store) localEventsForIntakeLocked(key, proof string, at time.Time) ([]L
 			return nil, nil, err
 		}
 		expected, _ := json.Marshal(intent)
-		prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+		prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 		if err != nil || !bytes.Equal(prepared, expected) {
 			return nil, nil, errors.New("maat memory: recurrence has no exact prepared tuple")
 		}

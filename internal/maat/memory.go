@@ -324,9 +324,33 @@ type Store struct {
 	lockFD       int
 	attemptsFD   int
 	storeUUID    string
+	// A private per-call view may carry cancellation into nested read helpers.
+	// It shares descriptors with its owning Store and must never be closed.
+	readContext context.Context
 	// Private per-instance interruption seam. Production constructors leave it
 	// nil; fixtures can fail only after the real target's durable readback.
 	beforeWriteCommit func(writeIntent) error
+}
+
+func (s *Store) readView(ctx context.Context) *Store {
+	view := *s
+	view.readContext = ctx
+	return &view
+}
+
+func (s *Store) readContextOrBackground() context.Context {
+	if s != nil && s.readContext != nil {
+		return s.readContext
+	}
+	return context.Background()
+}
+
+func (s *Store) readExact(parentFD int, name string) ([]byte, error) {
+	return readExactContext(s.readContextOrBackground(), parentFD, name)
+}
+
+func (s *Store) readDirectoryNames(fd int) ([]string, error) {
+	return readDirectoryNamesContext(s.readContextOrBackground(), fd)
 }
 
 // writeIntent is a tiny, create-only write-ahead record.  It is durable before
@@ -589,7 +613,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 		return IncidentTransition{}, err
 	}
 	defer s.unlock()
-	data, err := readExact(s.incidentFD, predecessorKey+".json")
+	data, err := s.readExact(s.incidentFD, predecessorKey+".json")
 	if err != nil {
 		return IncidentTransition{}, fmt.Errorf("maat memory: read transition predecessor: %w", err)
 	}
@@ -603,7 +627,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 	if err := s.verifyEvidence(predecessor.EvidenceSHA256); err != nil {
 		return IncidentTransition{}, fmt.Errorf("maat memory: transition evidence unavailable: %w", err)
 	}
-	names, err := readDirectoryNames(s.transitionFD)
+	names, err := s.readDirectoryNames(s.transitionFD)
 	if err != nil {
 		return IncidentTransition{}, err
 	}
@@ -611,7 +635,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			return IncidentTransition{}, errors.New("maat memory: malformed transition namespace")
 		}
-		priorBytes, err := readExact(s.transitionFD, name)
+		priorBytes, err := s.readExact(s.transitionFD, name)
 		if err != nil {
 			return IncidentTransition{}, err
 		}
@@ -698,13 +722,14 @@ func (s *Store) issuePreflightBoundLocked(action Scope, manifestDigest string, r
 // matching recurrence cannot be committed between the final assessment and
 // durable attempt creation.
 func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
-	return s.preflightBoundLockedContext(context.Background(), action, manifestDigest, resolve)
+	return s.preflightBoundLockedContext(s.readContextOrBackground(), action, manifestDigest, resolve)
 }
 
 func (s *Store) preflightBoundLockedContext(ctx context.Context, action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
 	if s == nil || s.incidentFD < 0 {
 		return PreflightReceipt{}, errors.New("maat memory: store is closed")
 	}
+	s = s.readView(ctx)
 	if err := action.validate(); err != nil {
 		return PreflightReceipt{}, err
 	}
@@ -939,7 +964,7 @@ func sortedIncidentKeys(incidents map[string]Incident) []string {
 }
 
 func (s *Store) verifyEvidence(expectedDigest string) error {
-	return s.verifyEvidenceContext(context.Background(), expectedDigest)
+	return s.verifyEvidenceContext(s.readContextOrBackground(), expectedDigest)
 }
 
 func (s *Store) verifyEvidenceContext(ctx context.Context, expectedDigest string) error {
@@ -1115,7 +1140,7 @@ func (s *Store) verifyWriteJournal() ([]string, error) {
 // verifyWriteJournalAllow is used only by a retry of the exact prepared
 // intent.  It never permits a different pending write to be bypassed.
 func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, error) {
-	return s.verifyWriteJournalAllowContext(context.Background(), allowedPreparedKey)
+	return s.verifyWriteJournalAllowContext(s.readContextOrBackground(), allowedPreparedKey)
 }
 
 func (s *Store) verifyWriteJournalAllowContext(ctx context.Context, allowedPreparedKey string) ([]string, error) {
