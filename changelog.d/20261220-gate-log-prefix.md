@@ -1,1 +1,0 @@
-- Every dispatch-gate log line (QUARANTINED, fabric quarantine, CPU deferral, measurement window, attended session, answer grant, spawn ceiling, ceiling-held-closed, rate-ledger warning) now uses the caller's prefix, so the informer's lines read `informer <agent>` instead of `wake-loop <agent>`. Wake-loop output is unchanged.
