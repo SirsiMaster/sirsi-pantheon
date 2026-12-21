@@ -102,3 +102,34 @@ func TestStreamingJournalVerifierCancels(t *testing.T) {
 		t.Fatalf("streaming verifier did not preserve cancellation: %v", err)
 	}
 }
+
+// A commit entry can be seen before a noncooperating writer exposes its
+// counterpart. Even if the counterpart later appears, the committed-entry
+// path must not accept an absent target without checking it.
+func TestStreamingCommittedEntryRejectsMissingTarget(t *testing.T) {
+	root := privateMemoryStoreRoot(t)
+	store, err := OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	data := []byte("synthetic evidence")
+	digest, err := store.PutEvidence(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err := newWriteIntent("evidence", digest, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "evidence", digest)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer store.unlock()
+	if err := store.verifyWriteJournalStreamEntry(context.Background(), intent.Key+".committed.json"); err == nil {
+		t.Fatal("committed entry accepted without checking the missing target")
+	}
+}

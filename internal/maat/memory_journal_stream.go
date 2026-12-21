@@ -16,7 +16,9 @@ import (
 
 // verifyWriteJournalStreamContext is an experimental read-only verifier. The
 // caller must hold the store lock throughout, exactly as for the existing
-// verifier. It keeps only one directory batch and one object in memory. It
+// verifier. It retains one directory batch and the current pair and target
+// while processing an entry; cumulative allocations and runtime GC are not
+// bounded by this statement. It
 // does not support the single-prepared-write recovery exception or produce
 // journal digest lines. It is not yet used by the receipt path.
 func (s *Store) verifyWriteJournalStreamContext(ctx context.Context) error {
@@ -92,9 +94,6 @@ func (s *Store) verifyWriteJournalStreamEntry(ctx context.Context, name string) 
 	var commit writeCommit
 	if err := json.Unmarshal(commitData, &commit); err != nil || commit.Schema != MemorySchema || commit.IntentKey != key {
 		return errors.New("maat memory: invalid committed write record")
-	}
-	if committed {
-		return ctx.Err()
 	}
 	targetFD, err := s.namespaceFD(intent.Namespace)
 	if err != nil {
