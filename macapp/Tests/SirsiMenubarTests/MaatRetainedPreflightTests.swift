@@ -119,14 +119,25 @@ final class MaatRetainedPreflightTests: XCTestCase {
              "failure_memory_receipt": ["receipt_sha256": receiptSHA, "action_sha256": actionSHA, "registry_sha256": registrySHA, "registry_snapshot_version": 2, "action": ["component": "pantheon", "profile": "local-macos", "operation": "install-managed-liveness-watch"], "store_binding": ["state": "initialized", "store_uuid": "b3c515a2-4773-4653-86d1-8a5734c2ee45"]]]
         let matching = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
         XCTAssertTrue(identity.matches(decoded, entry: matching))
-        XCTAssertTrue(identity.custodyDescription(decoded, entry: matching).contains("custody verified"))
-        XCTAssertTrue(identity.custodyDescription(decoded, entry: entry()).contains("custody unverified"))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: matching).contains("custody matched"))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: entry()).contains("custody was unverified"))
         var reference = try XCTUnwrap(row["failure_memory_receipt"] as? [String: Any])
         reference["store_binding"] = ["state": "initialized", "store_uuid": "c4d626b3-5884-4764-97e2-9b684d3dff56"]
         row["failure_memory_receipt"] = reference
         let foreign = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
         XCTAssertFalse(identity.matches(decoded, entry: foreign))
-        XCTAssertTrue(identity.custodyDescription(decoded, entry: foreign).contains("custody unverified"))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: foreign).contains("custody was unverified"))
+
+        var state = MaatRetainedPreflightReadState()
+        state.finish(read(data), entry: matching, cancelled: false)
+        XCTAssertNotNil(state.receipt)
+        var foreignRead = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        foreignRead["store_binding"] = ["state": "initialized", "store_uuid": "c4d626b3-5884-4764-97e2-9b684d3dff56"]
+        state.finish(read(try JSONSerialization.data(withJSONObject: foreignRead)), entry: matching, cancelled: false)
+        let retained = try XCTUnwrap(state.receipt)
+        XCTAssertNotNil(state.message)
+        XCTAssertTrue(identity.custodyDescription(retained, entry: matching, previousRead: state.message != nil)
+            .contains("previous successful read"))
 
         var legacyRead = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         legacyRead["store_binding"] = ["state": "legacy-explicit"]
@@ -135,7 +146,7 @@ final class MaatRetainedPreflightTests: XCTestCase {
         row["failure_memory_receipt"] = reference
         let legacyCase = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
         XCTAssertTrue(identity.matches(legacy, entry: legacyCase))
-        XCTAssertTrue(identity.custodyDescription(legacy, entry: legacyCase).contains("custody unverified"))
+        XCTAssertTrue(identity.custodyDescription(legacy, entry: legacyCase).contains("custody was unverified"))
     }
 
     @MainActor func testReceiptModelCustodyBelongsToExistingEngineOperationLifetime() {
