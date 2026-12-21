@@ -63,7 +63,7 @@ func testCapability(t *testing.T) string {
 }
 
 func TestGatewayRejectsUnboundedDestinations(t *testing.T) {
-	for _, address := range []string{"example.com:5900", "8.8.8.8:5900", "100.88.242.95:22", "100.88.242.95"} {
+	for _, address := range []string{"example.com:5900", "8.8.8.8:5900", "100.64.0.2:22", "100.64.0.2"} {
 		if _, err := New(Config{Nodes: []Node{{ID: "m1", Address: address, Origins: []string{"https://m5.example.ts.net"}}}, Authorizer: allowAuth{}, Claims: NewMemoryAdmissionStore()}); err == nil {
 			t.Fatalf("accepted unbounded address %q", address)
 		}
@@ -71,7 +71,7 @@ func TestGatewayRejectsUnboundedDestinations(t *testing.T) {
 }
 
 func TestGatewayRequiresAdmissionStore(t *testing.T) {
-	if _, err := New(Config{Nodes: []Node{{ID: "m1", Address: "100.88.242.95:5900", Origins: []string{"https://m5.example.ts.net"}}}, Authorizer: allowAuth{}}); err == nil {
+	if _, err := New(Config{Nodes: []Node{{ID: "m1", Address: "100.64.0.2:5900", Origins: []string{"https://m5.example.ts.net"}}}, Authorizer: allowAuth{}}); err == nil {
 		t.Fatal("accepted a recovery gateway without durable admission storage")
 	}
 }
@@ -157,7 +157,7 @@ func TestCapabilityAuthorizerRejectsEquivalentNonCanonicalBase64Signature(t *tes
 }
 
 func TestAdmissionRequiresExactOriginAndUsesCookieNotURLSecret(t *testing.T) {
-	g := testGateway(t, "100.88.242.95:5900")
+	g := testGateway(t, "100.64.0.2:5900")
 	ts := httptest.NewServer(g.Handler())
 	defer ts.Close()
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/recovery/v1/nodes/m1/sessions", nil)
@@ -195,7 +195,7 @@ func TestAdmissionRequiresExactOriginAndUsesCookieNotURLSecret(t *testing.T) {
 }
 
 func TestFreshClientEntryGuidesOperatorAndFormAdmission(t *testing.T) {
-	g := testGateway(t, "100.88.242.95:5900")
+	g := testGateway(t, "100.64.0.2:5900")
 	ts := httptest.NewServer(g.Handler())
 	defer ts.Close()
 	noRedirect := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
@@ -236,7 +236,7 @@ func TestAdmissionReplayRetainedThroughSignedExpiryAndSessionDeadlineCapped(t *t
 	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 	capabilityExpires := now.Add(20 * time.Second)
 	g, err := New(Config{
-		Nodes:      []Node{{ID: "m1", Address: "100.88.242.95:5900", Origins: []string{"https://m5.example.ts.net"}}},
+		Nodes:      []Node{{ID: "m1", Address: "100.64.0.2:5900", Origins: []string{"https://m5.example.ts.net"}}},
 		Authorizer: CapabilityAuthorizer{PublicKeys: map[string]ed25519.PublicKey{"test": public}, Now: func() time.Time { return now }},
 		Claims:     NewMemoryAdmissionStore(),
 		SessionTTL: time.Minute,
@@ -325,7 +325,7 @@ func TestGatewayProxiesOnlyAdmittedNodeAndCleansSessionOnDisconnect(t *testing.T
 	_, port, _ := net.SplitHostPort(rfbListener.Addr().String())
 	// Loopback is not a production node address. The test uses an injected dialer
 	// while preserving an allowlisted Tailscale address in the public config.
-	g := testGateway(t, "100.88.242.95:5900")
+	g := testGateway(t, "100.64.0.2:5900")
 	g.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
 	}

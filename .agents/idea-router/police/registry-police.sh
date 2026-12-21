@@ -7,7 +7,7 @@
 # Read-only + advisory: never kills, renices, or steers. Writes findings to the
 # router as an item addressed to claude-pantheon (the A27 heartbeat picks them up).
 set -uo pipefail
-REPO="/Users/thekryptodragon/Development/sirsi-pantheon"
+REPO="$HOME/Development/sirsi-pantheon"
 ROUTER="$REPO/.agents/idea-router"
 LOG="$ROUTER/police/police.log"
 STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
