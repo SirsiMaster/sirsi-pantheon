@@ -111,6 +111,7 @@ func runSetupOutputFixture(t *testing.T, mode string) (string, string) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSetupOutputHelper$", "--", "setup-output-child")
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + bin, "SIRSI_SETUP_TEST_MODE=" + mode, "MAAT_SUBMIT_HELPER=1"}
 	var stdout, stderr setupBoundedOutput
