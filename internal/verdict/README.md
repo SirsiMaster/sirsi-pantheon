@@ -1,45 +1,23 @@
-# internal/verdict: Anubis go/no-go with learned authority
+# internal/verdict: cleanup verdicts
 
-ADR-121 records the decision behind this package. `Weigh` judges one path and returns one of four actions:
+ADR-121 is proposed. The interim guard treats all learned go weights as advisory:
+actor names, repeated votes and router prose are not authenticated decisions.
+`Weigh` returns `ask` for learned grants, even above the historical confidence
+threshold. It still returns `nogo` for the safety floor, never list, and matching
+recorded refusals. It cannot currently return `go` or `defer` from learned data.
+The score remains in the existing API as historical data, not authorization.
 
-| Action  | Meaning |
-|---------|---------|
-| `go`    | Authorized. The path may be cleaned, by its tool's own command when `Native` is set. |
-| `nogo`  | Refused, either by the floor or by the most recent recorded verdict. |
-| `ask`   | Not enough learned authority yet. The owner, or the app or lane that owns the path, must answer. |
-| `defer` | Authorized, but the tool that cleans it is running right now. |
+`Record` rejects owner-named go records (case and surrounding whitespace are
+ignored); lane go observations can still be stored but never authorize cleanup.
+A no-go can be recorded without a reference and cannot be reversed by an
+unverified go. Legacy no-go weight, last no-go, and owner-no-go all count as
+refusals, including in mixed aggregates. Matching checks the candidate and its
+resolved spelling, ancestors and descendants, case-insensitively. It cannot
+identify every possible alias of a previously recorded path. Historical
+refusals erased by earlier reversals cannot be reconstructed from aggregates.
+No store migration or deletion is performed. A trustworthy authenticated
+source, identity binding, deduplication, ordering and migration are future work.
 
-## Order of checks
-
-1. **Floor.** Nothing learned can override these checks, and any hit means `nogo`:
-   - `cleaner.ValidatePath` (protected system paths)
-   - the personal folders
-   - the never list
-   - a write in the last 24 hours, checked two levels deep and skipped for tool-managed caches
-   - git-tracked files
-   - an open file directly in the path
-2. **Learned authority.** `Store.Match` finds the pattern for the path or its nearest ancestor. A pattern whose last verdict was `nogo` returns `nogo`. Otherwise the path is `go` once the pattern's confidence reaches 0.90, or 0.98 when the path is flagged sensitive.
-
-## Learning
-
-- `Store.Record` adds a verdict. An answer from `owner` weighs 10 and an answer from a lane weighs 1. Confidence is `(go+1)/(go+nogo+2)`.
-- One owner yes reaches 0.92. A lane needs 8 consistent answers to reach 0.90.
-- `Generalize` replaces dates, build numbers and hashes with `*`, so a verdict on `fw-loadtest-20261208` also covers `fw-loadtest-20261209`. It is opt-in (`generalize`); the default learns the exact path, and a component that is only a number or hash is never turned into `*`.
-- `TakeSnapshot` and `Growth` learn where a machine's disk space goes between runs. They never measure personal folders.
-
-## Tool-owned caches
-
-`natives` maps the caches that have their own clean command (Go, npm, pnpm, Homebrew), together with the process pattern that means "busy". To add a tool, add a row: its cache root, its clean command and its busy pattern.
-
-## Contract
-
-- **Read-only.** This package never deletes or moves anything. Callers run the cleaner (`cleaner.DeleteFileReversible`, which moves to Trash) or the native command.
-- **Injected host reads.** Every host read goes through `Probe` (Rule A16). The fields are per-instance, so the package keeps no package-level mutable state (Rule A21).
-- **Probes fail closed.** A missing tool, a timeout or an error reads as tracked, in use or busy.
-- **Local data only.** `~/.config/anubis/learned/` is created with mode 0700 and its files with 0600. Nothing is uploaded (Rule A11).
-
-## Known limits
-
-- `InUse` walks the whole tree (`lsof +D`) or uses the file as the operand; exit 1 with output or diagnostics counts as in use. `Weigh` hands probes the symlink-resolved path.
-- Paths outside `$HOME` that `ValidatePath` does not protect return `ask`, never `go`, until a verdict is recorded for them.
-- A pattern learned on one Mac is not yet shared with other Macs. Fleet sharing belongs to Scarab and Scales.
+The fixed floor checks protected paths, personal folders, never paths, recent
+writes, git and open handles. `Probe` injects host reads. This package never
+executes cleanup. Store files stay local. See the user guide for commands.

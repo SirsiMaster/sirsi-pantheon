@@ -11,10 +11,8 @@ import (
 	"time"
 )
 
-// OwnerWeight is how many lane answers one owner answer counts for. One owner
-// "go" on a pattern lifts it to 11/12 ≈ 0.92 (past the 0.90 threshold); a
-// sensitive pattern (0.98) needs five consistent owner answers. A lane alone
-// needs 8 consistent answers to reach 0.90.
+// OwnerWeight is retained for compatibility with stored refusal weights.
+// Caller-supplied actor names do not establish cleanup authority.
 const OwnerWeight = 10
 
 // Pattern is what Anubis has learned about one path pattern in this
@@ -27,18 +25,17 @@ type Pattern struct {
 	LastAction Action    `json:"last_action"`
 	LastBy     string    `json:"last_by"`
 	Updated    time.Time `json:"updated"`
-	// OwnerNoGo is set by an owner refusal and survives every lane answer;
-	// only a later owner "go" (with a decision reference) clears it.
+	// OwnerNoGo records a purported owner refusal; it cannot be cleared here.
 	OwnerNoGo bool   `json:"owner_nogo,omitempty"`
 	OwnerRef  string `json:"owner_ref,omitempty"` // router item or decision id behind the last owner answer
 }
 
-// Confidence is the Laplace-smoothed share of weighted "go" answers.
+// Confidence is a historical score, not evidence of cleanup authorization.
 func (p Pattern) Confidence() float64 {
 	return float64(p.GoWeight+1) / float64(p.GoWeight+p.NoGoWeight+2)
 }
 
-// Store is the local, never-uploaded record of learned authority (Rule A11).
+// Store is the local, never-uploaded record of learned observations (Rule A11).
 type Store struct {
 	Patterns []Pattern `json:"patterns"`
 	Never    []string  `json:"never"`
@@ -115,31 +112,22 @@ func Mutate(path string, fn func(*Store) error) error {
 	return s.Save()
 }
 
-// Record learns one verdict. by is "owner" or the answering lane/app id; owner
-// names who the path belongs to (kept when empty). generalize opts into the
-// dated/hashed-sibling pattern; the default is the exact path. ref is the
-// decision reference an owner answer must carry (verified by the caller).
-// Returns the updated pattern.
+// Record stores a refusal or an advisory lane observation. Caller-supplied
+// names and router references cannot establish authority or reverse refusals.
 func (s *Store) Record(norm string, a Action, by, owner, ref string, generalize bool, now time.Time) (Pattern, error) {
 	if a != Go && a != NoGo {
 		return Pattern{}, fmt.Errorf("only go or nogo can be recorded, got %q", a)
 	}
-	if by == "" {
+	if strings.TrimSpace(by) == "" {
 		return Pattern{}, fmt.Errorf("a verdict needs who gave it (--by)")
 	}
-	if by == "owner" && ref == "" {
-		return Pattern{}, fmt.Errorf("an owner verdict needs its decision reference (--owner-ref)")
+	isOwner := strings.EqualFold(strings.TrimSpace(by), "owner")
+	if isOwner && a == Go {
+		return Pattern{}, fmt.Errorf("owner cleanup grants are unavailable: no authenticated decision authority")
 	}
 	glob := escapeGlob(norm)
 	if generalize {
 		glob = Generalize(norm)
-	}
-	if by == "owner" {
-		for _, q := range s.Patterns {
-			if q.OwnerRef == ref && q.Glob != glob {
-				return Pattern{}, fmt.Errorf("owner decision %s already authorizes %s; each pattern needs its own", ref, q.Glob)
-			}
-		}
 	}
 	i := s.index(glob)
 	if i < 0 {
@@ -147,17 +135,14 @@ func (s *Store) Record(norm string, a Action, by, owner, ref string, generalize 
 		i = len(s.Patterns) - 1
 	}
 	p := &s.Patterns[i]
-	if p.OwnerNoGo && !(by == "owner" && a == Go) {
-		return *p, fmt.Errorf("the owner refused %s (%s); only an owner go with a decision reference reverses it", p.Glob, p.OwnerRef)
+	if a == Go && p.refused() {
+		return *p, fmt.Errorf("a refusal for %s cannot be reversed by an unverified grant", p.Glob)
 	}
 	w := 1
-	if by == "owner" {
+	if isOwner {
 		w = OwnerWeight
 		p.OwnerRef = ref
-		if p.OwnerNoGo && a == Go {
-			p.NoGoWeight = 0 // an authorized reversal retires the refusal it reverses
-		}
-		p.OwnerNoGo = a == NoGo
+		p.OwnerNoGo = true
 	}
 	if a == Go {
 		p.GoWeight += w
@@ -181,6 +166,9 @@ func (s *Store) AddNever(norm string) {
 	s.Never = append(s.Never, norm)
 }
 
+// Legacy aggregates cannot distinguish reversed from still-applicable refusals.
+func (p Pattern) refused() bool { return p.LastAction == NoGo || p.OwnerNoGo || p.NoGoWeight > 0 }
+
 // Match returns the pattern that governs norm. A refusal (no-go) matching norm
 // or any ancestor always wins over a grant, whatever the insertion order or
 // depth; otherwise the nearest matching pattern governs, and among equals the
@@ -194,7 +182,7 @@ func (s *Store) Match(norm string) *Pattern {
 			if ok, _ := filepath.Match(strings.ToLower(p.Glob), strings.ToLower(c)); !ok {
 				continue
 			}
-			if p.LastAction == NoGo {
+			if p.refused() {
 				return p
 			}
 			if best == nil || (c == bestAt && p.Confidence() > best.Confidence()) {
@@ -209,13 +197,13 @@ func (s *Store) Match(norm string) *Pattern {
 // anything lying inside it (case-insensitive), or nil. Match only walks up;
 // this also looks down, so a kept folder inside a granted one still refuses.
 func (s *Store) Refusal(norm string) *Pattern {
-	if p := s.Match(norm); p != nil && p.LastAction == NoGo {
+	if p := s.Match(norm); p != nil && p.refused() {
 		return p
 	}
 	low := strings.ToLower(norm)
 	for i := range s.Patterns {
 		p := &s.Patterns[i]
-		if p.LastAction != NoGo {
+		if !p.refused() {
 			continue
 		}
 		g := strings.ToLower(p.Glob)
@@ -259,56 +247,10 @@ func Generalize(norm string) string {
 	return strings.Join(parts, "/")
 }
 
-// CheckOwnerRef proves an owner answer: the router item must exist, come from
-// the owner, and name the path it authorizes. show returns the item's text.
-func CheckOwnerRef(show func(ref string) (string, error), ref string, paths ...string) error {
-	out, err := show(ref)
-	if err != nil {
-		return fmt.Errorf("owner decision %q is not a router item: %w", ref, err)
-	}
-	from := ""
-	for _, line := range strings.Split(out, "\n") {
-		if v, ok := strings.CutPrefix(line, "from:"); ok {
-			from = strings.Trim(strings.TrimSpace(v), `"`)
-			break
-		}
-	}
-	if from != "owner" {
-		return fmt.Errorf("router item %q is from %q, not the owner", ref, from)
-	}
-	for _, p := range paths {
-		if p != "" && namesWhole(out, p) {
-			return nil
-		}
-	}
-	return fmt.Errorf("router item %q does not name %s", ref, strings.Join(paths, " or "))
-}
-
-// namesWhole reports whether text contains path as a whole path: neither the
-// character before nor the one after may continue it. A closing "." only
-// counts as continuing when more name follows it ("caches.bak", not "caches.").
-func namesWhole(text, path string) bool {
-	isName := func(b byte) bool {
-		return b == '/' || b == '-' || b == '_' || b == '.' ||
-			b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-	}
-	for from := 0; ; {
-		i := strings.Index(text[from:], path)
-		if i < 0 {
-			return false
-		}
-		i += from
-		end := i + len(path)
-		before := i == 0 || !isName(text[i-1])
-		after := end == len(text) || !isName(text[end])
-		if !after && text[end] == '.' && (end+1 == len(text) || !isName(text[end+1])) {
-			after = true // sentence-ending period
-		}
-		if before && after {
-			return true
-		}
-		from = i + 1
-	}
+// CheckOwnerRef cannot authenticate an action from a prose router item.
+// Retained for callers compiled against the old API; it always fails closed.
+func CheckOwnerRef(_ func(string) (string, error), _ string, _ ...string) error {
+	return fmt.Errorf("owner cleanup decision verification is unavailable")
 }
 
 func escapeGlob(s string) string { return globMeta.ReplaceAllString(s, `\$0`) }

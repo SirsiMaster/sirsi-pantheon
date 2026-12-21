@@ -29,11 +29,7 @@ func fakeProbe() Probe {
 }
 
 func authorized(glob string) *Store {
-	s := &Store{}
-	if _, err := s.Record(glob, Go, "owner", "gradle", "ref-1", false, now); err != nil {
-		panic(err)
-	}
-	return s
+	return &Store{Patterns: []Pattern{{Glob: glob, GoWeight: 10, LastAction: Go, LastBy: "owner", Owner: "gradle", OwnerRef: "legacy"}}}
 }
 
 func TestWeigh(t *testing.T) {
@@ -46,8 +42,8 @@ func TestWeigh(t *testing.T) {
 		want      Action
 	}{
 		{"unknown pattern asks", "/h/.gradle/caches", &Store{}, nil, false, Ask},
-		{"owner go authorizes", "/h/.gradle/caches", authorized("~/.gradle/caches"), nil, false, Go},
-		{"child of authorized path", "/h/.gradle/caches/x", authorized("~/.gradle/caches"), nil, false, Go},
+		{"legacy owner go remains advisory", "/h/.gradle/caches", authorized("~/.gradle/caches"), nil, false, Ask},
+		{"child of legacy pattern asks", "/h/.gradle/caches/x", authorized("~/.gradle/caches"), nil, false, Ask},
 		{"one owner go is not enough when sensitive", "/h/.gradle/caches", authorized("~/.gradle/caches"), nil, true, Ask},
 		{"protected path refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) { p.Validate = func(string) error { return errors.New("BLOCKED") } }, false, NoGo},
@@ -68,7 +64,7 @@ func TestWeigh(t *testing.T) {
 			func(p *Probe) {
 				p.NewestWrite = func(string, int) (time.Time, error) { return now, nil }
 			}, false, NoGo},
-		{"native cache authorized", "/h/.npm", authorized("~/.npm"), nil, false, Go},
+		{"native cache remains advisory", "/h/.npm", authorized("~/.npm"), nil, false, Ask},
 		{"parent of protected material refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) { p.Contains = func(string) error { return errors.New("holds ~/.ssh") } }, false, NoGo},
 		{"link to protected target refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
@@ -86,7 +82,7 @@ func TestWeigh(t *testing.T) {
 		{"unresolvable path refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) { p.Resolve = func(string) (string, error) { return "", errors.New("gone") } }, false, NoGo},
 		{"native cache defers while its tool runs", "/h/.npm", authorized("~/.npm"),
-			func(p *Probe) { p.Running = func(string) bool { return true } }, false, Defer},
+			func(p *Probe) { p.Running = func(string) bool { return true } }, false, Ask},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,38 +109,31 @@ func TestNeverListBeatsAuthority(t *testing.T) {
 	}
 }
 
-func TestNoGoIsStickyUntilReversed(t *testing.T) {
+func TestNoGoIsSticky(t *testing.T) {
 	s := authorized("~/.gradle/caches")
-	for i := 0; i < 5; i++ { // lane answers cannot outvote a later no-go
-		_, _ = s.Record("~/.gradle/caches", Go, "lane", "", "", false, now)
+	if _, err := s.Record("~/.gradle/caches", NoGo, "lane", "", "", false, now); err != nil {
+		t.Fatal(err)
 	}
-	_, _ = s.Record("~/.gradle/caches", NoGo, "gradle-lane", "", "", false, now)
+	for _, actor := range []string{"lane", "owner", "OWNER"} {
+		if _, err := s.Record("~/.gradle/caches", Go, actor, "", "ref", false, now); err == nil {
+			t.Fatalf("%s reversed refusal", actor)
+		}
+	}
 	if v := Weigh("/h/.gradle/caches", s, fakeProbe(), false); v.Action != NoGo {
-		t.Fatalf("after a no-go got %s", v.Action)
-	}
-	_, _ = s.Record("~/.gradle/caches", Go, "owner", "", "ref-2", false, now)
-	if v := Weigh("/h/.gradle/caches", s, fakeProbe(), false); v.Action != Go {
-		t.Fatalf("owner reversal not honored: %s (%.2f)", v.Action, v.Confidence)
+		t.Fatalf("refusal lost: %+v", v)
 	}
 }
 
 func TestOwnerRefusalSurvivesLaneGo(t *testing.T) {
 	s := &Store{}
-	if _, err := s.Record("~/x", NoGo, "owner", "", "", false, now); err == nil {
-		t.Fatal("owner verdict accepted without a decision reference")
-	}
-	_, _ = s.Record("~/x", NoGo, "owner", "", "ref-1", false, now)
-	if _, err := s.Record("~/x", Go, "lane", "", "", false, now); err == nil {
-		t.Fatal("lane go overwrote an owner no-go")
-	}
-	if v := Weigh("/h/x", s, fakeProbe(), false); v.Action != NoGo {
-		t.Fatalf("owner refusal lost: %s", v.Action)
-	}
-	if _, err := s.Record("~/x", Go, "owner", "", "ref-2", false, now); err != nil {
+	if _, err := s.Record("~/x", NoGo, "owner", "", "", false, now); err != nil {
 		t.Fatal(err)
 	}
-	if v := Weigh("/h/x", s, fakeProbe(), false); v.Action != Go {
-		t.Fatalf("owner reversal not honored: %s (%.2f)", v.Action, v.Confidence)
+	if _, err := s.Record("~/x", Go, "lane", "", "", false, now); err == nil {
+		t.Fatal("lane go overwrote refusal")
+	}
+	if v := Weigh("/h/x", s, fakeProbe(), false); v.Action != NoGo {
+		t.Fatalf("refusal lost: %s", v.Action)
 	}
 }
 
@@ -152,7 +141,7 @@ func TestOwnerRefusalSurvivesLaneGo(t *testing.T) {
 func TestRefusalBeatsGeneralizedGoEitherOrder(t *testing.T) {
 	for _, refuseFirst := range []bool{true, false} {
 		s := &Store{}
-		grant := func() { _, _ = s.Record("~/wt/run-20261208", Go, "owner", "", "r", true, now) }
+		grant := func() { _, _ = s.Record("~/wt/run-20261208", Go, "lane", "", "r", true, now) }
 		refusal := func() { _, _ = s.Record("~/wt/run-20261209", NoGo, "lane", "", "", false, now) }
 		if refuseFirst {
 			refusal()
@@ -164,7 +153,7 @@ func TestRefusalBeatsGeneralizedGoEitherOrder(t *testing.T) {
 		if v := Weigh("/h/wt/run-20261209", s, fakeProbe(), false); v.Action != NoGo {
 			t.Fatalf("refuseFirst=%v: got %s via %s", refuseFirst, v.Action, v.Pattern)
 		}
-		if v := Weigh("/h/wt/run-20261210", s, fakeProbe(), false); v.Action != Go {
+		if v := Weigh("/h/wt/run-20261210", s, fakeProbe(), false); v.Action != Ask {
 			t.Fatalf("refuseFirst=%v: sibling got %s", refuseFirst, v.Action)
 		}
 	}
@@ -196,9 +185,6 @@ func TestLaneLearnsSlowly(t *testing.T) {
 	for i := 1; i <= 8; i++ {
 		_, _ = s.Record("~/build/out", Go, "fw-lane", "finalwishes", "", false, now)
 		want := Ask
-		if i == 8 { // (8+1)/(8+2) = 0.90
-			want = Go
-		}
 		if v := Weigh("/h/build/out", s, fakeProbe(), false); v.Action != want {
 			t.Fatalf("after %d lane answers got %s (%.3f), want %s", i, v.Action, v.Confidence, want)
 		}
@@ -229,12 +215,12 @@ func TestGeneralize(t *testing.T) {
 		}
 	}
 	s := &Store{}
-	_, _ = s.Record("~/wt/fw-loadtest-20261208", Go, "owner", "", "r", true, now)
+	_, _ = s.Record("~/wt/fw-loadtest-20261208", Go, "lane", "", "r", true, now)
 	if len(s.Patterns) != 1 {
 		t.Fatal("no pattern recorded")
 	}
 	e := &Store{}
-	_, _ = e.Record("~/wt/fw-loadtest-20261208", Go, "owner", "", "r", false, now)
+	_, _ = e.Record("~/wt/fw-loadtest-20261208", Go, "lane", "", "r", false, now)
 	if e.Match("~/wt/fw-loadtest-20261209") != nil {
 		t.Fatal("default record generalized")
 	}
@@ -252,7 +238,7 @@ func TestStoreRoundTrip(t *testing.T) {
 	if err != nil || len(s.Patterns) != 0 {
 		t.Fatalf("missing store: %v %v", s, err)
 	}
-	_, _ = s.Record("~/.npm", Go, "owner", "npm", "r", false, now)
+	_, _ = s.Record("~/.npm", Go, "lane", "npm", "r", false, now)
 	s.AddNever("~/.sirsi/hardware-admin")
 	if err := s.Save(); err != nil {
 		t.Fatal(err)
@@ -403,51 +389,10 @@ func TestRecentWriteReadsTheTarget(t *testing.T) {
 	}
 }
 
-func TestOwnerRefMustBeOwnersAndNameThePath(t *testing.T) {
-	item := func(from, body string) func(string) (string, error) {
-		return func(ref string) (string, error) {
-			if ref == "missing" {
-				return "", errors.New("not found")
-			}
-			return "---\nfrom: \"" + from + "\"\n---\n" + body, nil
-		}
-	}
-	if err := CheckOwnerRef(item("owner", "clean /h/.gradle/caches"), "r1", "/h/.gradle/caches"); err != nil {
-		t.Fatalf("valid owner item refused: %v", err)
-	}
-	for name, show := range map[string]func(string) (string, error){
-		"not from owner": item("claude-home", "clean /h/.gradle/caches"),
-		"wrong path":     item("owner", "clean /h/other"),
-	} {
-		if err := CheckOwnerRef(show, "r1", "/h/.gradle/caches"); err == nil {
-			t.Errorf("%s accepted", name)
-		}
-	}
-	if err := CheckOwnerRef(item("owner", ""), "missing", "/x"); err == nil {
-		t.Error("missing item accepted")
-	}
-}
-
-func TestOwnerRefNamesTheWholePath(t *testing.T) {
-	show := func(body string) func(string) (string, error) {
-		return func(string) (string, error) { return "from: \"owner\"\n" + body, nil }
-	}
-	for body, path := range map[string]string{
-		"clean ~/x/old":               "~/x",
-		"clean /h/.gradle/caches-2":   "/h/.gradle/caches",
-		"clean /h/.gradle/caches.bak": "/h/.gradle/caches",
-		"clean /h/.gradle/caches/sub": "/h/.gradle/caches",
-		"clean /a/h/.gradle/caches":   "/h/.gradle/caches",
-		"clean /h/.gradle/caches2":    "/h/.gradle/caches",
-	} {
-		if err := CheckOwnerRef(show(body), "r", path); err == nil {
-			t.Errorf("%q wrongly authorizes %s", body, path)
-		}
-	}
-	for _, body := range []string{"clean /h/.gradle/caches.", "(/h/.gradle/caches)", "/h/.gradle/caches\n"} {
-		if err := CheckOwnerRef(show(body), "r", "/h/.gradle/caches"); err != nil {
-			t.Errorf("%q refused: %v", body, err)
-		}
+func TestOwnerRefCannotProveDecision(t *testing.T) {
+	show := func(string) (string, error) { return "from: owner\nno-go /h/x", nil }
+	if err := CheckOwnerRef(show, "ref", "/h/x"); err == nil {
+		t.Fatal("prose was treated as authority")
 	}
 }
 
@@ -460,7 +405,7 @@ func TestRefusalBelowBeatsGrantAbove(t *testing.T) {
 	// seen through a link, the resolved spelling is the one refused
 	p := fakeProbe()
 	p.Resolve = func(string) (string, error) { return "/h/foo", nil }
-	if v := Weigh("/h/link", authorized("~/link"), p, false); v.Action != Go {
+	if v := Weigh("/h/link", authorized("~/link"), p, false); v.Action != Ask {
 		t.Fatalf("control: no refusal here, got %s", v.Action)
 	}
 	s2 := authorized("~/link")
@@ -476,19 +421,6 @@ func TestRecordedGoCannotReachGoCacheOrSirsi(t *testing.T) {
 		if v := Weigh(path, s, fakeProbe(), false); v.Action != NoGo {
 			t.Errorf("%s judged %s", path, v.Action)
 		}
-	}
-}
-
-func TestOwnerRefCannotBeReusedAcrossPatterns(t *testing.T) {
-	s := &Store{}
-	if _, err := s.Record("~/a", Go, "owner", "", "ref-1", false, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Record("~/b", Go, "owner", "", "ref-1", false, now); err == nil {
-		t.Fatal("one owner decision authorized two patterns")
-	}
-	if _, err := s.Record("~/a", Go, "owner", "", "ref-1", false, now); err != nil {
-		t.Fatalf("same pattern, same ref refused: %v", err)
 	}
 }
 

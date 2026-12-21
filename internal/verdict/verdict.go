@@ -5,9 +5,8 @@
 //  1. A deterministic floor that nothing learned can override: protected
 //     system paths, the user's personal folders, the never list, recent
 //     writes, git-tracked files, and open handles. Any hit is NoGo.
-//  2. Authority learned from earlier verdicts by the owner and the owning
-//     lanes or applications on the same path pattern (see learn.go). Enough
-//     consistent "go" answers make a pattern authorized; one "no-go" stops it.
+//  2. Recorded refusals are honored; learned go weights are advisory because
+//     their actor and decision provenance are not authenticated.
 //
 // The package decides and records. It never deletes, moves or runs a cleaner:
 // execution stays with the existing cleaner (trash-first) or the owning tool's
@@ -149,19 +148,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		return v
 	}
 	v.Pattern, v.Owner, v.Confidence = pat.Glob, pat.Owner, pat.Confidence()
-	if pat.LastAction == NoGo {
-		v.Action, v.Reason = NoGo, "last verdict on "+pat.Glob+" was no-go by "+pat.LastBy
-		return v
-	}
-	if v.Confidence < v.Threshold {
-		v.Action, v.Reason = Ask, "learned confidence below threshold"
-		return v
-	}
-	if hasNative && native.Busy != "" && p.Running(native.Busy) {
-		v.Action, v.Reason = Defer, "authorized, but its tool is running now ("+native.Busy+")"
-		return v
-	}
-	v.Action, v.Reason = Go, "authorized by "+pat.LastBy+" on "+pat.Glob
+	v.Action, v.Reason = Ask, "learned go weights are advisory; cleanup authority is not verified"
 	return v
 }
 

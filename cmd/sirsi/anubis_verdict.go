@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 )
 
 // `sirsi anubis verdict` — go/no-go judgment that learns the environment's
-// authorized cleanup patterns (ADR-121). It decides and records; it never
+// cleanup observations (ADR-121). It decides and records; it never
 // deletes. Cleaning stays with `sirsi anubis clean` or the tool's own command.
 var (
 	verdictSensitive  bool
@@ -31,23 +30,22 @@ var (
 
 var anubisVerdictCmd = &cobra.Command{
 	Use:   "verdict",
-	Short: "Go/no-go judgment that learns which cleanups this environment authorizes",
+	Short: "Check cleanup safety and recorded refusals",
 	Long: `Weigh paths for cleanup and learn from every answer.
 
 Each path first meets a fixed floor nothing can override: protected system
 paths, your personal folders (Desktop, Documents, Downloads, Pictures, Music,
 Movies, iCloud Drive, Mail, Messages, Trash), the never list, anything written
 in the last 24 hours, git-tracked files, and open files. Past the floor, Anubis
-uses what it has learned: verdicts recorded by the owner (weight 10) and by the
-owning lanes or apps (weight 1) on the same path pattern. A pattern is
-authorized at 0.90 confidence (0.98 with --sensitive); one later no-go stops it.
+honors recorded refusals. Learned go weights are advisory: actor names and
+router references do not verify cleanup authority.
 
 Nothing here deletes anything. Learned data stays on this machine.`,
 }
 
 var verdictWeighCmd = &cobra.Command{
 	Use:   "weigh <path>...",
-	Short: "Judge paths: go, nogo, ask (needs an owner answer) or defer (tool busy)",
+	Short: "Check paths: nogo or ask (learned grants are advisory)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		store, probe, err := openVerdict()
@@ -99,20 +97,6 @@ var verdictRecordCmd = &cobra.Command{
 		}
 		norm := verdict.Normalize(abs, home)
 		storePath := verdict.DefaultStorePath(home)
-		if verdictBy == "owner" && verdictOwnerRef != "" {
-			// The owner's word needs a router item from the owner that names the path.
-			self, err := os.Executable() // this binary, never whichever sirsi is first on PATH
-			if err != nil {
-				return err
-			}
-			show := func(ref string) (string, error) {
-				out, err := exec.Command(self, "router", "show", ref).Output()
-				return string(out), err
-			}
-			if err := verdict.CheckOwnerRef(show, verdictOwnerRef, abs, norm); err != nil {
-				return err
-			}
-		}
 		if verdictNever {
 			if err := verdict.Mutate(storePath, func(s *verdict.Store) error { s.AddNever(norm); return nil }); err != nil {
 				return err
@@ -136,7 +120,7 @@ var verdictRecordCmd = &cobra.Command{
 		if JsonOutput {
 			return emitJSON(p)
 		}
-		fmt.Printf("𓁢 learned %s on %s (by %s); confidence now %.2f\n", action, p.Glob, verdictBy, p.Confidence())
+		fmt.Printf("𓁢 learned %s on %s (by %s); advisory historical score %.2f\n", action, p.Glob, verdictBy, p.Confidence())
 		return nil
 	},
 }
@@ -157,7 +141,7 @@ var verdictPatternsCmd = &cobra.Command{
 			return nil
 		}
 		for _, p := range store.Patterns {
-			fmt.Printf("𓁢 %-5s %.2f  %s  owner=%s  last by %s %s\n", p.LastAction, p.Confidence(),
+			fmt.Printf("𓁢 recorded %-5s advisory score %.2f  %s  owner=%s  last by %s %s\n", p.LastAction, p.Confidence(),
 				p.Glob, p.Owner, p.LastBy, p.Updated.Format("2006-01-02"))
 		}
 		for _, n := range store.Never {
@@ -224,15 +208,15 @@ func openVerdict() (*verdict.Store, verdict.Probe, error) {
 }
 
 func init() {
-	verdictWeighCmd.Flags().BoolVar(&verdictSensitive, "sensitive", false, "require 0.98 confidence instead of 0.90")
+	verdictWeighCmd.Flags().BoolVar(&verdictSensitive, "sensitive", false, "show the sensitive historical threshold; learned grants remain advisory")
 	f := verdictRecordCmd.Flags()
-	f.BoolVar(&verdictGo, "go", false, "the path may be cleaned")
+	f.BoolVar(&verdictGo, "go", false, "record an advisory go observation (owner go is unavailable)")
 	f.BoolVar(&verdictNoGo, "nogo", false, "the path must stay")
 	f.BoolVar(&verdictNever, "never", false, "never clean this path or anything under it")
 	f.StringVar(&verdictBy, "by", "", `who gave the verdict: "owner" or the owning lane/app id`)
 	f.StringVar(&verdictOwner, "owner", "", "the lane or app the path belongs to")
 	f.BoolVar(&verdictGeneralize, "generalize", false, "also cover dated/hashed siblings of this path (default: this exact path only)")
-	f.StringVar(&verdictOwnerRef, "owner-ref", "", "router item id of the owner's decision (required with --by owner)")
+	f.StringVar(&verdictOwnerRef, "owner-ref", "", "unverified reference retained with an owner refusal; cannot authorize a go")
 	verdictLearnCmd.Flags().IntVar(&verdictTop, "top", 15, "how many folders to show (0 = all)")
 	anubisVerdictCmd.AddCommand(verdictWeighCmd, verdictRecordCmd, verdictPatternsCmd, verdictLearnCmd)
 	anubisCmd.AddCommand(anubisVerdictCmd)

@@ -1,58 +1,30 @@
-# Anubis verdict: cleanups that learn your environment
+# Anubis verdicts
 
-`sirsi anubis verdict` decides whether a path may be cleaned. It learns from every answer given by you, or by the app or team that owns the path. Over time it learns which cleanups your machine and organization allow, so it only asks about the ones it hasn't seen before.
-
-It never deletes anything itself. Cleaning stays with `sirsi anubis clean`, which moves files to the Trash first, or with the tool's own clean command, which the verdict names.
-
-## Commands
-
-```bash
-sirsi anubis verdict weigh ~/.gradle/caches ~/Library/Caches/go-build
-```
-
-Each path gets one of four answers:
-- **go**: authorized.
-- **nogo**: must stay.
-- **ask**: Anubis needs an answer from you or the path's owner.
-- **defer**: authorized, but the tool that cleans it is busy right now.
-
-Add `--sensitive` to require 0.98 confidence instead of 0.90.
+`sirsi anubis verdict weigh <path>` checks the safety floor and recorded
+refusals. It returns `nogo` for a refusal and otherwise `ask`: learned go
+weights are currently advisory, even when their score is high. The command
+never deletes files. A native cleanup command shown in the output is a hint,
+not authorization to run it.
 
 ```bash
-sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle
-sirsi anubis verdict record ~/Development/.worktrees/fw-loadtest-20261208 --nogo --by finalwishes
-sirsi anubis verdict record ~/.sirsi/hardware-admin --never --by owner
-```
-
-This teaches Anubis a verdict. `--by` says who answered: `owner`, or the app or team id. A verdict covers exactly the path you name. Add `--generalize` to also cover its dated and numbered siblings (so a verdict on `fw-loadtest-20261208` also covers `fw-loadtest-20261209`). An `--by owner` answer must carry `--owner-ref <router item id>`; an owner no-go stands until an owner go reverses it, and a no-go always beats a matching go.
-
-```bash
+sirsi anubis verdict record ~/build/cache --nogo --by my-lane
+sirsi anubis verdict record ~/build/cache --never
 sirsi anubis verdict patterns
-```
-
-Lists what has been learned and the never list.
-
-```bash
 sirsi anubis verdict learn --top 15
 ```
 
-Measures the folders in your home directory and shows what grew since the last run. Personal folders are never measured.
+`--by` is caller-supplied, not authenticated. Owner-named `--go` records are
+rejected. Lane `--go` observations remain recordable but cannot authorize a
+cleanup; repeated votes do not change that. Refusals remain effective even if
+an old mixed record contains later go weight. A refusal cannot currently be
+reversed by a go record. `--generalize` applies to dated/hashed siblings, so
+use it carefully. The existing store and historical scores remain available
+locally; scores are not proof of authorization. The old aggregate cannot
+recover refusals already erased, identify all path aliases, or separate mixed
+owner/lane contributions. Restoring grants requires a separately designed
+and authenticated decision source and a reviewed migration.
 
-Every command accepts `--json`.
-
-## What can never be cleaned
-
-These rules come before anything learned, and no verdict can override them:
-- protected system paths
-- your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
-- anything on the never list
-- anything written in the last 24 hours, except caches managed by their own tool
-- anything git-tracked, such as source code or a team's worktree
-- anything with a file open directly inside it
-
-## How learning works
-
-- Your answer counts 10. An app's or team's answer counts 1.
-- A pattern is authorized once its confidence reaches 0.90. One "go" from you is enough; a team needs eight consistent answers.
-- One later "nogo" stops the pattern until a "go" reverses it.
-- Everything learned stays on this machine in `~/.config/anubis/learned/`.
+The fixed floor includes protected paths, personal folders, never paths, recent
+writes, git material, and open files. The recent-write scan is depth-limited;
+open-file visibility depends on the user's permissions. All commands support
+`--json`.

@@ -5,6 +5,19 @@
 - **Author:** claude-cleanup. **Reviewer:** claude-pantheon or codex-pantheon (no self-review).
 - **Relates to:** ADR-070 (Ma'at structured verdict: floor outside the model), Rule A1 (safety first), A11 (local only), A16 and A21 (injected host reads), A35 (scope the check to the claim).
 
+## Interim safety correction (2026-12-20)
+
+The grant design below is suspended: neither a router item's sender/path text nor
+caller-supplied lane names authenticate an action, scope or distinct votes. All
+learned go weights (including legacy mixed aggregates) are advisory and cannot
+produce `go` or `defer`. Owner-named go records are rejected; lane go records
+remain observations only. Recorded no-go weight, last no-go, or owner-no-go is
+sticky; no unverified go clears it. Never-list and floor checks remain. Data is
+not migrated or erased. Legacy aggregates cannot reveal previously erased
+refusals or reliably separate owner/lane contributions. Identity and path
+alias binding remain unsolved; no authenticated cleanup authority is created.
+The earlier descriptions below are proposal/history, not active authorization.
+
 ## Context
 
 The 2026-12-17 to 2026-12-19 cleanup of three Macs (M5, M1, Studio) was done by an agent following hand rules. Each removal had to:
