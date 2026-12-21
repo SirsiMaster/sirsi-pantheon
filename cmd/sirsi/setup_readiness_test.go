@@ -30,9 +30,9 @@ func TestSetupJSONReadiness(t *testing.T) {
 			if err := json.Unmarshal(b.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			scope := "required dependencies and system TCC-directory read probe"
+			scope := "required dependency commands found on PATH and system TCC-directory read probe"
 			if platform != "darwin" {
-				scope = "required dependencies (Full Disk Access not applicable)"
+				scope = "required dependency commands found on PATH (Full Disk Access not applicable)"
 			}
 			if got.Ready != tc.ready || got.ReadinessScope != scope {
 				t.Errorf("platform=%s missing=%d FDA=%t: %s", platform, tc.missing, tc.fda, b.String())
@@ -147,7 +147,7 @@ func TestSetupJSONCommand(t *testing.T) {
 
 func TestSetupSummary(t *testing.T) {
 	for _, tc := range []struct{ mode, want, absent string }{
-		{"ready", "Required dependencies and the system TCC-directory read probe passed", "Pantheon is ready"},
+		{"ready", "Required dependency commands were found on PATH and the system TCC-directory read probe passed", "Pantheon is ready"},
 		{"missing", "required dependency(ies) still missing", "are ready"},
 		{"fda", "System TCC-directory read probe did not pass; reason unknown", "are ready"},
 		{"probe-pass", "not a complete permission audit", "Full Disk Access: granted"},

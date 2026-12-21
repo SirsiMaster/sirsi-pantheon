@@ -164,9 +164,9 @@ type depStatusJSON struct {
 
 func setupReadinessScope(platform string) string {
 	if platform == "darwin" {
-		return "required dependencies and system TCC-directory read probe"
+		return "required dependency commands found on PATH and system TCC-directory read probe"
 	}
-	return "required dependencies (Full Disk Access not applicable)"
+	return "required dependency commands found on PATH (Full Disk Access not applicable)"
 }
 
 func setupReady(missingRequired int, fullDiskAccess bool) bool {
@@ -434,7 +434,7 @@ func printSetupFDAProbe(passed bool) {
 
 func printSetupSummary(missingRequired int, fdaOK bool) {
 	if setupReady(missingRequired, fdaOK) {
-		output.Success("  Required dependencies and the system TCC-directory read probe passed. Review surface results above; try: sirsi scan")
+		output.Success("  Required dependency commands were found on PATH and the system TCC-directory read probe passed. Review surface results above; try: sirsi scan")
 		return
 	}
 	output.Warn("  Setup incomplete:")
