@@ -78,10 +78,51 @@ func TestToolCleanerScopeIsNotAuthorizedByPathVerdict(t *testing.T) {
 	}
 	p.Running = func(string) bool { return false }
 	p.Resolve = func(path string) (string, error) { return path, nil }
+	// Differently cased spellings on case-insensitive volumes still warn.
+	caseAlias := filepath.Join(home, ".NPM", "old")
+	v = Weigh(caseAlias, authorized("~/.NPM/old"), p, false)
+	if v.Action != Go || v.Advisory == "" {
+		t.Fatalf("case alias: %+v", v)
+	}
+	// When the submitted and resolved paths name different tools, either busy
+	// tool must defer: the candidate cannot select just the first match.
+	brewTarget := filepath.Join(home, "Library", "Caches", "Homebrew", "item")
+	p.Resolve = func(string) (string, error) { return brewTarget, nil }
+	p.Running = func(pattern string) bool { return strings.Contains(pattern, "brew") }
+	v = Weigh(old, authorized("~/.npm/old"), p, false)
+	if v.Action != Defer || !strings.Contains(v.Reason, "brew") {
+		t.Fatalf("resolved busy tool was ignored: %+v", v)
+	}
+	p.Resolve = func(path string) (string, error) { return path, nil }
+	p.Running = func(string) bool { return false }
 	// Ordinary paths retain their existing exact-path behavior and no tool warning.
 	other := filepath.Join(home, "ordinary")
 	v = Weigh(other, authorized("~/ordinary"), p, false)
 	if v.Action != Go || v.Native != "" || v.Advisory != "" {
 		t.Fatalf("ordinary: %+v", v)
+	}
+}
+
+func TestToolWarningUsesCanonicalHome(t *testing.T) {
+	root := t.TempDir()
+	logicalHome := filepath.Join(root, "logical-home")
+	physicalHome := filepath.Join(root, "physical-home")
+	alias := filepath.Join(logicalHome, "alias")
+	target := filepath.Join(physicalHome, ".npm", "cache")
+	p := fakeProbe()
+	p.Home = logicalHome
+	p.Resolve = func(path string) (string, error) {
+		switch path {
+		case logicalHome:
+			return physicalHome, nil
+		case alias:
+			return target, nil
+		default:
+			return path, nil
+		}
+	}
+	v := Weigh(alias, authorized("~/alias"), p, false)
+	if v.Action != Go || !strings.Contains(v.Advisory, "scope is unverified") {
+		t.Fatalf("canonical-home alias: %+v", v)
 	}
 }

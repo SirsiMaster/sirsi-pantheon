@@ -58,8 +58,8 @@ before or after a check, and other users' open files may be missed. Earlier
 path validation and any later cleanup also happen separately from the scan.
 A `go` verdict is not proof that a later deletion is safe.
 
-An owner reference is checked for the owner and the path, but the check does
-not verify that the item's text approves the action.
+Replace `DECISION_ID` with the owner decision's router item ID. An owner reference is checked for the owner and the path, but the check does
+not verify that the item's text approves the action. Verify approval separately.
 
 ## How learning works
 

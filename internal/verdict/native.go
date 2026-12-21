@@ -20,7 +20,7 @@ var natives = []Native{
 // NativeFor identifies a known tool-managed path, not authorization to run its command.
 func NativeFor(norm string) (Native, bool) {
 	for _, n := range natives {
-		if norm == n.Path || strings.HasPrefix(norm, n.Path+"/") {
+		if strings.EqualFold(norm, n.Path) || (len(norm) > len(n.Path) && strings.EqualFold(norm[:len(n.Path)], n.Path) && norm[len(n.Path)] == '/') {
 			return n, true
 		}
 	}

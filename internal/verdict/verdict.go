@@ -85,8 +85,9 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if sensitive {
 		v.Threshold = SensitiveThreshold
 	}
-	native, hasNative := NativeFor(norm)
-	if hasNative {
+	var matchedTools []Native
+	if native, ok := NativeFor(norm); ok {
+		matchedTools = append(matchedTools, native)
 		v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
 	}
 
@@ -100,10 +101,20 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err != nil {
 		return refuse(v, "cannot resolve path: "+err.Error())
 	}
+	resolvedNorm := Normalize(real, p.Home)
+	if p.Home != "" && resolvedNorm != "~" && !strings.HasPrefix(resolvedNorm, "~/") {
+		// The home path itself can be an alias. Resolve it before deciding that
+		// a real path lies outside the known tool-cache roots.
+		homeReal, err := p.Resolve(p.Home)
+		if err != nil {
+			return refuse(v, "cannot resolve home path: "+err.Error())
+		}
+		resolvedNorm = Normalize(real, homeReal)
+	}
 	// An alias to a known tool path needs the same scope warning and busy check.
-	if !hasNative {
-		native, hasNative = NativeFor(Normalize(real, p.Home))
-		if hasNative {
+	if native, ok := NativeFor(resolvedNorm); ok {
+		if len(matchedTools) == 0 || matchedTools[0].Path != native.Path {
+			matchedTools = append(matchedTools, native)
 			v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
 		}
 	}
@@ -115,7 +126,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err := p.Contains(real); err != nil {
 		return refuse(v, "contains protected material: "+err.Error())
 	}
-	for _, n := range []string{norm, Normalize(real, p.Home)} {
+	for _, n := range []string{norm, resolvedNorm} {
 		for _, dir := range personal {
 			if under(n, "~/"+dir) || under("~/"+dir, n) {
 				return refuse(v, "personal folder ~/"+dir+" is out of scope")
@@ -145,7 +156,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 
 	// Stage 2: learned authority. A refusal on the path, above it, or anywhere
 	// inside it (by either spelling) wins over every grant.
-	for _, n := range []string{norm, Normalize(real, p.Home)} {
+	for _, n := range []string{norm, resolvedNorm} {
 		if r := s.Refusal(n); r != nil {
 			v.Pattern, v.Owner = r.Glob, r.Owner
 			return refuse(v, "a refusal covers or lies inside this path: "+r.Glob)
@@ -165,9 +176,11 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		v.Action, v.Reason = Ask, "learned confidence below threshold"
 		return v
 	}
-	if hasNative && native.Busy != "" && p.Running(native.Busy) {
-		v.Action, v.Reason = Defer, "authorized, but its tool is running now ("+native.Busy+")"
-		return v
+	for _, native := range matchedTools {
+		if native.Busy != "" && p.Running(native.Busy) {
+			v.Action, v.Reason = Defer, "authorized, but its tool is running now ("+native.Busy+")"
+			return v
+		}
 	}
 	v.Action, v.Reason = Go, "authorized by "+pat.LastBy+" on "+pat.Glob
 	return v
