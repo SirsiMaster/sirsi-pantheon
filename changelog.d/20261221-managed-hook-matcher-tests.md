@@ -1,1 +1,0 @@
-- Clarify that managed-hook matcher tests check literal source names, and add a representative MCP tool name without claiming runtime hook coverage.
