@@ -161,6 +161,12 @@ type depStatusJSON struct {
 	InstallCmd  string `json:"install_cmd"`
 }
 
+const setupReadinessScope = "required dependencies and Full Disk Access"
+
+func setupReady(missingRequired int, fullDiskAccess bool) bool {
+	return missingRequired == 0 && fullDiskAccess
+}
+
 type setupJSONReport struct {
 	Platform        string                     `json:"platform"`
 	Dependencies    []depStatusJSON            `json:"dependencies"`
@@ -171,6 +177,7 @@ type setupJSONReport struct {
 	SupervisorOK    bool                       `json:"supervisor_installed"`
 	BinaryPath      string                     `json:"binary_path"`
 	Ready           bool                       `json:"ready"`
+	ReadinessScope  string                     `json:"readiness_scope"`
 }
 
 func runSetup(_ *cobra.Command, _ []string) error {
@@ -409,8 +416,8 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			missingRequired++
 		}
 	}
-	if missingRequired == 0 && fdaOK {
-		output.Success("  Pantheon is ready. Try:  sirsi scan")
+	if setupReady(missingRequired, fdaOK) {
+		output.Success("  Required dependencies and Full Disk Access are ready. Try:  sirsi scan")
 		return nil
 	}
 	output.Warn("  Setup incomplete:")
@@ -428,6 +435,7 @@ func runSetupJSON() error {
 	deps := setup.Dependencies()
 	rep := setupJSONReport{
 		Platform:       runtime.GOOS,
+		ReadinessScope: setupReadinessScope,
 		FullDiskAccess: setup.FullDiskAccessGranted(),
 		SupervisorOK:   setup.SupervisorInstalled(),
 		BinaryPath:     setup.BinaryPath(),
@@ -454,7 +462,7 @@ func runSetupJSON() error {
 			}
 		}
 	}
-	rep.Ready = rep.MissingRequired == 0 && rep.FullDiskAccess
+	rep.Ready = setupReady(rep.MissingRequired, rep.FullDiskAccess)
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
