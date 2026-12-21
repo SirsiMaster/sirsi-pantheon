@@ -238,17 +238,17 @@ func TestMaatHistoricalReceiptBrowserBoundaryAndConcurrentLimit(t *testing.T) {
 		t.Fatal("rejected request reached history")
 	default:
 	}
-	cancelled, cancel := context.WithCancel(context.Background())
+	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	cancelledRequest := receiptRequest(http.MethodGet, target).WithContext(cancelled)
-	cancelledResult := httptest.NewRecorder()
-	s.handler.ServeHTTP(cancelledResult, cancelledRequest)
-	if cancelledResult.Code != http.StatusServiceUnavailable {
-		t.Fatalf("cancelled read status=%d", cancelledResult.Code)
+	canceledRequest := receiptRequest(http.MethodGet, target).WithContext(canceled)
+	canceledResult := httptest.NewRecorder()
+	s.handler.ServeHTTP(canceledResult, canceledRequest)
+	if canceledResult.Code != http.StatusServiceUnavailable {
+		t.Fatalf("canceled read status=%d", canceledResult.Code)
 	}
 	select {
 	case <-started:
-		t.Fatal("cancelled request reached history")
+		t.Fatal("canceled request reached history")
 	default:
 	}
 	preflight := httptest.NewRequest(http.MethodOptions, target, nil)
