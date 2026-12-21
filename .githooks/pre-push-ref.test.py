@@ -48,6 +48,7 @@ class HookRefs(unittest.TestCase):
 if [ "$1" = diff ] && [ "${FAIL_DIFF:-}" = 1 ]; then echo "injected diff failure" >&2; exit 71; fi
 if [ "$1" = diff ] && [ "${FAIL_DIFF:-}" = all ] && [ "$#" = 4 ]; then echo "injected all-files diff failure" >&2; exit 72; fi
 if [ "$1" = log ] && [ "${FAIL_HISTORY:-}" = 1 ]; then echo "injected history failure" >&2; exit 73; fi
+if [ "$1" = rev-parse ] && [ "${2:-}" = --is-shallow-repository ] && [ "${FAIL_SHALLOW:-}" = 1 ]; then exit 74; fi
 exec "$TEST_GIT" "$@"
 ''')
         self.script('go', '#!/bin/sh\nprintf "go %s\\n" "$*" >> "$TEST_LOG"\nexit 0\n')
@@ -151,6 +152,50 @@ exec "$TEST_GIT" "$@"
         result = self.hook(self.line(self.version, self.base))
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('not checked out', result.stderr)
+
+    def test_unknown_history_completeness_refuses(self):
+        result = self.hook(self.line(self.head, self.base), FAIL_SHALLOW='1')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('cannot determine whether Git history is shallow', result.stderr)
+
+    def test_real_shallow_history_refused_even_when_version_walk_is_empty(self):
+        source = self.root / 'history-source'
+        source.mkdir()
+        self.repo = source
+        self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('config', 'core.hooksPath', '/dev/null')
+        (source / 'README').write_text('base\n')
+        self.commit('base without version')
+        base = self.git('rev-parse', 'HEAD').stdout.strip()
+        (source / 'VERSION').write_text('1\n')
+        self.commit('introduce version')
+        (source / 'VERSION').unlink()
+        self.git('add', '-u')
+        self.git('commit', '-qm', 'revert version')
+        (source / 'README').write_text('after\n')
+        self.commit('later change')
+        shallow = self.root / 'shallow'
+        subprocess.run([REAL_GIT, 'clone', '-q', '--depth=1', source.as_uri(), str(shallow)],
+                       env=self.env, text=True, capture_output=True, check=True)
+        self.repo = shallow
+        self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', '--depth=1', 'origin', base)
+        self.assertEqual(self.git('rev-parse', '--is-shallow-repository').stdout.strip(), 'true')
+        head = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.assertEqual(self.git('log', '--full-history', '--format=%H', base + '..' + head,
+                                  '--', 'VERSION').stdout.strip(), '')
+        (shallow / '.githooks').mkdir()
+        for name in ('pre-push', 'gate-lock.sh', 'gate-advise.sh'):
+            shutil.copy(ROOT / '.githooks' / name, shallow / '.githooks' / name)
+        result = self.hook(self.line(head, base))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('shallow Git history', result.stderr)
+        tag = self.line(head, ZERO, remote='refs/tags/v1', ref='refs/tags/v1')
+        deletion = self.line(ZERO, base, remote='refs/heads/old', ref='(delete)')
+        result = self.hook(tag + deletion)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('nothing to check', result.stdout)
 
 
 if __name__ == '__main__':

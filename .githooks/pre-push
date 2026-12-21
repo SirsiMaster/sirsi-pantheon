@@ -79,6 +79,18 @@ if [ "$NO_CONTENT_PUSH" = "true" ]; then
     exit 0
 fi
 
+# A shallow boundary can hide VERSION commits from an otherwise successful
+# history walk. Refuse content pushes until the repository is complete.
+if ! SHALLOW=$(git rev-parse --is-shallow-repository 2>/dev/null); then
+    echo "  ❌ Ma'at: cannot determine whether Git history is shallow; refusing push." >&2
+    exit 1
+fi
+case "$SHALLOW" in
+    false) ;;
+    true) echo "  ❌ Ma'at: shallow Git history cannot qualify a content push; unshallow the repository and retry." >&2; exit 1 ;;
+    *) echo "  ❌ Ma'at: invalid Git history completeness result; refusing push." >&2; exit 1 ;;
+esac
+
 if ! git cat-file -e "${PUSH_LOCAL_SHA}^{commit}" 2>/dev/null; then
     echo "  ❌ Ma'at: pushed commit is missing or invalid; fetch the required objects and retry." >&2
     exit 1
