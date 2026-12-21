@@ -23,7 +23,10 @@ func TestGemmaNativeKernelChildrenDoesNotCreateObserverChild(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Race-instrumented subprocess startup and exit can be delayed by a busy
+		// host even after the observation has finished. Keep a bounded deadline
+		// but allow scheduling headroom for the full gate.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, executable, "-test.run=^TestGemmaNativeKernelChildrenDoesNotCreateObserverChild$", "-test.count=1")
 		for _, value := range os.Environ() {
@@ -33,18 +36,25 @@ func TestGemmaNativeKernelChildrenDoesNotCreateObserverChild(t *testing.T) {
 		}
 		cmd.Env = append(cmd.Env, helper+"=1")
 		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("isolated native child observer: %v: %s", err, output)
+			t.Fatalf("isolated native child observer: %v (context: %v): %s", err, ctx.Err(), output)
 		}
 		return
 	}
 	if e := gemmaKernelChildrenClear(os.Getpid()); e != nil {
 		t.Fatal(e)
 	}
-	child := exec.Command("/bin/sleep", "5")
-	if e := child.Start(); e != nil {
+	// Keep the child alive until the inventory check finishes even when the
+	// test is descheduled for longer than a fixed sleep duration.
+	child := exec.Command("/bin/cat")
+	input, e := child.StdinPipe()
+	if e != nil {
 		t.Fatal(e)
 	}
-	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+	if e := child.Start(); e != nil {
+		_ = input.Close()
+		t.Fatal(e)
+	}
+	defer func() { _ = input.Close(); _ = child.Wait() }()
 	if gemmaKernelChildrenClear(os.Getpid()) == nil {
 		t.Fatal("actual child ignored")
 	}

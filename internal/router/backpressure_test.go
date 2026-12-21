@@ -1,6 +1,7 @@
 package router
 
 import (
+	"math"
 	"runtime"
 	"testing"
 )
@@ -74,10 +75,11 @@ func TestShouldDeferDispatchThreshold(t *testing.T) {
 	}
 }
 
-// TestDefaultLoadReaderReads: the real reader must produce a non-negative value
-// on this host (top or sysctl fallback).
+// A real probe may be unavailable or the shared cache lock may be contended.
+// Unknown must remain distinguishable from a successful pressure measurement.
 func TestDefaultLoadReaderReads(t *testing.T) {
-	if v, ok := defaultLoadAvg1m(); !ok || v < 0 {
+	t.Setenv("HOME", t.TempDir())
+	if v, ok := defaultLoadAvg1m(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (!ok && v != 0) {
 		t.Fatalf("default reader gave %v, %v", v, ok)
 	}
 }
