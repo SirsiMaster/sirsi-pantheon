@@ -2,10 +2,10 @@
 
 ## 2026-12-21 — v0.24.218 release candidate
 
-- Avoid spurious recent-write scan failures when unrelated writes change an ancestor directory's timestamps; continue rejecting ancestor replacement and changes within the scanned tree.
+- The advisory recent-write scan tolerates unrelated ancestor timestamp changes while retaining checks for observed replacement and changes within the scanned tree; it is not an atomic snapshot.
 - Git stale-branch scanning no longer fetches or prunes remote-tracking refs; missing locally recorded upstreams are warnings rather than proof of remote deletion.
 - Stale-branch advisories no longer recommend force deletion, and the stale-branch cleaner refuses unverified findings, including older saved findings.
-- Cleanup requests that specify Trash now fail without removing the target when Trash is unavailable; they no longer silently fall back to permanent deletion.
+- File cleanup through the standard DeleteFile helper now reports failure and preserves the target if Trash is unavailable; this does not cover rule-specific cleaners.
 
 ## 2026-12-21 — v0.24.217 release candidate
 
