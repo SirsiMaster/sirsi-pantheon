@@ -6,6 +6,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.215] — 2026-12-21
+
+- Seba's render fixtures use an isolated event sink, preventing synthetic test renders from being appended to the workstation's Stele ledger. Normal renders continue to record their events.
+
+- Seba's HTML diagram command writes to the local `.pantheon` directory without automatically overwriting the project's public documentation. The checked-in historical page omits machine-specific system snapshots.
+
+- Seba's knowledge diagram identifies Ma'at as the knowledge authority and Seshat as a compatibility adapter; diagram help describes the current source scope and external HTML dependencies.
+
+- Ma'at's console can inspect an exact retained historical preflight receipt from its case detail without granting authorization or recovering a store.
+
+- Ma'at's historical receipt command offers non-waiting read-only lock acquisition, and the TUI uses it to report a busy store without waiting for the lock.
+
+- Historical Ma'at receipt details now distinguish a case-bound store from an unverified older or legacy store, so the Mac app does not imply custody that the case did not record.
+
+- Mac receipt inspection uses the non-waiting read path; explicit receipt recovery remains a separate confirmed operation.
+
+- Add a synthetic measured-finding privacy control for the Ma'at MCP historical receipt projection.
+
+- Ma'at MCP can read a privacy-limited, non-authorizing projection of an exact retained historical preflight receipt without initializing or recovering its store.
+
+- Ma'at's workstation knowledge endpoint rejects foreign browser origins and non-loopback Host values before reading retained knowledge, while preserving existing authenticated tailnet access.
+
+- `sirsi maat should-defer` now reports elevated local memory pressure and exits 97 even without a reservation, instead of panicking in its text output. JSON output and reservation-based decisions retain their existing behavior.
+
+- Ma’at’s local dashboard can inspect a case-bound historical receipt through a privacy-limited, read-only projection. It rejects stale or ambiguous case history, withholds private detail and never authorizes action.
+
+- Ma'at's local casebook and decision history rejects requests with an untrusted Host, Origin or browser fetch context, on the workstation listener while preserving existing authenticated tailnet access.
+
 ## [0.24.214] — 2026-12-21
 
 - Label incomplete-output wake logs as scoring decisions and include the observed consumer PID.
