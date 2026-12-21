@@ -65,6 +65,19 @@ func TestToolCleanerScopeIsNotAuthorizedByPathVerdict(t *testing.T) {
 	if v.Action != Go || v.Native != "" || v.Advisory == "" {
 		t.Fatalf("root: %+v", v)
 	}
+	// An alias to a tool cache receives the same warning as its resolved path.
+	alias := filepath.Join(home, "cache-alias")
+	p.Resolve = func(string) (string, error) { return old, nil }
+	v = Weigh(alias, authorized("~/cache-alias"), p, false)
+	if v.Action != Go || v.Native != "" || !strings.Contains(v.Advisory, "scope is unverified") {
+		t.Fatalf("alias: %+v", v)
+	}
+	p.Running = func(string) bool { return true }
+	if v = Weigh(alias, authorized("~/cache-alias"), p, false); v.Action != Defer {
+		t.Fatalf("busy aliased tool was not deferred: %+v", v)
+	}
+	p.Running = func(string) bool { return false }
+	p.Resolve = func(path string) (string, error) { return path, nil }
 	// Ordinary paths retain their existing exact-path behavior and no tool warning.
 	other := filepath.Join(home, "ordinary")
 	v = Weigh(other, authorized("~/ordinary"), p, false)

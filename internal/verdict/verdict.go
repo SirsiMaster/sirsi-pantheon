@@ -100,6 +100,13 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err != nil {
 		return refuse(v, "cannot resolve path: "+err.Error())
 	}
+	// An alias to a known tool path needs the same scope warning and busy check.
+	if !hasNative {
+		native, hasNative = NativeFor(Normalize(real, p.Home))
+		if hasNative {
+			v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
+		}
+	}
 	if err := p.Validate(real); err != nil {
 		return refuse(v, "protected target: "+err.Error())
 	}
