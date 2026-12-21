@@ -189,27 +189,47 @@ func (s *Store) ReadPreflightReceipt(digest string) (PreflightReceiptRead, error
 // TryReadPreflightReceipt reads the same verified historical receipt without
 // waiting to acquire the registry lock. A busy registry is not a pass.
 func (s *Store) TryReadPreflightReceipt(digest string) (PreflightReceiptRead, error) {
+	return s.tryReadPreflightReceiptContext(context.Background(), digest)
+}
+
+// tryReadPreflightReceiptContext is an internal integration seam. Some local
+// lifecycle and filesystem operations are not yet cancellable, so callers
+// must not treat its deadline as a hard upper bound.
+func (s *Store) tryReadPreflightReceiptContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
+	if err := ctx.Err(); err != nil {
+		return PreflightReceiptRead{}, err
+	}
 	if err := s.lock(unix.LOCK_SH | unix.LOCK_NB); err != nil {
 		return PreflightReceiptRead{}, err
 	}
 	defer s.unlock()
-	return s.preflightReceiptReadLocked(digest)
+	return s.preflightReceiptReadLockedContext(ctx, digest)
 }
 
 func (s *Store) preflightReceiptReadLocked(digest string) (PreflightReceiptRead, error) {
-	r, err := s.readPreflightReceiptLocked(digest)
+	return s.preflightReceiptReadLockedContext(context.Background(), digest)
+}
+
+func (s *Store) preflightReceiptReadLockedContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
+	r, err := s.readPreflightReceiptLockedContext(ctx, digest)
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}
 	relation := "unverifiable"
 	if r.RegistrySnapshotVersion == 2 {
-		current, currentErr := s.preflightBoundLocked(r.Action, r.ActionManifestSHA256, resolveMemoryGuard)
+		current, currentErr := s.preflightBoundLockedContext(ctx, r.Action, r.ActionManifestSHA256, resolveMemoryGuard)
+		if err := ctx.Err(); err != nil {
+			return PreflightReceiptRead{}, err
+		}
 		if validDigest(current.RegistrySnapshotSHA256) && (currentErr == nil || current.Decision == PreflightUnverifiable) {
 			relation = "changed"
 			if current.RegistrySnapshotSHA256 == r.RegistrySnapshotSHA256 {
 				relation = "same"
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return PreflightReceiptRead{}, err
 	}
 	return PreflightReceiptRead{Schema: PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: r,
 		StoreBinding: s.receiptBinding(), ReadAtUTC: time.Now().UTC(), Freshness: "historical", RegistryRelation: relation}, nil

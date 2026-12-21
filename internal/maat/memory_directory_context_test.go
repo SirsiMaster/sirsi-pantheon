@@ -94,8 +94,65 @@ func TestReadHistoricalReceiptContextPreservesCustodyAndReleasesLock(t *testing.
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation while verifying journal, got %v", err)
 	}
+	// Count the checks before registry traversal, then cancel inside that
+	// traversal. The public-shaped read must not return a partial receipt.
+	probe := &cancelAfterChecks{remaining: 100000}
+	if err := reader.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	_, receiptErr := reader.readPreflightReceiptLockedContext(probe, digest)
+	_, journalErr := reader.verifyWriteJournalAllowContext(probe, "")
+	reader.unlock()
+	if receiptErr != nil || journalErr != nil {
+		t.Fatalf("counting preflight checks: receipt=%v journal=%v", receiptErr, journalErr)
+	}
+	checksBeforeRegistry := 100000 - probe.remaining
+	partial, err := reader.tryReadPreflightReceiptContext(&cancelAfterChecks{remaining: checksBeforeRegistry + 7}, digest)
+	if !errors.Is(err, context.Canceled) || partial.Schema != "" {
+		t.Fatalf("canceled receipt must not escape: got=%+v err=%v", partial, err)
+	}
 	if _, err := writer.PutEvidence([]byte("independent-writer-after-cancellation")); err != nil {
 		t.Fatalf("independent writer after lock release: %v", err)
+	}
+}
+
+func TestPreflightRegistryContextPreservesDecisionAndCancels(t *testing.T) {
+	store, err := OpenStore(privateMemoryStoreRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	digest, err := store.PutEvidence([]byte("synthetic incident"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident, err := NewIncident(testSignature(), digest, testScope(), ActiveIncidentGuardID, ActiveIncidentGuardVersion, testActions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(incident); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer store.unlock()
+	want, err := store.preflightBoundLocked(testScope(), "", resolveMemoryGuard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.preflightBoundLockedContext(context.Background(), testScope(), "", resolveMemoryGuard)
+	if err != nil || got.Decision != want.Decision || got.RegistrySnapshotSHA256 != want.RegistrySnapshotSHA256 || !reflect.DeepEqual(got.IncidentKeys, want.IncidentKeys) {
+		t.Fatalf("registry parity: got=%+v want=%+v err=%v", got, want, err)
+	}
+	probe := &cancelAfterChecks{remaining: 100000}
+	if _, err := store.verifyWriteJournalAllowContext(probe, ""); err != nil {
+		t.Fatal(err)
+	}
+	checksInJournal := 100000 - probe.remaining
+	got, err = store.preflightBoundLockedContext(&cancelAfterChecks{remaining: checksInJournal + 5}, testScope(), "", resolveMemoryGuard)
+	if !errors.Is(err, context.Canceled) || got.Decision == PreflightPass {
+		t.Fatalf("canceled registry must not pass: decision=%q err=%v", got.Decision, err)
 	}
 }
 func (*cancelAfterChecks) Value(any) any { return nil }

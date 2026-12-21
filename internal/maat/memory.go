@@ -698,17 +698,21 @@ func (s *Store) issuePreflightBoundLocked(action Scope, manifestDigest string, r
 // matching recurrence cannot be committed between the final assessment and
 // durable attempt creation.
 func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
+	return s.preflightBoundLockedContext(context.Background(), action, manifestDigest, resolve)
+}
+
+func (s *Store) preflightBoundLockedContext(ctx context.Context, action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
 	if s == nil || s.incidentFD < 0 {
 		return PreflightReceipt{}, errors.New("maat memory: store is closed")
 	}
 	if err := action.validate(); err != nil {
 		return PreflightReceipt{}, err
 	}
-	_, err := s.verifyWriteJournal()
+	_, err := s.verifyWriteJournalAllowContext(ctx, "")
 	if err != nil {
 		return PreflightReceipt{Schema: MemorySchema, Action: action, Decision: PreflightUnverifiable, EvaluatedAtUTC: time.Now().UTC()}, err
 	}
-	names, err := readDirectoryNames(s.incidentFD)
+	names, err := readDirectoryNamesContext(ctx, s.incidentFD)
 	if err != nil {
 		return PreflightReceipt{}, err
 	}
@@ -730,16 +734,20 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	_, _ = snapshot.Write([]byte("\n"))
 	incidents := make(map[string]Incident, len(names))
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: malformed incident namespace")
 		}
-		data, err := readExact(s.incidentFD, name)
+		data, err := readExactContext(ctx, s.incidentFD, name)
 		if err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
-		if err := s.verifyCommittedBytes("incidents", name, data); err != nil {
+		if err := s.verifyCommittedBytesContext(ctx, "incidents", name, data); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
@@ -748,7 +756,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: invalid incident record")
 		}
-		if err := s.verifyEvidence(incident.EvidenceSHA256); err != nil {
+		if err := s.verifyEvidenceContext(ctx, incident.EvidenceSHA256); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, fmt.Errorf("maat memory: incident evidence unavailable: %w", err)
 		}
@@ -757,7 +765,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		_, _ = snapshot.Write([]byte("incidents/" + name + "\x00" + hex.EncodeToString(fileDigest[:]) + "\n"))
 		incidents[incident.Key] = incident
 	}
-	transitionNames, err := readDirectoryNames(s.transitionFD)
+	transitionNames, err := readDirectoryNamesContext(ctx, s.transitionFD)
 	if err != nil {
 		receipt.Decision = PreflightUnverifiable
 		return receipt, err
@@ -765,16 +773,20 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	terminal := make(map[string]IncidentTransition, len(transitionNames))
 	localEvents := []LocalPreventionEvent{}
 	for _, name := range transitionNames {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: malformed transition namespace")
 		}
-		data, err := readExact(s.transitionFD, name)
+		data, err := readExactContext(ctx, s.transitionFD, name)
 		if err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
-		if err := s.verifyCommittedBytes("transitions", name, data); err != nil {
+		if err := s.verifyCommittedBytesContext(ctx, "transitions", name, data); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
@@ -791,7 +803,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 				receipt.Decision = PreflightUnverifiable
 				return receipt, errors.New("maat memory: invalid local transition")
 			}
-			if err := s.verifyEvidence(event.EvidenceSHA256); err != nil {
+			if err := s.verifyEvidenceContext(ctx, event.EvidenceSHA256); err != nil {
 				receipt.Decision = PreflightUnverifiable
 				return receipt, err
 			}
@@ -819,12 +831,20 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		_, _ = snapshot.Write([]byte("transitions/" + name + "\x00" + hex.EncodeToString(fileDigest[:]) + "\n"))
 	}
 	for _, event := range localEvents {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if i, ok := incidents[event.IncidentKey]; !ok || !localManagedWatchIncident(i) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: orphan or foreign local transition")
 		}
 	}
 	for key, i := range incidents {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if localManagedWatchIncident(i) {
 			if _, legacy := terminal[key]; legacy {
 				receipt.Decision = PreflightUnverifiable
@@ -847,6 +867,10 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	seenGuards := map[string]bool{}
 	var guardErr error
 	for _, key := range sortedIncidentKeys(incidents) {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		incident := incidents[key]
 		if _, closed := terminal[incident.Key]; closed || incident.Status != IncidentActive || !incident.Scope.matches(action) {
 			continue
@@ -898,6 +922,10 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 			receipt.Decision = PreflightUnverifiable
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		receipt.Decision = PreflightUnverifiable
+		return receipt, err
+	}
 	return receipt, guardErr
 }
 
@@ -911,7 +939,11 @@ func sortedIncidentKeys(incidents map[string]Incident) []string {
 }
 
 func (s *Store) verifyEvidence(expectedDigest string) error {
-	data, err := readExact(s.evidenceFD, expectedDigest)
+	return s.verifyEvidenceContext(context.Background(), expectedDigest)
+}
+
+func (s *Store) verifyEvidenceContext(ctx context.Context, expectedDigest string) error {
+	data, err := readExactContext(ctx, s.evidenceFD, expectedDigest)
 	if err != nil {
 		return err
 	}
@@ -919,7 +951,7 @@ func (s *Store) verifyEvidence(expectedDigest string) error {
 	if hex.EncodeToString(sum[:]) != expectedDigest {
 		return errors.New("maat memory: evidence bytes do not match digest")
 	}
-	return s.verifyCommittedBytes("evidence", expectedDigest, data)
+	return s.verifyCommittedBytesContext(ctx, "evidence", expectedDigest, data)
 }
 
 func openOrCreateDirectory(parentFD int, name string) (int, error) {
