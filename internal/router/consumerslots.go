@@ -82,12 +82,12 @@ func consumerHasReservedSlot(routerRoot, agentID string) bool {
 	return err == nil && cfg != nil && cfg.Consumer.ReservedSlot
 }
 
-func hostConsumerSlotsFull(routerRoot, agentID string, depth int) bool {
+func hostConsumerSlotsFull(routerRoot, agentID, prefix string, depth int) bool {
 	if !consumerSlotsFull(routerRoot, agentID) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — %d consumer(s) already running on this host (max %d); will retry (inbox depth %d)",
-		agentID, runningConsumersExcept(routerRoot, agentID), maxConcurrentConsumers(), depth)
+	log.Printf("%s: dispatch held — %d consumer(s) already running on this host (max %d); will retry (inbox depth %d)",
+		prefix, runningConsumersExcept(routerRoot, agentID), maxConcurrentConsumers(), depth)
 	return true
 }
 

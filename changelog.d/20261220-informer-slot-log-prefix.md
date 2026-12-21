@@ -1,0 +1,1 @@
+- The informer's "dispatch held — consumer(s) already running on this host" log line now reads `informer <agent>` instead of `wake-loop <agent>`, so an informer hold is no longer mistaken for a second wake-loop dispatch path. Wake-loop output is unchanged.

@@ -389,7 +389,7 @@ func (l *informerLane) pass(now time.Time) {
 	d := informerGateFn(dispatchGateInput{
 		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
-		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
+		Fruitless: l.fruitless, NextDispatchAllowed: l.next, LogPrefix: "informer " + l.agentID,
 	}, &l.latch)
 	switch {
 	case !d.Open && d.Gate == gateFruitlessQuarantine:
