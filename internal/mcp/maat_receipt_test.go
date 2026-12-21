@@ -16,10 +16,11 @@ import (
 )
 
 type fixtureMaatReceiptReader struct {
-	read   maat.PreflightReceiptRead
-	err    error
-	closed bool
-	saw    context.Context
+	read     maat.PreflightReceiptRead
+	err      error
+	closed   bool
+	saw      context.Context
+	closeErr error
 }
 
 func (r *fixtureMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
@@ -27,7 +28,7 @@ func (r *fixtureMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Co
 	return r.read, r.err
 }
 
-func (r *fixtureMaatReceiptReader) Close() error { r.closed = true; return nil }
+func (r *fixtureMaatReceiptReader) Close() error { r.closed = true; return r.closeErr }
 
 type cancelingMaatReceiptReader struct {
 	cancel context.CancelFunc
@@ -36,6 +37,23 @@ type cancelingMaatReceiptReader struct {
 }
 
 type deadlineMaatReceiptReader struct{ closed bool }
+
+type deadlineOnCloseReader struct {
+	read   maat.PreflightReceiptRead
+	ctx    context.Context
+	closes int
+}
+
+func (r *deadlineOnCloseReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+	r.ctx = ctx
+	return r.read, nil
+}
+
+func (r *deadlineOnCloseReader) Close() error {
+	r.closes++
+	<-r.ctx.Done()
+	return nil
+}
 
 func (*deadlineMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
 	<-ctx.Done()
@@ -91,6 +109,31 @@ func TestMaatHistoricalReceiptUsesCooperativeBudget(t *testing.T) {
 	result, err = handleMaatHistoricalReceiptWithOpen(short, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { return waiting, nil })
 	if err != nil || result == nil || !result.IsError || !waiting.closed || !strings.Contains(result.Content[0].Text, "timed out") {
 		t.Fatalf("timed-out read did not close custody: result=%+v err=%v closed=%v", result, err, waiting.closed)
+	}
+}
+
+func TestMaatHistoricalReceiptRejectsDeadlineDuringClose(t *testing.T) {
+	receipt := maat.PreflightReceipt{
+		Schema: maat.MemorySchema, Action: maat.Scope{Component: "fixture", Profile: "local", Operation: "inspect"},
+		ActionManifestSHA256: strings.Repeat("a", 64), RegistrySnapshotSHA256: strings.Repeat("b", 64),
+		Decision: maat.PreflightPass, EvaluatedAtUTC: time.Now().UTC(),
+	}
+	digest, err := receipt.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := maat.PreflightReceiptRead{Schema: maat.PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: receipt, Freshness: "historical", RegistryRelation: "same", ReadAtUTC: time.Now().UTC()}
+	reader := &deadlineOnCloseReader{read: read}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	result, err := handleMaatHistoricalReceiptWithOpen(ctx, map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return reader, nil })
+	if err != nil || result == nil || !result.IsError || reader.closes != 1 || !strings.Contains(result.Content[0].Text, "timed out") {
+		t.Fatalf("deadline during close returned a receipt or failed cleanup: result=%+v err=%v closes=%d", result, err, reader.closes)
+	}
+	closeFailure := &fixtureMaatReceiptReader{read: read, closeErr: errors.New("private close failure")}
+	result, err = handleMaatHistoricalReceiptWithOpen(context.Background(), map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return closeFailure, nil })
+	if err != nil || result == nil || !result.IsError || !closeFailure.closed || strings.Contains(result.Content[0].Text, "private") {
+		t.Fatalf("close failure returned a receipt or exposed details: result=%+v err=%v", result, err)
 	}
 }
 

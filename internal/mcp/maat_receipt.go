@@ -83,9 +83,9 @@ func readMaatHistoricalReceiptContext(ctx context.Context, args map[string]inter
 	if err != nil {
 		return maatReceiptUnavailable(ctx), nil
 	}
-	defer func() { _ = store.Close() }()
-	read, err := store.TryReadPreflightReceiptContext(ctx, digest)
-	if err != nil {
+	read, readErr := store.TryReadPreflightReceiptContext(ctx, digest)
+	closeErr := store.Close()
+	if readErr != nil || closeErr != nil {
 		return maatReceiptUnavailable(ctx), nil
 	}
 	if ctx.Err() != nil {
