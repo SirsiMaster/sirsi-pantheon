@@ -1,1 +1,2 @@
 - The Pantheon tag release and TestFlight deployment workflows check their event commits against freshly fetched main before publication. This check does not cover other publishers or a workflow altered in an untrusted ref.
+- Ma’at's release source preflight checks for the tag workflow’s ancestry step and helper; this source inspection does not prove execution or a release.

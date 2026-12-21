@@ -107,6 +107,17 @@ var releaseContractRequirements = []releaseContractRequirement{
 		Hint:    "Route tag publication only through --release packaging mode, then re-run this Ma'at preflight.",
 	},
 	{
+		// Presence checks do not establish workflow ordering or execution.
+		ID: "tag-workflow-main-ancestry", Path: ".github/workflows/release.yml",
+		Needles: []string{`      - name: Verify release commit is on main`, `bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`},
+		Hint:    "Restore the tag workflow's source ancestry check; this preflight does not establish execution or protect an altered workflow.",
+	},
+	{
+		ID: "tag-main-ancestry-helper", Path: "scripts/check-release-main-ancestry.sh",
+		Needles: []string{`git fetch --no-tags origin refs/heads/main`, `git rev-parse --verify 'FETCH_HEAD^{commit}'`, `git merge-base --is-ancestor "$event" "$main"`},
+		Hint:    "Restore the fresh-main ancestry helper and test it independently; source text alone is not a release receipt.",
+	},
+	{
 		ID: "delegated-workflow-signing", Path: ".github/workflows/release.yml",
 		Needles: []string{
 			`PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'`,

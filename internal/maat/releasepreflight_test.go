@@ -209,10 +209,13 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
 		// Keep both reviewed source digests exact; changes require deliberate
 		// provenance review while the negative contract controls remain in force.
-		".github/workflows/release.yml": "12f4415858e27a4cf00be8421f1965fb41a85bc09e944e6c5251590f7b2b9928",
-		"scripts/prepare-cask-cli.py":   "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
-		"scripts/release-custody.py":    "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
-		"tools/signing/sirsi-sign":      "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba",
+		// The ancestry candidate adds a prerequisite workflow check and helper;
+		// pins attest reviewed source bytes, not execution or publication.
+		".github/workflows/release.yml":          "9500a91013494fe68735a02ade9b9ca5bb0c637d9fc19f20a05026bb22111b1f",
+		"scripts/check-release-main-ancestry.sh": "01a2d82200fe53eaca3b3a75d08f0360473c6b9add55c718f2776441e4780663",
+		"scripts/prepare-cask-cli.py":            "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
+		"scripts/release-custody.py":             "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
+		"tools/signing/sirsi-sign":               "12829a2eda097571aa6d182ecb46328894e0e9390957649294898461107571ba",
 	}
 	for _, requirement := range releaseContractRequirements {
 		relative := requirement.Path
@@ -265,6 +268,8 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"publication-app-ticket", "scripts/publish-release-assets.py", `["/usr/bin/xcrun", "stapler", "validate", str(app)]`, "publication-app-ticket"},
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
 		{"delegated-client", ".github/workflows/release.yml", `      - name: Select delegated signing client`, "delegated-workflow-signing"},
+		{"main-ancestry-workflow", ".github/workflows/release.yml", `bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
+		{"main-ancestry-helper", "scripts/check-release-main-ancestry.sh", `git merge-base --is-ancestor "$event" "$main"`, "tag-main-ancestry-helper"},
 		{"delegated-enforced", ".github/workflows/release.yml", `[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`, "delegated-workflow-signing"},
 		{"modcache-env", ".github/workflows/release.yml", `      - name: Use release-only module cache`, "delegated-workflow-signing"},
 		{"modcache-preflight", ".github/workflows/release.yml", `bash scripts/ci-private-sdk.sh bash scripts/release-check-modcache.sh`, "delegated-workflow-signing"},
