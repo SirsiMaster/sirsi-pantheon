@@ -94,6 +94,71 @@ func TestMenubarProbeReportsRunnerFailureCause(t *testing.T) {
 	}
 }
 
+func TestMenubarProbeDropsPartialStateOnLaterFailure(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	run := func(_ context.Context, w io.Writer, args ...string) error {
+		calls++
+		switch calls {
+		case 1:
+			_, err := io.WriteString(w, "gui/501 = {\n services = {\n123 0 ai.sirsi.pantheon\n456 0 ai.sirsi.pantheon-menubar\n }\n}\n")
+			return err
+		case 2:
+			_, err := io.WriteString(w, "disabled services = {\n}\n")
+			return err
+		case 3:
+			_, err := io.WriteString(w, args[1]+" = {\n\tpath = /fixture/agent.plist\n\tprogram = /fixture/menubar\n}\n")
+			return err
+		default:
+			return errors.New("private runner detail")
+		}
+	}
+	got, err := InspectMenubarLifecycle(context.Background(), home, 501, run)
+	if calls != 4 || got != (MenubarLifecycleState{}) || err == nil || err.Error() != "launchctl observation unavailable" {
+		t.Fatalf("calls = %d, observation = %+v, error = %v", calls, got, err)
+	}
+}
+
+func TestMenubarProbeCancellationDuringRunner(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	type outcome struct {
+		state MenubarLifecycleState
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		state, err := InspectMenubarLifecycle(ctx, home, 501, func(ctx context.Context, _ io.Writer, _ ...string) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		done <- outcome{state, err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not start")
+	}
+	cancel()
+	select {
+	case got := <-done:
+		if got.state != (MenubarLifecycleState{}) || got.err == nil || got.err.Error() != "launchctl observation canceled" {
+			t.Fatalf("observation = %+v, error = %v", got.state, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not stop after cancellation")
+	}
+}
+
 func TestMenubarServiceDetailRejectsWrongOrAmbiguousIdentity(t *testing.T) {
 	for _, s := range []string{
 		"gui/501/foreign = {\n\tpath = /x\n\tprogram = /y\n}",
