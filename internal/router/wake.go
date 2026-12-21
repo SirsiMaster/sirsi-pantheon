@@ -735,6 +735,9 @@ type consumerRun struct {
 	done chan struct{}
 	err  error
 	tail *ringTail
+	// exitedAt is captured immediately after Wait, before output draining or
+	// queue reads can delay scoring. It is published before done closes.
+	exitedAt time.Time
 	// outputIncomplete means completion could not join the output reader to
 	// EOF. It is published before done closes, like err.
 	outputIncomplete bool
@@ -1152,6 +1155,7 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 	run := &consumerRun{pid: cmd.Process.Pid, done: make(chan struct{}), tail: tail}
 	go func() {
 		run.err = cmd.Wait()
+		run.exitedAt = time.Now()
 		// Wait for the reader before scoring the exit: otherwise a fast failure
 		// can be classified before its final output reaches the tail. Descendants
 		// may retain the pipe, so bound the drain after the consumer exits.
@@ -1587,7 +1591,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			var usageLimited bool
 			if !run.outputIncomplete {
 				providerBlocked, providerErr = observeProviderQuotaExit(agentID, tailText, run.err)
-				ulDetail, ulNext, usageLimited = usageLimitExit(agentID, tailText, run.err)
+				ulDetail, ulNext, usageLimited = usageLimitExitAt(agentID, tailText, run.err, run.exitedAt)
 			}
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()

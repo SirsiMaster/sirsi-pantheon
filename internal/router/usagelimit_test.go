@@ -72,6 +72,59 @@ func TestUsageLimitDetailNamesAccountProviderTextAndRetry(t *testing.T) {
 	}
 }
 
+func TestUsageLimitRetryDeadlineUsesWorkerExitTime(t *testing.T) {
+	exited := time.Now().Add(-2 * time.Hour)
+	_, next, ok := usageLimitExitAt("ul-delayed", liveUsageLimit, errors.New("exit 1"), exited)
+	if !ok || !next.Equal(exited.Add(usageLimitWait)) || !next.Before(time.Now()) {
+		t.Fatalf("delayed scoring extended retry: ok=%v next=%v exit=%v", ok, next, exited)
+	}
+	_, fallback, ok := usageLimitExitAt("ul-unknown-time", liveUsageLimit, errors.New("exit 1"), time.Time{})
+	if !ok || time.Until(fallback) < 59*time.Minute || time.Until(fallback) > 61*time.Minute {
+		t.Fatalf("unknown exit-time fallback: ok=%v next=%v", ok, fallback)
+	}
+}
+
+func TestUsageLimitRetryUsesObservedConsumerExit(t *testing.T) {
+	start := time.Now()
+	run, err := dispatchConsumer(&ResolvedConsumer{
+		Argv: []string{"/bin/sh", "-c", "printf \"You've hit your usage limit.\\n\"; exit 1"},
+		Env:  os.Environ(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("fixture consumer did not exit")
+	}
+	end := time.Now()
+	if run.exitedAt.Before(start) || run.exitedAt.After(end) || run.outputIncomplete {
+		t.Fatalf("exit observation outside fixture lifetime or incomplete output: exit=%v start=%v end=%v incomplete=%v", run.exitedAt, start, end, run.outputIncomplete)
+	}
+	_, next, ok := usageLimitExitAt("ul-child", run.tail.String(), run.err, run.exitedAt)
+	if !ok || !next.Equal(run.exitedAt.Add(usageLimitWait)) {
+		t.Fatalf("consumer exit did not set retry deadline: ok=%v next=%v exit=%v", ok, next, run.exitedAt)
+	}
+}
+
+func TestInformerDelayedUsageScoreDoesNotRestartTheHour(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	exited := time.Now().Add(-2 * time.Hour)
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte(liveUsageLimit))
+	lane := newInformerLane(root, "ul-delayed-informer", &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, exitedAt: exited, depthAtDispatch: 1}
+	lane.scored = false
+	lane.pass(time.Now()) // empty inbox prevents a replacement fixture process
+	if !lane.scored || !lane.next.Equal(exited.Add(usageLimitWait)) {
+		t.Fatalf("delayed score: scored=%v next=%v exit=%v", lane.scored, lane.next, exited)
+	}
+}
+
 func TestUsageLimitPingVerdict(t *testing.T) {
 	now := time.Now()
 	reg := &ThreadRegistry{Threads: map[string]*Thread{"t": {

@@ -55,12 +55,23 @@ func usageLimitLine(tail string) (string, bool) {
 // next allowed dispatch time, and logs one line. It never touches the fruitless
 // count or the durable quota hold; the callers keep them.
 func usageLimitExit(agent, tail string, exitErr error) (detail string, next time.Time, ok bool) {
+	return usageLimitExitAt(agent, tail, exitErr, time.Now())
+}
+
+// usageLimitExitAt bases the retry deadline on the observed child exit, not on
+// a later queue or ledger read that may have delayed scoring. A zero timestamp
+// means the exit time is unknown and retains the existing conservative policy.
+func usageLimitExitAt(agent, tail string, exitErr error, exitedAt time.Time) (detail string, next time.Time, ok bool) {
 	line, ok := usageLimitLine(tail)
 	if !ok || exitErr == nil {
 		return "", time.Time{}, false
 	}
-	log.Printf("lane %s: provider usage limit hit: %s; not counted as fruitless; next dispatch in %s", agent, line, usageLimitWait)
-	return "the account on this Mac is out of usage; provider says: " + line + "; this lane retries hourly by itself", time.Now().Add(usageLimitWait), true
+	if exitedAt.IsZero() {
+		exitedAt = time.Now()
+	}
+	next = exitedAt.Add(usageLimitWait)
+	log.Printf("lane %s: provider usage limit hit: %s; not counted as fruitless; retry deadline %s", agent, line, next.UTC().Format(time.RFC3339))
+	return "the account on this Mac is out of usage; provider says: " + line + "; this lane retries hourly by itself", next, true
 }
 
 func knownExitedFailure(tail string, exitErr error) string {
