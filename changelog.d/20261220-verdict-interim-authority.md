@@ -1,3 +1,1 @@
-### Safety
-
-- Treat learned cleanup go weights as advisory until decision and actor identity can be authenticated; reject owner-named go records and retain recorded refusals. Existing store data is preserved.
+- Record rejection of the incomplete cleanup authority safeguard; it is not a deployable fix.
