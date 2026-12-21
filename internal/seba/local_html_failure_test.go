@@ -55,9 +55,12 @@ func TestGraphRecordsInstalledOutputWhenCleanupFails(t *testing.T) {
 	}
 }
 
-func TestLocalHTMLReportsInstalledWhenStageNotEmpty(t *testing.T) {
+func TestLocalHTMLRejectsNonemptyStage(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "output")
+	if err := os.WriteFile(target, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	secureDir := func(stage string) error {
 		// Simulate an unexpected entry appearing before the directory is secured.
 		if err := os.WriteFile(filepath.Join(stage, "unexpected"), []byte("inert"), 0o600); err != nil {
@@ -66,12 +69,12 @@ func TestLocalHTMLReportsInstalledWhenStageNotEmpty(t *testing.T) {
 		return clearLocalHTMLDirACL(stage)
 	}
 	err := writeLocalHTMLWith(target, "inert output", secureDir, clearLocalHTMLACL, os.Remove)
-	if !errors.Is(err, errHTMLInstalledCleanup) {
-		t.Fatalf("missing installed/cleanup outcome: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "staging directory is not empty") || errors.Is(err, errHTMLInstalledCleanup) {
+		t.Fatalf("expected rejection before install: %v", err)
 	}
 	got, err := os.ReadFile(target)
-	if err != nil || string(got) != "inert output" {
-		t.Fatalf("output not installed: %v", err)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("existing output changed: %v", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 2 {

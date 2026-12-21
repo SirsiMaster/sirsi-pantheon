@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -53,9 +54,14 @@ func clearLocalHTMLACL(f *os.File) error {
 }
 
 func removeMacACL(path string) error {
+	// macOS chmod -N treats -- as a filename. Use an absolute operand.
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve ACL path: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := exec.CommandContext(ctx, "/bin/chmod", "-N", path).Run(); err != nil {
+	if err := exec.CommandContext(ctx, "/bin/chmod", "-N", absolutePath).Run(); err != nil {
 		return fmt.Errorf("remove inherited ACL: %w", err)
 	}
 	return nil
