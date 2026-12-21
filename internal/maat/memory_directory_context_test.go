@@ -427,8 +427,14 @@ func TestReceiptLockChildRejectsNonemptyRoot(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	dir, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
 	cmd.Env = append(os.Environ(), "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD=1", "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT="+root)
+	cmd.ExtraFiles = []*os.File{dir}
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil || err == nil || !strings.Contains(string(output), "isolated fixture root must be empty") {
 		t.Fatalf("nonempty root was not refused: err=%v output=%s", err, output)
@@ -439,15 +445,37 @@ func TestReceiptLockChildRejectsNonemptyRoot(t *testing.T) {
 	}
 }
 
+func TestReceiptLockChildRejectsAmbientChildMode(t *testing.T) {
+	root := privateMemoryStoreRoot(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD=1", "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT="+root)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil || err == nil || (!strings.Contains(string(output), "missing inherited fixture directory") && !strings.Contains(string(output), "fixture path does not match the inherited directory")) {
+		t.Fatalf("ambient child mode was not refused: err=%v output=%s", err, output)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("ambient child mode changed fixture root: entries=%v err=%v", entries, err)
+	}
+}
+
 func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	const childEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD"
 	const rootEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT"
 	if os.Getenv(childEnv) != "1" {
 		root := privateMemoryStoreRoot(t)
+		dir, err := os.Open(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
 		cmd.Env = append(os.Environ(), childEnv+"=1", rootEnv+"="+root)
+		cmd.ExtraFiles = []*os.File{dir}
 		output, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {
 			t.Fatalf("isolated lock fixture timed out: %v", ctx.Err())
@@ -477,16 +505,36 @@ func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Fatal("isolated fixture root must be a private directory")
 	}
-	entries, err := os.ReadDir(root)
+	inherited := os.NewFile(3, "parent-owned-fixture-directory")
+	if inherited == nil {
+		t.Fatal("missing inherited fixture directory")
+	}
+	defer inherited.Close()
+	inheritedInfo, err := inherited.Stat()
+	if err != nil || !os.SameFile(info, inheritedInfo) {
+		t.Fatal("fixture path does not match the inherited directory")
+	}
+	if err := requireOwnedDirectory(int(inherited.Fd()), true); err != nil {
+		t.Fatalf("inherited fixture directory refused: %v", err)
+	}
+	entries, err := readDirectoryNames(int(inherited.Fd()))
 	if err != nil || len(entries) != 0 {
 		t.Fatal("isolated fixture root must be empty")
 	}
-	reader, err := OpenStore(root)
+	readerFD, err := unix.Openat(int(inherited.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openStoreFD(readerFD)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reader.Close() })
-	writer, err := OpenStore(root)
+	writerFD, err := unix.Openat(int(inherited.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := openStoreFD(writerFD)
 	if err != nil {
 		t.Fatal(err)
 	}
