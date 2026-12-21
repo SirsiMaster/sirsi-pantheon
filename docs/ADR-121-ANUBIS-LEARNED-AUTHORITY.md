@@ -25,9 +25,9 @@ Add `internal/verdict` and `sirsi anubis verdict {weigh,record,patterns,learn}`:
    - The owner's answer weighs 10 and a lane's or app's weighs 1. Confidence is Laplace-smoothed.
    - A pattern becomes `go` at 0.90, or 0.98 when the path is sensitive.
    - The most recent `nogo` wins until it is reversed.
-3. **The owning tool is asked first.** Caches with a native clean command get that command named in the verdict. The 24 h recent-write floor still applies to them, and a running build of that tool turns `go` into `defer`.
+3. **The owning tool is asked first.** Known tool-managed paths receive a scope warning; no tool-wide command is authorized by the path verdict. The 24 h recent-write floor still applies to them, and a running build of that tool turns `go` into `defer`.
 4. **Machine learning, plainly meant.** `learn` snapshots the size of each top-level home folder and reports growth between runs. That is how unexplained disk loss, such as the Studio's 148 GB in two days, shows up.
-5. **Decide, don't execute.** The package never deletes. Execution stays with the existing trash-first cleaner and the native commands, so Rule A1's dry-run guarantee is unchanged.
+5. **Decide, don't execute.** The package never deletes. Any separate execution requires its own full-scope safety checks and authorization.
 
 ## Alternatives rejected
 

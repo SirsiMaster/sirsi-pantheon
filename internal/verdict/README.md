@@ -4,7 +4,7 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 
 | Action  | Meaning |
 |---------|---------|
-| `go`    | Authorized. The path may be cleaned, by its tool's own command when `Native` is set. |
+| `go`    | Authorized for the judged path only; tool-wide commands are not authorized. |
 | `nogo`  | Refused, either by the floor or by the most recent recorded verdict. |
 | `ask`   | Not enough learned authority yet. The owner, or the app or lane that owns the path, must answer. |
 | `defer` | Authorized, but the tool that cleans it is running right now. |
@@ -29,11 +29,11 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 
 ## Tool-owned caches
 
-`natives` maps the caches that have their own clean command (Go, npm, pnpm, Homebrew), together with the process pattern that means "busy". To add a tool, add a row: its cache root, its clean command and its busy pattern.
+`natives` maps the caches that have their own clean command (Go, npm, pnpm, Homebrew), together with the process pattern that means "busy". These are hints, not verified command scopes. A verdict on any path, including a listed root, does not authorize a tool-wide command; configuration and affected data must be assessed separately.
 
 ## Contract
 
-- **Read-only.** This package never deletes or moves anything. Callers run the cleaner (`cleaner.DeleteFileReversible`, which moves to Trash) or the native command.
+- **Read-only.** This package never deletes or moves anything. Any separate cleanup requires its own safety checks and authorization.
 - **Injected host reads.** Every host read goes through `Probe` (Rule A16). The fields are per-instance, so the package keeps no package-level mutable state (Rule A21).
 - **Probes fail closed.** A missing tool, a timeout or an error reads as tracked, in use or busy.
 - **Local data only.** `~/.config/anubis/learned/` is created with mode 0700 and its files with 0600. Nothing is uploaded (Rule A11).

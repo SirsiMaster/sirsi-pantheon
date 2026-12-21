@@ -2,11 +2,10 @@ package verdict
 
 import "strings"
 
-// Native is an owning tool's own clean command for its cache. Asking the
-// tool to clean itself is the "question to the owning application": it knows
-// what it still needs, and Busy names the processes that mean "not now".
+// Native identifies a tool-managed path and processes that mean "not now".
+// Command is reference metadata only; its scope is not established by Weigh.
 type Native struct {
-	Path    string // "~/..." root the command cleans
+	Path    string // known path, not a verified command scope
 	Command string
 	Busy    string // pgrep -f pattern; a match defers the clean
 }
@@ -18,8 +17,7 @@ var natives = []Native{
 	{"~/Library/Caches/Homebrew", "brew cleanup -s", `brew (install|upgrade|update|reinstall)`},
 }
 
-// NativeFor returns the tool command that cleans norm, when norm is a
-// tool-managed cache root or inside one.
+// NativeFor identifies a known tool-managed path, not authorization to run its command.
 func NativeFor(norm string) (Native, bool) {
 	for _, n := range natives {
 		if norm == n.Path || strings.HasPrefix(norm, n.Path+"/") {

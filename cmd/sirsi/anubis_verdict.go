@@ -66,8 +66,8 @@ var verdictWeighCmd = &cobra.Command{
 			if v.Pattern != "" {
 				fmt.Printf(" [confidence %.2f of %.2f]", v.Confidence, v.Threshold)
 			}
-			if v.Native != "" {
-				fmt.Printf("\n      cleaned by: %s", v.Native)
+			if v.Advisory != "" {
+				fmt.Printf("\n      advisory: %s", v.Advisory)
 			}
 			fmt.Println()
 		}

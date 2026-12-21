@@ -11,7 +11,7 @@
 //
 // The package decides and records. It never deletes, moves or runs a cleaner:
 // execution stays with the existing cleaner (trash-first) or the owning tool's
-// own clean command, which Weigh names in Verdict.Native.
+// tool-wide commands require separate scope verification and authorization.
 package verdict
 
 import (
@@ -56,7 +56,8 @@ type Verdict struct {
 	Owner      string  `json:"owner,omitempty"`
 	Confidence float64 `json:"confidence"`
 	Threshold  float64 `json:"threshold"`
-	Native     string  `json:"native,omitempty"`
+	Native     string  `json:"native,omitempty"` // reserved; no tool-wide command is authorized
+	Advisory   string  `json:"advisory,omitempty"`
 }
 
 // Probe holds every host read Weigh performs (Rule A16). Fields are per
@@ -86,7 +87,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	}
 	native, hasNative := NativeFor(norm)
 	if hasNative {
-		v.Native = native.Command
+		v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
 	}
 
 	// Stage 1: the floor.

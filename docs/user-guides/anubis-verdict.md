@@ -2,7 +2,7 @@
 
 `sirsi anubis verdict` decides whether a path may be cleaned. It learns from every answer given by you, or by the app or team that owns the path. Over time it learns which cleanups your machine and organization allow, so it only asks about the ones it hasn't seen before.
 
-It never deletes anything itself. Cleaning stays with `sirsi anubis clean`, which moves files to the Trash first, or with the tool's own clean command, which the verdict names.
+It never deletes anything itself. A verdict covers the judged path only. Tool-wide cleaners can affect other paths or a configured cache elsewhere; even a verdict on a known cache root does not verify or authorize their scope. Verify and authorize the full affected scope separately.
 
 ## Commands
 
