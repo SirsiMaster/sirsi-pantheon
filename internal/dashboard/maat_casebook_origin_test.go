@@ -2,10 +2,13 @@ package dashboard
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/casebook"
 )
 
@@ -33,6 +36,7 @@ func TestMaatCasebookRejectsUntrustedBrowserBeforeReading(t *testing.T) {
 		{"wrong-port", func(r *http.Request) { r.Host = "localhost:12345" }},
 		{"cross-site", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }},
 		{"same-site", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") }},
+		{"navigation", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "none") }},
 		{"foreign-origin", func(r *http.Request) { r.Header.Set("Origin", "https://foreign.example") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,6 +59,32 @@ func TestMaatCasebookRejectsUntrustedBrowserBeforeReading(t *testing.T) {
 	}
 }
 
+func TestMaatCasebookActualConfiguredListener(t *testing.T) {
+	ts := httptest.NewUnstartedServer(nil)
+	_, portText, err := net.SplitHostPort(ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{Port: port, MaatHistoryFn: func(context.Context, casebook.HistoryQuery) (casebook.HistorySearchResult, error) {
+		return casebook.HistorySearchResult{}, nil
+	}})
+	ts.Config.Handler = s.handler
+	ts.Start()
+	defer ts.Close()
+	resp, err := ts.Client().Get(ts.URL + maatCasebookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("actual listener status=%d", resp.StatusCode)
+	}
+}
+
 func TestMaatCasebookDoesNotEscapeCloudOrTailnet(t *testing.T) {
 	for name, handler := range map[string]http.Handler{
 		"cloud":   cloudBoardOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("cloud reached casebook") })),
@@ -69,5 +99,40 @@ func TestMaatCasebookDoesNotEscapeCloudOrTailnet(t *testing.T) {
 				t.Fatalf("status=%d headers=%v", w.Code, w.Header())
 			}
 		})
+	}
+}
+
+func TestMaatDecisionsUsesLocalHistoryBoundary(t *testing.T) {
+	reads := 0
+	s := New(Config{MaatDecisionsFn: func(int) ([]maat.Decision, error) {
+		reads++
+		return nil, nil
+	}})
+	for _, change := range []func(*http.Request){
+		func(r *http.Request) { r.Host = "attacker.example:9119"; r.Header.Set("Sec-Fetch-Site", "same-origin") },
+		func(r *http.Request) { r.Header.Set("Origin", "https://foreign.example") },
+		func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "none") },
+	} {
+		r := casebookRequest(maatDecisionsPath)
+		change(r)
+		w := httptest.NewRecorder()
+		s.handler.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || reads != 0 {
+			t.Fatalf("status=%d reads=%d", w.Code, reads)
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handler.ServeHTTP(w, casebookRequest(maatDecisionsPath))
+	if w.Code != http.StatusOK || reads != 1 {
+		t.Fatalf("local status=%d reads=%d", w.Code, reads)
+	}
+	for _, h := range []http.Handler{cloudBoardOnly(s.handler), tailnetOnly(s.handler, nil, false)} {
+		r := casebookRequest(maatDecisionsPath)
+		r.Header.Set(tailnetUserHeader, "user@sirsi.ai")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound || reads != 1 {
+			t.Fatalf("remote status=%d reads=%d", w.Code, reads)
+		}
 	}
 }

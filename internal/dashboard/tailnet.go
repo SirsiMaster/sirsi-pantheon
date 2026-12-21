@@ -55,7 +55,7 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 		// The casebook and retained receipts contain linkable local history. The tailnet
 		// entrance is shared with other signed-in users, so it does not inherit
 		// the workstation-local receipt reader's scope.
-		if r.URL.Path == maatHistoricalReceiptPath || r.URL.Path == maatCasebookPath {
+		if r.URL.Path == maatHistoricalReceiptPath || r.URL.Path == maatCasebookPath || r.URL.Path == maatDecisionsPath {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

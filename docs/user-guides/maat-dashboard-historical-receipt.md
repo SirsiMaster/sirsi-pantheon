@@ -15,7 +15,7 @@ inspect again. Reads are bounded cooperatively; an individual filesystem call
 can still block.
 
 This receipt endpoint is available on the local workstation dashboard only. It
-is not exposed through the tailnet entrance or hosted cloud board. The normal
-dashboard casebook has its own existing visibility and is not made private by
-this projection. The local request header prevents ordinary cross-origin browser
-requests; it is not an authentication credential against other local processes.
+is not exposed through the tailnet entrance or hosted cloud board. The casebook
+and decision history are also restricted to the local dashboard. The receipt
+request header prevents ordinary cross-origin browser requests; it is not an
+authentication credential against other local processes.

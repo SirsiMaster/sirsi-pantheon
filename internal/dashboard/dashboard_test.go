@@ -125,7 +125,9 @@ func TestMaatDecisions_Projection(t *testing.T) {
 	}})
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/api/maat/decisions?limit=3")
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/maat/decisions?limit=3", nil)
+	req.Host = "127.0.0.1:9119"
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +148,9 @@ func TestMaatDecisions_UnavailableIsHonest(t *testing.T) {
 	t.Parallel()
 	ts := testServer(t, Config{})
 	defer ts.Close()
-	resp, err := http.Get(ts.URL + "/api/maat/decisions")
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/maat/decisions", nil)
+	req.Host = "127.0.0.1:9119"
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
