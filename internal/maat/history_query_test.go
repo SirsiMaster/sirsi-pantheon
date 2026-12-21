@@ -148,13 +148,37 @@ func TestQueryHistoryCountsExactEvidenceAcrossKindsOutsideSelectedWindow(t *test
 		Requester: "fixture", Assessed: "same exact evidence under another kind", Determination: "grant",
 		Why: "inert collision", Evidence: target.Evidence})
 	appendHistoryFixtures(t, journal, rows...)
-	page, err := journal.QueryHistory(HistoryQuery{Scope: HistoryScopeSystemOne, QueryKey: "all-kind-collision", Limit: 1,
-		Match: func(decision Decision) bool { return decision.Evidence == target.Evidence }})
-	if err != nil || page.Coverage != HistoryCoverageComplete || len(page.Candidates) != 1 {
-		t.Fatalf("targeted history page: coverage=%q candidates=%d err=%v", page.Coverage, len(page.Candidates), err)
-	}
-	if page.Candidates[0].SystemOneSourceCount != 1 || page.Candidates[0].EvidenceMatchCount != 2 {
-		t.Fatalf("exact evidence counts omitted the old different-kind collision: %+v", page.Candidates[0])
+	for _, rowBudget := range []int{0, 32} {
+		t.Run(strconv.Itoa(rowBudget), func(t *testing.T) {
+			query := HistoryQuery{Scope: HistoryScopeSystemOne, QueryKey: "all-kind-collision", Limit: 1, RowBudget: rowBudget,
+				Match: func(decision Decision) bool { return decision.Evidence == target.Evidence }}
+			partials := 0
+			for calls := 0; calls < 100; calls++ {
+				page, err := journal.QueryHistory(query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if page.Coverage == HistoryCoveragePartial {
+					if len(page.Candidates) != 0 || page.Cursor == "" || page.NextPageCursor != "" {
+						t.Fatalf("partial query exposed results or lost its cursor: %+v", page)
+					}
+					partials++
+					query.Cursor = page.Cursor
+					continue
+				}
+				if page.Coverage != HistoryCoverageComplete || len(page.Candidates) != 1 || page.Candidates[0].Decision.Evidence != target.Evidence {
+					t.Fatalf("targeted history page: %+v", page)
+				}
+				if rowBudget > 0 && partials == 0 {
+					t.Fatal("small row budget did not exercise continuation")
+				}
+				if page.Candidates[0].SystemOneSourceCount != 1 || page.Candidates[0].EvidenceMatchCount != 2 {
+					t.Fatalf("exact evidence counts omitted the old different-kind collision: %+v", page.Candidates[0])
+				}
+				return
+			}
+			t.Fatal("history query did not finish within 100 continuations")
+		})
 	}
 }
 
