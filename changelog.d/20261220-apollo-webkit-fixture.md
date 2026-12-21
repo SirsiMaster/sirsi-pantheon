@@ -1,1 +1,0 @@
-- Stabilize the Apollo WebKit HTTP-error recovery test by holding the fixture in its failure state until the test explicitly requests recovery.

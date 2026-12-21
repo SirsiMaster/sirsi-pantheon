@@ -1,1 +1,0 @@
-- Correct the release supervisor tests to preserve the independent protected-route pin and verify current-source matching on the ordinary route. No release selector or enrollment changes. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.

@@ -1,1 +1,0 @@
-- Fix fresh Ma'at executor payloads inheriting a launching provider session that can override their registered router thread. Existing dispatcher and provider-session resolution remain unchanged. Refs: PANTHEON_RULES.md, ADR-062.

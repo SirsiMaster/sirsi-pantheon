@@ -6,6 +6,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.213] — 2026-12-20
+
+- Log incomplete consumer output in each wake lane so operators can count occurrences over time.
+
+- Report an adopted router consumer's unobservable exit as unknown rather than successful, preserve its observation across quota transitions, and apply bounded uncertainty backoff. The active wake loop publishes before its own replacement or retirement. This does not recover its result or close the controller-death dispatch window.
+
+- Correct the release supervisor tests to preserve the independent protected-route pin and verify current-source matching on the ordinary route. No release selector or enrollment changes. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.
+
+- Bind this checkout's protected v164/v165 selector to its pinned supervisor source snapshot while ordinary releases continue to require the maintained source. Existing tags, host enrollment and signing checks remain unchanged. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.
+
+- Include the protected supervisor source snapshot in the isolated menubar release-contract fixture. Refs: scripts/verify-menubar-release-contract.test.sh, PANTHEON_RULES.md A6.
+
+- Fix fresh Ma'at executor payloads inheriting a launching provider session that can override their registered router thread. Existing dispatcher and provider-session resolution remain unchanged. Refs: PANTHEON_RULES.md, ADR-062.
+
+- Stabilize the Apollo WebKit HTTP-error recovery test by holding the fixture in its failure state until the test explicitly requests recovery.
+
 ## [0.24.212] — 2026-12-20
 
 - Router usage-limit retry timing starts when the current controller observes a worker exit, reducing additional wait when a queue check is delayed. Sleep can extend the wait; restart recovery is unchanged.
