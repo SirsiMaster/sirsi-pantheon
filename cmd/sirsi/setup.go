@@ -171,6 +171,7 @@ type setupJSONReport struct {
 	SupervisorOK    bool                       `json:"supervisor_installed"`
 	BinaryPath      string                     `json:"binary_path"`
 	Ready           bool                       `json:"ready"`
+	ReadinessScope  string                     `json:"readiness_scope"`
 }
 
 func runSetup(_ *cobra.Command, _ []string) error {
@@ -410,7 +411,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		}
 	}
 	if missingRequired == 0 && fdaOK {
-		output.Success("  Pantheon is ready. Try:  sirsi scan")
+		output.Success("  Required dependencies and Full Disk Access are ready. Review the surface results above; try: sirsi scan")
 		return nil
 	}
 	output.Warn("  Setup incomplete:")
@@ -431,6 +432,7 @@ func runSetupJSON() error {
 		FullDiskAccess: setup.FullDiskAccessGranted(),
 		SupervisorOK:   setup.SupervisorInstalled(),
 		BinaryPath:     setup.BinaryPath(),
+		ReadinessScope: "required_dependencies_and_full_disk_access",
 	}
 	if runtime.GOOS == "darwin" {
 		repoRoot, _ := router.FindRepoRoot()

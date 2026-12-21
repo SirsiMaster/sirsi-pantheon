@@ -5,3 +5,4 @@
 - Verify that an uncertain agent-file sync prevents launchd bootstrap and that a second installer attempt preserves the existing file rather than replaying the operation.
 - Check the published agent file's pinned identity and contents immediately before bootstrap; this remains a point-in-time check, not an atomic launchd handoff.
 - Refuse menu-bar installation, launch, quarantine and unquarantine when HOME does not match the current account, before creating lifecycle lock state or requesting a stop. The account check does not establish GUI-session identity or fence later filesystem changes.
+- Scope setup's readiness wording and JSON `readiness_scope` to required dependencies and Full Disk Access; surface installation results still need separate review.
