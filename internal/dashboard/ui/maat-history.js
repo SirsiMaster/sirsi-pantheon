@@ -45,6 +45,16 @@
   if(p.mode==='detail'){if(!v||typeof v.id!=='string'||!Number.isInteger(v.revision))throw new Error('Invalid retained detail');return}
   if(!v||!Array.isArray(v.items)||!Number.isInteger(v.total)||v.total<0)throw new Error('Invalid archive page');
  }
+ function receiptReference(c){
+  const r=c&&c.failure_memory_receipt,d=/^[0-9a-f]{64}$/;
+  if(!r||!d.test(r.receipt_sha256||'')||!d.test(r.action_sha256||'')||!d.test(r.registry_sha256||'')||!r.store_binding||r.store_binding.state!=='initialized')return null;
+  const expected='maat-failure-memory:receipt-sha256='+r.receipt_sha256+';action-sha256='+r.action_sha256+';registry-sha256='+r.registry_sha256;
+  return c.kind==='failure memory preflight'&&c.evidence===expected?r:null;
+ }
+ function validateReceipt(v,c){
+  const r=receiptReference(c);
+  if(!r||!v||v.schema!=='sirsi.maat.historical-receipt-projection.v1'||v.receipt_sha256!==r.receipt_sha256||v.action_manifest_sha256!==r.action_sha256||v.registry_snapshot_sha256!==r.registry_sha256||v.historical_decision!==c.determination||v.freshness!=='historical'||v.action_authorized!==false||v.details_withheld!==true||!['same','changed','unverifiable'].includes(v.registry_relation)||typeof v.read_at_utc!=='string'||!v.read_at_utc||typeof v.evaluated_at_utc!=='string'||!v.evaluated_at_utc)throw new Error('Receipt unavailable or unverifiable');
+ }
  function element(tag,text,parent){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(parent)parent.appendChild(e);return e}
  function button(parent,text,action,disabled){const b=element('button',text,parent);b.type='button';b.disabled=!!disabled;b.onclick=action;return b}
  function input(form,label,name,values){const l=element('label',label+' ',form);let e;
@@ -116,7 +126,8 @@
   return JSON.stringify(copy,null,2);
  }
  function mount(parent){
-  const root=element('div',undefined,parent);let disposed=false;
+  const root=element('div',undefined,parent);let disposed=false,receiptAbort=null,receiptGeneration=0,receiptPanel=null;
+  function cancelReceipt(){receiptGeneration++;if(receiptAbort)receiptAbort.abort();receiptAbort=null;receiptPanel=null}
   const cases=section(root,"Ma’at recorded history — read only");
   const cf=element('form',undefined,cases),cq=input(cf,'Search','q'),ck=input(cf,'Kind/category','kind');
   const cs=input(cf,'Status','status',['','open','resolved']),scope=input(cf,'Scope','scope',['all','system-one']);
@@ -124,7 +135,7 @@
   const cb=element('div',undefined,cases);let caseRead;
   const caseParams=()=>({q:cq.value,kind:ck.value,status:cs.value,scope:scope.value,limit:50});
   function caseRender(s){
-   cb.replaceChildren();if(s.error){status(cb,'Unavailable: '+s.error);button(cb,'Retry',()=>caseRead.start(s.params||caseParams(),s.requestCursor));button(cb,'Restart query',()=>caseRead.start(caseParams()));return}
+   cancelReceipt();cb.replaceChildren();if(s.error){status(cb,'Unavailable: '+s.error);button(cb,'Retry',()=>caseRead.start(s.params||caseParams(),s.requestCursor));button(cb,'Restart query',()=>caseRead.start(caseParams()));return}
    if(s.busy)status(cb,'Reading bounded history…');if(!s.data)return;
    const v=s.data,h=v.history,invalid=v.journal_integrity&&v.journal_integrity.invalid_count||0;
    status(cb,'Coverage: '+h.coverage+' · counts: '+(h.count_scope||'unavailable')+' · this page '+v.cases.length+' cases');
@@ -138,6 +149,20 @@
     v.cases.forEach(c=>{const row=element('article',undefined,cb);element('h4',(c.priority||'normal')+' · '+c.status+' · '+c.category,row);
      element('p',c.why||c.determination,row);element('p',caseBasis(c),row);element('p','Evidence: '+(c.evidence||'none recorded'),row);
      const d=element('details',undefined,row);element('summary','Recorded case and same-snapshot links',d);element('pre',caseReceiptJSON(c),d);
+     if(receiptReference(c)&&typeof h.snapshot==='string'&&h.snapshot)button(row,'View historical receipt',async()=>{
+      if(receiptAbort)receiptAbort.abort();if(receiptPanel)receiptPanel.remove();
+      const mine=++receiptGeneration;receiptAbort=new AbortController();const signal=receiptAbort.signal;
+      const panel=element('div',undefined,row);receiptPanel=panel;status(panel,'Reading historical receipt…');
+      try{
+       const query=new URLSearchParams({evidence:c.evidence,snapshot:h.snapshot});
+       const response=await fetch('/api/maat/historical-receipt?'+query.toString(),{signal,cache:'no-store',headers:{'X-Sirsi-Receipt-Read':'1'}});
+       if(response.status===409)throw new Error('snapshot_changed');
+       if(!response.ok)throw new Error('unavailable');const value=await response.json();validateReceipt(value,c);
+       if(disposed||mine!==receiptGeneration||signal.aborted)return;
+       panel.replaceChildren();status(panel,'Historical only · no action authorized · this digest identifies the original receipt, not this redacted projection.');
+       element('pre',JSON.stringify(value,null,2),panel);
+      }catch(e){if(disposed||mine!==receiptGeneration||signal.aborted)return;panel.replaceChildren();status(panel,e.message==='snapshot_changed'?'History changed. Restart the history query before inspecting this receipt.':'Historical receipt unavailable or unverifiable. The case is unchanged.');}
+     },s.busy);
     });
    }
    const next=cursor(v);if(next)button(cb,h.coverage==='partial'?'Continue scan':'Load older',()=>caseRead.start(s.params,next),s.busy);
@@ -178,7 +203,7 @@
   knowledgeRead=createRead(fetch.bind(globalThis),'/api/maat/knowledge',knowledgeRender,validateKnowledge);
   kf.onsubmit=e=>{e.preventDefault();knowledgeRead.start(knowledgeParams())};kf.oninput=()=>knowledgeRead.invalidate();kf.onchange=()=>knowledgeRead.invalidate();
   caseRead.start(caseParams());knowledgeRead.start(knowledgeParams());
-  return function(){if(disposed)return;disposed=true;caseRead.dispose();knowledgeRead.dispose();root.remove()};
+  return function(){if(disposed)return;disposed=true;cancelReceipt();caseRead.dispose();knowledgeRead.dispose();root.remove()};
  }
- return {createRead,validateCases,validateKnowledge,caseBasis,caseReceiptJSON,mount};
+ return {createRead,validateCases,validateKnowledge,receiptReference,validateReceipt,caseBasis,caseReceiptJSON,mount};
 });
