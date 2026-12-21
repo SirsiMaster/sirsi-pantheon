@@ -214,6 +214,9 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 			case HoldQuarantine:
 				res.Detail += " (no fresh attended session visible in this view)"
 			}
+			if l.LastOutcome == OutcomeExitUnknown {
+				res.Detail += "; adopted consumer exit status and output unavailable"
+			}
 		case l != nil && l.LastOutcome == OutcomeRelay:
 			res.Verdict = VerdictHeld
 			res.Detail = "the consumer cannot reach the router relay: " + trimDetail(l.LastDetail)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -412,6 +413,188 @@ func TestAdoptedConsumerExitIsScoredBeforeReplacement(t *testing.T) {
 	}
 	if outcome != string(OutcomeExitUnknown) {
 		t.Fatalf("adopted consumer exit was not reported unknown before replacement: lane outcome %q, want %q", outcome, OutcomeExitUnknown)
+	}
+}
+
+func TestAdoptedExitPublishedBeforeFastReplacementOrRetirement(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(strconv.FormatBool(retired), func(t *testing.T) {
+			SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+			defer SetLoadAvgFn(nil)
+			hermeticDispatchDir(t)
+			logPath := filepath.Join(t.TempDir(), "fired")
+			script := recordingConsumer(t, logPath, 0)
+			root := wakeTestRoot(t, AgentConfig{ID: "adopt-publish", Type: "worker", Consumer: ConsumerConfig{Command: []string{script, consumerAgentPlaceholder}}})
+			sendItem(t, root, "adopt-publish", "work")
+			prev := exec.Command("sleep", "1")
+			if err := prev.Start(); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = prev.Wait() }()
+			writeConsumerPIDFile(root, "adopt-publish", prev.Process.Pid, getPIDStartFn()(prev.Process.Pid))
+			entered, release := make(chan struct{}), make(chan struct{})
+			notified := false
+			ctx := context.WithValue(context.Background(), adoptedExitHeartbeatKey{}, func(update HeartbeatUpdate) error {
+				if !notified && update.Lane != nil && update.Lane.LastOutcome == OutcomeExitUnknown {
+					notified = true
+					close(entered)
+					<-release
+				}
+				return nil
+			})
+			ctx = context.WithValue(ctx, wakeImageReplacementKey{}, func() bool { return retired })
+			ctx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- RunWakeLoop(ctx, root, "adopt-publish", 80*time.Millisecond) }()
+			defer cancel()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("exit not scored")
+			}
+			if n := len(consumerLines(t, logPath)); n != 0 {
+				t.Fatalf("replacement before publication: %d", n)
+			}
+			close(release)
+			if retired {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("retired controller did not yield")
+				}
+			} else {
+				mustAwaitConsumerLines(t, logPath, 1)
+			}
+			reg, err := LoadThreadRegistry(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, row := range reg.Threads {
+				if row.AgentID == "adopt-publish" && row.Lane != nil && row.Lane.LastOutcome == OutcomeExitUnknown {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("unknown outcome was not published at boundary")
+			}
+			cancel()
+			if !retired {
+				<-done
+			}
+		})
+	}
+}
+
+func TestAdoptedExitPublicationFailureHoldsReplacementAndRetirement(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(strconv.FormatBool(retired), func(t *testing.T) {
+			SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+			defer SetLoadAvgFn(nil)
+			hermeticDispatchDir(t)
+			logPath := filepath.Join(t.TempDir(), "fired")
+			script := recordingConsumer(t, logPath, 0)
+			root := wakeTestRoot(t, AgentConfig{ID: "adopt-fail", Type: "worker", Consumer: ConsumerConfig{Command: []string{script, consumerAgentPlaceholder}}})
+			sendItem(t, root, "adopt-fail", "work")
+			prev := exec.Command("sleep", "1")
+			if err := prev.Start(); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = prev.Wait() }()
+			writeConsumerPIDFile(root, "adopt-fail", prev.Process.Pid, getPIDStartFn()(prev.Process.Pid))
+			var available atomic.Bool
+			failure := make(chan struct{}, 8)
+			ctx := context.WithValue(context.Background(), adoptedExitHeartbeatKey{}, func(update HeartbeatUpdate) error {
+				if update.Lane != nil && update.Lane.LastOutcome == OutcomeExitUnknown && !available.Load() {
+					select {
+					case failure <- struct{}{}:
+					default:
+					}
+					return errors.New("fixture publication unavailable")
+				}
+				return nil
+			})
+			ctx = context.WithValue(ctx, wakeImageReplacementKey{}, func() bool { return retired })
+			ctx, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() { done <- RunWakeLoop(ctx, root, "adopt-fail", 40*time.Millisecond) }()
+			defer cancel()
+			for i := 0; i < 2; i++ {
+				select {
+				case <-failure:
+				case <-time.After(5 * time.Second):
+					t.Fatal("publication failure not retried")
+				}
+			}
+			if n := len(consumerLines(t, logPath)); n != 0 {
+				t.Fatalf("replacement started during publication failure: %d", n)
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("controller exited before publication recovered: %v", err)
+			default:
+			}
+			available.Store(true)
+			if retired {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("retired controller did not recover")
+				}
+			} else {
+				mustAwaitConsumerLines(t, logPath, 1)
+				cancel()
+				<-done
+			}
+		})
+	}
+}
+
+func TestAdoptedExitPreservesDurableQuota(t *testing.T) {
+	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+	defer SetLoadAvgFn(nil)
+	hermeticDispatchDir(t)
+	root := wakeTestRoot(t, AgentConfig{ID: "adopt-quota", Type: "worker", Consumer: ConsumerConfig{Command: []string{"/bin/true", consumerAgentPlaceholder}}})
+	sendItem(t, root, "adopt-quota", "work")
+	if err := recordProviderQuota("adopt-quota"); err != nil {
+		t.Fatal(err)
+	}
+	prev := exec.Command("sleep", "1")
+	if err := prev.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = prev.Wait() }()
+	writeConsumerPIDFile(root, "adopt-quota", prev.Process.Pid, getPIDStartFn()(prev.Process.Pid))
+	ctx := context.WithValue(context.Background(), wakeImageReplacementKey{}, func() bool { return true })
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := RunWakeLoop(ctx, root, "adopt-quota", 40*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range reg.Threads {
+		if row.AgentID == "adopt-quota" && row.Lane != nil {
+			found = true
+			if row.Lane.LastOutcome != OutcomeProviderQuota || !row.Lane.LastProgressAt.IsZero() {
+				t.Fatalf("quota or progress corrupted: %+v", row.Lane)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no published lane")
+	}
+	if blocked, err := providerQuotaBlocked("adopt-quota"); err != nil || !blocked {
+		t.Fatalf("quota hold lost: %v, %v", blocked, err)
 	}
 }
 

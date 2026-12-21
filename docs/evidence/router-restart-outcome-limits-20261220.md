@@ -2,8 +2,15 @@
 
 An adopted consumer has no wait handle or captured output in the replacement
 controller. Its disappearance is not proof of a successful exit. The wake loop
-now reports `exit_unknown`; the informer logs the same limitation. Existing
-admission and progress/backoff decisions are unchanged.
+now reports `exit_unknown`; the informer logs the same limitation. Both
+dispatchers apply bounded uncertainty backoff without counting an unknown exit
+as a fruitless run. Observed durable action still resets prior failure counts.
+The wake loop publishes the report before replacement or retirement; failed
+publication holds both until a subsequent heartbeat succeeds. An existing
+durable provider quota remains the higher-priority lane report and dispatch gate.
+This is a wake-loop-local publication barrier: a separately running informer
+has its own scoring and admission and does not wait for that heartbeat. The
+backoff counters are process-local and reset on controller restart.
 
 This is not restart-outcome recovery. A controller can die after launching and
 before publishing its PID marker; either dispatcher can then admit a duplicate.

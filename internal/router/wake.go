@@ -777,6 +777,18 @@ type consumerRun struct {
 	ledgerBase *laneLedger
 }
 
+type adoptedExitHeartbeatKey struct{}
+
+func publishWakeHeartbeat(ctx context.Context, root, thread string, update HeartbeatUpdate) error {
+	if hook, ok := ctx.Value(adoptedExitHeartbeatKey{}).(func(HeartbeatUpdate) error); ok {
+		if err := hook(update); err != nil {
+			return err
+		}
+	}
+	_, err := Heartbeat(root, thread, update)
+	return err
+}
+
 // observe compares the inbox and task load with the previous snapshot and latches acted
 // on a close (id gone), a new acknowledgement, or more leased tasks.
 func (r *consumerRun) observe(items []work.Item, tl TaskLoad) {
@@ -1477,7 +1489,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			lane.LastOutcome = OutcomeNoneYet
 		}
 		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
-		if _, herr := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
+		if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,
 		}); herr != nil {
@@ -1589,7 +1601,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			var ulDetail string
 			var ulNext time.Time
 			var usageLimited bool
-			if !run.outputIncomplete {
+			if run.done != nil && !run.outputIncomplete {
 				providerBlocked, providerErr = observeProviderQuotaExit(agentID, tailText, run.err)
 				ulDetail, ulNext, usageLimited = usageLimitExitAt(agentID, tailText, run.err, run.exitedAt)
 			}
@@ -1600,7 +1612,18 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
 			unknownOutput := run.outputIncomplete
-			if run.acted || madeProgress(run.depthAtDispatch, depth) {
+			if run.done == nil {
+				if run.acted {
+					fruitless, uncertain = 0, 0
+					lane.LastProgressAt = time.Now().UTC()
+				}
+				nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
+				if !quotaBlocked {
+					lane.LastOutcome = OutcomeExitUnknown
+					lane.LastDetail = "adopted consumer exited; exit status and output unavailable"
+					lane.LastOutcomeAt = time.Now().UTC()
+				}
+			} else if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
 				uncertain = 0
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), ""
@@ -1660,10 +1683,21 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					"backing off %s (%d consecutive)", agentID, run.depthAtDispatch, depth, wait, fruitless)
 			}
 			if run.done == nil {
-				// A replacement controller cannot wait on a process it did not start.
-				// Death establishes neither success nor failure, even if work moved.
-				lane.LastOutcome = OutcomeExitUnknown
-				lane.LastDetail = "adopted consumer exited; exit status and output unavailable"
+				// Publish before retirement or replacement; on failure the next tick's
+				// ordinary heartbeat retries before either action is permitted.
+				lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
+				if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{Status: status, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime}); herr != nil {
+					log.Printf("wake-loop %s: adopted exit heartbeat FAILED; dispatch held: %v", agentID, herr)
+					if errors.Is(herr, ErrHeartbeatThreadUnavailable) {
+						return fmt.Errorf("wake-loop %s lost its observer registration: %w", agentID, herr)
+					}
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-tick.C:
+						continue
+					}
+				}
 			}
 		}
 		if retiredImage {
