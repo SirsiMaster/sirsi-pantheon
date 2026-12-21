@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,7 +119,10 @@ func (s *Store) PreviewLocalPreventionDisposition(key, headKey, bodySHA, caseEvi
 	if err != nil {
 		return LocalPreventionDispositionPreview{}, err
 	}
-	row, found, err := j.FindByEvidence("failure memory preflight", caseEvidence)
+	row, found, err := j.findByEvidenceContext(s.readContextOrBackground(), "failure memory preflight", caseEvidence)
+	if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+		return LocalPreventionDispositionPreview{}, ctxErr
+	}
 	if err != nil || !found || row.FailureMemoryReceipt == nil || row.FailureMemoryReceipt.StoreBinding != s.receiptBinding() {
 		return LocalPreventionDispositionPreview{}, errors.New("maat memory: captured local Casebook receipt is missing or foreign")
 	}
@@ -199,7 +203,10 @@ func (s *Store) localDispositionRecords(intent localDispositionIntent) (localDis
 	if err != nil {
 		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, err
 	}
-	row, found, err := j.FindByEvidence("failure memory preflight", origin)
+	row, found, err := j.findByEvidenceContext(s.readContextOrBackground(), "failure memory preflight", origin)
+	if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, ctxErr
+	}
 	if err != nil || !found || row.FailureMemoryReceipt == nil || row.FailureMemoryReceipt.StoreBinding != s.receiptBinding() {
 		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, errors.New("maat memory: originating Casebook custody is unavailable")
 	}
@@ -314,7 +321,7 @@ func (s *Store) readDispositionPlanLocked(digest string) (LocalPreventionDisposi
 	if !validDigest(digest) {
 		return p, errors.New("maat memory: invalid disposition plan digest")
 	}
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return p, err
 	}
@@ -340,7 +347,10 @@ func (s *Store) readDispositionIntentLocked(digest string) (localDispositionInte
 		return i, err
 	}
 	p, err := s.readDispositionPlanLocked(digest)
-	if err != nil || i.Schema != "sirsi.maat.local-prevention-disposition-intent.v1" || i.PlanSHA256 != digest || digestEqual(i.Plan, p) != nil || i.ConfirmedAtUTC.Before(p.ReviewedAtUTC) || i.ConfirmedAtUTC.Sub(p.ReviewedAtUTC) > 2*time.Minute || i.Host == "" || len(i.Host) > 256 {
+	if err != nil {
+		return i, fmt.Errorf("maat memory: read disposition plan: %w", err)
+	}
+	if i.Schema != "sirsi.maat.local-prevention-disposition-intent.v1" || i.PlanSHA256 != digest || digestEqual(i.Plan, p) != nil || i.ConfirmedAtUTC.Before(p.ReviewedAtUTC) || i.ConfirmedAtUTC.Sub(p.ReviewedAtUTC) > 2*time.Minute || i.Host == "" || len(i.Host) > 256 {
 		return i, errors.New("maat memory: local consent intent does not match its exact retained plan")
 	}
 	return i, nil
@@ -419,7 +429,7 @@ func (s *Store) resumeLocalDispositionLocked(intent localDispositionIntent) (Loc
 	}
 	// Re-read the exact chain with only this known uncommitted event omitted.
 	// Every other event remains subject to committed custody and chain checks.
-	data, err := readExact(s.incidentFD, p.IncidentKey+".json")
+	data, err := s.readExact(s.incidentFD, p.IncidentKey+".json")
 	if err != nil {
 		return receipt, err
 	}
@@ -480,13 +490,13 @@ func (s *Store) localEventsForDispositionLocked(expected *LocalPreventionEvent) 
 	if expected == nil {
 		return s.localEventsLocked()
 	}
-	names, err := readDirectoryNames(s.transitionFD)
+	names, err := s.readDirectoryNames(s.transitionFD)
 	if err != nil {
 		return nil, err
 	}
 	events := []LocalPreventionEvent{}
 	for _, name := range names {
-		data, err := readExact(s.transitionFD, name)
+		data, err := s.readExact(s.transitionFD, name)
 		if err != nil {
 			return nil, err
 		}
@@ -522,7 +532,7 @@ func (s *Store) verifyLocalOwnerDispositionProofLocked(e LocalPreventionEvent) e
 	if err := s.verifyEvidence(e.EvidenceSHA256); err != nil {
 		return err
 	}
-	data, err := readExact(s.evidenceFD, e.EvidenceSHA256)
+	data, err := s.readExact(s.evidenceFD, e.EvidenceSHA256)
 	if err != nil {
 		return err
 	}
@@ -535,23 +545,36 @@ func (s *Store) verifyLocalOwnerDispositionProofLocked(e LocalPreventionEvent) e
 		return err
 	}
 	expected, event, _, _, err := s.localDispositionRecords(intent)
-	if err != nil || event == nil || digestEqual(expected, proof) != nil || digestEqual(*event, e) != nil {
+	if err != nil {
+		return fmt.Errorf("maat memory: read local disposition records: %w", err)
+	}
+	if event == nil || digestEqual(expected, proof) != nil || digestEqual(*event, e) != nil {
 		return errors.New("maat memory: local event does not bind its exact explicit owner consent")
 	}
 	j, err := NewDefaultDecisionJournal()
 	if err != nil {
 		return err
 	}
-	return strictLocalOwnerConclusionReadback(j, proof.OwnerReview, proof.OwnerAcceptance)
+	return strictLocalOwnerConclusionReadbackContext(s.readContextOrBackground(), j, proof.OwnerReview, proof.OwnerAcceptance)
 }
 
 func (s *Store) pendingLocalDispositionsLocked(exclude string) ([]string, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	return s.pendingLocalDispositionsLockedContext(s.readContextOrBackground(), exclude)
+}
+
+// Typed disposition and decision-journal reads remain synchronous; check the
+// context between records without weakening their existing custody checks.
+func (s *Store) pendingLocalDispositionsLockedContext(ctx context.Context, exclude string) ([]string, error) {
+	s = s.readView(ctx)
+	names, err := readDirectoryNamesContext(ctx, s.attemptsFD)
 	if err != nil {
 		return nil, err
 	}
 	pending := []string{}
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if strings.HasSuffix(name, ".disposition-v1.json") {
 			digest := strings.TrimSuffix(name, ".disposition-v1.json")
 			intent, err := s.readDispositionIntentLocked(digest)
@@ -579,10 +602,16 @@ func (s *Store) pendingLocalDispositionsLocked(exclude string) ([]string, error)
 			if err != nil {
 				return nil, err
 			}
-			if ok, err := decisionEvidenceReadback(j.Path, projection); err != nil || !ok {
+			if ok, err := decisionEvidenceReadbackContext(ctx, j.Path, projection); err != nil || !ok {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
 				return nil, errors.New("maat memory: completed disposition projection is unavailable")
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return pending, nil
 }
@@ -607,7 +636,7 @@ func (s *Store) resumeDispositionIntentLocked(digest string) (localDispositionIn
 		return i, errors.New("maat memory: invalid consent recovery digest")
 	}
 	leaf := digest + ".disposition-v1.json"
-	data, err := readExact(s.attemptsFD, leaf)
+	data, err := s.readExact(s.attemptsFD, leaf)
 	if err != nil {
 		return i, err
 	}
@@ -623,7 +652,7 @@ func (s *Store) resumeDispositionIntentLocked(digest string) (localDispositionIn
 		return i, err
 	}
 	expected, _ := json.Marshal(intent)
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if err != nil || !bytes.Equal(expected, prepared) {
 		return i, errors.New("maat memory: consent recovery requires its exact prepared target")
 	}
@@ -664,7 +693,7 @@ func (s *Store) InspectLocalPreventionRecovery(key string) (LocalPreventionRecov
 	if _, err := s.verifyWriteJournal(); err == nil {
 		result.RegistryState = "verified"
 	}
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return result, err
 	}
@@ -674,7 +703,7 @@ func (s *Store) InspectLocalPreventionRecovery(key string) (LocalPreventionRecov
 			if !validDigest(digest) {
 				return result, errors.New("maat memory: malformed consent reference")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := s.readExact(s.attemptsFD, name)
 			if err != nil {
 				return result, err
 			}
@@ -693,12 +722,12 @@ func (s *Store) InspectLocalPreventionRecovery(key string) (LocalPreventionRecov
 			if err != nil {
 				return result, err
 			}
-			prepared, err := readExact(s.writesFD, writeIntent.Key+".prepared.json")
+			prepared, err := s.readExact(s.writesFD, writeIntent.Key+".prepared.json")
 			expectedIntent, _ := json.Marshal(writeIntent)
 			if err != nil || !bytes.Equal(prepared, expectedIntent) {
 				return result, errors.New("maat memory: recovery candidate has no exact prepared consent tuple")
 			}
-			if complete, err := readExact(s.attemptsFD, digest+".disposition-complete-v1.json"); err == nil && s.verifyCommittedBytes("attempts", digest+".disposition-complete-v1.json", complete) == nil {
+			if complete, err := s.readExact(s.attemptsFD, digest+".disposition-complete-v1.json"); err == nil && s.verifyCommittedBytes("attempts", digest+".disposition-complete-v1.json", complete) == nil {
 				_, _, projection, expected, err := s.localDispositionRecords(i)
 				if err != nil {
 					return result, err
@@ -725,7 +754,7 @@ func (s *Store) InspectLocalPreventionRecovery(key string) (LocalPreventionRecov
 }
 
 func (s *Store) localDispositionHistoryLocked(key string) ([]LocalPreventionDispositionReceipt, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return nil, err
 	}

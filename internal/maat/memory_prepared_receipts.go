@@ -54,7 +54,7 @@ func (s *Store) InspectPreparedPreflightReceipt() (*PreparedPreflightReceipt, er
 		return nil, err
 	}
 	defer s.unlock()
-	names, err := readDirectoryNames(s.writesFD)
+	names, err := s.readDirectoryNames(s.writesFD)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +63,7 @@ func (s *Store) InspectPreparedPreflightReceipt() (*PreparedPreflightReceipt, er
 		if !strings.HasSuffix(name, ".prepared.json") {
 			continue
 		}
-		raw, err := readExact(s.writesFD, name)
+		raw, err := s.readExact(s.writesFD, name)
 		if err != nil {
 			return nil, err
 		}
@@ -71,7 +71,7 @@ func (s *Store) InspectPreparedPreflightReceipt() (*PreparedPreflightReceipt, er
 		if json.Unmarshal(raw, &intent) != nil || intent.validate() != nil || name != intent.Key+".prepared.json" {
 			return nil, errors.New("maat memory: unverifiable prepared receipt custody")
 		}
-		if _, err := readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
+		if _, err := s.readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -92,7 +92,7 @@ func (s *Store) InspectPreparedPreflightReceipt() (*PreparedPreflightReceipt, er
 }
 
 func (s *Store) inspectPreparedReceiptLocked(digest string) (*PreparedPreflightReceipt, error) {
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *Store) inspectPreparedReceiptLocked(digest string) (*PreparedPreflightR
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if err != nil || !bytes.Equal(prepared, expected) {
 		return nil, errors.New("maat memory: exact prepared receipt intent unavailable")
 	}

@@ -8,6 +8,7 @@ package maat
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -417,6 +418,13 @@ func (j *FileDecisionJournal) AppendIdempotent(decision Decision) error {
 }
 
 func decisionEvidenceReadback(path string, expected Decision) (bool, error) {
+	return decisionEvidenceReadbackContext(context.Background(), path, expected)
+}
+
+func decisionEvidenceReadbackContext(ctx context.Context, path string, expected Decision) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -432,7 +440,13 @@ func decisionEvidenceReadback(path string, expected Decision) (bool, error) {
 		return false, err
 	}
 	found := false
-	for lineNumber := 1; scanner.Scan(); lineNumber++ {
+	for lineNumber := 1; ; lineNumber++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if !scanner.Scan() {
+			break
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
@@ -461,6 +475,9 @@ func decisionEvidenceReadback(path string, expected Decision) (bool, error) {
 	}
 	if err := scanner.Err(); err != nil {
 		return false, fmt.Errorf("maat decision journal: readback scan: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return found, nil
 }
@@ -516,14 +533,21 @@ func (j *FileDecisionJournal) Recent(limit int) ([]Decision, error) {
 // journal. It is for recovering an exact durable claim whose row may no longer
 // be in the ordinary recent-window projection; it never mutates the ledger.
 func (j *FileDecisionJournal) FindByEvidence(kind, evidence string) (Decision, bool, error) {
+	return j.findByEvidenceContext(context.Background(), kind, evidence)
+}
+
+func (j *FileDecisionJournal) findByEvidenceContext(ctx context.Context, kind, evidence string) (Decision, bool, error) {
 	var found Decision
-	ok, err := j.scanStrict(func(d Decision) bool {
+	ok, err := j.scanStrictContext(ctx, func(d Decision) bool {
 		if d.Kind == kind && d.Evidence == evidence {
 			found = d
 			return true
 		}
 		return false
 	})
+	if err != nil {
+		return Decision{}, false, err
+	}
 	return found, ok, err
 }
 
@@ -564,6 +588,13 @@ func (j *FileDecisionJournal) HasRelatedEvidence(kind, evidence string) (bool, e
 }
 
 func (j *FileDecisionJournal) scanStrict(match func(Decision) bool) (bool, error) {
+	return j.scanStrictContext(context.Background(), match)
+}
+
+func (j *FileDecisionJournal) scanStrictContext(ctx context.Context, match func(Decision) bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if j == nil || strings.TrimSpace(j.Path) == "" {
 		return false, fmt.Errorf("maat decision journal: empty path")
 	}
@@ -582,7 +613,13 @@ func (j *FileDecisionJournal) scanStrict(match func(Decision) bool) (bool, error
 	scanner := bufio.NewScanner(io.LimitReader(file, maxAppendOnceJournalBytes+1))
 	scanner.Buffer(make([]byte, 4096), 256*1024)
 	found := false
-	for line := 1; scanner.Scan(); line++ {
+	for line := 1; ; line++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if !scanner.Scan() {
+			break
+		}
 		text := strings.TrimSpace(scanner.Text())
 		if text == "" {
 			continue
@@ -598,6 +635,9 @@ func (j *FileDecisionJournal) scanStrict(match func(Decision) bool) (bool, error
 	}
 	if err := scanner.Err(); err != nil {
 		return false, fmt.Errorf("maat decision journal: strict lookup history exceeds its bound or is unreadable")
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	return found, nil
 }

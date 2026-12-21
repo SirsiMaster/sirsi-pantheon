@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -237,14 +238,21 @@ func retainExactLocalOwnerAcceptance(j *FileDecisionJournal, review, acceptance 
 	})
 }
 func strictLocalOwnerConclusionReadback(j *FileDecisionJournal, review, acceptance Decision) error {
+	return strictLocalOwnerConclusionReadbackContext(context.Background(), j, review, acceptance)
+}
+
+func strictLocalOwnerConclusionReadbackContext(ctx context.Context, j *FileDecisionJournal, review, acceptance Decision) error {
 	for _, decision := range []Decision{review, acceptance} {
-		if ok, err := decisionEvidenceReadback(j.Path, decision); err != nil || !ok {
+		if ok, err := decisionEvidenceReadbackContext(ctx, j.Path, decision); err != nil || !ok {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return fmt.Errorf("maat memory: exact local owner conclusion bytes are unavailable")
 		}
 	}
 	count := 0
 	conflict := false
-	_, err := j.scanStrict(func(d Decision) bool {
+	_, err := j.scanStrictContext(ctx, func(d Decision) bool {
 		if d.Kind == "diagnostic owner acceptance" && d.ResolutionFor == review.Evidence {
 			count++
 			if digestEqual(d, acceptance) != nil {
@@ -254,6 +262,9 @@ func strictLocalOwnerConclusionReadback(j *FileDecisionJournal, review, acceptan
 		return false
 	})
 	if err != nil || count != 1 || conflict {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("maat memory: owner review has duplicate or conflicting conclusions")
 	}
 	return nil

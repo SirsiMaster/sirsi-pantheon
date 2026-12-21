@@ -189,13 +189,14 @@ type ResourceContent struct {
 
 // Server is the MCP server that handles JSON-RPC messages over stdio.
 type Server struct {
-	mu           sync.Mutex
-	initialized  bool
-	tools        []Tool
-	toolHandlers map[string]ToolHandler
-	resources    []Resource
-	resHandlers  map[string]ResourceHandler
-	logger       *log.Logger
+	mu                  sync.Mutex
+	initialized         bool
+	tools               []Tool
+	toolHandlers        map[string]ToolHandler
+	contextToolHandlers map[string]ContextToolHandler
+	resources           []Resource
+	resHandlers         map[string]ResourceHandler
+	logger              *log.Logger
 	// Identity advertised in the initialize handshake. Empty fields fall
 	// back to the package ServerName/ServerVersion constants (Anubis).
 	name         string
@@ -206,15 +207,21 @@ type Server struct {
 // ToolHandler is a function that handles a tool call.
 type ToolHandler func(args map[string]interface{}) (*ToolResult, error)
 
+// ContextToolHandler receives the lifetime of the serving connection. It
+// does not by itself implement MCP cancellation notifications or hard I/O
+// deadlines; handlers must cooperate with cancellation.
+type ContextToolHandler func(context.Context, map[string]interface{}) (*ToolResult, error)
+
 // ResourceHandler is a function that provides resource content.
 type ResourceHandler func() (*ResourceContent, error)
 
 // NewServer creates a new MCP server with the standard Anubis tools and resources.
 func NewServer() *Server {
 	s := &Server{
-		toolHandlers: make(map[string]ToolHandler),
-		resHandlers:  make(map[string]ResourceHandler),
-		logger:       log.New(os.Stderr, "[anubis-mcp] ", log.LstdFlags),
+		toolHandlers:        make(map[string]ToolHandler),
+		contextToolHandlers: make(map[string]ContextToolHandler),
+		resHandlers:         make(map[string]ResourceHandler),
+		logger:              log.New(os.Stderr, "[anubis-mcp] ", log.LstdFlags),
 	}
 
 	// Register tools
@@ -234,12 +241,13 @@ func NewServer() *Server {
 // a logPrefix like "[sirsi-gemma] " for stderr.
 func NewBareServer(name, version, instructions, logPrefix string) *Server {
 	return &Server{
-		toolHandlers: make(map[string]ToolHandler),
-		resHandlers:  make(map[string]ResourceHandler),
-		logger:       log.New(os.Stderr, logPrefix, log.LstdFlags),
-		name:         name,
-		version:      version,
-		instructions: instructions,
+		toolHandlers:        make(map[string]ToolHandler),
+		contextToolHandlers: make(map[string]ContextToolHandler),
+		resHandlers:         make(map[string]ResourceHandler),
+		logger:              log.New(os.Stderr, logPrefix, log.LstdFlags),
+		name:                name,
+		version:             version,
+		instructions:        instructions,
 	}
 }
 
@@ -247,6 +255,16 @@ func NewBareServer(name, version, instructions, logPrefix string) *Server {
 func (s *Server) RegisterTool(tool Tool, handler ToolHandler) {
 	s.tools = append(s.tools, tool)
 	s.toolHandlers[tool.Name] = handler
+	delete(s.contextToolHandlers, tool.Name)
+}
+
+// RegisterContextTool retains compatibility with direct legacy handler calls
+// while providing connection lifetime to the actual server dispatch.
+func (s *Server) RegisterContextTool(tool Tool, handler ContextToolHandler) {
+	s.RegisterTool(tool, func(args map[string]interface{}) (*ToolResult, error) {
+		return handler(context.Background(), args)
+	})
+	s.contextToolHandlers[tool.Name] = handler
 }
 
 // RegisterResource adds a resource to the server.
@@ -316,7 +334,7 @@ func (s *Server) serveContext(ctx context.Context, reader *bufio.Reader, writer 
 			continue
 		}
 
-		resp := s.handleRequest(&req)
+		resp := s.handleRequestContext(ctx, &req)
 		if resp != nil {
 			if terminalIO {
 				if err := writeResponseChecked(writer, *resp); err != nil {
@@ -348,7 +366,7 @@ func writeResponseChecked(writer io.Writer, resp Response) error {
 }
 
 // handleRequest routes a request to the appropriate handler.
-func (s *Server) handleRequest(req *Request) *Response {
+func (s *Server) handleRequestContext(ctx context.Context, req *Request) *Response {
 	s.logger.Printf("→ %s", req.Method)
 
 	switch req.Method {
@@ -367,7 +385,7 @@ func (s *Server) handleRequest(req *Request) *Response {
 	case "tools/list":
 		return s.handleToolsList(req)
 	case "tools/call":
-		return s.handleToolsCall(req)
+		return s.handleToolsCallContext(ctx, req)
 	case "resources/list":
 		return s.handleResourcesList(req)
 	case "resources/read":
@@ -442,6 +460,10 @@ func (s *Server) handleToolsList(req *Request) *Response {
 
 // handleToolsCall executes a tool and returns the result.
 func (s *Server) handleToolsCall(req *Request) *Response {
+	return s.handleToolsCallContext(context.Background(), req)
+}
+
+func (s *Server) handleToolsCallContext(ctx context.Context, req *Request) *Response {
 	var params ToolCallParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return &Response{
@@ -470,7 +492,13 @@ func (s *Server) handleToolsCall(req *Request) *Response {
 
 	s.logger.Printf("  Calling tool: %s", params.Name)
 
-	result, err := handler(params.Arguments)
+	var result *ToolResult
+	var err error
+	if contextHandler, ok := s.contextToolHandlers[params.Name]; ok {
+		result, err = contextHandler(ctx, params.Arguments)
+	} else {
+		result, err = handler(params.Arguments)
+	}
 	if err != nil {
 		return &Response{
 			JSONRPC: "2.0",

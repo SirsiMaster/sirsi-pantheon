@@ -301,7 +301,7 @@ func decodeDiagnosticCanonical(raw []byte, v any) error {
 }
 func (s *Store) readDiagnosticIntentLocked(id string) (DiagnosticRecordIntent, error) {
 	var intent DiagnosticRecordIntent
-	raw, err := readExact(s.attemptsFD, id+diagnosticIntentSuffix)
+	raw, err := s.readExact(s.attemptsFD, id+diagnosticIntentSuffix)
 	if err != nil {
 		return intent, err
 	}
@@ -312,7 +312,7 @@ func (s *Store) readDiagnosticIntentLocked(id string) (DiagnosticRecordIntent, e
 	if err != nil || digest != id || intent.Receipt.Action != diagnosticScope() || intent.Receipt.ActionSHA256 != id || intent.Receipt.StoreBinding != s.receiptBinding() {
 		return intent, errors.New("maat diagnostic: intent scope/store differs")
 	}
-	receiptBytes, err := readExact(s.evidenceFD, intent.Receipt.ReceiptSHA256)
+	receiptBytes, err := s.readExact(s.evidenceFD, intent.Receipt.ReceiptSHA256)
 	if err != nil {
 		return intent, err
 	}
@@ -328,7 +328,7 @@ func (s *Store) readDiagnosticIntentLocked(id string) (DiagnosticRecordIntent, e
 }
 func (s *Store) readDiagnosticResultLocked(id string) (DiagnosticRecordResult, error) {
 	var result DiagnosticRecordResult
-	raw, err := readExact(s.attemptsFD, id+diagnosticResultSuffix)
+	raw, err := s.readExact(s.attemptsFD, id+diagnosticResultSuffix)
 	if err != nil {
 		return result, err
 	}
@@ -388,7 +388,7 @@ func (s *Store) validateDiagnosticRecordLeafLocked(name string) error {
 	return err
 }
 func (s *Store) diagnosticIntentsLocked() (map[string]DiagnosticRecordIntent, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +415,7 @@ func (s *Store) diagnosticIntentsLocked() (map[string]DiagnosticRecordIntent, er
 // Inspection may admit only one exact diagnostic RESULT write as pending;
 // every other WAL target still verifies. It returns identity, never success.
 func (s *Store) diagnosticPendingResultLocked() (string, string, error) {
-	names, err := readDirectoryNames(s.writesFD)
+	names, err := s.readDirectoryNames(s.writesFD)
 	if err != nil {
 		return "", "", err
 	}
@@ -424,7 +424,7 @@ func (s *Store) diagnosticPendingResultLocked() (string, string, error) {
 		if !strings.HasSuffix(name, ".prepared.json") {
 			continue
 		}
-		raw, err := readExact(s.writesFD, name)
+		raw, err := s.readExact(s.writesFD, name)
 		if err != nil {
 			return "", "", err
 		}
@@ -432,7 +432,7 @@ func (s *Store) diagnosticPendingResultLocked() (string, string, error) {
 		if decodeDiagnosticCanonical(raw, &intent) != nil || intent.validate() != nil || name != intent.Key+".prepared.json" {
 			return "", "", errors.New("maat diagnostic: invalid prepared metadata")
 		}
-		if _, err := readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
+		if _, err := s.readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", "", err

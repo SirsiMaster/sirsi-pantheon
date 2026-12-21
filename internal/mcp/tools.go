@@ -49,6 +49,8 @@ func registerTools(s *Server) {
 		},
 	}, handleMaatCasebook)
 
+	registerMaatHistoricalReceiptTool(s)
+
 	s.RegisterTool(Tool{
 		Name:        "maat_knowledge",
 		Description: "Read Ma'at's sensitivity-filtered local knowledge projection. It is the same retained view shown by the Ma'at knowledge command, not a Seshat ingestion endpoint. Read-only: it cannot ingest, export, change, or disclose withheld records.",
