@@ -850,7 +850,7 @@ func (s *Store) preflightBoundLockedContext(ctx context.Context, action Scope, m
 				receipt.Decision = PreflightUnverifiable
 				return receipt, errors.New("maat memory: unsupported legacy terminal on a local prevention family")
 			}
-			head, _, err := s.localFamilyLocked(i, localEvents)
+			head, _, err := s.localFamilyLockedContext(ctx, i, localEvents)
 			if err != nil {
 				receipt.Decision = PreflightUnverifiable
 				return receipt, err
@@ -908,12 +908,12 @@ func (s *Store) preflightBoundLockedContext(ctx context.Context, action Scope, m
 		receipt.RecoveryReference = "maat-recovery:" + hex.EncodeToString(recoveryDigest[:])
 	}
 	if action == localWatchScope() {
-		if _, err := s.pendingLivenessWatchAttemptLocked(); err == nil {
+		if _, err := s.pendingLivenessWatchAttemptLockedContext(ctx); err == nil {
 			guardErr = errors.Join(guardErr, errors.New("maat memory: unresolved local action/intake/projection; inspect and reconcile without replay"))
 		} else if !errors.Is(err, ErrNoIncompleteLivenessWatchAttempt) {
 			guardErr = errors.Join(guardErr, err)
 		}
-		if debts, err := s.pendingLocalDispositionsLocked(""); err != nil {
+		if debts, err := s.pendingLocalDispositionsLockedContext(ctx, ""); err != nil {
 			guardErr = errors.Join(guardErr, err)
 		} else if len(debts) > 0 {
 			guardErr = errors.Join(guardErr, errors.New("maat memory: local owner disposition projection debt requires data-only reconciliation"))

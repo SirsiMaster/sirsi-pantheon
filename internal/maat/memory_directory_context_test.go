@@ -155,6 +155,80 @@ func TestPreflightRegistryContextPreservesDecisionAndCancels(t *testing.T) {
 		t.Fatalf("canceled registry must not pass: decision=%q err=%v", got.Decision, err)
 	}
 }
+
+func TestLocalFamilyContextPreservesProofAndCancels(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	view, err := f.store.ReadLivenessFailure(f.intake.IncidentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	want, wantChain, err := f.store.localFamilyLocked(view.Incident, view.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &cancelAfterChecks{remaining: 100000}
+	got, gotChain, err := f.store.localFamilyLockedContext(probe, view.Incident, view.Events)
+	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotChain, wantChain) {
+		t.Fatalf("local family parity: got=%+v want=%+v err=%v", got, want, err)
+	}
+	checks := 100000 - probe.remaining
+	if checks < 4 {
+		t.Fatalf("expected cooperative checks through the read, got %d", checks)
+	}
+	got, gotChain, err = f.store.localFamilyLockedContext(&cancelAfterChecks{remaining: checks / 2}, view.Incident, view.Events)
+	if !errors.Is(err, context.Canceled) || got != (LocalPreventionHead{}) || gotChain != nil {
+		t.Fatalf("canceled family must not return partial state: got=%+v chain=%+v err=%v", got, gotChain, err)
+	}
+}
+
+func TestPendingLivenessContextPreservesAttemptAndCancels(t *testing.T) {
+	f := beginLocalLifecycleFixture(t)
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	want, err := f.store.pendingLivenessWatchAttemptLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.store.pendingLivenessWatchAttemptLockedContext(context.Background())
+	if err != nil || !reflect.DeepEqual(got, want) || got.ID != f.attempt.ID {
+		t.Fatalf("pending attempt parity: got=%+v want=%+v err=%v", got, want, err)
+	}
+	probe := &cancelAfterChecks{remaining: 100000}
+	if _, err := f.store.verifyWriteJournalAllowContext(probe, ""); err != nil {
+		t.Fatal(err)
+	}
+	checksInJournal := 100000 - probe.remaining
+	got, err = f.store.pendingLivenessWatchAttemptLockedContext(&cancelAfterChecks{remaining: checksInJournal + 5})
+	if !errors.Is(err, context.Canceled) || got.ID != "" {
+		t.Fatalf("canceled attempt read must not return partial state: got=%+v err=%v", got, err)
+	}
+}
+
+func TestPendingDispositionsContextPreservesResultAndCancels(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	want, err := f.store.pendingLocalDispositionsLocked("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.store.pendingLocalDispositionsLockedContext(context.Background(), "")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("pending disposition parity: got=%v want=%v err=%v", got, want, err)
+	}
+	got, err = f.store.pendingLocalDispositionsLockedContext(&cancelAfterChecks{remaining: 5}, "")
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("canceled disposition scan must not return partial state: got=%v err=%v", got, err)
+	}
+}
 func (*cancelAfterChecks) Value(any) any { return nil }
 
 func TestReadDirectoryNamesContext(t *testing.T) {

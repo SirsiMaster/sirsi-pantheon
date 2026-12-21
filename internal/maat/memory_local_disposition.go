@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -546,12 +547,21 @@ func (s *Store) verifyLocalOwnerDispositionProofLocked(e LocalPreventionEvent) e
 }
 
 func (s *Store) pendingLocalDispositionsLocked(exclude string) ([]string, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	return s.pendingLocalDispositionsLockedContext(context.Background(), exclude)
+}
+
+// Typed disposition and decision-journal reads remain synchronous; check the
+// context between records without weakening their existing custody checks.
+func (s *Store) pendingLocalDispositionsLockedContext(ctx context.Context, exclude string) ([]string, error) {
+	names, err := readDirectoryNamesContext(ctx, s.attemptsFD)
 	if err != nil {
 		return nil, err
 	}
 	pending := []string{}
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if strings.HasSuffix(name, ".disposition-v1.json") {
 			digest := strings.TrimSuffix(name, ".disposition-v1.json")
 			intent, err := s.readDispositionIntentLocked(digest)
@@ -583,6 +593,9 @@ func (s *Store) pendingLocalDispositionsLocked(exclude string) ([]string, error)
 				return nil, errors.New("maat memory: completed disposition projection is unavailable")
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return pending, nil
 }

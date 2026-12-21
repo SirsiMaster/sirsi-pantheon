@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -125,14 +126,23 @@ func (s *Store) localEventsLocked() ([]LocalPreventionEvent, error) {
 }
 
 func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (LocalPreventionHead, []LocalPreventionEvent, error) {
+	return s.localFamilyLockedContext(context.Background(), i, events)
+}
+
+// Context checks here are cooperative: deeper proof readers and individual
+// filesystem calls do not yet support interruption.
+func (s *Store) localFamilyLockedContext(ctx context.Context, i Incident, events []LocalPreventionEvent) (LocalPreventionHead, []LocalPreventionEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return LocalPreventionHead{}, nil, err
+	}
 	if !localManagedWatchIncident(i) || i.Status != IncidentActive || i.validate() != nil {
 		return LocalPreventionHead{}, nil, errors.New("maat memory: unsupported local incident family")
 	}
-	data, err := readExact(s.incidentFD, i.Key+".json")
+	data, err := readExactContext(ctx, s.incidentFD, i.Key+".json")
 	if err != nil {
 		return LocalPreventionHead{}, nil, err
 	}
-	if err := s.verifyCommittedBytes("incidents", i.Key+".json", data); err != nil {
+	if err := s.verifyCommittedBytesContext(ctx, "incidents", i.Key+".json", data); err != nil {
 		return LocalPreventionHead{}, nil, err
 	}
 	bodyDigest, err := digestCompactBytes(data)
@@ -142,7 +152,7 @@ func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (Lo
 	if err := s.verifyEligibleLocalProofLocked(i.EvidenceSHA256, i.Key); err != nil {
 		return LocalPreventionHead{}, nil, err
 	}
-	proofBytes, err := readExact(s.evidenceFD, i.EvidenceSHA256)
+	proofBytes, err := readExactContext(ctx, s.evidenceFD, i.EvidenceSHA256)
 	if err != nil {
 		return LocalPreventionHead{}, nil, err
 	}
@@ -154,6 +164,9 @@ func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (Lo
 	children := map[string]LocalPreventionEvent{}
 	count := 0
 	for _, event := range events {
+		if err := ctx.Err(); err != nil {
+			return LocalPreventionHead{}, nil, err
+		}
 		if event.IncidentKey == i.Key {
 			if _, exists := children[event.PredecessorEventKey]; exists {
 				return head, nil, errors.New("maat memory: forked local prevention chain")
@@ -165,6 +178,9 @@ func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (Lo
 	chain := []LocalPreventionEvent{}
 	visited := map[string]bool{head.Key: true}
 	for {
+		if err := ctx.Err(); err != nil {
+			return LocalPreventionHead{}, nil, err
+		}
 		event, exists := children[head.Key]
 		if !exists {
 			break
@@ -187,6 +203,9 @@ func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (Lo
 				return head, nil, err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return LocalPreventionHead{}, nil, err
+		}
 		encoded, err := json.Marshal(event)
 		if err != nil {
 			return head, nil, err
@@ -201,6 +220,9 @@ func (s *Store) localFamilyLocked(i Incident, events []LocalPreventionEvent) (Lo
 	}
 	if len(chain) != count {
 		return head, nil, errors.New("maat memory: local prevention chain has an orphan or foreign predecessor")
+	}
+	if err := ctx.Err(); err != nil {
+		return LocalPreventionHead{}, nil, err
 	}
 	return head, chain, nil
 }

@@ -1,6 +1,7 @@
 package maat
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -253,20 +254,33 @@ func (s *Store) PendingLivenessWatchAttempt() (LivenessWatchAttempt, error) {
 }
 
 func (s *Store) pendingLivenessWatchAttemptLocked() (LivenessWatchAttempt, error) {
-	if _, err := s.verifyWriteJournal(); err != nil {
+	return s.pendingLivenessWatchAttemptLockedContext(context.Background())
+}
+
+func (s *Store) pendingLivenessWatchAttemptLockedContext(ctx context.Context) (LivenessWatchAttempt, error) {
+	if _, err := s.verifyWriteJournalAllowContext(ctx, ""); err != nil {
 		return LivenessWatchAttempt{}, fmt.Errorf("maat memory: attempt history is unverifiable: %w", err)
 	}
-	return s.pendingLivenessWatchAttemptRowsLocked()
+	return s.pendingLivenessWatchAttemptRowsLockedContext(ctx)
 }
 
 func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	return s.pendingLivenessWatchAttemptRowsLockedContext(context.Background())
+}
+
+// Nested typed-record validators remain synchronous; cancellation is
+// cooperative between records and cannot interrupt an individual syscall.
+func (s *Store) pendingLivenessWatchAttemptRowsLockedContext(ctx context.Context) (LivenessWatchAttempt, error) {
+	names, err := readDirectoryNamesContext(ctx, s.attemptsFD)
 	if err != nil {
 		return LivenessWatchAttempt{}, err
 	}
 	started := map[string]LivenessWatchAttempt{}
 	outcomes := map[string]LivenessWatchOutcome{}
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		switch {
 		case isDiagnosticRecordLeaf(name):
 			if err := s.validateDiagnosticRecordLeafLocked(name); err != nil {
@@ -277,7 +291,7 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 			if !validUUID(id) {
 				return LivenessWatchAttempt{}, errors.New("maat memory: malformed liveness-watch attempt namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := readExactContext(ctx, s.attemptsFD, name)
 			if err != nil {
 				return LivenessWatchAttempt{}, err
 			}
@@ -291,7 +305,7 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 			if !validUUID(id) {
 				return LivenessWatchAttempt{}, errors.New("maat memory: malformed liveness-watch outcome namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := readExactContext(ctx, s.attemptsFD, name)
 			if err != nil {
 				return LivenessWatchAttempt{}, err
 			}
@@ -316,6 +330,9 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 	}
 	var pending *LivenessWatchAttempt
 	for id, attempt := range started {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		if outcome, ok := outcomes[id]; ok {
 			if err := validateLivenessOutcome(outcome, attempt); err != nil {
 				return LivenessWatchAttempt{}, err
@@ -341,9 +358,15 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 		pending = &attempt
 	}
 	for id := range outcomes {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		if _, ok := started[id]; !ok {
 			return LivenessWatchAttempt{}, errors.New("maat memory: outcome has no matching attempt")
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return LivenessWatchAttempt{}, err
 	}
 	if pending == nil {
 		return LivenessWatchAttempt{}, ErrNoIncompleteLivenessWatchAttempt
