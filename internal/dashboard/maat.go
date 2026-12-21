@@ -12,6 +12,8 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/knowledge"
 )
 
+const maatCasebookPath = "/api/maat/casebook"
+
 // apiMaatDecisions exposes recorded Ma'at assessments for the dashboard's
 // drill-down view. It has no write verb and never turns a factual record into
 // an authorization.
@@ -39,8 +41,13 @@ func (s *Server) apiMaatDecisions(w http.ResponseWriter, r *http.Request) {
 // intentionally a GET-only read model over the decision journal: it does not
 // calculate policy, make a reservation, or create authorization.
 func (s *Server) apiMaatCasebook(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		writeError(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.localReceiptAuthority(r.Host) || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "same-origin") || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host) {
+		maatReadError(w, http.StatusForbidden, "casebook_request_forbidden")
 		return
 	}
 	query, parseErr := parseMaatHistoryHTTP(r)

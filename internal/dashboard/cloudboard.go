@@ -19,7 +19,7 @@ var cloudBoardPrefixes = []string{"/assets/", "/api/router/v1/"}
 
 func cloudBoardOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == maatHistoricalReceiptPath {
+		if r.URL.Path == maatHistoricalReceiptPath || r.URL.Path == maatCasebookPath {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		// The ledger-edit API is the one write path; it checks identity and origin itself (boardact.go).

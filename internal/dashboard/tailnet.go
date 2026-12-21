@@ -52,10 +52,10 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 			http.Error(w, "this console admits signed-in sirsi.ai tailnet users only", http.StatusForbidden)
 			return
 		}
-		// The retained receipt contains linkable local history. The tailnet
+		// The casebook and retained receipts contain linkable local history. The tailnet
 		// entrance is shared with other signed-in users, so it does not inherit
 		// the workstation-local receipt reader's scope.
-		if r.URL.Path == maatHistoricalReceiptPath {
+		if r.URL.Path == maatHistoricalReceiptPath || r.URL.Path == maatCasebookPath {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

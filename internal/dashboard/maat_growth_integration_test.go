@@ -38,7 +38,7 @@ func TestDiskGrowthAdvisoryDashboardProjection(t *testing.T) {
 		return casebook.SearchHistory(journal, q)
 	}})
 	rec := httptest.NewRecorder()
-	s.apiMaatCasebook(rec, httptest.NewRequest(http.MethodGet, "/api/maat/casebook", nil))
+	s.apiMaatCasebook(rec, casebookRequest("/api/maat/casebook"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("dashboard status=%d body=%s", rec.Code, rec.Body.String())
 	}
