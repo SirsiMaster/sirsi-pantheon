@@ -61,6 +61,9 @@ func (r *gitRepoRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]jack
 }
 
 func (r *gitRepoRule) Clean(ctx context.Context, findings []jackal.Finding, opts jackal.CleanOptions) (*jackal.CleanResult, error) {
+	if !opts.DryRun && !opts.Confirm {
+		return nil, fmt.Errorf("clean requires either --dry-run or --confirm flag")
+	}
 	result := &jackal.CleanResult{}
 	for _, f := range findings {
 		if r.cleanFn != nil {
