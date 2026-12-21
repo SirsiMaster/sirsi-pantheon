@@ -32,7 +32,7 @@ func TestHistoricalReceiptCanonicalReaderAndIdentity(t *testing.T) {
 	calls := 0
 	runner := RunnerFunc(func(_ context.Context, verb string, args ...string) ([]byte, error) {
 		calls++
-		if verb != "maat" || strings.Join(args, "|") != "failure-memory|receipt|--sha256|"+digest {
+		if verb != "maat" || strings.Join(args, "|") != "failure-memory|receipt|--sha256|"+digest+"|--no-wait" {
 			t.Fatalf("unexpected arguments: %s %v", verb, args)
 		}
 		return raw, nil
@@ -229,6 +229,11 @@ func TestMaatFullFrameEscapesCaseAndReaderErrors(t *testing.T) {
 	frame := strings.Join(app.render(), "\n")
 	if strings.Contains(frame, "\x1b[31m") || !strings.Contains(frame, "operation�[31m") || !strings.Contains(frame, "next�[31m") {
 		t.Fatalf("unsafe or missing case frame: %q", frame)
+	}
+	s.receiptError = "receipt failure\x1b[31m"
+	frame = strings.Join(app.render(), "\n")
+	if strings.Contains(frame, "\x1b[31m") || !strings.Contains(frame, "receipt failure�[31m") {
+		t.Fatalf("unsafe or missing receipt error frame: %q", frame)
 	}
 	s.maatState, s.maatErr = stateError, errors.New("child stderr\x1b[31m")
 	frame = strings.Join(app.render(), "\n")

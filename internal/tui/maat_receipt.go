@@ -50,7 +50,7 @@ func readHistoricalReceipt(ctx context.Context, runner Runner, c maatCase) (maat
 	if err = ctx.Err(); err != nil {
 		return read, err
 	}
-	raw, err := runner.RunJSON(ctx, "maat", "failure-memory", "receipt", "--sha256", identity.receipt)
+	raw, err := runner.RunJSON(ctx, "maat", "failure-memory", "receipt", "--sha256", identity.receipt, "--no-wait")
 	if err != nil {
 		return read, errors.New("historical receipt unavailable")
 	}
@@ -63,7 +63,16 @@ func readHistoricalReceipt(ctx context.Context, runner Runner, c maatCase) (maat
 	}
 	r := read.Receipt
 	digest, err := r.Digest()
-	if err != nil || digest != identity.receipt || read.ReceiptSHA256 != identity.receipt || read.Schema != maat.PreflightReceiptReadSchema || r.Schema != "sirsi.maat.failure-memory.v1" || r.ActionManifestSHA256 != identity.action || r.RegistrySnapshotSHA256 != identity.registry || read.Freshness != "historical" || read.ActionAuthorized || read.ReadAtUTC.IsZero() || r.EvaluatedAtUTC.IsZero() || (read.RegistryRelation != "same" && read.RegistryRelation != "changed" && read.RegistryRelation != "unverifiable") || (r.RegistrySnapshotVersion != 0 && r.RegistrySnapshotVersion != 2) || (string(r.Decision) != "pass" && string(r.Decision) != "reject" && string(r.Decision) != "unverifiable") || string(r.Decision) != c.Determination || r.Action.Component != c.Resource || r.Action.Profile != c.Affected || r.Action.Operation != c.Assessed {
+	identityMismatch := err != nil || digest != identity.receipt || read.ReceiptSHA256 != identity.receipt ||
+		read.Schema != maat.PreflightReceiptReadSchema || r.Schema != "sirsi.maat.failure-memory.v1" ||
+		r.ActionManifestSHA256 != identity.action || r.RegistrySnapshotSHA256 != identity.registry
+	invalidHistory := read.Freshness != "historical" || read.ActionAuthorized || read.ReadAtUTC.IsZero() || r.EvaluatedAtUTC.IsZero() ||
+		(read.RegistryRelation != "same" && read.RegistryRelation != "changed" && read.RegistryRelation != "unverifiable") ||
+		(r.RegistrySnapshotVersion != 0 && r.RegistrySnapshotVersion != 2) ||
+		(string(r.Decision) != "pass" && string(r.Decision) != "reject" && string(r.Decision) != "unverifiable")
+	caseMismatch := string(r.Decision) != c.Determination || r.Action.Component != c.Resource ||
+		r.Action.Profile != c.Affected || r.Action.Operation != c.Assessed
+	if identityMismatch || invalidHistory || caseMismatch {
 		return maat.PreflightReceiptRead{}, errors.New("historical receipt identity mismatch or unverifiable")
 	}
 	binding := read.StoreBinding
