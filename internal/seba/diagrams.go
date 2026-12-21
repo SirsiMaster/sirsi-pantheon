@@ -2,15 +2,15 @@
 //
 // 𓇽 Seba Diagram Engine — Multi-Format Architectural Mapping
 //
-// Generates real, usable Mermaid diagrams from live project analysis:
+// Generates Mermaid diagrams from architecture templates and project analysis:
 //   - Divine Hierarchy (deity relationships & governance)
 //   - Data Flow (per-deity and per-application)
 //   - Module Dependency Map (Go import graph)
-//   - Memory Architecture (Thoth knowledge flow)
+//   - Memory Architecture (Ma'at knowledge and Thoth session memory)
 //   - Governance Cycle (Ma'at → Isis → Thoth loop)
 //   - CI/CD Pipeline
 //
-// All diagrams are generated from live filesystem scanning — never hardcoded.
+// Some diagrams use fixed architecture templates; others scan the project.
 //
 // Usage:
 //
@@ -120,8 +120,8 @@ func generateHierarchy() (*DiagramResult, error) {
         Thoth["𓁟 Thoth<br/>Memory & Knowledge"]
         Maat["𓆄 Ma'at<br/>Truth & Governance"]
         Isis["𓆄 Isis<br/>The Healer"]
-        Seshat["𓁆 Seshat<br/>The Scribe"]
     end
+    Seshat["𓁆 Seshat<br/>Legacy ingestion adapter"]
 
     subgraph MachineGods["𓀰 Machine Gods — Infrastructure & OS"]
         Horus["𓂀 Horus<br/>The Eye"]
@@ -140,7 +140,7 @@ func generateHierarchy() (*DiagramResult, error) {
     Maat -->|"weighs"| Isis
     Isis -->|"heals"| Thoth
     Thoth -->|"records"| Net
-    Seshat -->|"bridges"| Thoth
+    Seshat -->|"compatibility input"| Maat
 
     Horus -->|"manifest"| Anubis
     Horus -->|"manifest"| Ka
@@ -213,8 +213,6 @@ func generateDataFlow(projectRoot string) (*DiagramResult, error) {
 		case "seba":
 			sb.WriteString(fmt.Sprintf("    %s --> Network\n", id))
 			sb.WriteString(fmt.Sprintf("    %s --> FS\n", id))
-		case "seshat":
-			sb.WriteString(fmt.Sprintf("    %s --> Config\n", id))
 		}
 	}
 
@@ -242,12 +240,11 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 	// Classify modules into pillars
 	pillars := map[string][]string{
 		"Anubis": {"cleaner", "guard", "jackal", "ka", "mirror", "horus", "ignore", "sight", "stealth"},
-		"Ma'at":  {"maat", "isis", "scales"},
+		"Ma'at":  {"maat", "isis", "scales", "seshat"},
 		"Thoth":  {"thoth", "brain", "logging"},
 		"Hapi":   {"hapi", "yield", "profile"},
 		"Seba":   {"seba", "scarab", "osiris"},
-		"Seshat": {"seshat", "mcp"},
-		"Core":   {"output", "platform", "updater", "neith"},
+		"Core":   {"output", "platform", "updater", "neith", "mcp"},
 	}
 
 	pillarOf := map[string]string{}
@@ -267,14 +264,18 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 		pillarModules[p] = append(pillarModules[p], m)
 	}
 
-	pillarOrder := []string{"Anubis", "Ma'at", "Thoth", "Hapi", "Seba", "Seshat", "Core", "Other"}
+	pillarOrder := []string{"Anubis", "Ma'at", "Thoth", "Hapi", "Seba", "Core", "Other"}
 	for _, p := range pillarOrder {
 		mods, ok := pillarModules[p]
 		if !ok || len(mods) == 0 {
 			continue
 		}
 		sort.Strings(mods)
-		sb.WriteString(fmt.Sprintf("    subgraph %s\n", p))
+		if p == "Ma'at" {
+			sb.WriteString("    subgraph MaatPillar[\"Ma'at\"]\n")
+		} else {
+			sb.WriteString(fmt.Sprintf("    subgraph %s\n", p))
+		}
 		for _, m := range mods {
 			sb.WriteString(fmt.Sprintf("        %s[\"%s\"]\n", m, m))
 		}
@@ -295,12 +296,12 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 
 	return &DiagramResult{
 		Type:    DiagramModules,
-		Title:   "𓇽 Module Dependency Map — internal/ Import Graph",
+		Title:   "𓇽 Module Dependency Map — Top-Level Package Imports",
 		Mermaid: sb.String(),
 	}, nil
 }
 
-// scanModuleDeps parses all Go files in internal/ and extracts internal import edges.
+// scanModuleDeps parses non-test Go files directly in each top-level internal module.
 func scanModuleDeps(projectRoot string) ([]ModuleDep, []string) {
 	internalDir := filepath.Join(projectRoot, "internal")
 	entries, err := os.ReadDir(internalDir)
@@ -359,52 +360,36 @@ func scanModuleDeps(projectRoot string) ([]ModuleDep, []string) {
 
 func generateMemory() (*DiagramResult, error) {
 	mermaid := `graph TD
-    subgraph Sources["📥 Knowledge Sources"]
-        Gemini["🤖 Gemini AI Mode"]
-        NotebookLM["📓 NotebookLM"]
-        Antigravity["💎 Antigravity IDE"]
-        GitLog["🔀 Git History"]
+    subgraph Sources["Local compatibility input"]
+        Claude["Claude local records<br/>explicit refresh"]
+        Legacy["Legacy local cache<br/>migration when present"]
     end
-
-    subgraph ThothEngine["𓁟 Thoth — The Memory"]
-        MemoryYAML["memory.yaml<br/>Project Identity"]
-        Journal["journal.md<br/>Auto-Sync Log"]
-        Rules["ANUBIS_RULES.md<br/>Governance Canon"]
+    subgraph Adapter["𓁆 Seshat — compatibility only"]
+        Normalize["Local adapters<br/>normalize source records"]
     end
-
-    subgraph SeshatBridge["𓁆 Seshat — The Bridge"]
-        Extract["Extract Conversations"]
-        Package["Package as Sources"]
-        Inject["Inject as Knowledge Items"]
+    subgraph MaatKnowledge["𓆄 Ma'at — knowledge authority"]
+        Filter["Sensitivity checks<br/>and source coverage"]
+        Archive[("Private local archive<br/>retained knowledge items")]
+        Projection["Bounded read projection<br/>provenance and history"]
     end
-
-    subgraph Storage["💾 Persistent Storage"]
-        KI["Knowledge Items<br/>.gemini/antigravity/knowledge/"]
-        Brain["Brain Logs<br/>.gemini/antigravity/brain/"]
-        DotThoth[".thoth/ Directory"]
+    subgraph Surfaces["Operator surfaces"]
+        CLI["CLI"]
+        MCP["MCP"]
+        Native["Mac app"]
+        Dashboard["Local dashboard"]
     end
-
-    Gemini -->|"Takeout export"| Extract
-    Extract --> Package
-    Package -->|"upload"| NotebookLM
-    NotebookLM -->|"distill"| Inject
-    Inject --> KI
-
-    Antigravity -->|"reads"| KI
-    Antigravity -->|"writes"| Brain
-    GitLog -->|"thoth sync"| Journal
-    GitLog -->|"thoth sync"| MemoryYAML
-
-    KI --> Antigravity
-    DotThoth --- MemoryYAML
-    DotThoth --- Journal
-    DotThoth --- Rules
-
-    style Gemini fill:#4285F4,stroke:#3367D6,color:#fff
-    style NotebookLM fill:#EA4335,stroke:#C5221F,color:#fff
-    style Antigravity fill:#9B59B6,stroke:#8E44AD,color:#fff
-    style KI fill:#1A1A5E,stroke:#C8A951,color:#C8A951
-    style Brain fill:#1A1A5E,stroke:#C8A951,color:#C8A951`
+    Thoth["𓁟 Thoth<br/>Separate session memory"]
+    Claude --> Normalize
+    Legacy -->|"migration during explicit refresh"| Filter
+    Normalize --> Filter
+    Filter --> Archive
+    Archive --> Projection
+    Projection --> CLI
+    Projection --> MCP
+    Projection --> Native
+    Projection --> Dashboard
+    TUI["TUI knowledge inspection<br/>not yet wired"]
+    Projection -. "future" .-> TUI`
 
 	return &DiagramResult{
 		Type:    DiagramMemory,
@@ -516,7 +501,6 @@ func discoverDeities(projectRoot string) []deityInfo {
 		{"thoth", "𓁟", "Knowledge"},
 		{"hapi", "𓈗", "Compute"},
 		{"seba", "𓇽", "Mapping"},
-		{"seshat", "𓁆", "Scribe"},
 	}
 
 	var found []deityInfo
@@ -529,7 +513,7 @@ func discoverDeities(projectRoot string) []deityInfo {
 	return found
 }
 
-// RenderDiagramsHTML produces a self-contained, navigable HTML page.
+// RenderDiagramsHTML produces a navigable page that loads Mermaid and fonts remotely.
 func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 	// Categorize diagrams
 	categories := map[string][]string{
@@ -641,7 +625,7 @@ func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>𓇽 Seba — The Star Map | Sirsi Pantheon</title>
-<meta name="description" content="Architectural diagrams generated from live project analysis by Seba, the Pantheon mapping engine.">
+<meta name="description" content="Architecture templates and project analysis by Seba, the Pantheon mapping engine.">
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

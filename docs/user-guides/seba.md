@@ -43,10 +43,13 @@ sirsi seba diagram --type hierarchy         # Deity hierarchy
 sirsi seba diagram --type dataflow          # CLI data flow
 sirsi seba diagram --type modules           # Go import graph
 sirsi seba diagram --type all               # All diagrams
-sirsi seba diagram --type all --html        # Self-contained HTML
+sirsi seba diagram --type all --html        # Local HTML diagram page
 ```
 
-Generates Mermaid diagrams. With `--html`, produces a standalone page with rendered diagrams.
+Generates Mermaid diagrams. With `--html`, writes `.pantheon/diagrams.html` locally;
+the page loads Mermaid and fonts from CDNs. Some diagrams contain local machine
+details, so review the output before sharing it. The command does not write to
+the project's public `docs` tree.
 
 ### Project registry
 ```bash
