@@ -189,13 +189,13 @@ func (s *Store) ReadPreflightReceipt(digest string) (PreflightReceiptRead, error
 // TryReadPreflightReceipt reads the same verified historical receipt without
 // waiting to acquire the registry lock. A busy registry is not a pass.
 func (s *Store) TryReadPreflightReceipt(digest string) (PreflightReceiptRead, error) {
-	return s.tryReadPreflightReceiptContext(context.Background(), digest)
+	return s.TryReadPreflightReceiptContext(context.Background(), digest)
 }
 
-// tryReadPreflightReceiptContext is an internal integration seam. Some local
-// lifecycle and filesystem operations are not yet cancellable, so callers
-// must not treat its deadline as a hard upper bound.
-func (s *Store) tryReadPreflightReceiptContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
+// TryReadPreflightReceiptContext propagates cancellation through the
+// cooperative history scans. An individual filesystem call can still block;
+// callers must not treat its deadline as a hard upper bound.
+func (s *Store) TryReadPreflightReceiptContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
 	if err := ctx.Err(); err != nil {
 		return PreflightReceiptRead{}, err
 	}

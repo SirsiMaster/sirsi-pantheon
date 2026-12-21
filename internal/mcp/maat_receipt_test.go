@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,11 +21,40 @@ type fixtureMaatReceiptReader struct {
 	closed bool
 }
 
-func (r *fixtureMaatReceiptReader) TryReadPreflightReceipt(string) (maat.PreflightReceiptRead, error) {
+func (r *fixtureMaatReceiptReader) TryReadPreflightReceiptContext(context.Context, string) (maat.PreflightReceiptRead, error) {
 	return r.read, r.err
 }
 
 func (r *fixtureMaatReceiptReader) Close() error { r.closed = true; return nil }
+
+type cancelingMaatReceiptReader struct {
+	cancel context.CancelFunc
+	saw    context.Context
+	closed bool
+}
+
+func (r *cancelingMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+	r.saw = ctx
+	r.cancel()
+	return maat.PreflightReceiptRead{}, nil
+}
+
+func (r *cancelingMaatReceiptReader) Close() error { r.closed = true; return nil }
+
+func TestMaatHistoricalReceiptUsesAndHonorsConnectionContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader := &cancelingMaatReceiptReader{cancel: cancel}
+	result, err := readMaatHistoricalReceiptContext(ctx, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { return reader, nil })
+	if err != nil || result == nil || !result.IsError || reader.saw != ctx || !reader.closed {
+		t.Fatalf("canceled receipt escaped or reader leaked: result=%+v err=%v closed=%v", result, err, reader.closed)
+	}
+	opened := false
+	result, err = readMaatHistoricalReceiptContext(ctx, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { opened = true; return reader, nil })
+	if err != nil || result == nil || !result.IsError || opened {
+		t.Fatalf("already canceled request opened store: result=%+v err=%v opened=%v", result, err, opened)
+	}
+}
 
 func TestMaatHistoricalReceiptProjectsVerifiedReceiptWithoutPrivateText(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "store")
@@ -142,7 +172,7 @@ func TestMaatHistoricalReceiptRejectsFalseAuthorityAndMismatchedReads(t *testing
 func TestMaatHistoricalReceiptDoesNotCreateOrRecoverCustody(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	result, err := handleMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)})
+	result, err := handleMaatHistoricalReceipt(context.Background(), map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)})
 	if err != nil || result == nil || !result.IsError {
 		t.Fatalf("uninitialized store: %+v %v", result, err)
 	}

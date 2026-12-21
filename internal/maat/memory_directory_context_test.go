@@ -112,7 +112,7 @@ func TestReadHistoricalReceiptContextPreservesCustodyAndReleasesLock(t *testing.
 		t.Fatalf("counting preflight checks: receipt=%v journal=%v", receiptErr, journalErr)
 	}
 	checksBeforeRegistry := 100000 - probe.remaining
-	partial, err := reader.tryReadPreflightReceiptContext(&cancelAfterChecks{remaining: checksBeforeRegistry + 7}, digest)
+	partial, err := reader.TryReadPreflightReceiptContext(&cancelAfterChecks{remaining: checksBeforeRegistry + 7}, digest)
 	if !errors.Is(err, context.Canceled) || partial.Schema != "" {
 		t.Fatalf("canceled receipt must not escape: got=%+v err=%v", partial, err)
 	}
@@ -555,7 +555,7 @@ func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		_, err := reader.tryReadPreflightReceiptContext(ctx, retained.Reference().ReceiptSHA256)
+		_, err := reader.TryReadPreflightReceiptContext(ctx, retained.Reference().ReceiptSHA256)
 		readDone <- err
 	}()
 	select {

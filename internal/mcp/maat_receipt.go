@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"time"
@@ -11,7 +12,7 @@ import (
 const maatReceiptProjectionSchema = "sirsi.maat.mcp-historical-receipt.v1"
 
 type maatReceiptReader interface {
-	TryReadPreflightReceipt(string) (maat.PreflightReceiptRead, error)
+	TryReadPreflightReceiptContext(context.Context, string) (maat.PreflightReceiptRead, error)
 	Close() error
 }
 
@@ -34,7 +35,7 @@ type maatHistoricalReceiptProjection struct {
 
 func registerMaatHistoricalReceiptTool(s *Server) {
 	additionalProperties := false
-	s.RegisterTool(Tool{
+	s.RegisterContextTool(Tool{
 		Name:        "maat_historical_receipt",
 		Description: "Read a privacy-limited projection of one retained local Ma'at preflight by exact SHA-256. Free-text scope, findings and recovery details are withheld; the digest identifies the original receipt, not this projection. Historical results never authorize an action. The tool does not initialize or recover a store and refuses if its locks are busy.",
 		InputSchema: InputSchema{
@@ -46,13 +47,17 @@ func registerMaatHistoricalReceiptTool(s *Server) {
 	}, handleMaatHistoricalReceipt)
 }
 
-func handleMaatHistoricalReceipt(args map[string]interface{}) (*ToolResult, error) {
-	return readMaatHistoricalReceipt(args, func() (maatReceiptReader, error) {
+func handleMaatHistoricalReceipt(ctx context.Context, args map[string]interface{}) (*ToolResult, error) {
+	return readMaatHistoricalReceiptContext(ctx, args, func() (maatReceiptReader, error) {
 		return maat.TryOpenDefaultStore()
 	})
 }
 
 func readMaatHistoricalReceipt(args map[string]interface{}, open func() (maatReceiptReader, error)) (*ToolResult, error) {
+	return readMaatHistoricalReceiptContext(context.Background(), args, open)
+}
+
+func readMaatHistoricalReceiptContext(ctx context.Context, args map[string]interface{}, open func() (maatReceiptReader, error)) (*ToolResult, error) {
 	digest, ok := args["receipt_sha256"].(string)
 	if len(args) != 1 || !ok || !validMaatReceiptDigest(digest) {
 		return textResult("Error: receipt_sha256 must be an exact lowercase SHA-256; no other arguments are accepted", true), nil
@@ -60,13 +65,19 @@ func readMaatHistoricalReceipt(args map[string]interface{}, open func() (maatRec
 	if open == nil {
 		return nil, errors.New("Ma'at receipt reader unavailable")
 	}
+	if ctx.Err() != nil {
+		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+	}
 	store, err := open()
 	if err != nil {
 		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
 	}
 	defer func() { _ = store.Close() }()
-	read, err := store.TryReadPreflightReceipt(digest)
+	read, err := store.TryReadPreflightReceiptContext(ctx, digest)
 	if err != nil {
+		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+	}
+	if ctx.Err() != nil {
 		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
 	}
 	actual, err := read.Receipt.Digest()
@@ -87,6 +98,9 @@ func readMaatHistoricalReceipt(args map[string]interface{}, open func() (maatRec
 	raw, err := json.Marshal(projection)
 	if err != nil {
 		return nil, errors.New("encode Ma'at historical receipt projection")
+	}
+	if ctx.Err() != nil {
+		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
 	}
 	return &ToolResult{Content: []ContentBlock{{Type: "text", MimeType: "application/json", Text: string(raw)}}}, nil
 }
