@@ -1,9 +1,15 @@
 # Check the local Gemma service
 
-Run `sirsi gemma status` to inspect the local SNE service. The existing
-`sirsi gemma serve --status` command provides the same check. If the service is
-quarantined, the check reports that state; it does not restore the service.
-Status describes the local service, not the health of every model or host.
-Add `--json` for a machine-readable state and, when available, its local
-endpoint or quarantine path. The warm-status check also synchronizes the
-existing local broker PID file.
+Run `sirsi gemma status` to inspect the local broker's quarantine marker and,
+when no marker exists, its saved and default local endpoints. A marker does not
+prove that a process has stopped. An HTTP 200 response from `/v1/models` does
+not establish the process identity, model identity or inference readiness.
+The command never restores the service or synchronizes a PID file.
+
+The existing `sirsi gemma serve --status` uses the same observations, but keeps
+its prior best-effort broker PID-file synchronization after an endpoint responds.
+Add `--json` to either command for machine-readable observations. JSON from
+`serve --status` replaces the previously unstructured output under that flag.
+
+`status` is a subcommand. To send it as the start of a prompt, use the separator:
+`sirsi gemma -- status` or `sirsi gemma --task draft -- status update`.

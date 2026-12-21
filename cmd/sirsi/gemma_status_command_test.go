@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
@@ -51,14 +55,91 @@ func TestGemmaStatusJSONReportsQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := gemmaServeStatus(&out, home, true); err != nil {
+	if err := gemmaServeStatus(&out, home, true, false); err != nil {
 		t.Fatal(err)
 	}
 	var got gemmaServiceStatus
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 		t.Fatalf("status is not JSON: %v", err)
 	}
-	if got.State != "quarantined" || got.QuarantinePath != path || got.Endpoint != "" {
+	if got.State != "quarantine_marker_present" || got.QuarantinePath != path || got.Endpoint != "" {
 		t.Fatalf("unexpected quarantine report: %+v", got)
+	}
+}
+
+func TestGemmaStatusObservationsAndSync(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, wantState string
+		syncRequested, wantSync   bool
+	}{
+		{"unavailable", "", "no_responding_endpoint", false, false},
+		{"responding-read-only", "http://127.0.0.1:1", "endpoint_responding", false, false},
+		{"responding-legacy", "http://127.0.0.1:1", "endpoint_responding", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			synced := false
+			err := gemmaServeStatusWith(&out, "/fixture", true, tc.syncRequested, false, "", func(string) string { return tc.endpoint }, func(string) { synced = true })
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got gemmaServiceStatus
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tc.wantState || got.Endpoint != tc.endpoint || synced != tc.wantSync || (got.PIDSync != "") != tc.wantSync {
+				t.Fatalf("status=%+v synced=%t", got, synced)
+			}
+		})
+	}
+}
+
+func TestGemmaStatusPromptEscape(t *testing.T) {
+	for _, args := range [][]string{{"--", "status"}, {"--task", "draft", "--", "status", "update"}} {
+		var prompt []string
+		root := &cobra.Command{Use: "gemma", RunE: func(_ *cobra.Command, args []string) error { prompt = args; return nil }}
+		root.Flags().String("task", "", "")
+		root.AddCommand(newGemmaStatusCmd(func(*cobra.Command) error { t.Fatal("status handler called"); return nil }))
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		want := args[len(args)-1:]
+		if len(args) > 2 {
+			want = []string{"status", "update"}
+		}
+		if !reflect.DeepEqual(prompt, want) {
+			t.Fatalf("args=%v prompt=%v want=%v", args, prompt, want)
+		}
+	}
+}
+
+func TestGemmaStatusActualRootJSON(t *testing.T) {
+	if os.Getenv("PANTHEON_GEMMA_STATUS_FIXTURE") == "1" {
+		rootCmd.SetArgs([]string{"gemma", "status", "--json"})
+		if err := rootCmd.Execute(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	home := t.TempDir()
+	path := filepath.Join(home, "Library", "LaunchAgents", "ai.sirsi.gemma-broker.plist.quarantined")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGemmaStatusActualRootJSON$")
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PANTHEON_GEMMA_STATUS_FIXTURE=1"}
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("root command: %v", err)
+	}
+	var got gemmaServiceStatus
+	if err := json.Unmarshal(out, &got); err != nil || got.State != "quarantine_marker_present" || got.QuarantinePath != path {
+		t.Fatalf("root JSON=%q status=%+v err=%v", out, got, err)
 	}
 }
