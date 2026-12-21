@@ -48,6 +48,17 @@ func TestOpsCapabilitiesCoverAgentOperationsParity(t *testing.T) {
 	if byID["ask"].LocalAICommand != "sirsi ask --stream <prompt>" {
 		t.Fatalf("ask capability bypasses qualified ask routing: %q", byID["ask"].LocalAICommand)
 	}
+	for id, want := range map[string]string{
+		"review": "sirsi gemma --task analyze <prompt>",
+		"memory": "sirsi gemma --task summarize <prompt>",
+	} {
+		if byID[id].LocalAICommand != want {
+			t.Fatalf("%s capability command = %q, want %q", id, byID[id].LocalAICommand, want)
+		}
+	}
+	if gemmaCmd.Flags().Lookup("task") == nil {
+		t.Fatal("advertised Gemma commands require the --task flag")
+	}
 }
 
 func TestNonEmptyPendingAgents(t *testing.T) {
