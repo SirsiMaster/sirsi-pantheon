@@ -108,7 +108,7 @@ func newFixture(t *testing.T) (*fixture, SleepService) {
 	t.Helper()
 	now := time.Date(2026, 10, 15, 17, 20, 0, 0, time.UTC)
 	req := SleepRequest{ID: "m5-sleep-1", Host: "m5", WakeAt: now.Add(3 * time.Minute)}
-	a := SleepAdmission{ID: "admission-1", Issuer: "ssa-enrolled", Host: "m5", Owner: "cylton", PlatformUUID: "78233ff3-1b63-55db-be02-6ed4662f2413", BootID: "d40f1ac6-ed15-4133-bd43-421a431c55c7", Operation: SleepOperation, RequestID: req.ID, Nonce: "nonce-1", ReviewDigest: "review-1", NotBefore: now.Add(-time.Minute), NotAfter: now.Add(10 * time.Minute), CustodyGeneration: "generation-1"}
+	a := SleepAdmission{ID: "admission-1", Issuer: "ssa-enrolled", Host: "m5", Owner: "cylton", PlatformUUID: "00000000-0000-4000-8000-000000000001", BootID: "00000000-0000-4000-8000-000000000002", Operation: SleepOperation, RequestID: req.ID, Nonce: "nonce-1", ReviewDigest: "review-1", NotBefore: now.Add(-time.Minute), NotAfter: now.Add(10 * time.Minute), CustodyGeneration: "generation-1"}
 	q := QuietReceipt{ID: "mercury-quiet-1", Host: "m5", BootID: a.BootID, Operation: SleepOperation, ExpiresAt: now.Add(5 * time.Minute), Digest: "quiet-1"}
 	w := WakeReceipt{ID: "wake-1", Host: "m5", WakeAt: req.WakeAt, OwnerTag: "pantheon-sleep-" + req.ID, Readback: "native-readback"}
 	root := t.TempDir()
