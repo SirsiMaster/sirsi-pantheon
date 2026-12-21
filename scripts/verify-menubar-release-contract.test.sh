@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIXTURE="$(mktemp -d "${TMPDIR:-/tmp}/pantheon-menubar-runner-contract.XXXXXXXX")"
 trap 'rm -rf "$FIXTURE"' EXIT
 
-mkdir -p "$FIXTURE/.github/workflows" "$FIXTURE/scripts/maat" "$FIXTURE/macapp"
+mkdir -p "$FIXTURE/.github/workflows" "$FIXTURE/scripts/maat/release-snapshots" "$FIXTURE/macapp"
 cp "$ROOT/.github/workflows/release.yml" "$FIXTURE/.github/workflows/release.yml"
 cp "$ROOT/scripts/build-dmg.sh" "$ROOT/scripts/verify-menubar-release-contract.sh" \
    "$ROOT/scripts/test_release_publication.py" "$ROOT/scripts/test_release_publication_guard.py" \
@@ -15,6 +15,7 @@ cp "$ROOT/scripts/build-dmg.sh" "$ROOT/scripts/verify-menubar-release-contract.s
    "$ROOT/scripts/reserve-release-draft.py" "$FIXTURE/scripts/"
 cp "$ROOT/scripts/maat/test_release_admission.py" "$FIXTURE/scripts/maat/"
 cp "$ROOT/scripts/maat/release-supervisor.sh" "$ROOT/scripts/maat/admitted-run.py" "$FIXTURE/scripts/maat/"
+cp "$ROOT/scripts/maat/release-snapshots/admitted-run-70503f210929.py" "$FIXTURE/scripts/maat/release-snapshots/"
 
 WORKFLOW="$FIXTURE/.github/workflows/release.yml"
 GATE="$FIXTURE/scripts/verify-menubar-release-contract.sh"

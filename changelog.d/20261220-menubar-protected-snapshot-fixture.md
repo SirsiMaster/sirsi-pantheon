@@ -1,0 +1,1 @@
+- Include the protected supervisor source snapshot in the isolated menubar release-contract fixture. Refs: scripts/verify-menubar-release-contract.test.sh, PANTHEON_RULES.md A6.
