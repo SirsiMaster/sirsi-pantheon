@@ -1,1 +1,1 @@
-- Clarify that `sirsi setup` readiness covers required dependencies and Full Disk Access; expose the same scope in `setup --json` without changing `ready`. Refs: PANTHEON_RULES.md.
+- Clarify that `sirsi setup` readiness covers required dependencies and, on macOS, Full Disk Access; expose the platform-specific scope in `setup --json` without changing `ready`. Refs: PANTHEON_RULES.md.
