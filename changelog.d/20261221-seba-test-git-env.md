@@ -1,1 +1,0 @@
-- test(seba): `TestFileHotspotsHandlesRealGitPaths` now clears inherited `GIT_*` env so the pre-push hook's `GIT_DIR` no longer makes the fixture commit land in the real repo and fail the gate (blocked the v0.24.216 push).

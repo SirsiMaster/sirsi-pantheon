@@ -1,5 +1,16 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.216 release candidate
+
+- Tests: desktopcustody sleep fixture uses synthetic platform/boot IDs.
+- test(seba): `TestFileHotspotsHandlesRealGitPaths` now clears inherited `GIT_*` env so the pre-push hook's `GIT_DIR` no longer makes the fixture commit land in the real repo and fail the gate (blocked the v0.24.216 push).
+- On macOS, Seba's local HTML renderers secure an empty staging directory, clear inherited ACLs before writing, request mode 0600, and replace the final path without following existing links. The output directory must be trusted.
+- Seba's generated diagram viewer uses a pinned bundled Mermaid renderer and system fonts instead of loading third-party scripts or fonts. It encodes diagram source, escapes titles and blocks external resource connections with a content security policy.
+- Fixed Seba file hotspot charts for filenames containing quotes or Mermaid entity markers.
+- Reject unexpected entries in secured Seba HTML staging before writing the diagram.
+- Fix macOS package inventory to require the exact third-party notices bundled with the offline Seba viewer, allowing development and release package assembly to verify the complete app payload.
+- Clarify that managed-hook matcher tests check literal source names, and add a representative MCP tool name without claiming runtime hook coverage.
+
 ## 2026-12-21 — v0.24.215 release candidate
 
 - Seba's render fixtures use an isolated event sink, preventing synthetic test renders from being appended to the workstation's Stele ledger. Normal renders continue to record their events.
