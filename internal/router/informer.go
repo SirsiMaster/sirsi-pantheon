@@ -370,7 +370,7 @@ func (l *informerLane) pass(now time.Time) {
 		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
 		// The informer publishes no lane state; the log line is its record.
-		unknownOutput := l.run.err != nil && l.run.outputIncomplete
+		unknownOutput := l.run.outputIncomplete
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
 			if usageLimited {
@@ -378,6 +378,14 @@ func (l *informerLane) pass(now time.Time) {
 			}
 		} else if usageLimited {
 			l.next = ulNext // fruitless unchanged
+		} else if unknownOutput {
+			// The incomplete tail could contain the final refusal diagnostic.
+			// Do not turn that uncertainty into a no-progress quarantine.
+			attempts := l.fruitless
+			if attempts < 1 {
+				attempts = 1
+			}
+			l.next = now.Add(wakeLoopBackoff(attempts, informerBackstop))
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
@@ -386,7 +394,7 @@ func (l *informerLane) pass(now time.Time) {
 				l.agentID, l.run.depthAtDispatch, depth, wait, l.fruitless)
 		}
 		if unknownOutput {
-			log.Printf("informer %s: consumer failed with incomplete output; provider cause unknown", l.agentID)
+			log.Printf("informer %s: consumer output incomplete; provider cause unknown", l.agentID)
 		}
 	}
 
