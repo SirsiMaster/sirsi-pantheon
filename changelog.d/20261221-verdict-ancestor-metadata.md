@@ -1,0 +1,1 @@
+- Avoid spurious recent-write scan failures when unrelated writes change an ancestor directory's timestamps; continue rejecting ancestor replacement and changes within the scanned tree.

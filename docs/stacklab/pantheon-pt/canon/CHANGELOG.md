@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.217 release candidate
+
+- The relay's pooled HTTP/2 read client now waits 15 s (was 2 s) for a health-ping ack, so a slow or bufferbloated link no longer kills healthy connections mid-response ("http2: client connection lost"). Dead-connection detection after sleep is now about 17 s instead of 4 s.
+- Correct the local Gemma commands shown by `sirsi ops` to use the supported `--task` flag for analysis and summaries.
+- Corrected the Ma'at exact-evidence history fixture to resume bounded partial queries and verify counts after completion, including a forced continuation. Product history behavior is unchanged. Refs: `docs/stacklab/pantheon-pt/canon/COMPONENT_CATALOG.md` (PT-P33).
+- Fleet logins and tailnet addresses move out of the public source.
+
 ## 2026-12-21 — v0.24.216 release candidate
 
 - Tests: desktopcustody sleep fixture uses synthetic platform/boot IDs.

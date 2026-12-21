@@ -12,6 +12,10 @@ sirsi scan --all              # Scan all categories
 
 Scans for: stale caches, orphaned build artifacts, unused dependencies, crash reports, browser junk, Docker volumes, and more. Read-only — never deletes anything.
 
+Git upstream warnings use the locally recorded tracking refs; the scan does not
+fetch or prune them. A missing local ref is not proof that the remote branch is
+gone. Refresh and verify the remote separately before deciding what to do.
+
 ### Discover disk usage
 
 `sirsi analyze ~/Development --limit 0` reports every top-level entry, including

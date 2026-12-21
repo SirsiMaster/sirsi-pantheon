@@ -170,7 +170,8 @@ func checkProtected(absPath string) error {
 	return nil
 }
 
-// DeleteFile removes a file or empty directory after safety validation.
+// DeleteFile removes a file or directory after safety validation. When trash
+// is requested, lack of trash support is an error, never a permanent delete.
 // Returns the number of bytes freed.
 // DEPRECATED: Use CleanFile with a DecisionLog for full audit trail.
 func DeleteFile(path string, dryRun bool, useTrash bool) (int64, error) {
@@ -199,9 +200,13 @@ func DeleteFile(path string, dryRun bool, useTrash bool) (int64, error) {
 		return size, nil
 	}
 
-	// Trash mode — always prefer on platforms that support it
-	if useTrash && platform.Current().SupportsTrash() {
-		return size, platform.Current().MoveToTrash(path)
+	// A trash request must not silently become a permanent deletion.
+	if useTrash {
+		p := platform.Current()
+		if !p.SupportsTrash() {
+			return 0, fmt.Errorf("cannot safely delete %q: platform does not support trash", path)
+		}
+		return size, p.MoveToTrash(path)
 	}
 
 	// Direct delete
