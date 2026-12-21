@@ -1,6 +1,14 @@
 import XCTest
 @testable import SirsiMenubar
 
+private actor ReceiptReadCalls {
+    private(set) var arguments: [[String]] = []
+    func read(_ args: [String]) -> SirsiEngine.JSONCommandRead {
+        arguments.append(args)
+        return .init(data: Data(), exitStatus: 1, timedOut: false, launchError: nil)
+    }
+}
+
 final class MaatRetainedPreflightTests: XCTestCase {
     private let receiptSHA = String(repeating: "a", count: 64)
     private let actionSHA = String(repeating: "b", count: 64)
@@ -29,7 +37,7 @@ final class MaatRetainedPreflightTests: XCTestCase {
 
     func testCapturedReceiptUsesFixedCanonicalReaderAndNoStoreOperand() throws {
         let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: entry().evidence))
-        XCTAssertEqual(identity.arguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json"])
+        XCTAssertEqual(identity.arguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json", "--no-wait"])
         for evidence in [entry().evidence + ";extra=x", entry().evidence.uppercased(), "../receipt", "$(touch /tmp/no)"] {
             XCTAssertNil(MaatCapturedPreflightIdentity(evidence: evidence))
         }
@@ -39,8 +47,25 @@ final class MaatRetainedPreflightTests: XCTestCase {
         let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: entry().evidence))
         XCTAssertEqual(identity.recoveryArguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json", "--recover", "--confirm"])
         XCTAssertFalse(identity.arguments.contains("--recover"))
+        XCTAssertFalse(identity.recoveryArguments.contains("--no-wait"))
         XCTAssertFalse(identity.recoveryArguments.contains("--store"))
         XCTAssertFalse(identity.recoveryArguments.contains { $0.hasPrefix("/") })
+    }
+
+    @MainActor func testBusyInspectionDoesNotRetryOrImplicitlyRecover() async throws {
+        let calls = ReceiptReadCalls()
+        let store = MaatPreflightReceiptReadStore(read: { args in await calls.read(args) })
+        let caseEntry = entry()
+        let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: caseEntry.evidence))
+        await store.inspect(caseEntry)
+        let inspectionCalls = await calls.arguments
+        XCTAssertEqual(inspectionCalls, [identity.arguments])
+        XCTAssertFalse(store.state(caseEntry).busy)
+        XCTAssertNotNil(store.state(caseEntry).message)
+        XCTAssertNil(store.state(caseEntry).receipt)
+        await store.recover(caseEntry)
+        let allCalls = await calls.arguments
+        XCTAssertEqual(allCalls, [identity.arguments, identity.recoveryArguments])
     }
 
     func testFailedHistoricalRecoveryPreservesOriginalDetailAndNeverAuthorizes() throws {
@@ -119,11 +144,34 @@ final class MaatRetainedPreflightTests: XCTestCase {
              "failure_memory_receipt": ["receipt_sha256": receiptSHA, "action_sha256": actionSHA, "registry_sha256": registrySHA, "registry_snapshot_version": 2, "action": ["component": "pantheon", "profile": "local-macos", "operation": "install-managed-liveness-watch"], "store_binding": ["state": "initialized", "store_uuid": "b3c515a2-4773-4653-86d1-8a5734c2ee45"]]]
         let matching = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
         XCTAssertTrue(identity.matches(decoded, entry: matching))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: matching).contains("custody matched"))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: entry()).contains("custody was unverified"))
         var reference = try XCTUnwrap(row["failure_memory_receipt"] as? [String: Any])
         reference["store_binding"] = ["state": "initialized", "store_uuid": "c4d626b3-5884-4764-97e2-9b684d3dff56"]
         row["failure_memory_receipt"] = reference
         let foreign = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
         XCTAssertFalse(identity.matches(decoded, entry: foreign))
+        XCTAssertTrue(identity.custodyDescription(decoded, entry: foreign).contains("custody was unverified"))
+
+        var state = MaatRetainedPreflightReadState()
+        state.finish(read(data), entry: matching, cancelled: false)
+        XCTAssertNotNil(state.receipt)
+        var foreignRead = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        foreignRead["store_binding"] = ["state": "initialized", "store_uuid": "c4d626b3-5884-4764-97e2-9b684d3dff56"]
+        state.finish(read(try JSONSerialization.data(withJSONObject: foreignRead)), entry: matching, cancelled: false)
+        let retained = try XCTUnwrap(state.receipt)
+        XCTAssertNotNil(state.message)
+        XCTAssertTrue(identity.custodyDescription(retained, entry: matching, previousRead: state.message != nil)
+            .contains("previous successful read"))
+
+        var legacyRead = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacyRead["store_binding"] = ["state": "legacy-explicit"]
+        let legacy = try XCTUnwrap(MaatRetainedPreflightRead.decode(JSONSerialization.data(withJSONObject: legacyRead)))
+        reference["store_binding"] = ["state": "legacy-explicit"]
+        row["failure_memory_receipt"] = reference
+        let legacyCase = try JSONDecoder().decode(MaatCase.self, from: JSONSerialization.data(withJSONObject: row))
+        XCTAssertTrue(identity.matches(legacy, entry: legacyCase))
+        XCTAssertTrue(identity.custodyDescription(legacy, entry: legacyCase).contains("custody was unverified"))
     }
 
     @MainActor func testReceiptModelCustodyBelongsToExistingEngineOperationLifetime() {
