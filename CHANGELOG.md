@@ -6,6 +6,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.217] — 2026-12-21
+
+- The relay's pooled HTTP/2 read client now waits 15 s (was 2 s) for a health-ping ack, so a slow or bufferbloated link no longer kills healthy connections mid-response ("http2: client connection lost"). Dead-connection detection after sleep is now about 17 s instead of 4 s.
+
+- Correct the local Gemma commands shown by `sirsi ops` to use the supported `--task` flag for analysis and summaries.
+
+- Corrected the Ma'at exact-evidence history fixture to resume bounded partial queries and verify counts after completion, including a forced continuation. Product history behavior is unchanged. Refs: `docs/stacklab/pantheon-pt/canon/COMPONENT_CATALOG.md` (PT-P33).
+
+- **Fleet logins and tailnet addresses move out of the public source.** The peer-heal ssh route table is no longer compiled in: it is read from `~/.sirsi/fleet-peers.json` (mode 0600, owned by the user, not a symlink; strict character validation because the values reach ssh argv). A missing or invalid file turns the peer-heal duty OFF with one log line. The Gemma native-worker lifecycle derives the home folder from the environment instead of one account's path. Test fixtures use made-up tailnet addresses, and a new `internal/repohygiene` test fails when a tracked file carries a tailnet address or a real fleet login (the logins are held as hashes), with an explicit, reasoned exemption list.
+  Refs: PANTHEON_RULES.md A11 (scan data privacy), A35 (scope the check to the claim).
+
 ## [0.24.216] — 2026-12-21
 
 - Tests: desktopcustody sleep fixture uses synthetic platform/boot IDs.
