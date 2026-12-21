@@ -1,0 +1,1 @@
+- Document privileged child-custody limits and synthetic refusal controls.
