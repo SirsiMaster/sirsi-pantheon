@@ -360,7 +360,7 @@ func (l *informerLane) pass(now time.Time) {
 		var perr error
 		var ulNext time.Time
 		var usageLimited bool
-		if !l.run.outputIncomplete {
+		if l.run.done != nil && !l.run.outputIncomplete {
 			blocked, perr = observeProviderQuotaExit(l.agentID, tail, l.run.err)
 			_, ulNext, usageLimited = usageLimitExitAt(l.agentID, tail, l.run.err, l.run.exitedAt)
 		}
@@ -372,7 +372,12 @@ func (l *informerLane) pass(now time.Time) {
 		quotaBlocked = quotaBlocked || blocked
 		// The informer publishes no lane state; the log line is its record.
 		unknownOutput := l.run.outputIncomplete
-		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
+		if l.run.done == nil {
+			if l.run.acted {
+				l.fruitless, l.uncertain = 0, 0
+			}
+			l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
+		} else if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
 			l.uncertain = 0
 			if usageLimited {
@@ -397,6 +402,9 @@ func (l *informerLane) pass(now time.Time) {
 		}
 		if unknownOutput {
 			log.Printf("informer %s: consumer output incomplete; provider cause unknown", l.agentID)
+		}
+		if l.run.done == nil {
+			log.Printf("informer %s: adopted consumer exited; exit status and output unavailable", l.agentID)
 		}
 	}
 
