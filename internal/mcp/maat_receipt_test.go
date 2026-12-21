@@ -57,8 +57,12 @@ func (r *deadlineOnCloseReader) TryReadPreflightReceiptContext(ctx context.Conte
 func (r *deadlineOnCloseReader) Close() error {
 	r.closes++
 	r.expire()
-	<-r.ctx.Done()
-	return nil
+	select {
+	case <-r.ctx.Done():
+		return nil
+	case <-time.After(2 * time.Second):
+		return errors.New("parent deadline did not reach close")
+	}
 }
 
 type controlledDeadlineContext struct {
@@ -81,8 +85,12 @@ func (c *controlledDeadlineContext) expire()     { c.once.Do(func() { close(c.do
 
 func (r *deadlineMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
 	r.expire()
-	<-ctx.Done()
-	return maat.PreflightReceiptRead{}, ctx.Err()
+	select {
+	case <-ctx.Done():
+		return maat.PreflightReceiptRead{}, ctx.Err()
+	case <-time.After(2 * time.Second):
+		return maat.PreflightReceiptRead{}, errors.New("parent deadline did not reach reader")
+	}
 }
 
 func (r *deadlineMaatReceiptReader) Close() error { r.closed = true; return nil }
