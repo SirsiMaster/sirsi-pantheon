@@ -1,1 +1,0 @@
-Report an adopted router consumer's unobservable exit as unknown rather than successful, preserve its observation across quota transitions, and apply bounded uncertainty backoff. The active wake loop publishes before its own replacement or retirement. This does not recover its result or close the controller-death dispatch window.

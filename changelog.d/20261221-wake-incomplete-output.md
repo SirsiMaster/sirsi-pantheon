@@ -1,1 +1,0 @@
-- Log incomplete consumer output in each wake lane so operators can count occurrences over time.
