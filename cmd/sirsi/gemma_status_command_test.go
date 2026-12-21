@@ -133,6 +133,20 @@ func TestGemmaStatusProbeDoesNotFollowRedirect(t *testing.T) {
 	}
 }
 
+func TestGemmaStatusProbeAcceptsDirectModelsResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	if !gemmaStatusPing(server.URL) {
+		t.Fatal("direct local models response was not recognized")
+	}
+}
+
 func TestGemmaStatusPromptEscape(t *testing.T) {
 	for _, args := range [][]string{{"--", "status"}, {"--task", "draft", "--", "status", "update"}} {
 		var prompt []string
@@ -154,13 +168,6 @@ func TestGemmaStatusPromptEscape(t *testing.T) {
 }
 
 func TestGemmaStatusActualRootJSON(t *testing.T) {
-	if os.Getenv("PANTHEON_GEMMA_STATUS_FIXTURE") == "1" {
-		rootCmd.SetArgs([]string{"gemma", "status", "--json"})
-		if err := rootCmd.Execute(); err != nil {
-			os.Exit(2)
-		}
-		os.Exit(0)
-	}
 	home := t.TempDir()
 	path := filepath.Join(home, "Library", "LaunchAgents", "ai.sirsi.gemma-broker.plist.quarantined")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -171,8 +178,8 @@ func TestGemmaStatusActualRootJSON(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGemmaStatusActualRootJSON$")
-	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PANTHEON_GEMMA_STATUS_FIXTURE=1"}
+	cmd := exec.CommandContext(ctx, testBinary, "gemma", "status", "--json")
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("root command: %v output=%q", err, out)
