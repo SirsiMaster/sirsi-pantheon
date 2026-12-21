@@ -4,10 +4,23 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 )
+
+// Casebook values can originate in evidence; never let them emit terminal controls.
+func safeCaseText(value string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return '�'
+		}
+		return r
+	}, value)
+}
 
 // Activity — the provenance ledger from `sirsi activity --json`.
 //
@@ -40,6 +53,11 @@ type activityScreen struct {
 	maatQuery, maatScope, maatStatus, maatCursor string
 	maatEditing                                  bool
 	maatDraft                                    string
+	receiptCancel                                context.CancelFunc
+	receiptGeneration                            uint64
+	receiptLoading                               bool
+	receiptResult                                *maat.PreflightReceiptRead
+	receiptError                                 string
 }
 
 func newActivityScreen() *activityScreen {
@@ -58,7 +76,7 @@ func (s *activityScreen) State() loadState { return s.state }
 // Busy reports an in-flight evidence read. Activity is read-only — it never
 // dispatches an action, so loading is its only busy state (quit guard, P2#8).
 func (s *activityScreen) Busy() bool {
-	return s.state == stateLoading || s.maatState == stateLoading
+	return s.state == stateLoading || s.maatState == stateLoading || s.receiptLoading
 }
 
 func (s *activityScreen) HintIDs() []CommandID {
@@ -132,6 +150,18 @@ func (s *activityScreen) Update(msg tea.Msg, caps Capabilities) (Screen, tea.Cmd
 		s.maatSelected = clampSelection(s.maatSelected, len(s.maatReport.Cases))
 		return s, nil
 
+	case maatReceiptLoaded:
+		if m.generation != s.receiptGeneration || !s.showMaat || s.maatDetail != m.index || s.maatDetail < 0 || s.maatDetail >= len(s.maatReport.Cases) || s.maatReport.Cases[s.maatDetail].Evidence != m.evidence {
+			return s, nil
+		}
+		s.receiptLoading = false
+		if m.err != nil {
+			s.receiptError = "Historical receipt unavailable or unverifiable."
+			return s, nil
+		}
+		s.receiptResult = &m.read
+		return s, nil
+
 	case keyMsg:
 		return s.handleCmd(m.cmd)
 	}
@@ -176,9 +206,19 @@ func (s *activityScreen) handleCmd(cmd Command) (Screen, tea.Cmd) {
 }
 
 func (s *activityScreen) handleMaatCmd(cmd Command) (Screen, tea.Cmd) {
+	if cmd.ID == CmdMaatReceipt {
+		if s.maatState == stateReady && !s.maatEditing && s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
+			return s, s.loadHistoricalReceipt(s.maatDetail)
+		}
+		return s, nil
+	}
+	if cmd.ID != CmdMoveUp && cmd.ID != CmdMoveDown && cmd.ID != CmdTop && cmd.ID != CmdBottom {
+		s.cancelHistoricalReceipt()
+	}
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
-		if len(raw) > 0 && string(raw) != "null" {
+		_, hasReceipt := parseHistoricalReceiptIdentity(s.maatReport.Cases[s.maatDetail].Evidence)
+		if (len(raw) > 0 && string(raw) != "null") || hasReceipt == nil || s.receiptLoading || s.receiptError != "" || s.receiptResult != nil {
 			switch cmd.ID {
 			case CmdMoveDown:
 				s.maatDetailScroll++
@@ -339,7 +379,7 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 		return []string{
 			"  " + Paint("Ma'at casebook needs attention", TokWarn, caps),
 			"",
-			"  " + Paint(s.maatErr.Error(), TokDim, caps),
+			"  " + Paint(safeCaseText(s.maatErr.Error()), TokDim, caps),
 			"",
 			"  " + Paint("n retries this read · u restarts the query · m returns to the operations ledger", TokDim, caps),
 		}
@@ -372,33 +412,43 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 	}
 	rows := make([]listRow, 0, len(s.maatReport.Cases))
 	for i, c := range s.maatReport.Cases {
-		assessment := c.Why
+		assessment := safeCaseText(c.Why)
 		if assessment == "" {
-			assessment = c.Determination
+			assessment = safeCaseText(c.Determination)
 		}
-		rows = append(rows, listRow{cells: []string{c.Priority, c.Status, c.Category, assessment}, token: maatCaseToken(c), selected: i == s.maatSelected})
+		rows = append(rows, listRow{cells: []string{safeCaseText(c.Priority), safeCaseText(c.Status), safeCaseText(c.Category), assessment}, token: maatCaseToken(c), selected: i == s.maatSelected})
 	}
 	var tail []string
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		c := s.maatReport.Cases[s.maatDetail]
-		tail = append(tail, "", "  "+Paint("── "+c.Category+" ", TokAccent, caps))
-		if c.Assessed != "" {
-			tail = append(tail, "  "+Paint("assessment: ", TokDim, caps)+c.Assessed)
+		tail = append(tail, "", "  "+Paint("── "+safeCaseText(c.Category)+" ", TokAccent, caps))
+		if _, err := parseHistoricalReceiptIdentity(c.Evidence); err == nil {
+			tail = append(tail, "  h read historical receipt")
 		}
-		tail = append(tail, "  "+Paint("determination: ", TokDim, caps)+c.Determination)
+		if s.receiptLoading {
+			tail = append(tail, "  reading historical receipt…")
+		}
+		if s.receiptError != "" {
+			tail = append(tail, "  "+s.receiptError)
+		}
+		tail = append(tail, historicalReceiptLines(s.receiptResult, c)...)
+		if c.Assessed != "" {
+			tail = append(tail, "  "+Paint("assessment: ", TokDim, caps)+safeCaseText(c.Assessed))
+		}
+		tail = append(tail, "  "+Paint("determination: ", TokDim, caps)+safeCaseText(c.Determination))
 		if c.Evidence != "" {
-			tail = append(tail, "  "+Paint("evidence: ", TokDim, caps)+c.Evidence)
+			tail = append(tail, "  "+Paint("evidence: ", TokDim, caps)+safeCaseText(c.Evidence))
 		}
 		for _, line := range growthAdvisoryLines(c.DiskGrowthAlert) {
 			tail = append(tail, "  "+line)
 		}
 		if c.SystemOne != nil {
-			tail = append(tail, "  "+Paint("System One: ", TokDim, caps)+fmt.Sprintf("%s · %.0f%% confidence · feather %d/100", c.SystemOne.Gate, c.SystemOne.Confidence*100, c.SystemOne.FeatherWeight))
+			tail = append(tail, "  "+Paint("System One: ", TokDim, caps)+fmt.Sprintf("%s · %.0f%% confidence · feather %d/100", safeCaseText(c.SystemOne.Gate), c.SystemOne.Confidence*100, c.SystemOne.FeatherWeight))
 			modelScope := "external"
 			if c.SystemOne.Model.Local {
 				modelScope = "local"
 			}
-			tail = append(tail, "  "+Paint("screen model: ", TokDim, caps)+fmt.Sprintf("%s %s · %s · %dms", c.SystemOne.Model.Provider, c.SystemOne.Model.Version, modelScope, c.SystemOne.Model.LatencyMS))
+			tail = append(tail, "  "+Paint("screen model: ", TokDim, caps)+fmt.Sprintf("%s %s · %s · %dms", safeCaseText(c.SystemOne.Model.Provider), safeCaseText(c.SystemOne.Model.Version), modelScope, c.SystemOne.Model.LatencyMS))
 			floorState := "failed"
 			if c.SystemOne.Floor.Passed {
 				floorState = "passed"
@@ -409,28 +459,28 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 				if check.Passed {
 					state = "passed"
 				}
-				line := "  " + Paint("floor check ["+check.Name+"]: ", TokDim, caps) + state
+				line := "  " + Paint("floor check ["+safeCaseText(check.Name)+"]: ", TokDim, caps) + state
 				if check.Detail != "" {
-					line += " · " + check.Detail
+					line += " · " + safeCaseText(check.Detail)
 				}
 				tail = append(tail, line)
 			}
 			if c.SystemOne.Escalation != nil && c.SystemOne.Escalation.Reason != "" {
-				tail = append(tail, "  "+Paint("required review: ", TokDim, caps)+c.SystemOne.Escalation.Reason)
+				tail = append(tail, "  "+Paint("required review: ", TokDim, caps)+safeCaseText(c.SystemOne.Escalation.Reason))
 			}
 			for _, finding := range c.SystemOne.Findings {
-				heading := finding.Severity + " · " + finding.Category
-				tail = append(tail, "  "+Paint("finding ("+heading+"): ", TokDim, caps)+finding.Claim)
+				heading := safeCaseText(finding.Severity) + " · " + safeCaseText(finding.Category)
+				tail = append(tail, "  "+Paint("finding ("+heading+"): ", TokDim, caps)+safeCaseText(finding.Claim))
 				if finding.FixHint != "" {
-					tail = append(tail, "  "+Paint("prescribed next step: ", TokAccent, caps)+finding.FixHint)
+					tail = append(tail, "  "+Paint("prescribed next step: ", TokAccent, caps)+safeCaseText(finding.FixHint))
 				}
 			}
 		}
 		if c.NextAction != nil {
-			tail = append(tail, "  "+Paint("next step: ", TokDim, caps)+c.NextAction.Title)
-			tail = append(tail, "  "+Paint(c.NextAction.Detail, TokDim, caps))
+			tail = append(tail, "  "+Paint("next step: ", TokDim, caps)+safeCaseText(c.NextAction.Title))
+			tail = append(tail, "  "+Paint(safeCaseText(c.NextAction.Detail), TokDim, caps))
 			for _, step := range c.NextAction.Steps {
-				tail = append(tail, "  "+Paint(fmt.Sprintf("recovery level %d · %s: ", step.Level, step.Title), TokAccent, caps)+step.Detail)
+				tail = append(tail, "  "+Paint(fmt.Sprintf("recovery level %d · %s: ", step.Level, safeCaseText(step.Title)), TokAccent, caps)+safeCaseText(step.Detail))
 			}
 			if c.NextAction.RequiresConfirmation {
 				tail = append(tail, "  "+Paint("requires explicit owner confirmation · native Pantheon Casebook can record it", TokWarn, caps))
@@ -438,14 +488,14 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 		}
 		for _, link := range []struct{ label, value string }{{"verified repair", c.VerifiedRepairEvidence}, {"repair outcome", c.RepairOutcomeEvidence}, {"pending repair attempt", c.PendingRepairAttemptEvidence}} {
 			if link.value != "" {
-				tail = append(tail, "  "+link.label+": "+link.value)
+				tail = append(tail, "  "+link.label+": "+safeCaseText(link.value))
 			}
 		}
 		if c.SystemOneCalibration != nil {
-			tail = append(tail, "  independent calibration: "+c.SystemOneCalibration.ScreenEvidence+" → "+c.SystemOneCalibration.FrontierEvidence)
+			tail = append(tail, "  independent calibration: "+safeCaseText(c.SystemOneCalibration.ScreenEvidence)+" → "+safeCaseText(c.SystemOneCalibration.FrontierEvidence))
 		}
 		if c.Resolution != "" {
-			tail = append(tail, "  "+Paint("owner acceptance: ", TokDim, caps)+c.Resolution)
+			tail = append(tail, "  "+Paint("owner acceptance: ", TokDim, caps)+safeCaseText(c.Resolution))
 		}
 	}
 	tail = append(tail, "", "  "+Paint("m operations · n older/continue/retry · u restart", TokDim, caps), "  "+Paint("enter detail · / search · o scope · v status · read-only", TokDim, caps))
@@ -453,7 +503,8 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 	// view, so neither can silently displace the other at minimum height.
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
-		if len(raw) > 0 && string(raw) != "null" {
+		_, hasReceipt := parseHistoricalReceiptIdentity(s.maatReport.Cases[s.maatDetail].Evidence)
+		if (len(raw) > 0 && string(raw) != "null") || hasReceipt == nil || s.receiptLoading || s.receiptError != "" || s.receiptResult != nil {
 			budget := height - len(lines) - 1
 			if budget < 1 {
 				budget = 1

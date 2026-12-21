@@ -77,6 +77,7 @@ func growthAdvisoryLines(raw json.RawMessage) []string {
 // Each read owns an immutable filter/cursor tuple and generation. Canceling a
 // read invalidates late success AND late failure; it never rewinds newer data.
 func (s *activityScreen) loadMaat(cursor string) tea.Cmd {
+	s.cancelHistoricalReceipt()
 	if s.maatCancel != nil {
 		s.maatCancel()
 	}
@@ -144,6 +145,7 @@ func readMaatReport(ctx context.Context, runner Runner, args []string) (maatCase
 }
 
 func (s *activityScreen) CancelRead() {
+	s.cancelHistoricalReceipt()
 	s.maatGeneration++
 	if s.maatCancel != nil {
 		s.maatCancel()

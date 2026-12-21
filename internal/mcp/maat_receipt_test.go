@@ -378,3 +378,28 @@ func TestMaatHistoricalReceiptIsRegisteredAndReadsDefaultStore(t *testing.T) {
 		t.Fatalf("MCP receipt = %+v, error = %v", got, err)
 	}
 }
+
+func TestMaatHistoricalReceiptWithholdsMeasuredFindingText(t *testing.T) {
+	canary := "fixture-private-finding-not-for-mcp"
+	r := maat.PreflightReceipt{
+		Schema:               maat.MemorySchema,
+		Action:               maat.Scope{Component: "private-component", Profile: "private-profile", Operation: "private-operation"},
+		ActionManifestSHA256: strings.Repeat("a", 64), RegistrySnapshotSHA256: strings.Repeat("b", 64),
+		Decision: maat.PreflightReject, EvaluatedAtUTC: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		MeasuredChecks: []maat.CheckOutcome{{IncidentKey: strings.Repeat("c", 64), EvidenceSHA256: strings.Repeat("d", 64), Status: "failed", Outcome: canary}},
+	}
+	digest, err := r.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &fixtureMaatReceiptReader{read: maat.PreflightReceiptRead{Schema: maat.PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: r, ReadAtUTC: r.EvaluatedAtUTC, Freshness: "historical", RegistryRelation: "same"}}
+	result, err := readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return reader, nil })
+	if err != nil || result == nil || result.IsError || len(result.Content) != 1 {
+		t.Fatalf("projection unavailable: %+v %v", result, err)
+	}
+	for _, private := range []string{canary, "private-component", "private-profile", "private-operation"} {
+		if strings.Contains(result.Content[0].Text, private) {
+			t.Fatalf("private receipt text exposed: %q", private)
+		}
+	}
+}
