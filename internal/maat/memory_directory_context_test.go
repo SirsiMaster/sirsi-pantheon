@@ -420,11 +420,13 @@ func (c *gatedCancelContext) release() { c.once.Do(func() { close(c.resume) }) }
 
 func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 	const childEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD"
+	const rootEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_ROOT"
 	if os.Getenv(childEnv) != "1" {
+		root := privateMemoryStoreRoot(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
-		cmd.Env = append(os.Environ(), childEnv+"=1")
+		cmd.Env = append(os.Environ(), childEnv+"=1", rootEnv+"="+root)
 		output, err := cmd.CombinedOutput()
 		if ctx.Err() != nil {
 			t.Fatalf("isolated lock fixture timed out: %v", ctx.Err())
@@ -434,7 +436,10 @@ func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
 		}
 		return
 	}
-	root := privateMemoryStoreRoot(t)
+	root := os.Getenv(rootEnv)
+	if !filepath.IsAbs(root) {
+		t.Fatal("isolated fixture root must be an absolute parent-owned directory")
+	}
 	reader, err := OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
