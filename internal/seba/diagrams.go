@@ -1014,9 +1014,5 @@ window.addEventListener('load', () => renderSlide(0));
 </body>
 </html>`, totalDiagrams, sidebarItems.String(), slides.String(), totalDiagrams)
 
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create dir: %w", err)
-	}
-	return os.WriteFile(outputPath, []byte(html), 0o644)
+	return writeLocalHTML(outputPath, html)
 }
