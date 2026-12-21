@@ -379,7 +379,7 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 		return []string{
 			"  " + Paint("Ma'at casebook needs attention", TokWarn, caps),
 			"",
-			"  " + Paint(s.maatErr.Error(), TokDim, caps),
+			"  " + Paint(safeCaseText(s.maatErr.Error()), TokDim, caps),
 			"",
 			"  " + Paint("n retries this read · u restarts the query · m returns to the operations ledger", TokDim, caps),
 		}

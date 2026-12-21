@@ -217,3 +217,22 @@ func TestHistoricalReceiptLegacyTypedBindingIsUnverified(t *testing.T) {
 		t.Fatalf("legacy custody overstated: %s", text)
 	}
 }
+
+func TestMaatFullFrameEscapesCaseAndReaderErrors(t *testing.T) {
+	app := newTestApp(t)
+	app.active = 4
+	app.width, app.height = MinWidth, 80
+	s := app.activeScreen().(*activityScreen)
+	s.showMaat, s.maatState, s.maatDetail = true, stateReady, 0
+	s.maatReport.History.Coverage = "complete"
+	s.maatReport.Cases = []maatCase{{Category: "case\x1b[31m", Assessed: "operation\x1b[31m", Determination: "pass", NextAction: &maatResolutionPath{Title: "next\x1b[31m", Detail: "detail\x1b[31m", Steps: []maatResolutionStep{{Title: "step\x1b[31m", Detail: "body\x1b[31m"}}}}}
+	frame := strings.Join(app.render(), "\n")
+	if strings.Contains(frame, "\x1b[31m") || !strings.Contains(frame, "operation�[31m") || !strings.Contains(frame, "next�[31m") {
+		t.Fatalf("unsafe or missing case frame: %q", frame)
+	}
+	s.maatState, s.maatErr = stateError, errors.New("child stderr\x1b[31m")
+	frame = strings.Join(app.render(), "\n")
+	if strings.Contains(frame, "\x1b[31m") || !strings.Contains(frame, "child stderr�[31m") {
+		t.Fatalf("unsafe or missing error frame: %q", frame)
+	}
+}
