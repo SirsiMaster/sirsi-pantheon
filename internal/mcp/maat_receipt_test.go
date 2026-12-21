@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,12 +37,16 @@ type cancelingMaatReceiptReader struct {
 	closed bool
 }
 
-type deadlineMaatReceiptReader struct{ closed bool }
+type deadlineMaatReceiptReader struct {
+	closed bool
+	expire func()
+}
 
 type deadlineOnCloseReader struct {
 	read   maat.PreflightReceiptRead
 	ctx    context.Context
 	closes int
+	expire func()
 }
 
 func (r *deadlineOnCloseReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
@@ -51,11 +56,31 @@ func (r *deadlineOnCloseReader) TryReadPreflightReceiptContext(ctx context.Conte
 
 func (r *deadlineOnCloseReader) Close() error {
 	r.closes++
+	r.expire()
 	<-r.ctx.Done()
 	return nil
 }
 
-func (*deadlineMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+type controlledDeadlineContext struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func (*controlledDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *controlledDeadlineContext) Done() <-chan struct{}     { return c.done }
+func (c *controlledDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+func (*controlledDeadlineContext) Value(any) any { return nil }
+func (c *controlledDeadlineContext) expire()     { c.once.Do(func() { close(c.done) }) }
+
+func (r *deadlineMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+	r.expire()
 	<-ctx.Done()
 	return maat.PreflightReceiptRead{}, ctx.Err()
 }
@@ -103,9 +128,8 @@ func TestMaatHistoricalReceiptUsesCooperativeBudget(t *testing.T) {
 	if err != nil || result == nil || !result.IsError || opened || !strings.Contains(result.Content[0].Text, "timed out") {
 		t.Fatalf("expired read should refuse before opening: result=%+v err=%v opened=%v", result, err, opened)
 	}
-	short, stop := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer stop()
-	waiting := &deadlineMaatReceiptReader{}
+	short := &controlledDeadlineContext{done: make(chan struct{})}
+	waiting := &deadlineMaatReceiptReader{expire: short.expire}
 	result, err = handleMaatHistoricalReceiptWithOpen(short, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { return waiting, nil })
 	if err != nil || result == nil || !result.IsError || !waiting.closed || !strings.Contains(result.Content[0].Text, "timed out") {
 		t.Fatalf("timed-out read did not close custody: result=%+v err=%v closed=%v", result, err, waiting.closed)
@@ -123,9 +147,8 @@ func TestMaatHistoricalReceiptRejectsDeadlineDuringClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := maat.PreflightReceiptRead{Schema: maat.PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: receipt, Freshness: "historical", RegistryRelation: "same", ReadAtUTC: time.Now().UTC()}
-	reader := &deadlineOnCloseReader{read: read}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
+	ctx := &controlledDeadlineContext{done: make(chan struct{})}
+	reader := &deadlineOnCloseReader{read: read, expire: ctx.expire}
 	result, err := handleMaatHistoricalReceiptWithOpen(ctx, map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return reader, nil })
 	if err != nil || result == nil || !result.IsError || reader.closes != 1 || !strings.Contains(result.Content[0].Text, "timed out") {
 		t.Fatalf("deadline during close returned a receipt or failed cleanup: result=%+v err=%v closes=%d", result, err, reader.closes)
