@@ -97,7 +97,7 @@ func guides() map[string]deityGuide {
 				{"Deep system profile", "Run `sirsi seba profile` to generate a\nhigh-fidelity architecture profile saved as JSON."},
 				{"ANE tokenization", "Run `sirsi seba compute --tokenize \"text\"` to run\nML tokenization via the Apple Neural Engine or CPU fallback."},
 				{"Map architecture", "Run `sirsi seba scan` to build a graph of your\nworkstation's architecture and dependencies."},
-				{"Generate diagrams", "Run `sirsi seba diagram --type all --html` to\ncreate Mermaid diagrams rendered as self-contained HTML."},
+				{"Generate diagrams", "Run `sirsi seba diagram --type all --html` to\ncreate a local HTML page; Mermaid and fonts load from CDNs."},
 				{"Build project registry", "Run `sirsi seba book` to generate the\nPantheon Book with all projects in your registry."},
 				{"Fleet discovery", "Run `sirsi seba fleet` to discover network hosts.\nUse `--containers` for Docker-only audits."},
 			},

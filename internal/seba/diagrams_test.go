@@ -36,6 +36,9 @@ func TestGenerateDiagram_Hierarchy(t *testing.T) {
 	if !strings.Contains(r.Mermaid, "graph TD") {
 		t.Error("hierarchy should be a TD graph")
 	}
+	if !strings.Contains(r.Mermaid, "Seshat -->|\"compatibility input\"| Maat") || strings.Contains(r.Mermaid, "Seshat -->|\"bridges\"| Thoth") {
+		t.Error("legacy adapter must be shown behind Ma'at, not as a peer knowledge authority")
+	}
 }
 
 func TestGenerateDiagram_Memory(t *testing.T) {
@@ -47,8 +50,15 @@ func TestGenerateDiagram_Memory(t *testing.T) {
 	if !strings.Contains(r.Mermaid, "Thoth") {
 		t.Error("memory should mention Thoth")
 	}
-	if !strings.Contains(r.Mermaid, "Knowledge Items") {
-		t.Error("memory should mention Knowledge Items")
+	for _, want := range []string{"Ma'at — knowledge authority", "Seshat — compatibility only", "Projection --> CLI", "Projection --> MCP", "Projection --> Native", "Projection --> Dashboard", "TUI knowledge inspection<br/>not yet wired"} {
+		if !strings.Contains(r.Mermaid, want) {
+			t.Errorf("memory diagram missing %q", want)
+		}
+	}
+	for _, old := range []string{"NotebookLM", "Antigravity", "Gemini AI Mode", "Seshat — The Bridge"} {
+		if strings.Contains(r.Mermaid, old) {
+			t.Errorf("obsolete external knowledge flow remains: %q", old)
+		}
 	}
 }
 
@@ -100,6 +110,7 @@ func TestGenerateDiagram_DataFlow(t *testing.T) {
 	os.MkdirAll(cmdDir, 0o755)
 	os.WriteFile(filepath.Join(cmdDir, "anubis.go"), []byte("package main"), 0o644)
 	os.WriteFile(filepath.Join(cmdDir, "maat.go"), []byte("package main"), 0o644)
+	os.WriteFile(filepath.Join(cmdDir, "seshat.go"), []byte("package main"), 0o644)
 
 	r, err := GenerateDiagram(tmp, DiagramDataFlow)
 	if err != nil {
@@ -113,6 +124,30 @@ func TestGenerateDiagram_DataFlow(t *testing.T) {
 	}
 	if !strings.Contains(r.Mermaid, "Filesystem") {
 		t.Error("dataflow should mention Filesystem")
+	}
+	if strings.Contains(r.Mermaid, "Seshat") {
+		t.Error("hidden legacy adapter must not appear as a public CLI deity")
+	}
+}
+
+func TestModuleMapPlacesCompatibilityUnderMaat(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"maat", "seshat", "mcp"} {
+		dir := filepath.Join(root, "internal", name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fixture.go"), []byte("package "+name+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := GenerateDiagram(root, DiagramModules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Mermaid, "subgraph MaatPillar[\"Ma'at\"]\n        maat[\"maat\"]\n        seshat[\"seshat\"]") || !strings.Contains(r.Mermaid, "subgraph Core\n        mcp[\"mcp\"]") || strings.Contains(r.Mermaid, "subgraph Seshat") {
+		t.Fatalf("wrong module ownership:\n%s", r.Mermaid)
 	}
 }
 
