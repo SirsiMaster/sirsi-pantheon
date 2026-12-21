@@ -24,11 +24,13 @@ const (
 	Running   State = "running"
 	Completed State = "completed"
 	Unknown   State = "unknown"
+	Consumed  State = "consumed"
 )
 
 var (
 	ErrStale          = errors.New("generation or expected state is stale")
 	ErrGenerationUsed = errors.New("generation ID already used")
+	ErrNotConsumed    = errors.New("current outcome has not been consumed")
 	// ErrUncertain means rename failed or the published directory could not be
 	// synced. Read back; visibility alone is not proof of crash durability.
 	ErrUncertain = errors.New("publication durability uncertain")
@@ -136,7 +138,7 @@ func validReceipt(r Receipt) bool {
 	switch r.State {
 	case Prepared, Running, Unknown:
 		return r.ExitCode == nil
-	case Completed:
+	case Completed, Consumed:
 		return r.ExitCode != nil
 	default:
 		return false
@@ -154,7 +156,8 @@ func (s *Store) Read() (Receipt, error) {
 }
 
 // Prepare reserves a never-reusable generation ID and replaces expected, or
-// creates the first receipt when expected is empty. A failed attempt can burn ID.
+// creates the first receipt when expected is empty. A previous generation must
+// be consumed. A failed attempt can burn ID.
 func (s *Store) Prepare(id, expected string) (Receipt, error) {
 	if !validID.MatchString(id) {
 		return Receipt{}, errors.New("invalid generation ID")
@@ -170,6 +173,16 @@ func (s *Store) Prepare(id, expected string) (Receipt, error) {
 	}
 	if old.Generation != expected {
 		return Receipt{}, ErrStale
+	}
+	if old.Generation != "" {
+		if old.State != Consumed {
+			return Receipt{}, ErrNotConsumed
+		}
+		// A previous transition may have returned ErrUncertain after rename.
+		// Confirm the visible consumed directory entry before replacing it.
+		if err = s.syncFile(s.dir); err != nil {
+			return Receipt{}, fmt.Errorf("sync consumed receipt directory: %w", err)
+		}
 	}
 	if old.Sequence == ^uint64(0) {
 		return Receipt{}, errors.New("sequence exhausted")
@@ -199,9 +212,11 @@ func (s *Store) Prepare(id, expected string) (Receipt, error) {
 
 // Transition changes only the named current generation in the expected state.
 // Completed requires a caller-observed exit code; it is never inferred.
+// Completed→Consumed requires nil exitCode and preserves the recorded code.
 func (s *Store) Transition(id string, from, to State, exitCode *int) (Receipt, error) {
+	consuming := from == Completed && to == Consumed && exitCode == nil
 	allowed := (from == Prepared && (to == Running || to == Unknown)) || (from == Running && (to == Completed || to == Unknown)) || (from == Unknown && to == Completed)
-	if !validID.MatchString(id) || !allowed || !validReceipt(Receipt{State: to, ExitCode: exitCode}) {
+	if !validID.MatchString(id) || (!consuming && (!allowed || !validReceipt(Receipt{State: to, ExitCode: exitCode}))) {
 		return Receipt{}, errors.New("invalid transition")
 	}
 	l, err := s.lock()
@@ -216,7 +231,10 @@ func (s *Store) Transition(id string, from, to State, exitCode *int) (Receipt, e
 	if r.Generation != id || r.State != from {
 		return Receipt{}, ErrStale
 	}
-	r.State, r.ExitCode = to, exitCode
+	r.State = to
+	if !consuming {
+		r.ExitCode = exitCode
+	}
 	return r, s.publish(r)
 }
 

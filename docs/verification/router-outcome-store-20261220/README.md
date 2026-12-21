@@ -17,3 +17,15 @@ run failed because the test framework created fixture directories with mode
 `02-fixture-failure.log`. The fixture now explicitly sets mode 0700. Neither
 failure is counted as a passing test. These tests do not prove power-loss
 semantics or exercise a live integration.
+
+## Consumed-state correction
+
+Based on prototype commit `d04ed4b934529997be5fd05c4ce362fb7dbec082`,
+`go test -race -count=1 -v ./internal/routeroutcome` passed on
+`go1.27.1 darwin/arm64`; exact output is `04-consumed-race-pass.log`. It
+includes every prior state, independent-process competing prepares, stale
+generations, and injected uncertain consumption and failed resync.
+`go vet ./internal/routeroutcome` exited 0 without output.
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o /tmp/router-outcome-consumed-linux.test ./internal/routeroutcome`
+exited 0 without output; this is cross-compilation only. The earlier
+`03-race-pass.log` belongs to the pre-correction prototype, not this test run.

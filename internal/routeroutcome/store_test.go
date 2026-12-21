@@ -29,6 +29,159 @@ func openTest(t *testing.T) (*Store, string) {
 	return s, d
 }
 
+func completeAndConsume(t *testing.T, s *Store, id string, code int) {
+	t.Helper()
+	if _, err := s.Transition(id, Prepared, Running, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Transition(id, Running, Completed, &code); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Transition(id, Completed, Consumed, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrepareRequiresConsumed(t *testing.T) {
+	for _, state := range []State{Prepared, Running, Unknown, Completed, Consumed} {
+		t.Run(string(state), func(t *testing.T) {
+			s, d := openTest(t)
+			if _, err := s.Prepare("first", ""); err != nil {
+				t.Fatal(err)
+			}
+			if state != Prepared {
+				if _, err := s.Transition("first", Prepared, Running, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code := 37
+			if state == Unknown {
+				if _, err := s.Transition("first", Running, Unknown, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == Completed || state == Consumed {
+				if _, err := s.Transition("first", Running, Completed, &code); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == Consumed {
+				if _, err := s.Transition("first", Completed, Consumed, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := s.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before.State != state {
+				t.Fatalf("setup: %+v", before)
+			}
+			if state == Consumed && (before.ExitCode == nil || *before.ExitCode != code) {
+				t.Fatalf("lost exit: %+v", before)
+			}
+			_, err = s.Prepare("second", "first")
+			if state == Consumed {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrNotConsumed) {
+				t.Fatalf("got %v", err)
+			}
+			after, err := s.Read()
+			if err != nil || after.Generation != before.Generation || after.State != before.State || after.Sequence != before.Sequence {
+				t.Fatalf("changed: %+v %v", after, err)
+			}
+			if state == Completed && (after.ExitCode == nil || *after.ExitCode != code) {
+				t.Fatalf("lost completion: %+v", after)
+			}
+			if _, err := os.Lstat(filepath.Join(d, ".generation-second")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected marker: %v", err)
+			}
+		})
+	}
+}
+
+func TestUncertainConsumeMustSyncBeforePrepare(t *testing.T) {
+	for _, stage := range []string{"file-sync", "rename-before", "rename-after", "directory-sync"} {
+		t.Run(stage, func(t *testing.T) {
+			s, d := openTest(t)
+			if _, err := s.Prepare("old", ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Transition("old", Prepared, Running, nil); err != nil {
+				t.Fatal(err)
+			}
+			code := 9
+			if _, err := s.Transition("old", Running, Completed, &code); err != nil {
+				t.Fatal(err)
+			}
+			syncOriginal, renameOriginal := s.syncFile, s.rename
+			s.rename = func(a int, b string, c int, d string) error {
+				if stage == "rename-before" {
+					return errors.New("injected rename")
+				}
+				err := renameOriginal(a, b, c, d)
+				if err == nil && stage == "rename-after" {
+					return errors.New("injected after rename")
+				}
+				return err
+			}
+			if stage == "directory-sync" || stage == "file-sync" {
+				s.syncFile = func(f *os.File) error {
+					if (stage == "directory-sync" && f == s.dir) || (stage == "file-sync" && f != s.dir) {
+						return errors.New("injected sync")
+					}
+					return syncOriginal(f)
+				}
+			}
+			_, consumeErr := s.Transition("old", Completed, Consumed, nil)
+			if consumeErr == nil || errors.Is(consumeErr, ErrUncertain) != (stage != "file-sync") {
+				t.Fatalf("consume: %v", consumeErr)
+			}
+			s.rename, s.syncFile = renameOriginal, syncOriginal
+			got, err := s.Read()
+			if err != nil || got.ExitCode == nil || *got.ExitCode != code {
+				t.Fatalf("read: %+v %v", got, err)
+			}
+			if stage == "rename-before" || stage == "file-sync" {
+				if got.State != Completed {
+					t.Fatalf("got %+v", got)
+				}
+				if _, err = s.Prepare("new", "old"); !errors.Is(err, ErrNotConsumed) {
+					t.Fatalf("prepare before consumption: %v", err)
+				}
+				return
+			}
+			if got.State != Consumed {
+				t.Fatalf("got %+v", got)
+			}
+			s.syncFile = func(f *os.File) error {
+				if f == s.dir {
+					return errors.New("sync still unavailable")
+				}
+				return syncOriginal(f)
+			}
+			if _, err = s.Prepare("new", "old"); err == nil {
+				t.Fatal("advanced without consumed sync")
+			}
+			if _, err = os.Lstat(filepath.Join(d, ".generation-new")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("reserved before sync: %v", err)
+			}
+			got, err = s.Read()
+			if err != nil || got.State != Consumed || got.ExitCode == nil || *got.ExitCode != code {
+				t.Fatalf("changed: %+v %v", got, err)
+			}
+			s.syncFile = syncOriginal
+			if _, err = s.Prepare("new", "old"); err != nil {
+				t.Fatalf("advance after sync: %v", err)
+			}
+		})
+	}
+}
+
 func TestFencedStatesAndGeneration(t *testing.T) {
 	s, _ := openTest(t)
 	if _, err := s.Read(); !errors.Is(err, os.ErrNotExist) {
@@ -55,6 +208,13 @@ func TestFencedStatesAndGeneration(t *testing.T) {
 	if _, err = s.Transition("a", Unknown, Completed, &code); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = s.Transition("a", Completed, Consumed, &code); err == nil {
+		t.Fatal("accepted replacement exit code")
+	}
+	consumed, err := s.Transition("a", Completed, Consumed, nil)
+	if err != nil || consumed.ExitCode == nil || *consumed.ExitCode != code {
+		t.Fatalf("consumed: %+v %v", consumed, err)
+	}
 	if _, err = s.Prepare("b", "a"); err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +227,13 @@ func TestFencedStatesAndGeneration(t *testing.T) {
 	if _, err = s.Prepare("c", "a"); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale prepare: %v", err)
 	}
-	if _, err = s.Prepare("a", "b"); !errors.Is(err, ErrGenerationUsed) {
-		t.Fatalf("reused ID: %v", err)
-	}
 	got, err = s.Read()
 	if err != nil || got.Generation != "b" || got.Sequence != 2 || got.State != Prepared {
 		t.Fatalf("new generation: %+v %v", got, err)
+	}
+	completeAndConsume(t, s, "b", 0)
+	if _, err = s.Prepare("a", "b"); !errors.Is(err, ErrGenerationUsed) {
+		t.Fatalf("reused ID: %v", err)
 	}
 }
 
@@ -83,6 +244,7 @@ func TestPublicationFailures(t *testing.T) {
 			if _, err := s.Prepare("a", ""); err != nil {
 				t.Fatal(err)
 			}
+			completeAndConsume(t, s, "a", 3)
 			originalSync, originalRename := s.syncFile, s.rename
 			originalWrite := s.writeFile
 			s.writeFile = func(f *os.File, b []byte) (int, error) {
@@ -97,7 +259,7 @@ func TestPublicationFailures(t *testing.T) {
 			count := 0
 			s.syncFile = func(f *os.File) error {
 				count++
-				if (stage == "marker-sync" && count == 1) || (stage == "marker-dir-sync" && count == 2) || (stage == "receipt-sync" && count == 3) || (stage == "publish-dir-sync" && count == 4) {
+				if (stage == "marker-sync" && count == 2) || (stage == "marker-dir-sync" && count == 3) || (stage == "receipt-sync" && count == 4) || (stage == "publish-dir-sync" && count == 5) {
 					return errors.New("injected sync")
 				}
 				return originalSync(f)
@@ -133,6 +295,9 @@ func TestPublicationFailures(t *testing.T) {
 			}
 			if got.Generation != want {
 				t.Fatalf("got %+v want %s", got, want)
+			}
+			if got.Generation == "b" {
+				completeAndConsume(t, s, "b", 0)
 			}
 			if _, err = s.Prepare("b", got.Generation); !errors.Is(err, ErrGenerationUsed) {
 				t.Fatalf("failed attempt must burn ID: %v", err)
@@ -235,6 +400,7 @@ func TestIndependentProcessWriters(t *testing.T) {
 	if _, err := s.Prepare("base", ""); err != nil {
 		t.Fatal(err)
 	}
+	completeAndConsume(t, s, "base", 0)
 	const n = 8
 	results := make([]string, n)
 	errs := make([]error, n)

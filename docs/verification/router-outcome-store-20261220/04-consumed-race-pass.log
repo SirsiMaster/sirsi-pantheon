@@ -1,0 +1,62 @@
+=== RUN   TestPrepareRequiresConsumed
+=== RUN   TestPrepareRequiresConsumed/prepared
+=== RUN   TestPrepareRequiresConsumed/running
+=== RUN   TestPrepareRequiresConsumed/unknown
+=== RUN   TestPrepareRequiresConsumed/completed
+=== RUN   TestPrepareRequiresConsumed/consumed
+--- PASS: TestPrepareRequiresConsumed (0.17s)
+    --- PASS: TestPrepareRequiresConsumed/prepared (0.03s)
+    --- PASS: TestPrepareRequiresConsumed/running (0.02s)
+    --- PASS: TestPrepareRequiresConsumed/unknown (0.03s)
+    --- PASS: TestPrepareRequiresConsumed/completed (0.03s)
+    --- PASS: TestPrepareRequiresConsumed/consumed (0.06s)
+=== RUN   TestUncertainConsumeMustSyncBeforePrepare
+=== RUN   TestUncertainConsumeMustSyncBeforePrepare/file-sync
+=== RUN   TestUncertainConsumeMustSyncBeforePrepare/rename-before
+=== RUN   TestUncertainConsumeMustSyncBeforePrepare/rename-after
+=== RUN   TestUncertainConsumeMustSyncBeforePrepare/directory-sync
+--- PASS: TestUncertainConsumeMustSyncBeforePrepare (0.18s)
+    --- PASS: TestUncertainConsumeMustSyncBeforePrepare/file-sync (0.04s)
+    --- PASS: TestUncertainConsumeMustSyncBeforePrepare/rename-before (0.03s)
+    --- PASS: TestUncertainConsumeMustSyncBeforePrepare/rename-after (0.05s)
+    --- PASS: TestUncertainConsumeMustSyncBeforePrepare/directory-sync (0.05s)
+=== RUN   TestFencedStatesAndGeneration
+--- PASS: TestFencedStatesAndGeneration (0.09s)
+=== RUN   TestPublicationFailures
+=== RUN   TestPublicationFailures/marker-sync
+=== RUN   TestPublicationFailures/marker-dir-sync
+=== RUN   TestPublicationFailures/write
+=== RUN   TestPublicationFailures/short-write
+=== RUN   TestPublicationFailures/receipt-sync
+=== RUN   TestPublicationFailures/rename
+=== RUN   TestPublicationFailures/rename-after
+=== RUN   TestPublicationFailures/publish-dir-sync
+--- PASS: TestPublicationFailures (0.44s)
+    --- PASS: TestPublicationFailures/marker-sync (0.04s)
+    --- PASS: TestPublicationFailures/marker-dir-sync (0.06s)
+    --- PASS: TestPublicationFailures/write (0.05s)
+    --- PASS: TestPublicationFailures/short-write (0.05s)
+    --- PASS: TestPublicationFailures/receipt-sync (0.05s)
+    --- PASS: TestPublicationFailures/rename (0.05s)
+    --- PASS: TestPublicationFailures/rename-after (0.07s)
+    --- PASS: TestPublicationFailures/publish-dir-sync (0.08s)
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/symlink
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/fifo
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/oversized
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/root_symlink
+--- PASS: TestNoSymlinkFIFOOrOversizedRecord (0.01s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/symlink (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/fifo (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/oversized (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/root_symlink (0.00s)
+=== RUN   TestUnsafeLockDoesNotBlock
+=== RUN   TestUnsafeLockDoesNotBlock/fifo
+=== RUN   TestUnsafeLockDoesNotBlock/symlink
+--- PASS: TestUnsafeLockDoesNotBlock (0.00s)
+    --- PASS: TestUnsafeLockDoesNotBlock/fifo (0.00s)
+    --- PASS: TestUnsafeLockDoesNotBlock/symlink (0.00s)
+=== RUN   TestIndependentProcessWriters
+--- PASS: TestIndependentProcessWriters (1.08s)
+PASS
+ok  	github.com/SirsiMaster/sirsi-pantheon/internal/routeroutcome	3.128s
