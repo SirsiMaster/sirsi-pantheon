@@ -46,16 +46,16 @@ var menubarDisabledRow = regexp.MustCompile(`^\s*"([^"\\\r\n]+)"\s*=>\s*(true|fa
 var menubarTargetLike = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])ai\.sirsi\.pantheon(-menubar)?($|[^A-Za-z0-9_.-])`)
 
 type menubarBoundedOutput struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	overflow bool
 }
 
 func (b *menubarBoundedOutput) Write(p []byte) (int, error) {
-	if len(p) > menubarProbeLimit-b.Len() {
+	if len(p) > menubarProbeLimit-b.buffer.Len() {
 		b.overflow = true
 		return 0, errors.New("launchctl output exceeds limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 // InspectMenubarLifecycle reads a point-in-time, non-atomic observation. home
@@ -75,16 +75,20 @@ func InspectMenubarLifecycle(ctx context.Context, home string, uid int, run Menu
 	defer cancel()
 	read := func(args ...string) (string, error) {
 		var out menubarBoundedOutput
-		if err := run(ctx, &out, args...); err != nil {
-			return "", errors.New("launchctl observation unavailable")
-		}
+		err := run(ctx, &out, args...)
 		if out.overflow {
 			return "", errors.New("launchctl output exceeds limit")
 		}
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", errors.New("launchctl observation timed out")
 		}
-		return out.String(), nil
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return "", errors.New("launchctl observation canceled")
+		}
+		if err != nil {
+			return "", errors.New("launchctl observation unavailable")
+		}
+		return out.buffer.String(), nil
 	}
 	domain := "gui/" + strconv.Itoa(uid)
 	list, err := read("print", domain)
