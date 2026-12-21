@@ -1600,6 +1600,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
 			unknownOutput := run.outputIncomplete
+			if unknownOutput {
+				log.Printf("wake-loop %s: consumer output incomplete; provider cause unknown (progress=%v exit=%v)",
+					agentID, run.acted || madeProgress(run.depthAtDispatch, depth), run.err)
+			}
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
 				uncertain = 0

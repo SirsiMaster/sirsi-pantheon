@@ -3,14 +3,34 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	stdlog "log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+type lockedWakeLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *lockedWakeLog) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *lockedWakeLog) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
 
 const liveUsageLimit = "ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 21st, 2026 6:21 PM."
 
@@ -346,6 +366,10 @@ func TestWakeLoopIncompleteOutputUsesNormalBackoff(t *testing.T) {
 		name, exit, outcome string
 	}{{"failed", "1", OutcomeExitedError}, {"successful", "0", OutcomeNoProgress}} {
 		t.Run(tc.name, func(t *testing.T) {
+			var wakeLog lockedWakeLog
+			previousLog := stdlog.Writer()
+			stdlog.SetOutput(&wakeLog)
+			defer stdlog.SetOutput(previousLog)
 			SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
 			defer SetLoadAvgFn(nil)
 			hermeticDispatchDir(t)
@@ -381,6 +405,9 @@ func TestWakeLoopIncompleteOutputUsesNormalBackoff(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			cancel()
 			<-done
+			if !strings.Contains(wakeLog.String(), "wake-loop "+agent+": consumer output incomplete; provider cause unknown (progress=false exit=") {
+				t.Fatalf("missing incomplete-output wake log: %s", wakeLog.String())
+			}
 			if lane == nil || lane.LastOutcome != tc.outcome {
 				t.Fatalf("missing honest incomplete-output error: %+v", lane)
 			}

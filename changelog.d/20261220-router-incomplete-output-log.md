@@ -1,0 +1,1 @@
+- Record incomplete wake-consumer output in the per-lane wake log without inferring the provider cause.
