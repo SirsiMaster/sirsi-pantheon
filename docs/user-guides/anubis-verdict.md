@@ -46,7 +46,7 @@ These rules come before anything learned, and no verdict can override them:
 - protected system paths
 - your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
 - anything on the never list
-- recent modification times observed during the scan, including in tool-managed caches
+- modification times in the last 24 hours observed on the target or anywhere in its tree during the bounded scan, including in tool-managed caches
 - anything git-tracked, such as source code or a team's worktree
 - open files visible to the current user's `lsof` query
 

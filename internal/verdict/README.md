@@ -17,7 +17,7 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
    - the never list
    - a write in the last 24 hours anywhere in the scanned tree, including tool-managed caches
    - git-tracked files
-   - an open file in the path or its descendants
+   - an open file in the path or its descendants visible to the current user's `lsof` query
 2. **Learned authority.** `Store.Match` finds the pattern for the path or its nearest ancestor. A pattern whose last verdict was `nogo` returns `nogo`. Otherwise the path is `go` once the pattern's confidence reaches 0.90, or 0.98 when the path is flagged sensitive.
 
 ## Learning
