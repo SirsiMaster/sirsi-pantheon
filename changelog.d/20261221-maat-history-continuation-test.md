@@ -1,0 +1,1 @@
+- Corrected the Ma'at exact-evidence history fixture to resume bounded partial queries and verify counts after completion, including a forced continuation. Product history behavior is unchanged. Refs: `docs/stacklab/pantheon-pt/canon/COMPONENT_CATALOG.md` (PT-P33).
