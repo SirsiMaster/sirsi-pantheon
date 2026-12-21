@@ -200,7 +200,7 @@ func (s *SQLiteStore) CompleteTaskLease(agent, taskID, token, resultRef string) 
 		return fmt.Errorf("%w: routerstore: task completion receipt is required (%s)", ErrInvalidInput, receipts)
 	}
 	now := s.clock().UTC()
-	receipt, err := s.verifyReceipt(agent, resultRef, now)
+	receipt, err := s.verifyReceipt(agent, taskID, resultRef, now)
 	if err != nil {
 		return err
 	}
