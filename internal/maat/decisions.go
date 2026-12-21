@@ -545,6 +545,9 @@ func (j *FileDecisionJournal) findByEvidenceContext(ctx context.Context, kind, e
 		}
 		return false
 	})
+	if err != nil {
+		return Decision{}, false, err
+	}
 	return found, ok, err
 }
 

@@ -1,13 +1,16 @@
 package maat
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -275,6 +278,36 @@ func TestDecisionJournalContextPreservesReadbackAndCancels(t *testing.T) {
 	if _, err := f.journal.scanStrictContext(&cancelAfterChecks{remaining: 3}, func(Decision) bool { return false }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled strict scan was masked: %v", err)
 	}
+	file, err := os.Open(f.journal.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(file)
+	var first Decision
+	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &first) != nil {
+		_ = file.Close()
+		t.Fatal("fixture did not contain a valid first journal row")
+	}
+	_ = file.Close()
+	got, found, err := f.journal.findByEvidenceContext(&cancelAfterChecks{remaining: 3}, first.Kind, first.Evidence)
+	if !errors.Is(err, context.Canceled) || found || !reflect.DeepEqual(got, Decision{}) {
+		t.Fatalf("canceled strict lookup returned partial decision: found=%v decision=%+v err=%v", found, got, err)
+	}
+	data, err := os.ReadFile(f.journal.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(t.TempDir(), "journal.jsonl")
+	if err := os.WriteFile(badPath, append(data, []byte("{malformed\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badJournal := &FileDecisionJournal{Path: badPath}
+	if got, found, err := badJournal.findByEvidenceContext(context.Background(), first.Kind, first.Evidence); err == nil || found || !reflect.DeepEqual(got, Decision{}) {
+		t.Fatalf("lookup accepted malformed tail after match: found=%v decision=%+v err=%v", found, got, err)
+	}
+	if ok, err := decisionEvidenceReadbackContext(context.Background(), badPath, proof.OwnerReview); err == nil || ok {
+		t.Fatalf("readback accepted malformed tail after match: ok=%v err=%v", ok, err)
+	}
 }
 
 func TestLocalOwnerProofPreservesNestedCancellation(t *testing.T) {
@@ -363,6 +396,97 @@ func TestPendingDispositionsContextPreservesResultAndCancels(t *testing.T) {
 	}
 }
 func (*cancelAfterChecks) Value(any) any { return nil }
+
+type gatedCancelContext struct {
+	context.Context
+	checks  int
+	trigger int
+	reached chan struct{}
+	resume  chan struct{}
+	once    sync.Once
+}
+
+func (c *gatedCancelContext) Err() error {
+	c.checks++
+	if c.checks == c.trigger {
+		close(c.reached)
+		<-c.resume
+	}
+	return c.Context.Err()
+}
+
+func (c *gatedCancelContext) release() { c.once.Do(func() { close(c.resume) }) }
+
+func TestCanceledReceiptReadReleasesLockForWaitingWriter(t *testing.T) {
+	root := privateMemoryStoreRoot(t)
+	reader, err := OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	writer, err := OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	receipt, err := reader.Preflight(testScope())
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := reader.RetainPreflightReceipt(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, cancel := context.WithCancel(context.Background())
+	ctx := &gatedCancelContext{Context: base, trigger: 5, reached: make(chan struct{}), resume: make(chan struct{})}
+	var workers sync.WaitGroup
+	t.Cleanup(func() { cancel(); ctx.release(); workers.Wait() })
+	readDone := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		_, err := reader.tryReadPreflightReceiptContext(ctx, retained.Reference().ReceiptSHA256)
+		readDone <- err
+	}()
+	select {
+	case <-ctx.reached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader did not reach its gated in-lock check")
+	}
+	writeStarted := make(chan struct{})
+	writeDone := make(chan error, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		close(writeStarted)
+		_, err := writer.PutEvidence([]byte("waiting writer after cancellation"))
+		writeDone <- err
+	}()
+	<-writeStarted
+	select {
+	case err := <-writeDone:
+		t.Fatalf("writer did not wait for shared lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	ctx.release()
+	select {
+	case err := <-readDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("reader did not return cancellation: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled reader did not return")
+	}
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("waiting writer failed after lock release: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("writer did not progress after canceled reader returned")
+	}
+}
 
 func TestReadDirectoryNamesContext(t *testing.T) {
 	dir := t.TempDir()
