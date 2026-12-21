@@ -165,6 +165,15 @@ func TestToJSON_EmptyGraph(t *testing.T) {
 
 func TestRenderHTML(t *testing.T) {
 	g := NewGraph()
+	var recorded int
+	var recordedOutput string
+	g.inscribe = func(deity, event, _ string, data map[string]string) {
+		if deity != "seba" || event != "seba_render" {
+			t.Errorf("unexpected render event %q/%q", deity, event)
+		}
+		recorded++
+		recordedOutput = data["output"]
+	}
 	g.AddNode("dev1", "WorkStation", NodeDevice)
 	g.AddNode("app1", "VS Code", NodeApp)
 	g.AddNode("ghost1", "Phantom", NodeGhost)
@@ -186,6 +195,9 @@ func TestRenderHTML(t *testing.T) {
 	err := g.RenderHTML(outputPath)
 	if err != nil {
 		t.Fatalf("RenderHTML failed: %v", err)
+	}
+	if recorded != 1 || recordedOutput != outputPath {
+		t.Fatalf("render event count=%d output=%q", recorded, recordedOutput)
 	}
 
 	// Verify file exists and has content
@@ -225,6 +237,7 @@ func TestRenderHTML(t *testing.T) {
 
 func TestRenderHTML_NestedDir(t *testing.T) {
 	g := NewGraph()
+	g.inscribe = func(string, string, string, map[string]string) {}
 	g.AddNode("x", "Test", NodeApp)
 
 	tmpDir := t.TempDir()
@@ -236,6 +249,18 @@ func TestRenderHTML_NestedDir(t *testing.T) {
 	}
 	if _, err := os.Stat(deepPath); err != nil {
 		t.Error("Output file not created in nested dir")
+	}
+}
+
+func TestRenderHTMLFailureDoesNotInscribe(t *testing.T) {
+	g := NewGraph()
+	recorded := 0
+	g.inscribe = func(string, string, string, map[string]string) { recorded++ }
+	if err := g.RenderHTML(t.TempDir()); err == nil {
+		t.Fatal("expected a failure when output is a directory")
+	}
+	if recorded != 0 {
+		t.Fatalf("failed render emitted %d events", recorded)
 	}
 }
 
@@ -283,6 +308,7 @@ func TestMustJSON(t *testing.T) {
 
 func TestFullPipeline(t *testing.T) {
 	g := NewGraph()
+	g.inscribe = func(string, string, string, map[string]string) {}
 
 	// Build a realistic graph
 	g.AddNode("laptop", "Dev Laptop", NodeDevice)
