@@ -218,9 +218,13 @@ func TestGemmaStatusActualRootJSON(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGemmaStatusActualRootJSON$")
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PANTHEON_GEMMA_STATUS_FIXTURE=1"}
-	out, err := cmd.CombinedOutput()
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("root command: %v output=%q", err, out)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			t.Fatalf("root command: %v stderr=%q", err, exitErr.Stderr)
+		}
+		t.Fatalf("root command: %v", err)
 	}
 	var got gemmaServiceStatus
 	if err := json.Unmarshal(out, &got); err != nil || got.State != "quarantine_marker_present" || got.QuarantinePath != path {
