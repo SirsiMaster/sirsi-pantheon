@@ -1,1 +1,1 @@
-- Router usage-limit retry timing starts when the current worker exit is observed, reducing additional wait when a queue check is delayed. Sleep can extend the wait.
+- Router usage-limit retry timing starts when the current controller observes a worker exit, reducing additional wait when a queue check is delayed. Sleep can extend the wait; restart recovery is unchanged.

@@ -735,8 +735,8 @@ type consumerRun struct {
 	done chan struct{}
 	err  error
 	tail *ringTail
-	// exitedAt is captured immediately after Wait, before output draining or
-	// queue reads can delay scoring. It is published before done closes.
+	// exitedAt is observed after Wait returns; scheduling may make it later
+	// than the OS exit. It is published before done closes.
 	exitedAt time.Time
 	// outputIncomplete means completion could not join the output reader to
 	// EOF. It is published before done closes, like err.
