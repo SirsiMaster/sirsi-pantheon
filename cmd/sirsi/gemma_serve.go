@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -62,6 +63,21 @@ func init() {
 	gemmaServeCmd.Flags().IntVar(&gemmaServePort, "port", gemmaServerDefaultPort, "Local SNE port")
 	gemmaServeCmd.Flags().IntVar(&gemmaServeConcurrency, "concurrency", 0, "Deprecated: SNE profile owns concurrency")
 	gemmaCmd.AddCommand(gemmaServeCmd)
+	gemmaCmd.AddCommand(newGemmaStatusCmd(func(cmd *cobra.Command) error {
+		home, _ := os.UserHomeDir()
+		return gemmaServeStatus(cmd.OutOrStdout(), home, JsonOutput)
+	}))
+}
+
+// A distinct subcommand prevents the documented status request from being sent
+// as a prompt to the selected inference backend.
+func newGemmaStatusCmd(status func(*cobra.Command) error) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Inspect the native SNE service status",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return status(cmd) },
+	}
 }
 
 func gemmaPidPath(home string) string       { return filepath.Join(home, ".sirsi/gemma-server.pid") }
@@ -87,17 +103,7 @@ func runGemmaServe(cmd *cobra.Command, args []string) error {
 	case gemmaServeStop:
 		return gemmaServerStop(home)
 	case gemmaServeStatusFlag:
-		if setup.GemmaBrokerQuarantined() {
-			fmt.Printf("SNE local inference: QUARANTINED at %s. Restore only an accepted candidate with `sirsi gemma serve --restore`.\n", setup.GemmaBrokerQuarantinePath())
-			return nil
-		}
-		if base := gemmaServerBase(home); base != "" {
-			fmt.Printf("SNE local inference: WARM at %s.\n", base)
-			liveness.SyncGemmaPidFile(home)
-		} else {
-			fmt.Println("SNE local inference: unavailable. Start it: sirsi gemma serve")
-		}
-		return nil
+		return gemmaServeStatus(cmd.OutOrStdout(), home, JsonOutput)
 	default:
 		if setup.GemmaBrokerQuarantined() {
 			return fmt.Errorf("SNE is intentionally quarantined — use `sirsi gemma serve --restore` only after candidate acceptance")
@@ -112,6 +118,36 @@ func runGemmaServe(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("starting SNE through launchd: %w", err)
 		}
 		return gemmaAwaitWarm(home)
+	}
+}
+
+type gemmaServiceStatus struct {
+	State          string `json:"state"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	QuarantinePath string `json:"quarantine_path,omitempty"`
+}
+
+func gemmaServeStatus(w io.Writer, home string, asJSON bool) error {
+	status := gemmaServiceStatus{State: "unavailable"}
+	if setup.GemmaBrokerQuarantined() {
+		status.State, status.QuarantinePath = "quarantined", setup.GemmaBrokerQuarantinePath()
+	} else if base := gemmaServerBase(home); base != "" {
+		status.State, status.Endpoint = "warm", base
+		liveness.SyncGemmaPidFile(home)
+	}
+	if asJSON {
+		return json.NewEncoder(w).Encode(status)
+	}
+	switch status.State {
+	case "quarantined":
+		_, err := fmt.Fprintf(w, "SNE local inference: QUARANTINED at %s. Restore only an accepted candidate with `sirsi gemma serve --restore`.\n", status.QuarantinePath)
+		return err
+	case "warm":
+		_, err := fmt.Fprintf(w, "SNE local inference: WARM at %s.\n", status.Endpoint)
+		return err
+	default:
+		_, err := fmt.Fprintln(w, "SNE local inference: unavailable. Start it: sirsi gemma serve")
+		return err
 	}
 }
 
