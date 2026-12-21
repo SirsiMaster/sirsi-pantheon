@@ -1,0 +1,1 @@
+Harden the advisory recent-write scan with bounded descriptor-relative no-follow traversal on macOS and Linux, refusing incomplete scans and detected mutations. Unsupported platforms refuse; metadata observation is not a filesystem snapshot or proof of concurrent safety.

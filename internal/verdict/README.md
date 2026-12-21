@@ -40,7 +40,7 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 
 ## Known limits
 
-- The recent-write scan reads directories in batches, holds at most one directory open, and refuses on errors, nested symlinks, over 100,000 entries or a 20-second cooperative deadline. A blocked filesystem call can exceed that deadline. It is not a filesystem snapshot: concurrent writes or replacements after observation can change the result.
+- The recent-write scan reads directories in batches, holds at most 64 descriptors, and refuses on errors, symlinks, detected changes, over 100,000 entries or a 20-second cooperative deadline. Unsupported platforms refuse the scan. Modification times can be changed or restored and do not prove that all writes were observed. A blocked filesystem call can exceed that deadline. It is not a filesystem snapshot: concurrent writes or replacements after observation can change the result.
 - An owner reference proves the owner item names the path, not that it approves the decision; this change does not establish decision authenticity.
 
 - `InUse` walks the whole tree (`lsof +D`) or uses the file as the operand; exit 1 with output or diagnostics counts as in use. `Weigh` hands probes the symlink-resolved path.

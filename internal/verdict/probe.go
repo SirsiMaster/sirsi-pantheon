@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -36,85 +35,6 @@ func DefaultProbe() (Probe, error) {
 		InUse:       inUse,
 		Running:     running,
 	}, nil
-}
-
-type scanDir interface {
-	ReadDir(int) ([]os.DirEntry, error)
-	Close() error
-}
-
-// newestWrite scans all descendants, refusing if the scan is incomplete.
-// Limits bound queued paths, descriptors and cooperative processing time.
-func newestWrite(path string) (time.Time, error) {
-	return newestWriteWith(path, os.Lstat, func(p string) (scanDir, error) { return os.Open(p) }, time.Now, 100000, probeTimeout)
-}
-
-func newestWriteWith(path string, stat func(string) (os.FileInfo, error), open func(string) (scanDir, error), now func() time.Time, maxEntries int, timeout time.Duration) (time.Time, error) {
-	deadline := now().Add(timeout)
-	queue := []string{path}
-	var newest time.Time
-	count := 0
-	for len(queue) > 0 {
-		if !now().Before(deadline) || count >= maxEntries {
-			return time.Time{}, fmt.Errorf("recent-write scan exceeded time or entry limit")
-		}
-		p := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		count++
-		info, err := stat(p)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("stat %s: %w", p, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return time.Time{}, fmt.Errorf("symlink in recent-write scan: %s", p)
-		}
-		if info.ModTime().After(newest) {
-			newest = info.ModTime()
-		}
-		if !info.IsDir() {
-			continue
-		}
-		d, err := open(p)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("open %s: %w", p, err)
-		}
-		var scanErr error
-		for {
-			if !now().Before(deadline) {
-				scanErr = fmt.Errorf("recent-write scan timed out")
-				break
-			}
-			entries, err := d.ReadDir(128)
-			if count+len(queue)+len(entries) > maxEntries {
-				scanErr = fmt.Errorf("recent-write scan exceeded entry limit")
-				break
-			}
-			for _, entry := range entries {
-				queue = append(queue, filepath.Join(p, entry.Name()))
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				scanErr = fmt.Errorf("read %s: %w", p, err)
-				break
-			}
-			if len(entries) == 0 {
-				scanErr = fmt.Errorf("read %s: no progress", p)
-				break
-			}
-		}
-		if err := d.Close(); err != nil && scanErr == nil {
-			scanErr = fmt.Errorf("close %s: %w", p, err)
-		}
-		if scanErr != nil {
-			return time.Time{}, scanErr
-		}
-	}
-	if !now().Before(deadline) {
-		return time.Time{}, fmt.Errorf("recent-write scan timed out")
-	}
-	return newest, nil
 }
 
 // gitTracked reports whether path is, holds, or sits in tracked git material.
