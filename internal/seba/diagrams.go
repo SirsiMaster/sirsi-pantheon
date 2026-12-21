@@ -1015,8 +1015,31 @@ window.addEventListener('load', () => renderSlide(0));
 </html>`, totalDiagrams, sidebarItems.String(), slides.String(), totalDiagrams)
 
 	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create dir: %w", err)
 	}
-	return os.WriteFile(outputPath, []byte(html), 0o644)
+	// Rendered diagrams can contain host and process details. Create a private
+	// sibling and replace the named output, rather than following an existing
+	// output symlink or exposing a partially written file.
+	f, err := os.CreateTemp(dir, ".seba-diagram-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create private diagram: %w", err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	if _, err := f.WriteString(html); err != nil {
+		return fmt.Errorf("write private diagram: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync private diagram: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close private diagram: %w", err)
+	}
+	if err := os.Rename(f.Name(), outputPath); err != nil {
+		return fmt.Errorf("replace diagram: %w", err)
+	}
+	return nil
 }
