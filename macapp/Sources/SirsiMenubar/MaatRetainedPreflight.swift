@@ -106,6 +106,14 @@ struct MaatCapturedPreflightIdentity: Equatable {
         }
         return true
     }
+
+    func custodyDescription(_ read: MaatRetainedPreflightRead, entry: MaatCase) -> String {
+        let currentStore = "\(read.store_binding.state) \(read.store_binding.store_uuid ?? "")"
+        guard entry.failureMemoryReceipt != nil, read.store_binding.state == "initialized", matches(read, entry: entry) else {
+            return "Case-to-store custody unverified. Current store: \(currentStore)"
+        }
+        return "Case-to-store custody verified. Store: \(currentStore)"
+    }
 }
 
 struct MaatRetainedPreflightReadState {
@@ -181,7 +189,9 @@ struct MaatRetainedPreflightDetail: View {
                 Text("Historical preflight — \(read.receipt.decision)").sirsiFont(.headline)
                 Text("Evaluated \(read.receipt.evaluated_at_utc); read \(read.read_at_utc). Registry \(read.registry_relation). This historical receipt authorizes no action.")
                 Text("Schema: \(read.receipt.schema)")
-                Text("Store: \(read.store_binding.state) \(read.store_binding.store_uuid ?? "")")
+                if let identity = MaatCapturedPreflightIdentity(evidence: entry.evidence) {
+                    Text(identity.custodyDescription(read, entry: entry))
+                }
                 Text("\(read.receipt.action.component) / \(read.receipt.action.profile) / \(read.receipt.action.operation)")
                 Text("Receipt \(read.receipt_sha256)\nAction \(read.receipt.action_manifest_sha256)\nRegistry v\(read.receipt.registry_snapshot_version ?? 0) \(read.receipt.registry_snapshot_sha256)")
                 ForEach(Array((read.receipt.evaluated_guards ?? []).enumerated()), id: \.offset) { _, guardRecord in
