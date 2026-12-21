@@ -327,6 +327,10 @@ func bootstrapCurrentMenubar(path string) error {
 }
 
 func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error) InstallResult {
+	return installMenubarWithPublisher(inspect, bootstrap, publishFreshMenubarPlist)
+}
+
+func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error, publish func(string, []byte) error) InstallResult {
 	res := InstallResult{Surface: SurfaceMenubar}
 	if runtime.GOOS != "darwin" {
 		res.Status, res.Message = StatusSkipped, "menubar is macOS only"
@@ -354,8 +358,8 @@ func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap fun
 			return res
 		}
 	}
-	if inspect == nil || bootstrap == nil {
-		res.Status, res.Message = StatusFailed, "menubar state inspection unavailable"
+	if inspect == nil || bootstrap == nil || publish == nil {
+		res.Status, res.Message = StatusFailed, "menubar lifecycle operation unavailable"
 		return res
 	}
 	state, err := inspect()
@@ -390,7 +394,7 @@ func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap fun
 		res.Status, res.Message = StatusFailed, err.Error()
 		return res
 	}
-	if err := publishFreshMenubarPlist(path, []byte(content)); err != nil {
+	if err := publish(path, []byte(content)); err != nil {
 		res.Status, res.Message = StatusFailed, "menubar agent publication failed: "+err.Error()
 		return res
 	}

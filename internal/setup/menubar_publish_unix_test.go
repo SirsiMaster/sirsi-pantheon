@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,5 +73,48 @@ func TestMenubarPlistSyncFailureReportsUnknownAfterPublication(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "complete" {
 		t.Fatalf("published content=%q err=%v", got, err)
+	}
+}
+
+func TestInstallMenubarSyncFailureDoesNotBootstrapOrReplay(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("LaunchAgent is macOS only")
+	}
+	home, apps := t.TempDir(), t.TempDir()
+	old := installerAppsDir
+	installerAppsDir = apps
+	t.Cleanup(func() { installerAppsDir = old })
+	t.Setenv("HOME", home)
+	exe := filepath.Join(apps, "Pantheon.app", "Contents", "MacOS", "sirsi-menubar")
+	if err := os.MkdirAll(filepath.Dir(exe), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("fixture"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	probe := func() (MenubarLifecycleState, error) {
+		state, err := fixtureFreshMenubarState()
+		if _, statErr := os.Lstat(menubarPlistPath()); statErr == nil {
+			state.Canonical.PlistPresent = true
+		}
+		return state, err
+	}
+	syncErr := errors.New("fixture sync failed")
+	bootstrapCalls, publishCalls := 0, 0
+	bootstrap := func(string) error { bootstrapCalls++; return nil }
+	publish := func(path string, content []byte) error {
+		publishCalls++
+		return publishFreshMenubarPlistWithSync(path, content, func(int) error { return syncErr })
+	}
+	first := installMenubarWithPublisher(probe, bootstrap, publish)
+	if first.Status != StatusFailed || !strings.Contains(first.Message, "durability unknown") || bootstrapCalls != 0 || publishCalls != 1 {
+		t.Fatalf("first=%+v bootstrap=%d publish=%d", first, bootstrapCalls, publishCalls)
+	}
+	if _, err := os.Stat(menubarPlistPath()); err != nil {
+		t.Fatalf("published plist missing: %v", err)
+	}
+	second := installMenubarWithPublisher(probe, bootstrap, publish)
+	if second.Status != StatusSkipped || bootstrapCalls != 0 || publishCalls != 1 {
+		t.Fatalf("replayed uncertain publication: second=%+v bootstrap=%d publish=%d", second, bootstrapCalls, publishCalls)
 	}
 }

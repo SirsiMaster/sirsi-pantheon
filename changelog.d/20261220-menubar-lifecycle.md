@@ -2,3 +2,4 @@
 - Cover the inspection command's inherited JSON flag and failure behavior with isolated tests.
 - Anchor quarantine marker and agent-file publication to opened directories and detect observed home, directory, and lock replacements. Non-cooperating writers and the launchd pathname handoff remain outside the cooperative lock guarantee.
 - Exercise failed directory synchronization for marker publication, removal, and agent-file publication, preserving unknown-outcome reporting and avoiding a stop request after failed marker sync.
+- Verify that an uncertain agent-file sync prevents launchd bootstrap and that a second installer attempt preserves the existing file rather than replaying the operation.
