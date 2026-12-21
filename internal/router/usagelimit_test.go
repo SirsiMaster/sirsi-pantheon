@@ -363,8 +363,8 @@ func TestWakeLoopUsageLimitWaitsAnHourAndPublishes(t *testing.T) {
 
 func TestWakeLoopIncompleteOutputUsesNormalBackoff(t *testing.T) {
 	for _, tc := range []struct {
-		name, exit, outcome string
-	}{{"failed", "1", OutcomeExitedError}, {"successful", "0", OutcomeNoProgress}} {
+		name, exit, outcome, logExit string
+	}{{"failed", "1", OutcomeExitedError, "exit status 1"}, {"successful", "0", OutcomeNoProgress, "<nil>"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var wakeLog lockedWakeLog
 			previousLog := stdlog.Writer()
@@ -405,7 +405,14 @@ func TestWakeLoopIncompleteOutputUsesNormalBackoff(t *testing.T) {
 			time.Sleep(300 * time.Millisecond)
 			cancel()
 			<-done
-			if !strings.Contains(wakeLog.String(), "wake-loop "+agent+": consumer output incomplete; provider cause unknown (progress=false exit=") {
+			foundLog := false
+			for _, line := range strings.Split(wakeLog.String(), "\n") {
+				if strings.Contains(line, "wake-loop "+agent+": consumer output incomplete; provider cause unknown (pid=") &&
+					strings.Contains(line, " scored_progress=false exit="+tc.logExit+")") {
+					foundLog = true
+				}
+			}
+			if !foundLog {
 				t.Fatalf("missing incomplete-output wake log: %s", wakeLog.String())
 			}
 			if lane == nil || lane.LastOutcome != tc.outcome {
