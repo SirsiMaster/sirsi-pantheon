@@ -30,11 +30,15 @@ func checkMenubarQuarantineMarker(lock *liveness.MenubarLifecycleLock) error {
 // Publish a complete inode with linkat's create-only semantics. An existing
 // regular marker is accepted without modifying it, including a hardlink.
 func publishMenubarQuarantineMarker(lock *liveness.MenubarLifecycleLock, content []byte) error {
+	return publishMenubarQuarantineMarkerWithSync(lock, content, unix.Fsync)
+}
+
+func publishMenubarQuarantineMarkerWithSync(lock *liveness.MenubarLifecycleLock, content []byte, syncDir func(int) error) error {
 	if err := lock.Validate(); err != nil {
 		return err
 	}
 	if err := checkMenubarQuarantineMarker(lock); err == nil {
-		if err := unix.Fsync(lock.DirFD()); err != nil {
+		if err := syncDir(lock.DirFD()); err != nil {
 			return fmt.Errorf("quarantine marker durability unknown: %w", err)
 		}
 		return lock.Validate()
@@ -86,7 +90,7 @@ func publishMenubarQuarantineMarker(lock *liveness.MenubarLifecycleLock, content
 		return fmt.Errorf("quarantine marker publication outcome unknown: %w", err)
 	}
 	needsCleanup = false
-	if err := unix.Fsync(lock.DirFD()); err != nil {
+	if err := syncDir(lock.DirFD()); err != nil {
 		return fmt.Errorf("quarantine marker durability unknown: %w", err)
 	}
 	if err := lock.Validate(); err != nil {
@@ -96,13 +100,17 @@ func publishMenubarQuarantineMarker(lock *liveness.MenubarLifecycleLock, content
 }
 
 func removeMenubarQuarantineMarker(lock *liveness.MenubarLifecycleLock) error {
+	return removeMenubarQuarantineMarkerWithSync(lock, unix.Fsync)
+}
+
+func removeMenubarQuarantineMarkerWithSync(lock *liveness.MenubarLifecycleLock, syncDir func(int) error) error {
 	if err := lock.Validate(); err != nil {
 		return err
 	}
 	if err := unix.Unlinkat(lock.DirFD(), menubarMarker, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
 	}
-	if err := unix.Fsync(lock.DirFD()); err != nil {
+	if err := syncDir(lock.DirFD()); err != nil {
 		return fmt.Errorf("quarantine marker removal durability unknown: %w", err)
 	}
 	if err := lock.Validate(); err != nil {

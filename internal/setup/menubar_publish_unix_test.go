@@ -3,8 +3,10 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -57,5 +59,18 @@ func TestMenubarPublicationDetectsDirectoryReplacement(t *testing.T) {
 	}
 	if err := menubarPublicationDirectoryMatches(fd, path); err == nil {
 		t.Fatal("accepted replacement directory")
+	}
+}
+
+func TestMenubarPlistSyncFailureReportsUnknownAfterPublication(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.plist")
+	syncErr := errors.New("fixture directory sync failed")
+	err := publishFreshMenubarPlistWithSync(path, []byte("complete"), func(int) error { return syncErr })
+	if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "durability unknown") {
+		t.Fatalf("error=%v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "complete" {
+		t.Fatalf("published content=%q err=%v", got, err)
 	}
 }

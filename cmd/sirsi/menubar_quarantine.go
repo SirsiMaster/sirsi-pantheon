@@ -117,7 +117,11 @@ func quarantineMenubar(ctx context.Context, home string, stop func() error) erro
 }
 
 func quarantineMenubarLocked(lock *liveness.MenubarLifecycleLock, stop func() error) error {
-	if err := publishMenubarQuarantineMarker(lock, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
+	return quarantineMenubarLockedWithPublisher(lock, stop, publishMenubarQuarantineMarker)
+}
+
+func quarantineMenubarLockedWithPublisher(lock *liveness.MenubarLifecycleLock, stop func() error, publish func(*liveness.MenubarLifecycleLock, []byte) error) error {
+	if err := publish(lock, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
 		return err
 	}
 	if err := checkMenubarQuarantineMarker(lock); err != nil {

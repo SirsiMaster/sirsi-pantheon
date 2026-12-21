@@ -5,9 +5,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,5 +356,54 @@ func TestQuarantineRejectsReplacedHome(t *testing.T) {
 	}
 	if _, err := os.Lstat(liveness.MenubarQuarantineMarkerPath(home + "-old")); !os.IsNotExist(err) {
 		t.Fatalf("old home modified: %v", err)
+	}
+}
+
+func TestQuarantineSyncFailureDoesNotRequestStop(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			syncErr := errors.New("fixture directory sync failed")
+			called, synced := false, false
+			err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+				if existing {
+					if err := publishMenubarQuarantineMarker(lock, []byte("existing")); err != nil {
+						return err
+					}
+				}
+				return quarantineMenubarLockedWithPublisher(lock, func() error { called = true; return nil }, func(lock *liveness.MenubarLifecycleLock, b []byte) error {
+					return publishMenubarQuarantineMarkerWithSync(lock, b, func(int) error { synced = true; return syncErr })
+				})
+			})
+			if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "durability unknown") || !synced || called {
+				t.Fatalf("err=%v synced=%t stop=%t", err, synced, called)
+			}
+			if _, err := os.Stat(liveness.MenubarQuarantineMarkerPath(home)); err != nil {
+				t.Fatalf("expected marker after uncertain sync: %v", err)
+			}
+		})
+	}
+}
+
+func TestUnquarantineSyncFailureReportsUnknownAfterRemoval(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncErr := errors.New("fixture directory sync failed")
+	err = liveness.WithMenubarLifecycleLockDir(context.Background(), home, func(lock *liveness.MenubarLifecycleLock) error {
+		if err := publishMenubarQuarantineMarker(lock, []byte("fixture")); err != nil {
+			return err
+		}
+		return removeMenubarQuarantineMarkerWithSync(lock, func(int) error { return syncErr })
+	})
+	if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "durability unknown") {
+		t.Fatalf("error=%v", err)
+	}
+	if _, err := os.Lstat(liveness.MenubarQuarantineMarkerPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("marker after unlink: %v", err)
 	}
 }

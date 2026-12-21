@@ -17,6 +17,10 @@ import (
 // directory and never replaces an existing entry. O_NOFOLLOW protects its final
 // parent; it does not fence replacement or symlinks in other path components.
 func publishFreshMenubarPlist(path string, content []byte) error {
+	return publishFreshMenubarPlistWithSync(path, content, unix.Fsync)
+}
+
+func publishFreshMenubarPlistWithSync(path string, content []byte, syncDir func(int) error) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) == "." || filepath.Base(path) == "/" {
 		return errors.New("invalid menubar agent path")
 	}
@@ -66,7 +70,7 @@ func publishFreshMenubarPlist(path string, content []byte) error {
 		return fmt.Errorf("menubar agent publication outcome unknown: %w", err)
 	}
 	needsCleanup = false
-	if err := unix.Fsync(dir); err != nil {
+	if err := syncDir(dir); err != nil {
 		return fmt.Errorf("menubar agent publication durability unknown: %w", err)
 	}
 	if err := menubarPublicationDirectoryMatches(dir, filepath.Dir(path)); err != nil {
