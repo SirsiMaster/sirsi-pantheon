@@ -24,8 +24,8 @@ func TestVerifyBuildsDeterministicPythonFreeInventory(t *testing.T) {
 	if report.RootMode&0o7777 != 0o755 {
 		t.Fatalf("public root mode omitted: %04o", report.RootMode)
 	}
-	if len(report.Entries) != 27 {
-		t.Fatalf("entry count = %d, want complete 27-entry unsigned payload including Stack Lab contracts", len(report.Entries))
+	if len(report.Entries) != 28 {
+		t.Fatalf("entry count = %d, want complete 28-entry unsigned payload including Stack Lab contracts and notices", len(report.Entries))
 	}
 	mercuryRecipe := "Contents/Resources/StackLab/mercury-consumer-recipe-v1.json"
 	foundMercuryRecipe := false
@@ -79,6 +79,26 @@ func TestVerifyBuildsDeterministicPythonFreeInventory(t *testing.T) {
 	}
 	if !foundGenerationRecipe {
 		t.Fatalf("inventory omitted %q", generationRecipe)
+	}
+}
+
+func TestVerifyRejectsMissingOrChangedThirdPartyNotices(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(string) error
+	}{
+		{"missing", os.Remove},
+		{"changed", func(path string) error { return os.WriteFile(path, []byte("different notices"), 0o644) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, expected := makeBundle(t)
+			if err := test.change(filepath.Join(app, "Contents", "Resources", "THIRD-PARTY-NOTICES.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(app, expected); err == nil || !strings.Contains(err.Error(), "third-party notices mismatch") {
+				t.Fatalf("expected notice mismatch, got %v", err)
+			}
+		})
 	}
 }
 
@@ -460,6 +480,7 @@ func makeBundle(t *testing.T) (string, Expectations) {
 		"Contents/MacOS/sirsi-menubar":                                             []byte("go menubar bytes"),
 		"Contents/Resources/ai.sirsi.pantheon.plist":                               launchAgent,
 		"Contents/Resources/sirsi-logo-white.png":                                  brandLogo,
+		"Contents/Resources/THIRD-PARTY-NOTICES.txt":                               []byte("fixture third-party notices\n"),
 		"Contents/Resources/StackLab/anubis-trash-receipt-v1.json":                 []byte(`{"schema":"sirsi.stacklab.recipe.v1","id":"stacklab.recipe.anubis-trash-receipt"}`),
 		"Contents/Resources/StackLab/apollo-sne-telemetry-v1.json":                 []byte(`{"schema":"sirsi.stacklab.apollo-telemetry.v1"}`),
 		"Contents/Resources/StackLab/maat-system-one-recipe-v1.json":               []byte(`{"schema":"sirsi.stacklab.recipe.v1"}`),
@@ -502,7 +523,7 @@ func makeBundle(t *testing.T) (string, Expectations) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return app, Expectations{Version: "0.23.9-beta", Build: "20260908", InfoPlist: info, PkgInfo: pkgInfo, LaunchAgent: launchAgent, BrandLogo: brandLogo, ApolloCapability: ApolloCapabilityLegacyDevelopment}
+	return app, Expectations{Version: "0.23.9-beta", Build: "20260908", InfoPlist: info, PkgInfo: pkgInfo, LaunchAgent: launchAgent, BrandLogo: brandLogo, ThirdPartyNotices: []byte("fixture third-party notices\n"), ApolloCapability: ApolloCapabilityLegacyDevelopment}
 }
 
 func TestVerifyRejectsNonPublicModesIncludingRoot(t *testing.T) {
