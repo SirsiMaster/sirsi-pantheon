@@ -84,8 +84,9 @@ struct MaatCapturedPreflightIdentity: Equatable {
     static func digest(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
-    var arguments: [String] { ["maat", "failure-memory", "receipt", "--sha256", receipt, "--json"] }
-    var recoveryArguments: [String] { arguments + ["--recover", "--confirm"] }
+    private var baseArguments: [String] { ["maat", "failure-memory", "receipt", "--sha256", receipt, "--json"] }
+    var arguments: [String] { baseArguments + ["--no-wait"] }
+    var recoveryArguments: [String] { baseArguments + ["--recover", "--confirm"] }
 
     func matches(_ read: MaatRetainedPreflightRead, entry: MaatCase) -> Bool {
         let r = read.receipt

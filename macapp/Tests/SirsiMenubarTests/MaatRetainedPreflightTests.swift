@@ -1,6 +1,14 @@
 import XCTest
 @testable import SirsiMenubar
 
+private actor ReceiptReadCalls {
+    private(set) var arguments: [[String]] = []
+    func read(_ args: [String]) -> SirsiEngine.JSONCommandRead {
+        arguments.append(args)
+        return .init(data: Data(), exitStatus: 1, timedOut: false, launchError: nil)
+    }
+}
+
 final class MaatRetainedPreflightTests: XCTestCase {
     private let receiptSHA = String(repeating: "a", count: 64)
     private let actionSHA = String(repeating: "b", count: 64)
@@ -29,7 +37,7 @@ final class MaatRetainedPreflightTests: XCTestCase {
 
     func testCapturedReceiptUsesFixedCanonicalReaderAndNoStoreOperand() throws {
         let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: entry().evidence))
-        XCTAssertEqual(identity.arguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json"])
+        XCTAssertEqual(identity.arguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json", "--no-wait"])
         for evidence in [entry().evidence + ";extra=x", entry().evidence.uppercased(), "../receipt", "$(touch /tmp/no)"] {
             XCTAssertNil(MaatCapturedPreflightIdentity(evidence: evidence))
         }
@@ -39,8 +47,25 @@ final class MaatRetainedPreflightTests: XCTestCase {
         let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: entry().evidence))
         XCTAssertEqual(identity.recoveryArguments, ["maat", "failure-memory", "receipt", "--sha256", receiptSHA, "--json", "--recover", "--confirm"])
         XCTAssertFalse(identity.arguments.contains("--recover"))
+        XCTAssertFalse(identity.recoveryArguments.contains("--no-wait"))
         XCTAssertFalse(identity.recoveryArguments.contains("--store"))
         XCTAssertFalse(identity.recoveryArguments.contains { $0.hasPrefix("/") })
+    }
+
+    @MainActor func testBusyInspectionDoesNotRetryOrImplicitlyRecover() async throws {
+        let calls = ReceiptReadCalls()
+        let store = MaatPreflightReceiptReadStore(read: { args in await calls.read(args) })
+        let caseEntry = entry()
+        let identity = try XCTUnwrap(MaatCapturedPreflightIdentity(evidence: caseEntry.evidence))
+        await store.inspect(caseEntry)
+        let inspectionCalls = await calls.arguments
+        XCTAssertEqual(inspectionCalls, [identity.arguments])
+        XCTAssertFalse(store.state(caseEntry).busy)
+        XCTAssertNotNil(store.state(caseEntry).message)
+        XCTAssertNil(store.state(caseEntry).receipt)
+        await store.recover(caseEntry)
+        let allCalls = await calls.arguments
+        XCTAssertEqual(allCalls, [identity.arguments, identity.recoveryArguments])
     }
 
     func testFailedHistoricalRecoveryPreservesOriginalDetailAndNeverAuthorizes() throws {
