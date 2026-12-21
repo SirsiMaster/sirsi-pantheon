@@ -16,6 +16,9 @@ const maatCasebookPath = "/api/maat/casebook"
 const maatDecisionsPath = "/api/maat/decisions"
 
 func (s *Server) localMaatHistoryRequest(r *http.Request) bool {
+	if admitted, _ := r.Context().Value(tailnetAdmittedKey{}).(bool); admitted {
+		return true
+	}
 	return s.localReceiptAuthority(r.Host) && (r.Header.Get("Sec-Fetch-Site") == "" || r.Header.Get("Sec-Fetch-Site") == "same-origin") && (r.Header.Get("Origin") == "" || r.Header.Get("Origin") == "http://"+r.Host)
 }
 

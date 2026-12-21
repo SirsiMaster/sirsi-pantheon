@@ -85,20 +85,55 @@ func TestMaatCasebookActualConfiguredListener(t *testing.T) {
 	}
 }
 
-func TestMaatCasebookDoesNotEscapeCloudOrTailnet(t *testing.T) {
-	for name, handler := range map[string]http.Handler{
-		"cloud":   cloudBoardOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("cloud reached casebook") })),
-		"tailnet": tailnetOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("tailnet reached casebook") }), nil, false),
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := casebookRequest(maatCasebookPath)
-			r.Header.Set(tailnetUserHeader, "user@sirsi.ai")
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("status=%d headers=%v", w.Code, w.Header())
+func TestMaatHistoryTailnetRequiresAdmittedIdentity(t *testing.T) {
+	reads := 0
+	s := New(Config{
+		MaatHistoryFn: func(context.Context, casebook.HistoryQuery) (casebook.HistorySearchResult, error) {
+			reads++
+			return casebook.HistorySearchResult{}, nil
+		},
+		MaatDecisionsFn: func(int) ([]maat.Decision, error) { reads++; return nil, nil },
+	})
+	tailnet := tailnetOnly(s.handler, nil, false)
+	for _, path := range []string{maatCasebookPath, maatDecisionsPath} {
+		for _, login := range []string{"", "attacker@example.com"} {
+			r := httptest.NewRequest(http.MethodGet, "https://mac.example.ts.net"+path, nil)
+			if login != "" {
+				r.Header.Set(tailnetUserHeader, login)
 			}
-		})
+			w := httptest.NewRecorder()
+			tailnet.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden || reads != 0 {
+				t.Fatalf("path=%s login=%q status=%d reads=%d", path, login, w.Code, reads)
+			}
+		}
+		// Supplying an identity header directly to the local listener is not admission.
+		r := httptest.NewRequest(http.MethodGet, "http://attacker.example:9119"+path, nil)
+		r.Header.Set(tailnetUserHeader, "user@sirsi.ai")
+		w := httptest.NewRecorder()
+		s.handler.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || reads != 0 {
+			t.Fatalf("local forged header: %s status=%d reads=%d", path, w.Code, reads)
+		}
+	}
+	for i, path := range []string{maatCasebookPath, maatDecisionsPath} {
+		r := httptest.NewRequest(http.MethodGet, "https://mac.example.ts.net"+path, nil)
+		r.Header.Set(tailnetUserHeader, "user@sirsi.ai")
+		r.Header.Set("Origin", "https://mac.example.ts.net")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		tailnet.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || reads != i+1 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("tailnet path=%s status=%d reads=%d", path, w.Code, reads)
+		}
+	}
+	for _, path := range []string{maatCasebookPath, maatDecisionsPath} {
+		r := casebookRequest(path)
+		w := httptest.NewRecorder()
+		cloudBoardOnly(s.handler).ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound || reads != 2 {
+			t.Fatalf("cloud path=%s status=%d reads=%d", path, w.Code, reads)
+		}
 	}
 }
 
@@ -125,14 +160,5 @@ func TestMaatDecisionsUsesLocalHistoryBoundary(t *testing.T) {
 	s.handler.ServeHTTP(w, casebookRequest(maatDecisionsPath))
 	if w.Code != http.StatusOK || reads != 1 {
 		t.Fatalf("local status=%d reads=%d", w.Code, reads)
-	}
-	for _, h := range []http.Handler{cloudBoardOnly(s.handler), tailnetOnly(s.handler, nil, false)} {
-		r := casebookRequest(maatDecisionsPath)
-		r.Header.Set(tailnetUserHeader, "user@sirsi.ai")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != http.StatusNotFound || reads != 1 {
-			t.Fatalf("remote status=%d reads=%d", w.Code, reads)
-		}
 	}
 }
