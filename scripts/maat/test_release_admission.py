@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = ROOT / 'scripts/maat/release-supervisor.sh'
 RUN = '/bin/bash scripts/maat/release-supervisor.sh run --agent'
 PROTECTED_SUPERVISOR_SHA = '70503f210929537a4755e57aa6cc1733ab4aef2b46576f5bc11d0ea36f7298c3'
+PROTECTED_SOURCE = 'scripts/maat/release-snapshots/admitted-run-70503f210929.py'
 
 
 def copy_selector(repo):
@@ -74,6 +75,7 @@ class ReleaseAdmissionContract(unittest.TestCase):
         # hash. It does not establish what is enrolled on the host. Preserve
         # both hash gates and signatures; enrollment needs its own evidence.
         self.assertIn('supervisor_sha=' + PROTECTED_SUPERVISOR_SHA, selector)
+        self.assertEqual(hashlib.sha256((ROOT / PROTECTED_SOURCE).read_bytes()).hexdigest(), PROTECTED_SUPERVISOR_SHA)
         self.assertIn('pin "$source_path" "$supervisor_sha"', selector)
         self.assertIn('pin "$supervisor" "$supervisor_sha"', selector)
         self.assertIn('pin "$python" 295b2fd03b2b05f12b6f4887d70dbf43e5358173f8eec0909c121c9bdec2756f', selector)
@@ -82,6 +84,28 @@ class ReleaseAdmissionContract(unittest.TestCase):
         self.assertIn("codesign --verify --strict -R='anchor apple'", selector)
         self.assertIn('certificate leaf[subject.OU] = "9D382WV988"', selector)
         self.assertEqual(source.count(RUN + ' codex-pantheon'), 4)
+
+    def test_protected_source_selected_only_for_exact_protected_versions(self):
+        # Run the selector's actual branch prefix. Stop before host checks so
+        # this fixture cannot impersonate or exercise a release runner.
+        selector = SELECTOR.read_text()
+        prefix = selector.split('    [[ ${PANTHEON_RUNNER_NAME', 1)[0]
+        script = prefix + '\nfi\nprintf "%s" "$source_path"\n'
+        for ref, version, expected in (
+            ('refs/tags/v0.24.164', '0.24.164', PROTECTED_SOURCE),
+            ('refs/tags/v0.24.165', '0.24.165', PROTECTED_SOURCE),
+            ('refs/tags/v0.24.999', '0.24.999', 'scripts/maat/admitted-run.py'),
+            ('refs/tags/v0.24.165', '0.24.164', None),
+        ):
+            with self.subTest(ref=ref, version=version):
+                result = subprocess.run(['/bin/bash', '-c', script, 'fixture', 'verify'],
+                    env={'GITHUB_REF': ref, 'BUILD_VERSION': version},
+                    capture_output=True, text=True, timeout=5)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected)
 
     def test_current_release_source_requires_matching_installed_supervisor(self):
         # Exercise the actual non-protected selector with the current supervisor
@@ -111,15 +135,15 @@ class ReleaseAdmissionContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / 'source'
-            source.write_bytes(b'protected fixture, no real enrollment')
-            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            source.write_bytes((ROOT / PROTECTED_SOURCE).read_bytes())
+            digest = PROTECTED_SUPERVISOR_SHA
             def check(path):
                 return subprocess.run(['/bin/bash', '-c', script, 'fixture', str(path), digest],
                                       capture_output=True, text=True, timeout=5).returncode
             self.assertEqual(check(source), 0)
             source.write_bytes(b'tampered')
             self.assertNotEqual(check(source), 0)
-            source.write_bytes(b'protected fixture, no real enrollment')
+            source.write_bytes((ROOT / PROTECTED_SOURCE).read_bytes())
             alias = root / 'alias'
             alias.symlink_to(source)
             self.assertNotEqual(check(alias), 0)

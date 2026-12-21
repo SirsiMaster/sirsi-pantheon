@@ -60,6 +60,15 @@ Source controls: `python3 scripts/maat/test_release_admission.py` and the
 existing `test_admitted_run.py` lifecycle/refusal/cleanup tests. The contract
 tests execute no signing, model, network or release payload.
 
+The v0.24.164/v0.24.165 protected selector uses the immutable
+`release-snapshots/admitted-run-70503f210929.py` source snapshot and checks its
+hash against the same pin as the protected installed supervisor. Other release
+versions compare the maintained `admitted-run.py` with the installed runner.
+The snapshot predates the fresh-executor provider identity fix; it is retained
+only for the protected route and is not evidence of an installed host's bytes,
+release qualification, or inclusion of later fixes. Historical tag source and
+the existing signature, host, ownership and installed-hash checks remain separate.
+
 ## Registry snapshot continuity (Oct19)
 
 The CLI compares thread payloads at save time using its own decoded schema, not raw
