@@ -735,6 +735,9 @@ type consumerRun struct {
 	done chan struct{}
 	err  error
 	tail *ringTail
+	// outputIncomplete means completion could not join the output reader to
+	// EOF. It is published before done closes, like err.
+	outputIncomplete bool
 
 	// depthAtDispatch is the inbox depth when this consumer started, so its exit
 	// can be scored for PROGRESS rather than merely for liveness (#636 C1).
@@ -1132,14 +1135,49 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 	}
 	pw.Close() // the child holds the only write end now; the reader sees EOF when it goes
 	tail := &ringTail{max: consumerTailBytes}
+	outputDone := make(chan error, 1)
 	go func() {
 		defer pr.Close()
-		_, _ = io.Copy(tail, pr)
+		_, err := io.Copy(tail, pr)
+		outputDone <- err
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// A descendant still has the output pipe. Keep draining it so this
+			// bookkeeping deadline does not break that process's output.
+			if pr.SetReadDeadline(time.Time{}) == nil {
+				_, _ = io.Copy(tail, pr)
+			}
+		}
 	}()
 
 	run := &consumerRun{pid: cmd.Process.Pid, done: make(chan struct{}), tail: tail}
 	go func() {
 		run.err = cmd.Wait()
+		// Wait for the reader before scoring the exit: otherwise a fast failure
+		// can be classified before its final output reaches the tail. Descendants
+		// may retain the pipe, so bound the drain after the consumer exits.
+		select {
+		case err := <-outputDone:
+			run.outputIncomplete = err != nil
+		default:
+			if err := pr.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+				// The reader can finish and close the pipe between the select
+				// and SetReadDeadline. Prefer its result when that happened.
+				select {
+				case err := <-outputDone:
+					run.outputIncomplete = err != nil
+				default:
+					run.outputIncomplete = true
+				}
+			} else {
+				select {
+				case err := <-outputDone:
+					run.outputIncomplete = err != nil
+				case <-time.After(250 * time.Millisecond):
+					// A continuously writing descendant must not pin the lane.
+					run.outputIncomplete = true
+				}
+			}
+		}
 		close(run.done)
 	}()
 	return run, nil
@@ -1541,14 +1579,22 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				tailText = run.tail.String()
 			}
 			run.observe(items, tload) // an action may have landed between the last tick and exit
-			providerBlocked, providerErr := observeProviderQuotaExit(agentID, tailText, run.err)
+			var providerBlocked bool
+			var providerErr error
+			var ulDetail string
+			var ulNext time.Time
+			var usageLimited bool
+			if !run.outputIncomplete {
+				providerBlocked, providerErr = observeProviderQuotaExit(agentID, tailText, run.err)
+				ulDetail, ulNext, usageLimited = usageLimitExit(agentID, tailText, run.err)
+			}
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
 				_, _ = Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{Status: ThreadStatusBlocked, Lane: &lane})
 				return fmt.Errorf("persist provider quota hold: %w", providerErr)
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
-			ulDetail, ulNext, usageLimited := usageLimitExit(agentID, tailText, run.err)
+			unknownOutput := run.err != nil && run.outputIncomplete
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
@@ -1557,10 +1603,14 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				}
 				if usageLimited {
 					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
+				} else if unknownOutput {
+					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeExitedError, "consumer failed; output was incomplete, retry delayed", time.Now().Add(usageLimitWait)
 				}
 			} else if usageLimited {
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
+			} else if unknownOutput {
+				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeExitedError, time.Now().UTC(), "consumer failed; output was incomplete, retry delayed", time.Now().Add(usageLimitWait)
 			} else {
 				switch k := knownExitedFailure(tailText, run.err); {
 				case k != "":

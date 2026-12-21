@@ -355,7 +355,14 @@ func (l *informerLane) pass(now time.Time) {
 			tail = l.run.tail.String()
 		}
 		l.run.observe(items, tload)
-		blocked, perr := observeProviderQuotaExit(l.agentID, tail, l.run.err)
+		var blocked bool
+		var perr error
+		var ulNext time.Time
+		var usageLimited bool
+		if !l.run.outputIncomplete {
+			blocked, perr = observeProviderQuotaExit(l.agentID, tail, l.run.err)
+			_, ulNext, usageLimited = usageLimitExit(l.agentID, tail, l.run.err)
+		}
 		if perr != nil {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
 			return
@@ -363,14 +370,20 @@ func (l *informerLane) pass(now time.Time) {
 		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
 		// The informer publishes no lane state; the log line is its record.
-		_, ulNext, usageLimited := usageLimitExit(l.agentID, tail, l.run.err)
+		unknownOutput := l.run.err != nil && l.run.outputIncomplete
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
 			if usageLimited {
 				l.next = ulNext
+			} else if unknownOutput {
+				l.next = now.Add(usageLimitWait)
+				log.Printf("informer %s: consumer failed with incomplete output; retry delayed", l.agentID)
 			}
 		} else if usageLimited {
 			l.next = ulNext // fruitless unchanged
+		} else if unknownOutput {
+			l.next = now.Add(usageLimitWait)
+			log.Printf("informer %s: consumer failed with incomplete output; retry delayed", l.agentID)
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)

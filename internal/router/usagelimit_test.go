@@ -121,6 +121,30 @@ func TestInformerUsageLimitKeepsFruitlessAndWaitsAnHour(t *testing.T) {
 	}
 }
 
+func TestInformerIncompleteFailureOutputDelaysRetry(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	agent := "incomplete-output-informer"
+	sendItem(t, root, agent, "work")
+	lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte("You've hit your monthly spend limit."))
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, outputIncomplete: true, depthAtDispatch: 1}
+	lane.scored, lane.fruitless = false, 2
+	lane.pass(time.Now())
+	if !lane.scored || lane.fruitless != 2 {
+		t.Fatalf("scored=%v fruitless=%d", lane.scored, lane.fruitless)
+	}
+	if d := time.Until(lane.next); d < 59*time.Minute || d > 61*time.Minute {
+		t.Fatalf("retry in %s, want about one hour", d)
+	}
+	if blocked, err := providerQuotaBlocked(agent); err != nil || blocked {
+		t.Fatalf("incomplete text must not create a durable quota hold: blocked=%v err=%v", blocked, err)
+	}
+}
+
 func TestInformerUsageLimitAfterRealProgressResets(t *testing.T) {
 	lane := informerUsageLane(t, "ul-progress", liveUsageTail(liveUsageLimit), errors.New("exit 1"), 9, 0) // inbox drained
 	if lane.fruitless != 0 {
@@ -197,5 +221,52 @@ func TestWakeLoopUsageLimitWaitsAnHourAndPublishes(t *testing.T) {
 	}
 	if !strings.Contains(lane.LastDetail, "retries hourly") {
 		t.Errorf("detail %q", lane.LastDetail)
+	}
+}
+
+func TestWakeLoopIncompleteFailureOutputDelaysRetry(t *testing.T) {
+	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+	defer SetLoadAvgFn(nil)
+	hermeticDispatchDir(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "consumer.sh")
+	log := filepath.Join(dir, "fired.txt")
+	body := "#!/bin/sh\necho x >> " + log + "\nsleep 3 &\ncat <<'EOF'\n" + liveUsageTail(liveUsageLimit) + "EOF\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent := "incomplete-output-wake"
+	root := wakeTestRoot(t, AgentConfig{ID: agent, Type: "worker", Consumer: ConsumerConfig{Command: []string{script, consumerAgentPlaceholder}}})
+	sendItem(t, root, agent, "work")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunWakeLoop(ctx, root, agent, 40*time.Millisecond) }()
+	var lane *LaneState
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) && lane == nil {
+		time.Sleep(50 * time.Millisecond)
+		reg, err := LoadThreadRegistry(root)
+		if err != nil {
+			continue
+		}
+		for _, thr := range reg.Threads {
+			if thr.AgentID == agent && thr.Lane != nil && strings.Contains(thr.Lane.LastDetail, "output was incomplete") {
+				copy := *thr.Lane
+				lane = &copy
+			}
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	<-done
+	if lane == nil || lane.LastOutcome != OutcomeExitedError {
+		t.Fatalf("missing honest incomplete-output error: %+v", lane)
+	}
+	if n := len(consumerLines(t, log)); n != 1 {
+		t.Fatalf("%d dispatches, want one", n)
+	}
+	if d := time.Until(lane.HoldUntil); d < 59*time.Minute || d > 61*time.Minute {
+		t.Fatalf("retry in %s, want about one hour", d)
 	}
 }
