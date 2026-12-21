@@ -130,7 +130,7 @@ type gemmaServiceStatus struct {
 	Endpoint       string `json:"endpoint,omitempty"`
 	QuarantinePath string `json:"quarantine_path,omitempty"`
 	PIDSync        string `json:"pid_sync,omitempty"`
-	ProbeScope     string `json:"probe_scope,omitempty"`
+	CandidateScope string `json:"candidate_scope,omitempty"`
 }
 
 func gemmaServeStatus(w io.Writer, home string, asJSON, syncPID bool) error {
@@ -152,12 +152,12 @@ func gemmaStatusMarker(home string) (bool, string, error) {
 }
 
 func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined bool, quarantinePath string, markerErr error, findBase func(string) string, sync func(string)) error {
-	status := gemmaServiceStatus{State: "no_responding_endpoint", ProbeScope: "saved_broker_port_then_default_v1_models"}
+	status := gemmaServiceStatus{State: "no_http_200", CandidateScope: "saved_broker_port_if_valid_then_default_v1_models"}
 	if markerErr != nil {
-		status.State, status.QuarantinePath, status.ProbeScope = "quarantine_marker_unknown", quarantinePath, ""
+		status.State, status.QuarantinePath, status.CandidateScope = "quarantine_marker_unknown", quarantinePath, ""
 	} else if quarantined {
 		status.State, status.QuarantinePath = "quarantine_marker_present", quarantinePath
-		status.ProbeScope = ""
+		status.CandidateScope = ""
 	} else if base := findBase(home); base != "" {
 		status.State, status.Endpoint = "endpoint_responding", base
 		if syncPID {
@@ -179,7 +179,7 @@ func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined
 		_, err := fmt.Fprintf(w, "Local endpoint %s returned HTTP 200 from /v1/models; process identity, model and inference readiness were not verified.\n", status.Endpoint)
 		return err
 	default:
-		_, err := fmt.Fprintln(w, "Neither the saved broker port nor the default port returned HTTP 200 from /v1/models.")
+		_, err := fmt.Fprintln(w, "No HTTP 200 from /v1/models on the checked local broker candidates (saved port if valid, then default).")
 		return err
 	}
 }
