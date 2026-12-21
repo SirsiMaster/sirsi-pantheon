@@ -49,6 +49,13 @@ func writeLocalHTMLWith(outputPath, html string, secureDir func(string) error, s
 	if err := secureDir(stage); err != nil {
 		return fmt.Errorf("secure staging directory: %w", err)
 	}
+	entries, err := os.ReadDir(stage)
+	if err != nil {
+		return fmt.Errorf("read staging directory: %w", err)
+	}
+	if len(entries) != 0 {
+		return errors.New("staging directory is not empty")
+	}
 	f, err = os.CreateTemp(stage, "diagram-*.html")
 	if err != nil {
 		return fmt.Errorf("create temporary diagram: %w", err)

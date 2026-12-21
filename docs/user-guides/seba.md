@@ -53,7 +53,10 @@ the project's public `docs` tree.
 
 On macOS, the renderer secures an empty staging directory before creating the
 output file, removes inherited ACLs, and requests POSIX mode 0600 before writing.
-It fails if those steps fail. The output directory and its ancestors must be
+It stops before writing if any step fails or the secured staging directory
+contains an entry. A user who opened that directory before ACL removal may still
+list it and see the temporary filename. The secured file denies that user read
+and write access. The output directory and its ancestors must be
 trusted. A successful rewrite replaces the output as a new file, without
 preserving links or ACLs from the old file. Windows access depends on inherited
 ACLs, which this command does not qualify. Old copies and already-open files
