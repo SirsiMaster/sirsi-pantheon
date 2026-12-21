@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -326,5 +327,61 @@ func TestUnquarantineReportsOneSuccessfulRelease(t *testing.T) {
 	}
 	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusActive {
 		t.Fatalf("stored status = %s, want active", got)
+	}
+}
+
+func TestUnquarantineReleaseMessageFollowsFenceRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failCount int
+		wantError bool
+	}{
+		{"recovered", 2, false},
+		{"exhausted", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(routercfg.StoreWakeEnv, "0")
+			th := quarThread("retry", "quarantined", time.Hour)
+			th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+			root := writeThreads(t, th)
+			calls := 0
+			setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
+				calls++
+				if calls <= tc.failCount {
+					return ErrLostLifecycleFence
+				}
+				return SaveThreadRegistry(root, reg)
+			})
+			t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
+			old := os.Stderr
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			os.Stderr = w
+			_, releaseErr := UnquarantineThread(root, th.ThreadID)
+			_ = w.Close()
+			os.Stderr = old
+			out, readErr := io.ReadAll(r)
+			_ = r.Close()
+			if readErr != nil || calls != 3 {
+				t.Fatalf("output error: %v; save calls = %d, want 3", readErr, calls)
+			}
+			wantMessages, wantStatus := 1, ThreadStatusActive
+			if tc.wantError {
+				wantMessages, wantStatus = 0, ThreadStatusQuarantined
+				if !errors.Is(releaseErr, ErrLostLifecycleFence) {
+					t.Fatalf("error = %v, want lost fence", releaseErr)
+				}
+			} else if releaseErr != nil {
+				t.Fatal(releaseErr)
+			}
+			if n := strings.Count(string(out), "released from quarantine"); n != wantMessages {
+				t.Fatalf("release messages = %d, want %d: %q", n, wantMessages, out)
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != wantStatus {
+				t.Fatalf("stored status = %s, want %s", got, wantStatus)
+			}
+		})
 	}
 }
