@@ -37,10 +37,11 @@ var anubisVerdictCmd = &cobra.Command{
 Each path first meets a fixed floor nothing can override: protected system
 paths, your personal folders (Desktop, Documents, Downloads, Pictures, Music,
 Movies, iCloud Drive, Mail, Messages, Trash), the never list, observed recent
-modification times, git-tracked files, and visible open files. The modification
-check is depth-limited and neither it nor unprivileged lsof proves the absence
-of all writes or other users' open files. Past the floor, Anubis
-uses what it has learned: verdicts recorded by the owner (weight 10) and by the
+modification times, git-tracked files, and visible open files. The bounded
+modification scan refuses when it reports an incomplete traversal; neither it
+nor unprivileged lsof proves the absence of all writes or other users' open
+files. Past the floor, Anubis uses what it has learned: verdicts recorded by
+the owner (weight 10) and by the
 owning lanes or apps (weight 1) on the same path pattern. A pattern is
 authorized at 0.90 confidence (0.98 with --sensitive); one later no-go stops it.
 
