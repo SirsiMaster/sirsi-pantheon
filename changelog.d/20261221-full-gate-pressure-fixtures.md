@@ -1,1 +1,1 @@
-- Hardened local gate fixtures for bounded host-pressure uncertainty and delayed native child scheduling, preserving dispatch and process-safety behavior. Refs: `internal/router/backpressure.go`, `internal/setup/launchdgemma_darwin.go`.
+- Hardened local gate fixtures for bounded host-pressure uncertainty, delayed native child scheduling, and ordering of a simulated ledger-read failure, preserving dispatch and process-safety behavior. Refs: `internal/router/backpressure.go`, `internal/setup/launchdgemma_darwin.go`, `internal/router/wake.go`.

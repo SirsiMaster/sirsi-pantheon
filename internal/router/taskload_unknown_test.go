@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -33,8 +34,16 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	sendItem(t, root, "unknown-running", "work")
 	var available atomic.Bool
 	available.Store(true)
+	var reads atomic.Int32
+	allowReadFailure := make(chan struct{})
+	var releaseRead sync.Once
 	failedRead := make(chan struct{}, 1)
 	loader := func(string, string) (TaskLoad, error) {
+		// Do not allow the second loop iteration to apply its short stall timer
+		// until the fixture has observed the child and set up the failed read.
+		if reads.Add(1) > 1 {
+			<-allowReadFailure
+		}
 		if !available.Load() {
 			select {
 			case failedRead <- struct{}{}:
@@ -48,6 +57,7 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- RunWakeLoop(ctx, root, "unknown-running", 20*time.Millisecond) }()
 	t.Cleanup(func() { cancel(); <-done })
+	defer releaseRead.Do(func() { close(allowReadFailure) })
 	var raw []byte
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -62,6 +72,7 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 		t.Fatalf("fixture consumer did not start: %q", raw)
 	}
 	available.Store(false)
+	releaseRead.Do(func() { close(allowReadFailure) })
 	select {
 	case <-failedRead:
 	case <-time.After(3 * time.Second):
