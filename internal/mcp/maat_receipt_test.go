@@ -19,9 +19,11 @@ type fixtureMaatReceiptReader struct {
 	read   maat.PreflightReceiptRead
 	err    error
 	closed bool
+	saw    context.Context
 }
 
-func (r *fixtureMaatReceiptReader) TryReadPreflightReceiptContext(context.Context, string) (maat.PreflightReceiptRead, error) {
+func (r *fixtureMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+	r.saw = ctx
 	return r.read, r.err
 }
 
@@ -32,6 +34,15 @@ type cancelingMaatReceiptReader struct {
 	saw    context.Context
 	closed bool
 }
+
+type deadlineMaatReceiptReader struct{ closed bool }
+
+func (*deadlineMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
+	<-ctx.Done()
+	return maat.PreflightReceiptRead{}, ctx.Err()
+}
+
+func (r *deadlineMaatReceiptReader) Close() error { r.closed = true; return nil }
 
 func (r *cancelingMaatReceiptReader) TryReadPreflightReceiptContext(ctx context.Context, _ string) (maat.PreflightReceiptRead, error) {
 	r.saw = ctx
@@ -53,6 +64,33 @@ func TestMaatHistoricalReceiptUsesAndHonorsConnectionContext(t *testing.T) {
 	result, err = readMaatHistoricalReceiptContext(ctx, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { opened = true; return reader, nil })
 	if err != nil || result == nil || !result.IsError || opened {
 		t.Fatalf("already canceled request opened store: result=%+v err=%v opened=%v", result, err, opened)
+	}
+}
+
+func TestMaatHistoricalReceiptUsesCooperativeBudget(t *testing.T) {
+	reader := &fixtureMaatReceiptReader{err: errors.New("synthetic read error")}
+	start := time.Now()
+	result, err := handleMaatHistoricalReceiptWithOpen(context.Background(), map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { return reader, nil })
+	if err != nil || result == nil || !result.IsError || reader.saw == nil || !reader.closed {
+		t.Fatalf("budgeted read: result=%+v err=%v", result, err)
+	}
+	deadline, ok := reader.saw.Deadline()
+	if !ok || deadline.Before(start) || deadline.After(start.Add(maatReceiptReadBudget+time.Second)) {
+		t.Fatalf("read has unexpected deadline: %v, present=%v", deadline, ok)
+	}
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	opened := false
+	result, err = handleMaatHistoricalReceiptWithOpen(expired, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { opened = true; return reader, nil })
+	if err != nil || result == nil || !result.IsError || opened || !strings.Contains(result.Content[0].Text, "timed out") {
+		t.Fatalf("expired read should refuse before opening: result=%+v err=%v opened=%v", result, err, opened)
+	}
+	short, stop := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer stop()
+	waiting := &deadlineMaatReceiptReader{}
+	result, err = handleMaatHistoricalReceiptWithOpen(short, map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)}, func() (maatReceiptReader, error) { return waiting, nil })
+	if err != nil || result == nil || !result.IsError || !waiting.closed || !strings.Contains(result.Content[0].Text, "timed out") {
+		t.Fatalf("timed-out read did not close custody: result=%+v err=%v closed=%v", result, err, waiting.closed)
 	}
 }
 

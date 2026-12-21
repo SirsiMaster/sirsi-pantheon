@@ -52,6 +52,13 @@ initialize or recover a store. The output withholds free-text scope, findings,
 recovery instructions and store identity. Its digest identifies the original
 retained receipt, not the redacted projection. A historical decision or an
 unchanged registry is not a fresh preflight or authorization to act.
+The MCP handler applies a 10-second cooperative read budget, or an earlier
+connection deadline if one exists. If the budget expires, it returns no
+receipt and reports a timeout; large histories may require a different local
+review path. Cancellation is checked between directory batches, object chunks,
+and journal records. It cannot interrupt an individual blocked filesystem
+operation and is not a hard elapsed-time or memory bound. Ordinary stdio does
+not yet handle MCP cancellation notifications during a running tool call.
 
 ## Resources
 

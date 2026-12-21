@@ -11,6 +11,11 @@ import (
 
 const maatReceiptProjectionSchema = "sirsi.maat.mcp-historical-receipt.v1"
 
+// Bound cooperative scan work in the ordinary stdio server, whose connection
+// context may otherwise be Background. A filesystem syscall can still block;
+// this is not a hard wall-clock guarantee.
+const maatReceiptReadBudget = 10 * time.Second
+
 type maatReceiptReader interface {
 	TryReadPreflightReceiptContext(context.Context, string) (maat.PreflightReceiptRead, error)
 	Close() error
@@ -37,7 +42,7 @@ func registerMaatHistoricalReceiptTool(s *Server) {
 	additionalProperties := false
 	s.RegisterContextTool(Tool{
 		Name:        "maat_historical_receipt",
-		Description: "Read a privacy-limited projection of one retained local Ma'at preflight by exact SHA-256. Free-text scope, findings and recovery details are withheld; the digest identifies the original receipt, not this projection. Historical results never authorize an action. The tool does not initialize or recover a store and refuses if its locks are busy.",
+		Description: "Read a privacy-limited projection of one retained local Ma'at preflight by exact SHA-256. Free-text scope, findings and recovery details are withheld; the digest identifies the original receipt, not this projection. Historical results never authorize an action. The tool does not initialize or recover a store, refuses busy locks, and uses a cooperative 10-second scan budget; blocked filesystem calls can exceed it.",
 		InputSchema: InputSchema{
 			Type:                 "object",
 			Properties:           map[string]SchemaField{"receipt_sha256": {Type: "string", Description: "Exact lowercase SHA-256 of the retained historical receipt."}},
@@ -48,9 +53,15 @@ func registerMaatHistoricalReceiptTool(s *Server) {
 }
 
 func handleMaatHistoricalReceipt(ctx context.Context, args map[string]interface{}) (*ToolResult, error) {
-	return readMaatHistoricalReceiptContext(ctx, args, func() (maatReceiptReader, error) {
+	return handleMaatHistoricalReceiptWithOpen(ctx, args, func() (maatReceiptReader, error) {
 		return maat.TryOpenDefaultStore()
 	})
+}
+
+func handleMaatHistoricalReceiptWithOpen(ctx context.Context, args map[string]interface{}, open func() (maatReceiptReader, error)) (*ToolResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, maatReceiptReadBudget)
+	defer cancel()
+	return readMaatHistoricalReceiptContext(ctx, args, open)
 }
 
 func readMaatHistoricalReceipt(args map[string]interface{}, open func() (maatReceiptReader, error)) (*ToolResult, error) {
@@ -66,19 +77,19 @@ func readMaatHistoricalReceiptContext(ctx context.Context, args map[string]inter
 		return nil, errors.New("Ma'at receipt reader unavailable")
 	}
 	if ctx.Err() != nil {
-		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+		return maatReceiptUnavailable(ctx), nil
 	}
 	store, err := open()
 	if err != nil {
-		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+		return maatReceiptUnavailable(ctx), nil
 	}
 	defer func() { _ = store.Close() }()
 	read, err := store.TryReadPreflightReceiptContext(ctx, digest)
 	if err != nil {
-		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+		return maatReceiptUnavailable(ctx), nil
 	}
 	if ctx.Err() != nil {
-		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+		return maatReceiptUnavailable(ctx), nil
 	}
 	actual, err := read.Receipt.Digest()
 	if err != nil || actual != digest || read.ReceiptSHA256 != digest || read.Schema != maat.PreflightReceiptReadSchema || read.Freshness != "historical" || read.ActionAuthorized || read.ReadAtUTC.IsZero() {
@@ -100,9 +111,16 @@ func readMaatHistoricalReceiptContext(ctx context.Context, args map[string]inter
 		return nil, errors.New("encode Ma'at historical receipt projection")
 	}
 	if ctx.Err() != nil {
-		return textResult("Ma'at historical receipt unavailable or unverifiable", true), nil
+		return maatReceiptUnavailable(ctx), nil
 	}
 	return &ToolResult{Content: []ContentBlock{{Type: "text", MimeType: "application/json", Text: string(raw)}}}, nil
+}
+
+func maatReceiptUnavailable(ctx context.Context) *ToolResult {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return textResult("Ma'at historical receipt scan timed out; no receipt was returned", true)
+	}
+	return textResult("Ma'at historical receipt unavailable or unverifiable", true)
 }
 
 func validMaatReceiptDigest(digest string) bool {
