@@ -15,7 +15,7 @@ import (
 const maatCasebookPath = "/api/maat/casebook"
 const maatDecisionsPath = "/api/maat/decisions"
 
-func (s *Server) localMaatHistoryRequest(r *http.Request) bool {
+func (s *Server) maatDashboardReadAllowed(r *http.Request) bool {
 	if admitted, _ := r.Context().Value(tailnetAdmittedKey{}).(bool); admitted {
 		return true
 	}
@@ -31,7 +31,7 @@ func (s *Server) apiMaatDecisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.localMaatHistoryRequest(r) {
+	if !s.maatDashboardReadAllowed(r) {
 		maatReadError(w, http.StatusForbidden, "decisions_request_forbidden")
 		return
 	}
@@ -59,7 +59,7 @@ func (s *Server) apiMaatCasebook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.localMaatHistoryRequest(r) {
+	if !s.maatDashboardReadAllowed(r) {
 		maatReadError(w, http.StatusForbidden, "casebook_request_forbidden")
 		return
 	}
@@ -115,8 +115,13 @@ func (s *Server) apiMaatCasebook(w http.ResponseWriter, r *http.Request) {
 // knowledge view through the dashboard. It is a GET-only presentation route:
 // source ingestion, raw-cache access, and export stay outside this surface.
 func (s *Server) apiMaatKnowledge(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		writeError(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.maatDashboardReadAllowed(r) {
+		maatReadError(w, http.StatusForbidden, "knowledge_request_forbidden")
 		return
 	}
 	query, parseErr := parseMaatKnowledgeHTTP(r)

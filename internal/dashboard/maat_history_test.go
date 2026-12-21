@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -147,7 +146,7 @@ func TestMaatKnowledgeHTTPReadModesAndMalformedRefusal(t *testing.T) {
 			query += "&id=" + id
 		}
 		rec := httptest.NewRecorder()
-		s.apiMaatKnowledge(rec, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge"+query, nil))
+		s.apiMaatKnowledge(rec, knowledgeRequest("/api/maat/knowledge"+query))
 		if rec.Code != 200 || selected.Mode != mode {
 			t.Fatalf("mode=%s response=%d", mode, rec.Code)
 		}
@@ -155,7 +154,7 @@ func TestMaatKnowledgeHTTPReadModesAndMalformedRefusal(t *testing.T) {
 	before := reads
 	for _, query := range []string{"mode=write", "mode=detail&id=bad", "mode=detail&id=" + id + "&q=discarded", "history=1", "revision=-1", "cursor=e30", "source=claude&source=other"} {
 		rec := httptest.NewRecorder()
-		s.apiMaatKnowledge(rec, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?"+query, nil))
+		s.apiMaatKnowledge(rec, knowledgeRequest("/api/maat/knowledge?"+query))
 		if rec.Code != 400 {
 			t.Fatalf("invalid query accepted=%s status=%d", query, rec.Code)
 		}
