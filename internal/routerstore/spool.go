@@ -739,7 +739,16 @@ const (
 // still answers pings, so a slow read keeps the fresh client's 20 s header wait.
 const (
 	pooledMaxIdleGap = 5 * time.Second
-	pooledPingWait   = 2 * time.Second // SendPingTimeout and PingTimeout: a dead conn is found in ~4 s
+	// pooledPingIdle is the silence after which the transport pings (SendPingTimeout).
+	// Short, so a connection killed by sleep is probed within seconds.
+	pooledPingIdle = 2 * time.Second
+	// pooledPingAck is how long the ack may take (PingTimeout). It must tolerate a
+	// congested or bufferbloated link: on 2026-12-21 the M1 link needed seconds per
+	// round trip, and a 2 s deadline tore down HEALTHY connections mid-response
+	// ("http2: client connection lost"), failing large reads 3 times in 4. A dead
+	// connection is now found in about pooledPingIdle + pooledPingAck = 17 s, fine
+	// for a background relay whose reads retry on a fresh dial.
+	pooledPingAck = 15 * time.Second
 )
 
 // reusesConn reports whether method may use the pooled read client: pure reads
@@ -762,7 +771,7 @@ func relayReadClient(base string, baseTLS *tls.Config) (*http.Client, error) {
 	tr.IdleConnTimeout = pooledMaxIdleGap
 	tr.MaxIdleConnsPerHost = 4
 	// ResponseHeaderTimeout stays at the fresh client's relayHeaderTimeout (from the shared constructor).
-	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingWait, PingTimeout: pooledPingWait}
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingIdle, PingTimeout: pooledPingAck}
 	return c, nil
 }
 
