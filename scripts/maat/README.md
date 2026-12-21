@@ -231,6 +231,12 @@ Classification: internal-tool. Users are Sirsi operators and registered executio
 
 Install `admitted-run.py` as `~/.local/bin/sirsi-maat-run` (0700). A caller supplies its **own** registered `SIRSI_AGENT_ID` and `SIRSI_THREAD_ID`, not another lane’s IDs:
 
+With `--register-executor`, the spawned payload receives the fresh executor's
+agent and thread, but not the launching conversation's Claude or Codex session
+IDs. This prevents the parent's router marker or session lookup from replacing
+the executor binding. Payloads that need a provider conversation must establish
+their own session; ordinary runs without a fresh executor retain their environment.
+
 ```
 ~/.local/bin/sirsi-maat-run --work exact-work-label --timeout 300 -- /absolute/program argument
 ```
