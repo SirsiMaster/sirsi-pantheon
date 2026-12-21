@@ -849,7 +849,9 @@ flowchart LR
   HOST[Host descriptors, process and container sources] --> OBS[Local scan and hardware observation]
   OBS --> GRAPH[Typed graph or report]
   GRAPH -->|html option| FILE1[(.pantheon/infra-map.html)]
+  BUNDLE[Pinned Mermaid asset and bundled license notices] --> DIAG
   DIAG[Mermaid diagram generator] -->|html option| FILE2[(.pantheon/diagrams.html)]
+  FILE2 --> CSP[Local script hashes and network resource restrictions]
   CWD[Current directory project entries] --> BOOK[Inspect one-level repository entries and last commits]
   BOOK --> BOOKOUT[Printed table or dashboard, no registry-file persistence]
   PROFILE[Host profile collector] --> FILE4[(JSON profile report)]
