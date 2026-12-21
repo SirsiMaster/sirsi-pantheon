@@ -164,7 +164,7 @@ type depStatusJSON struct {
 
 func setupReadinessScope(platform string) string {
 	if platform == "darwin" {
-		return "required dependencies and Full Disk Access"
+		return "required dependencies and system TCC-directory read probe"
 	}
 	return "required dependencies (Full Disk Access not applicable)"
 }
@@ -428,7 +428,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 
 func printSetupSummary(missingRequired int, fdaOK bool) {
 	if setupReady(missingRequired, fdaOK) {
-		output.Success("  Required dependencies and Full Disk Access are ready. Try:  sirsi scan")
+		output.Success("  Required dependencies and the system TCC-directory read probe passed. Review surface results above; try: sirsi scan")
 		return
 	}
 	output.Warn("  Setup incomplete:")
