@@ -289,6 +289,17 @@ func TestMaatHistoricalReceiptLocalAuthorities(t *testing.T) {
 			t.Fatalf("invalid authority accepted: %q", authority)
 		}
 	}
+	defaultHTTP := New(Config{Port: 80})
+	for _, authority := range []string{"localhost", "127.0.0.1", "[::1]"} {
+		if !defaultHTTP.localReceiptAuthority(authority) {
+			t.Fatalf("default HTTP authority rejected: %q", authority)
+		}
+	}
+	for _, authority := range []string{"attacker.example", "[::1", "localhost:bad"} {
+		if defaultHTTP.localReceiptAuthority(authority) {
+			t.Fatalf("invalid default HTTP authority accepted: %q", authority)
+		}
+	}
 }
 
 func TestMaatHistoricalReceiptContinuesBoundedHistoryAndRejectsDrift(t *testing.T) {

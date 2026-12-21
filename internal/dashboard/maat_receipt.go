@@ -105,10 +105,20 @@ func (s *Server) apiMaatHistoricalReceipt(w http.ResponseWriter, r *http.Request
 func (s *Server) localReceiptAuthority(authority string) bool {
 	host, portString, err := net.SplitHostPort(authority)
 	if err != nil {
-		return false
+		// Browsers omit the default HTTP port from Host, even when the
+		// workstation dashboard is explicitly configured to listen on 80.
+		switch {
+		case strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]"):
+			host = strings.TrimSuffix(strings.TrimPrefix(authority, "["), "]")
+		case !strings.ContainsAny(authority, ":[]"):
+			host = authority
+		default:
+			return false
+		}
+		portString = "80"
 	}
 	ip := net.ParseIP(host)
-	if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+	if strings.ToLower(host) != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return false
 	}
 	port, err := strconv.Atoi(portString)
