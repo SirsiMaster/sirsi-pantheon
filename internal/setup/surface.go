@@ -299,7 +299,7 @@ func InstallMenubar() InstallResult {
 		res.Status, res.Message = StatusSkipped, "menubar is macOS only"
 		return res
 	}
-	home, err := os.UserHomeDir()
+	home, err := CurrentMenubarAccountHome()
 	if err != nil {
 		res.Status, res.Message = StatusFailed, "menubar home unavailable"
 		return res
@@ -666,7 +666,7 @@ func LaunchSurface(s Surface) (string, error) {
 	}
 	install := func() InstallResult { return installMenubar(inspectCurrentMenubarLifecycle, bootstrapCurrentMenubar) }
 	if runtime.GOOS == "darwin" && (s == SurfaceMenubar || (s == SurfaceGUI && guiBin == "")) {
-		home, err := os.UserHomeDir()
+		home, err := CurrentMenubarAccountHome()
 		if err != nil {
 			return "", fmt.Errorf("menubar home unavailable: %w", err)
 		}

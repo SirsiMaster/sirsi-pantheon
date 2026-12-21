@@ -22,6 +22,24 @@ func fixtureBootstrap(_ string) error {
 	return nil
 }
 
+func TestInstallMenubarRejectsMismatchedHomeBeforeLock(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getuid() == 0 || os.Getuid() != os.Geteuid() {
+		t.Skip("requires an ordinary macOS GUI user")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	result := InstallMenubar()
+	if result.Status != StatusFailed || !strings.Contains(result.Message, "home unavailable") {
+		t.Fatalf("mismatched home: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".sirsi")); !os.IsNotExist(err) {
+		t.Fatalf("mismatched home was modified: %v", err)
+	}
+}
+
 // TestMain keeps every test off the real /Applications: a host with Pantheon.app installed would
 // otherwise change what InstallMenubar does.
 func TestMain(m *testing.M) {

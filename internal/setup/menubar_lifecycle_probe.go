@@ -259,23 +259,33 @@ func validateMenubarAccountHome(home, accountHome string) error {
 	return nil
 }
 
-func inspectCurrentMenubarLifecycle() (MenubarLifecycleState, error) {
+// CurrentMenubarAccountHome binds lifecycle mutations to the current GUI user.
+// The path check is observational; callers must still guard later filesystem use.
+func CurrentMenubarAccountHome() (string, error) {
 	if runtime.GOOS != "darwin" {
-		return MenubarLifecycleState{}, errors.New("menubar inspection is macOS only")
+		return "", errors.New("menubar lifecycle is macOS only")
 	}
 	uid := os.Getuid()
 	if uid <= 0 || os.Geteuid() != uid {
-		return MenubarLifecycleState{}, errors.New("menubar inspection requires the current GUI user")
+		return "", errors.New("menubar lifecycle requires the current GUI user")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return MenubarLifecycleState{}, err
+		return "", err
 	}
 	account, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil || account == nil {
-		return MenubarLifecycleState{}, errors.New("menubar account home lookup unavailable")
+		return "", errors.New("menubar account home lookup unavailable")
 	}
 	if err := validateMenubarAccountHome(home, account.HomeDir); err != nil {
+		return "", err
+	}
+	return home, nil
+}
+
+func inspectCurrentMenubarLifecycle() (MenubarLifecycleState, error) {
+	home, err := CurrentMenubarAccountHome()
+	if err != nil {
 		return MenubarLifecycleState{}, err
 	}
 	run := func(ctx context.Context, out io.Writer, args ...string) error {
@@ -283,7 +293,7 @@ func inspectCurrentMenubarLifecycle() (MenubarLifecycleState, error) {
 		cmd.Stdout = out
 		return cmd.Run()
 	}
-	return InspectMenubarLifecycle(context.Background(), home, uid, run)
+	return InspectMenubarLifecycle(context.Background(), home, os.Getuid(), run)
 }
 
 // ObserveMenubarLifecycle reads the current user's local launchd metadata. The

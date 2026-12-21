@@ -9,12 +9,67 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/setup"
+	"github.com/spf13/cobra"
 )
+
+func TestMenubarCommandsRejectMismatchedHomeBeforeMutation(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getuid() == 0 || os.Getuid() != os.Geteuid() {
+		t.Skip("requires an ordinary macOS GUI user")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	marker := liveness.MenubarQuarantineMarkerPath(home)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	cmd := &cobra.Command{}
+	if err := runMenubarQuarantineWith(cmd, setup.CurrentMenubarAccountHome, func() error { stopped = true; return nil }); err == nil || stopped {
+		t.Fatalf("mismatched quarantine: error=%v stop=%v", err, stopped)
+	}
+	if err := runMenubarUnquarantineWith(cmd, setup.CurrentMenubarAccountHome); err == nil {
+		t.Fatal("mismatched unquarantine succeeded")
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "fixture" {
+		t.Fatalf("fixture marker changed: %q %v", b, err)
+	}
+}
+
+func TestMenubarCommandWrappersOperateOnResolvedFixtureHome(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func() (string, error) { return home, nil }
+	cmd := &cobra.Command{}
+	stopped := false
+	if err := runMenubarQuarantineWith(cmd, resolve, func() error { stopped = true; return nil }); err != nil || !stopped {
+		t.Fatalf("quarantine error=%v stop=%v", err, stopped)
+	}
+	marker := liveness.MenubarQuarantineMarkerPath(home)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("fixture marker absent: %v", err)
+	}
+	if err := runMenubarUnquarantineWith(cmd, resolve); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("fixture marker remains: %v", err)
+	}
+}
 
 func TestQuarantineLockHolderChild(t *testing.T) {
 	home := os.Getenv("PANTHEON_QUARANTINE_LOCK_TEST_HOME")

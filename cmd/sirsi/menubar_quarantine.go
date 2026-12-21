@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/setup"
 )
 
 // `sirsi menubar quarantine` / `unquarantine` — the sanctioned way to set or
@@ -48,17 +48,21 @@ func init() {
 }
 
 func runMenubarQuarantine(cmd *cobra.Command, _ []string) error {
-	home, err := os.UserHomeDir()
+	return runMenubarQuarantineWith(cmd, setup.CurrentMenubarAccountHome, func() error {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		return exec.CommandContext(stopCtx, "/usr/bin/pkill", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run()
+	})
+}
+
+func runMenubarQuarantineWith(cmd *cobra.Command, resolveHome func() (string, error), stop func() error) error {
+	home, err := resolveHome()
 	if err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = quarantineMenubar(ctx, home, func() error {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stopCancel()
-		return exec.CommandContext(stopCtx, "/usr/bin/pkill", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run()
-	})
+	err = quarantineMenubar(ctx, home, stop)
 	if err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
 	}
@@ -95,7 +99,11 @@ func quarantineMenubarLockedWithPublisher(lock *liveness.MenubarLifecycleLock, s
 }
 
 func runMenubarUnquarantine(cmd *cobra.Command, _ []string) error {
-	home, err := os.UserHomeDir()
+	return runMenubarUnquarantineWith(cmd, setup.CurrentMenubarAccountHome)
+}
+
+func runMenubarUnquarantineWith(cmd *cobra.Command, resolveHome func() (string, error)) error {
+	home, err := resolveHome()
 	if err != nil {
 		return fmt.Errorf("menubar unquarantine: %w", err)
 	}
