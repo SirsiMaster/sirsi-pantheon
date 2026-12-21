@@ -16,6 +16,7 @@ const (
 	OutcomeRelay         = "relay_unreach"  // the consumer cannot reach the router relay
 	OutcomeStartFailed   = "start_failed"   // the consumer command would not start
 	OutcomeExitedError   = "exited_error"   // it started and exited with an error
+	OutcomeExitUnknown   = "exit_unknown"   // an adopted process exited without a recoverable result
 	OutcomeNoneYet       = ""               // no consumer has run since this loop started
 	HoldWindow           = "window"         // a Ma'at measurement window is open
 	HoldLoad             = "load"           // host load is at or above the core count
@@ -224,6 +225,8 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 				res.Detail += " (this loop predates lane-state publishing: readiness declared, not proven)"
 			case l.LastOutcome == OutcomeOK:
 				res.Detail += " (last run made progress " + ago(now, l.LastProgressAt) + ")"
+			case l.LastOutcome == OutcomeExitUnknown:
+				res.Detail += " (adopted consumer exit status and output unavailable)"
 			case l.LastOutcome == OutcomeNoneYet:
 				res.Detail += " (no consumer run since this loop started: not yet proven)"
 			}

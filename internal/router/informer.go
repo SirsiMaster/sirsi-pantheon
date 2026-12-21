@@ -398,6 +398,9 @@ func (l *informerLane) pass(now time.Time) {
 		if unknownOutput {
 			log.Printf("informer %s: consumer output incomplete; provider cause unknown", l.agentID)
 		}
+		if l.run.done == nil {
+			log.Printf("informer %s: adopted consumer exited; exit status and output unavailable", l.agentID)
+		}
 	}
 
 	// ThreadID is empty: the informer owns no thread record and publishes to none

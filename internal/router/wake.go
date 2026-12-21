@@ -1603,7 +1603,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
 				uncertain = 0
-				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
+				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), ""
+				if run.done != nil || run.acted {
+					lane.LastProgressAt = time.Now().UTC()
+				}
 				if providerBlocked {
 					lane.LastOutcome, lane.LastDetail = OutcomeProviderQuota, strings.TrimSpace(tailText)
 				}
@@ -1655,6 +1658,12 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
 					"backing off %s (%d consecutive)", agentID, run.depthAtDispatch, depth, wait, fruitless)
+			}
+			if run.done == nil {
+				// A replacement controller cannot wait on a process it did not start.
+				// Death establishes neither success nor failure, even if work moved.
+				lane.LastOutcome = OutcomeExitUnknown
+				lane.LastDetail = "adopted consumer exited; exit status and output unavailable"
 			}
 		}
 		if retiredImage {
