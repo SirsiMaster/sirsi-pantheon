@@ -624,7 +624,7 @@ func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
 		if len(base) > 20 {
 			base = base[:17] + "..."
 		}
-		labels[i] = fmt.Sprintf("\"%s\"", base)
+		labels[i] = fmt.Sprintf("\"%s\"", strings.NewReplacer("#", "#35;", "\"", "#quot;").Replace(base))
 	}
 	sb.WriteString(strings.Join(labels, ", "))
 	sb.WriteString("]\n")
