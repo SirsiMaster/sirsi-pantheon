@@ -53,6 +53,32 @@ func TestDeleteFile_TrashFailureReturnsError(t *testing.T) {
 	}
 }
 
+func TestDeleteFile_TrashUnavailablePreservesTargets(t *testing.T) {
+	platform.Set(&platform.Mock{NoTrash: true})
+	defer platform.Reset()
+	root := t.TempDir()
+	file := filepath.Join(root, "file.txt")
+	dir := filepath.Join(root, "directory")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(dir, "child.txt")} {
+		if err := os.WriteFile(path, []byte("preserve"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []string{file, dir} {
+		if _, err := DeleteFile(target, false, true); err == nil {
+			t.Errorf("DeleteFile(%q) succeeded without trash", target)
+		}
+	}
+	for _, path := range []string{file, filepath.Join(dir, "child.txt")} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != "preserve" {
+			t.Errorf("target %q changed: %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestDeleteFile_TrashSuccess(t *testing.T) {
 	m := &platform.Mock{}
 	platform.Set(m)
