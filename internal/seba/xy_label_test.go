@@ -9,7 +9,22 @@ import (
 	"testing"
 )
 
+// clearGitEnv strips every GIT_* variable for this test. The Ma'at pre-push
+// hook runs `go test` with GIT_DIR set by git itself; leaked into git
+// subprocesses it targets the REAL repo regardless of cmd.Dir.
+func clearGitEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GIT_") {
+			key, _, _ := strings.Cut(kv, "=")
+			t.Setenv(key, "") // registers restore
+			os.Unsetenv(key)
+		}
+	}
+}
+
 func TestFileHotspotsHandlesRealGitPaths(t *testing.T) {
+	clearGitEnv(t)
 	dir := t.TempDir()
 	git, err := exec.LookPath("git")
 	if err != nil {
