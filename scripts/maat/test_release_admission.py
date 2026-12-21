@@ -1,6 +1,6 @@
 """Source-contract tests only: never compile, sign, notarize or contact a router."""
-import hashlib
 from pathlib import Path
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -11,6 +11,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 SELECTOR = ROOT / 'scripts/maat/release-supervisor.sh'
 RUN = '/bin/bash scripts/maat/release-supervisor.sh run --agent'
+PROTECTED_SUPERVISOR_SHA = '70503f210929537a4755e57aa6cc1733ab4aef2b46576f5bc11d0ea36f7298c3'
+PROTECTED_SOURCE = 'scripts/maat/release-snapshots/admitted-run-70503f210929.py'
 
 
 def copy_selector(repo):
@@ -69,9 +71,82 @@ class ReleaseAdmissionContract(unittest.TestCase):
         self.assertIn('runtime=/usr/local/libexec/sirsi-pantheon/release-runtimes/v0.24.164', selector)
         self.assertIn('== 0:444:1', selector)
         self.assertIn('--scope fabric --protected-cli', selector)
-        pinned = hashlib.sha256((ROOT / 'scripts/maat/admitted-run.py').read_bytes()).hexdigest()
-        self.assertIn('supervisor_sha=' + pinned, selector)
+        # This is the selector's protected-route pin, not the current checkout's
+        # hash. It does not establish what is enrolled on the host. Preserve
+        # both hash gates and signatures; enrollment needs its own evidence.
+        self.assertIn('supervisor_sha=' + PROTECTED_SUPERVISOR_SHA, selector)
+        self.assertEqual(hashlib.sha256((ROOT / PROTECTED_SOURCE).read_bytes()).hexdigest(), PROTECTED_SUPERVISOR_SHA)
+        self.assertIn('pin "$source_path" "$supervisor_sha"', selector)
+        self.assertIn('pin "$supervisor" "$supervisor_sha"', selector)
+        self.assertIn('pin "$python" 295b2fd03b2b05f12b6f4887d70dbf43e5358173f8eec0909c121c9bdec2756f', selector)
+        self.assertIn('pin "$framework/Python3" 6d3f7badc96687779a34b0bb10b74800b69cd97f7cda4a39a41a35e5d7175d01', selector)
+        self.assertIn('pin "$cli" 84a1458f7b85557d91b43063f073fe5b65eb682453546078e82bb85030119688', selector)
+        self.assertIn("codesign --verify --strict -R='anchor apple'", selector)
+        self.assertIn('certificate leaf[subject.OU] = "9D382WV988"', selector)
         self.assertEqual(source.count(RUN + ' codex-pantheon'), 4)
+
+    def test_protected_source_selected_only_for_exact_protected_versions(self):
+        # Run the selector's actual branch prefix. Stop before host checks so
+        # this fixture cannot impersonate or exercise a release runner.
+        selector = SELECTOR.read_text()
+        prefix = selector.split('    [[ ${PANTHEON_RUNNER_NAME', 1)[0]
+        script = prefix + '\nfi\nprintf "%s" "$source_path"\n'
+        for ref, version, expected in (
+            ('refs/tags/v0.24.164', '0.24.164', PROTECTED_SOURCE),
+            ('refs/tags/v0.24.165', '0.24.165', PROTECTED_SOURCE),
+            ('refs/tags/v0.24.999', '0.24.999', 'scripts/maat/admitted-run.py'),
+            ('refs/tags/v0.24.165', '0.24.164', None),
+        ):
+            with self.subTest(ref=ref, version=version):
+                result = subprocess.run(['/bin/bash', '-c', script, 'fixture', 'verify'],
+                    env={'GITHUB_REF': ref, 'BUILD_VERSION': version},
+                    capture_output=True, text=True, timeout=5)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected)
+
+    def test_current_release_source_requires_matching_installed_supervisor(self):
+        # Exercise the actual non-protected selector with the current supervisor
+        # bytes, but never execute the supervisor or contact a release service.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'scripts/maat/admitted-run.py'
+            source.parent.mkdir(parents=True)
+            source.write_bytes((ROOT / 'scripts/maat/admitted-run.py').read_bytes())
+            installed = root / '.local/bin/sirsi-maat-run'
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(source.read_bytes())
+            installed.chmod(0o700)
+            env = {'HOME': directory, 'GITHUB_REF': 'refs/tags/v0.24.999', 'BUILD_VERSION': '0.24.999'}
+            command = ['/bin/bash', str(SELECTOR), 'verify']
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed.write_bytes(source.read_bytes() + b'\n# mismatch\n')
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('does not match release source', result.stderr)
+
+    def test_protected_route_pin_function_rejects_tamper_and_symlink(self):
+        selector = SELECTOR.read_text()
+        pin = 'pin() {' + selector.split('    pin() {', 1)[1].split('\n    for parent in ', 1)[0]
+        script = 'set -euo pipefail\nfail() { exit 1; }\n' + pin + '\npin "$1" "$2"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.write_bytes((ROOT / PROTECTED_SOURCE).read_bytes())
+            digest = PROTECTED_SUPERVISOR_SHA
+            def check(path):
+                return subprocess.run(['/bin/bash', '-c', script, 'fixture', str(path), digest],
+                                      capture_output=True, text=True, timeout=5).returncode
+            self.assertEqual(check(source), 0)
+            source.write_bytes(b'tampered')
+            self.assertNotEqual(check(source), 0)
+            source.write_bytes((ROOT / PROTECTED_SOURCE).read_bytes())
+            alias = root / 'alias'
+            alias.symlink_to(source)
+            self.assertNotEqual(check(alias), 0)
 
     def test_v164_cannot_fall_through_to_legacy_on_unqualified_context(self):
         # The existing alias is a tripwire. Actual platform/tool checks and

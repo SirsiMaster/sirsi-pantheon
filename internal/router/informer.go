@@ -268,6 +268,7 @@ type informerLane struct {
 	run       *consumerRun
 	scored    bool
 	fruitless int
+	uncertain int
 	next      time.Time
 	latch     dispatchGateLatch
 	// quarantinedAt is when this process first saw the gate quarantine the lane;
@@ -355,7 +356,14 @@ func (l *informerLane) pass(now time.Time) {
 			tail = l.run.tail.String()
 		}
 		l.run.observe(items, tload)
-		blocked, perr := observeProviderQuotaExit(l.agentID, tail, l.run.err)
+		var blocked bool
+		var perr error
+		var ulNext time.Time
+		var usageLimited bool
+		if l.run.done != nil && !l.run.outputIncomplete {
+			blocked, perr = observeProviderQuotaExit(l.agentID, tail, l.run.err)
+			_, ulNext, usageLimited = usageLimitExitAt(l.agentID, tail, l.run.err, l.run.exitedAt)
+		}
 		if perr != nil {
 			log.Printf("informer %s: persist provider quota hold failed; dispatch held: %v", l.agentID, perr)
 			return
@@ -363,20 +371,40 @@ func (l *informerLane) pass(now time.Time) {
 		l.scored = true
 		quotaBlocked = quotaBlocked || blocked
 		// The informer publishes no lane state; the log line is its record.
-		_, ulNext, usageLimited := usageLimitExit(l.agentID, tail, l.run.err)
-		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
+		unknownOutput := l.run.outputIncomplete
+		if l.run.done == nil {
+			if l.run.acted {
+				l.fruitless, l.uncertain = 0, 0
+			}
+			l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
+		} else if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
+			l.uncertain = 0
 			if usageLimited {
 				l.next = ulNext
+			} else if unknownOutput {
+				l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
 			}
 		} else if usageLimited {
+			l.uncertain = 0
 			l.next = ulNext // fruitless unchanged
+		} else if unknownOutput {
+			// The incomplete tail could contain the final refusal diagnostic.
+			// Do not turn that uncertainty into a no-progress quarantine.
+			l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
 		} else {
+			l.uncertain = 0
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
 			l.next = now.Add(wait)
 			log.Printf("informer %s: consumer made NO PROGRESS (depth %d -> %d); backing off %s (%d consecutive)",
 				l.agentID, l.run.depthAtDispatch, depth, wait, l.fruitless)
+		}
+		if unknownOutput {
+			log.Printf("informer %s: consumer output incomplete; provider cause unknown", l.agentID)
+		}
+		if l.run.done == nil {
+			log.Printf("informer %s: adopted consumer exited; exit status and output unavailable", l.agentID)
 		}
 	}
 
@@ -389,7 +417,7 @@ func (l *informerLane) pass(now time.Time) {
 	d := informerGateFn(dispatchGateInput{
 		RouterRoot: l.routerRoot, AgentID: l.agentID, Depth: depth, InboxErr: queueErr,
 		QuotaBlocked: quotaBlocked, Consumer: l.consumer, Run: l.run, Scored: l.scored,
-		Fruitless: l.fruitless, NextDispatchAllowed: l.next,
+		Fruitless: l.fruitless, NextDispatchAllowed: l.next, LogPrefix: "informer " + l.agentID,
 	}, &l.latch)
 	switch {
 	case !d.Open && d.Gate == gateFruitlessQuarantine:
@@ -440,7 +468,7 @@ func (l *informerLane) pass(now time.Time) {
 	run.depthAtDispatch = depth
 	run.observe(items, tload)
 	releaseMarkerOnExit(l.routerRoot, l.agentID, run)
-	noteConsumerDispatched(l.agentID, now)
+	noteConsumerDispatched(l.agentID, "informer "+l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, rc.Argv, depth)
 	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
 }

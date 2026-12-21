@@ -735,6 +735,12 @@ type consumerRun struct {
 	done chan struct{}
 	err  error
 	tail *ringTail
+	// exitedAt is observed after Wait returns; scheduling may make it later
+	// than the OS exit. It is published before done closes.
+	exitedAt time.Time
+	// outputIncomplete means completion could not join the output reader to
+	// EOF. It is published before done closes, like err.
+	outputIncomplete bool
 
 	// depthAtDispatch is the inbox depth when this consumer started, so its exit
 	// can be scored for PROGRESS rather than merely for liveness (#636 C1).
@@ -769,6 +775,18 @@ type consumerRun struct {
 	// (a task completed, a yield with evidence) is credited via ledgerWorkDone, because
 	// claim-then-complete leaves the lease count at its baseline. nil = not sampled.
 	ledgerBase *laneLedger
+}
+
+type adoptedExitHeartbeatKey struct{}
+
+func publishWakeHeartbeat(ctx context.Context, root, thread string, update HeartbeatUpdate) error {
+	if hook, ok := ctx.Value(adoptedExitHeartbeatKey{}).(func(HeartbeatUpdate) error); ok {
+		if err := hook(update); err != nil {
+			return err
+		}
+	}
+	_, err := Heartbeat(root, thread, update)
+	return err
 }
 
 // observe compares the inbox and task load with the previous snapshot and latches acted
@@ -872,7 +890,7 @@ func (r *consumerRun) running() bool {
 // has stood the whole fabric down via `sirsi router quarantine`. Checked right
 // before every consumer dispatch so the marker holds against the loop's own
 // restart, not just against the launchd-level revivers (fabricquarantine.go).
-func fabricDispatchQuarantined(agentID string, depth int) bool {
+func fabricDispatchQuarantined(prefix string, depth int) bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false // cannot resolve home — fail open, same stance as an unreadable load average
@@ -880,7 +898,7 @@ func fabricDispatchQuarantined(agentID string, depth int) bool {
 	if !IsFabricQuarantined(home) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — fabric quarantined (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — fabric quarantined (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -888,13 +906,13 @@ func fabricDispatchQuarantined(agentID string, depth int) bool {
 // is at or above the core count, in which case dispatch defers this pass and
 // retries next tick rather than piling another lane on an already-saturated
 // host (incident 2026-08-06: load average 36 on 18 cores from just 3 lanes).
-func fabricDispatchOverloaded(agentID string, depth int) bool {
+func fabricDispatchOverloaded(prefix string, depth int) bool {
 	hold, load, cores := shouldDeferDispatch()
 	if !hold {
 		return false
 	}
-	msg := fmt.Sprintf("wake-loop %s: dispatch deferred — CPU load %.2f of %d cores (inbox depth %d)",
-		agentID, load, cores, depth)
+	msg := fmt.Sprintf("%s: dispatch deferred — CPU load %.2f of %d cores (inbox depth %d)",
+		prefix, load, cores, depth)
 	log.Print(msg)
 	RecordHeal(msg)
 	return true
@@ -920,13 +938,13 @@ func railsLockPath() string {
 // mid-window loads the CPU and invalidates the run (2026-09-30: the 19:12
 // cablepull quiet reservation on m1 was invalidated by a Claude shell). The
 // session already running is left alone; only new dispatches wait.
-func measurementWindowOpen(agentID string, depth int) bool {
+func measurementWindowOpen(prefix string, depth int) bool {
 	holder, open := railsLockHolder()
 	if !open {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — measurement window open (rails.lock held by %q; inbox depth %d)",
-		agentID, holder, depth)
+	log.Printf("%s: dispatch held — measurement window open (rails.lock held by %q; inbox depth %d)",
+		prefix, holder, depth)
 	return true
 }
 
@@ -980,15 +998,15 @@ func declaredAttendedLane(routerRoot, agentID string) bool {
 // claude-finalwishes-m5 collision, 2026-10-02: a worker acknowledged and worked
 // PR #893 while the owner's interactive session never saw it. The attended
 // session wins; the worker resumes as soon as it is gone.
-func attendedSessionOwnsInbox(routerRoot, agentID string, depth int) bool {
+func attendedSessionOwnsInbox(routerRoot, agentID, prefix string, depth int) bool {
 	if declaredAttendedLane(routerRoot, agentID) {
-		log.Printf("wake-loop %s: dispatch held — lane is declared attended; a secondary consumer never overrides it (inbox depth %d)", agentID, depth)
+		log.Printf("%s: dispatch held — lane is declared attended; a secondary consumer never overrides it (inbox depth %d)", prefix, depth)
 		return true
 	}
 	if !getAttendedLiveFn()(routerRoot, agentID) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — an attended session is live on this lane (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — an attended session is live on this lane (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -1033,11 +1051,11 @@ func setLaneGrantFn(fn func(routerRoot, agentID string) bool) {
 // worker the answering role (owner 2026-10-18: lead lanes answer). Without it the
 // loop kept spawning sessions that did the work and were then refused at close:
 // claude-apollo-m5-rail logged ~150 refused CloseItems overnight on 2026-10-19.
-func workerLacksAnswerGrant(routerRoot, agentID string, depth int) bool {
+func workerLacksAnswerGrant(routerRoot, agentID, prefix string, depth int) bool {
 	if getLaneGrantFn()(routerRoot, agentID) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — the lead lane has not granted this worker the answering role (registry worker_answers); its lead answers (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — the lead lane has not granted this worker the answering role (registry worker_answers); its lead answers (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -1132,14 +1150,50 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 	}
 	pw.Close() // the child holds the only write end now; the reader sees EOF when it goes
 	tail := &ringTail{max: consumerTailBytes}
+	outputDone := make(chan error, 1)
 	go func() {
 		defer pr.Close()
-		_, _ = io.Copy(tail, pr)
+		_, err := io.Copy(tail, pr)
+		outputDone <- err
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// A descendant still has the output pipe. Keep draining it so this
+			// bookkeeping deadline does not break that process's output.
+			if pr.SetReadDeadline(time.Time{}) == nil {
+				_, _ = io.Copy(tail, pr)
+			}
+		}
 	}()
 
 	run := &consumerRun{pid: cmd.Process.Pid, done: make(chan struct{}), tail: tail}
 	go func() {
 		run.err = cmd.Wait()
+		run.exitedAt = time.Now()
+		// Wait for the reader before scoring the exit: otherwise a fast failure
+		// can be classified before its final output reaches the tail. Descendants
+		// may retain the pipe, so bound the drain after the consumer exits.
+		select {
+		case err := <-outputDone:
+			run.outputIncomplete = err != nil
+		default:
+			if err := pr.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+				// The reader can finish and close the pipe between the select
+				// and SetReadDeadline. Prefer its result when that happened.
+				select {
+				case err := <-outputDone:
+					run.outputIncomplete = err != nil
+				default:
+					run.outputIncomplete = true
+				}
+			} else {
+				select {
+				case err := <-outputDone:
+					run.outputIncomplete = err != nil
+				case <-time.After(250 * time.Millisecond):
+					// A continuously writing descendant must not pin the lane.
+					run.outputIncomplete = true
+				}
+			}
+		}
 		close(run.done)
 	}()
 	return run, nil
@@ -1350,6 +1404,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	// exactly once; without it every subsequent tick would re-count the same exit
 	// and quarantine a lane in ten ticks rather than ten dispatches.
 	fruitless := 0
+	uncertain := 0
 	scored := true
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
@@ -1429,12 +1484,16 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			return fmt.Errorf("read durable provider quota hold: %w", quotaErr)
 		}
 		if quotaBlocked {
+			if lane.LastOutcome != OutcomeProviderQuota {
+				lane.LastDetail = ""
+			}
 			lane.LastOutcome = OutcomeProviderQuota
 		} else if lane.LastOutcome == OutcomeProviderQuota {
 			lane.LastOutcome = OutcomeNoneYet
+			lane.LastDetail = ""
 		}
 		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
-		if _, herr := Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{
+		if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,
 		}); herr != nil {
@@ -1541,27 +1600,72 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				tailText = run.tail.String()
 			}
 			run.observe(items, tload) // an action may have landed between the last tick and exit
-			providerBlocked, providerErr := observeProviderQuotaExit(agentID, tailText, run.err)
+			var providerBlocked bool
+			var providerErr error
+			var ulDetail string
+			var ulNext time.Time
+			var usageLimited bool
+			if run.done != nil && !run.outputIncomplete {
+				providerBlocked, providerErr = observeProviderQuotaExit(agentID, tailText, run.err)
+				ulDetail, ulNext, usageLimited = usageLimitExitAt(agentID, tailText, run.err, run.exitedAt)
+			}
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
 				_, _ = Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{Status: ThreadStatusBlocked, Lane: &lane})
 				return fmt.Errorf("persist provider quota hold: %w", providerErr)
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
-			ulDetail, ulNext, usageLimited := usageLimitExit(agentID, tailText, run.err)
-			if run.acted || madeProgress(run.depthAtDispatch, depth) {
+			unknownOutput := run.outputIncomplete
+			if run.done == nil {
+				lane.AdoptedExitObservedAt = time.Now().UTC()
+				if run.acted {
+					fruitless, uncertain = 0, 0
+					lane.LastProgressAt = time.Now().UTC()
+				}
+				nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
+				if !quotaBlocked {
+					lane.LastOutcome = OutcomeExitUnknown
+					lane.LastDetail = "adopted consumer exited; exit status and output unavailable"
+					lane.LastOutcomeAt = time.Now().UTC()
+				}
+			} else if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
-				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
+				uncertain = 0
+				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), ""
+				if run.done != nil || run.acted {
+					lane.LastProgressAt = time.Now().UTC()
+				}
 				if providerBlocked {
 					lane.LastOutcome, lane.LastDetail = OutcomeProviderQuota, strings.TrimSpace(tailText)
 				}
 				if usageLimited {
 					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
+				} else if unknownOutput {
+					// Unknown queue depth scores as progress to avoid punishing a healthy lane;
+					// this field records that scoring decision, not proof work was done.
+					log.Printf("wake-loop %s: consumer output incomplete; provider cause unknown (pid=%d scored_progress=%v exit=%v)", agentID, run.pid, true, run.err)
+					if run.err != nil {
+						lane.LastOutcome = OutcomeExitedError
+					}
+					lane.LastDetail = "consumer output incomplete; provider cause unknown"
+					nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
 				}
 			} else if usageLimited {
+				uncertain = 0
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
+			} else if unknownOutput {
+				log.Printf("wake-loop %s: consumer output incomplete; provider cause unknown (pid=%d scored_progress=%v exit=%v)", agentID, run.pid, false, run.err)
+				lane.LastOutcome = OutcomeNoProgress
+				if run.err != nil {
+					lane.LastOutcome = OutcomeExitedError
+				}
+				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), "consumer output incomplete; provider cause unknown"
+				// Do not count incomplete diagnostics toward a quarantine. Preserve
+				// the existing backoff floor and any earlier fruitless count.
+				nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
 			} else {
+				uncertain = 0
 				switch k := knownExitedFailure(tailText, run.err); {
 				case k != "":
 					lane.LastOutcome = k
@@ -1586,6 +1690,23 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				nextDispatchAllowed = time.Now().Add(wait)
 				log.Printf("wake-loop %s: consumer made NO PROGRESS (depth %d -> %d); "+
 					"backing off %s (%d consecutive)", agentID, run.depthAtDispatch, depth, wait, fruitless)
+			}
+			if run.done == nil {
+				// Publish before retirement or replacement; on failure the next tick's
+				// ordinary heartbeat retries before either action is permitted.
+				lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
+				if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{Status: status, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime}); herr != nil {
+					log.Printf("wake-loop %s: adopted exit heartbeat FAILED; dispatch held: %v", agentID, herr)
+					if errors.Is(herr, ErrHeartbeatThreadUnavailable) {
+						return fmt.Errorf("wake-loop %s lost its observer registration: %w", agentID, herr)
+					}
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-tick.C:
+						continue
+					}
+				}
 			}
 		}
 		if retiredImage {
@@ -1719,7 +1840,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				// #642: admitConsumer published the durable marker (fail-closed) and
 				// set run.startedAt. On exit, drop the marker only if it is still ours.
 				releaseMarkerOnExit(routerRoot, agentID, run)
-				noteConsumerDispatched(agentID, time.Now())
+				noteConsumerDispatched(agentID, "wake-loop "+agentID, time.Now())
 				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
 					agentID, run.pid, consumer.Argv, depth)
 			}

@@ -40,6 +40,10 @@ func TestPingLaneVerdicts(t *testing.T) {
 	}{
 		{"attended session", regWith(&Thread{AgentID: "a", Surface: "claude", Status: ThreadStatusActive, LastSeenAt: pingNow.Add(-time.Minute)}), AgentConfig{}, VerdictLive, true, "attended"},
 		{"worker with consumer", regWith(worker("a", true, ok, time.Minute)), AgentConfig{}, VerdictWakeable, true, "made progress"},
+		{"adopted worker exit unknown", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeExitUnknown}, time.Minute)), AgentConfig{}, VerdictWakeable, true, "exit status and output unavailable"},
+		{"adopted exit with hold", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeExitUnknown, Hold: HoldBackoff}, time.Minute)), AgentConfig{}, VerdictHeld, true, "exit status and output unavailable"},
+		{"quota retains adopted observation", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeProviderQuota, AdoptedExitObservedAt: pingNow}, time.Minute)), AgentConfig{}, "PROVIDER_QUOTA", false, "exit status and output unavailable"},
+		{"quota takes precedence over watch-only", regWith(worker("a", false, &LaneState{LastOutcome: OutcomeProviderQuota}, time.Minute)), AgentConfig{}, "PROVIDER_QUOTA", false, "quota blocked"},
 		{"worker predating lane state", regWith(worker("a", true, nil, time.Minute)), AgentConfig{}, VerdictWakeable, true, "not proven"},
 		{"watch-only loop (heartbeat fresh but no consumer)", regWith(worker("a", false, &LaneState{}, time.Minute)), AgentConfig{}, VerdictWatchOnly, false, "never work it"},
 		{"auth required", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeAuthRequired, LastDetail: "Not logged in"}, time.Minute)), AgentConfig{}, VerdictAuthRequired, false, "Not logged in"},
@@ -234,13 +238,13 @@ func TestAttendedSessionHoldsHeadlessDispatch(t *testing.T) {
 	defer setAttendedLiveFn(nil)
 
 	setAttendedLiveFn(func(_, agent string) bool { return agent == "lane-a" })
-	if !attendedSessionOwnsInbox("root", "lane-a", 3) {
+	if !attendedSessionOwnsInbox("root", "lane-a", "wake-loop "+"lane-a", 3) {
 		t.Fatal("attended session live: dispatch must be held")
 	}
 	if h, _ := currentHold("root", "lane-a", 0, time.Time{}); h != HoldAttended {
 		t.Fatalf("lane state hold = %q, want %q", h, HoldAttended)
 	}
-	if attendedSessionOwnsInbox("root", "lane-b", 3) {
+	if attendedSessionOwnsInbox("root", "lane-b", "wake-loop "+"lane-b", 3) {
 		t.Fatal("no attended session on lane-b: it must dispatch")
 	}
 	if h, _ := currentHold("root", "lane-b", 0, time.Time{}); h == HoldAttended {
