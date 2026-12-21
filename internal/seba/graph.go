@@ -55,6 +55,7 @@ type InfraGraph struct {
 	GeneratedAt string `json:"generated_at"`
 	Hostname    string `json:"hostname"`
 	Platform    string `json:"platform"`
+	inscribe    func(string, string, string, map[string]string)
 }
 
 // NodeColors maps node types to display colors.
@@ -390,7 +391,11 @@ document.getElementById('sta').innerHTML=
 	if err := os.WriteFile(outputPath, []byte(html), 0644); err != nil {
 		return err
 	}
-	stele.Inscribe("seba", stele.TypeSebaRender, "", map[string]string{
+	inscribe := g.inscribe
+	if inscribe == nil {
+		inscribe = stele.Inscribe
+	}
+	inscribe("seba", stele.TypeSebaRender, "", map[string]string{
 		"nodes":  fmt.Sprintf("%d", len(g.Nodes)),
 		"edges":  fmt.Sprintf("%d", len(g.Edges)),
 		"output": outputPath,
