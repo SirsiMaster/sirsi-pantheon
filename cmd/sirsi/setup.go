@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -183,16 +184,54 @@ func setupMenubarFailure(r setup.InstallResult) error {
 	return fmt.Errorf("menu-bar setup incomplete; other setup actions may already have completed: %s", r.Message)
 }
 
-func runSetup(_ *cobra.Command, _ []string) error {
+// setupActions supplies the wizard's host effects per invocation, allowing the
+// complete command path to be exercised without touching a user's machine.
+type setupActions struct {
+	platform           string
+	terminal           func(uintptr) bool
+	json               func() error
+	installSurface     func(setup.Surface) setup.InstallResult
+	installMenubar     func() setup.InstallResult
+	installCTR         func() ([]string, error)
+	dependencies       func() []setup.Dependency
+	installed          func(setup.Dependency) (bool, string)
+	installDependency  func(setup.Dependency, io.Writer, io.Writer) error
+	fullDiskAccess     func() bool
+	binaryPath         func() string
+	openFullDiskAccess func() error
+	registerWake       func() ([]string, error)
+	installRouter      func() setup.InstallResult
+	installBroker      func() setup.InstallResult
+	armGate            func() setup.InstallResult
+	currentRepo        func() string
+	installRunner      func(string, string, func(string)) error
+}
+
+func defaultSetupActions() setupActions {
+	return setupActions{
+		platform: runtime.GOOS, terminal: isTerminal, json: runSetupJSON,
+		installSurface: setup.Install, installMenubar: setup.InstallMenubar, installCTR: InstallCTR,
+		dependencies: setup.Dependencies, installed: setup.Dependency.Installed, installDependency: setup.Dependency.Install,
+		fullDiskAccess: setup.FullDiskAccessGranted, binaryPath: setup.BinaryPath, openFullDiskAccess: setup.OpenFullDiskAccessPane,
+		registerWake: setup.RegisterAgentWake, installRouter: setup.InstallRouterDaemons, installBroker: setup.InstallGemmaBroker,
+		armGate: setup.ArmMaatGate, currentRepo: runner.CurrentGitHubRepo, installRunner: runner.Install,
+	}
+}
+
+func runSetup(cmd *cobra.Command, args []string) error {
+	return runSetupWith(cmd, args, defaultSetupActions())
+}
+
+func runSetupWith(_ *cobra.Command, _ []string, actions setupActions) error {
 	if setupJSON {
-		return runSetupJSON()
+		return actions.json()
 	}
 
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("setup currently supports macOS only (detected %s)", runtime.GOOS)
+	if actions.platform != "darwin" {
+		return fmt.Errorf("setup currently supports macOS only (detected %s)", actions.platform)
 	}
 
-	interactive := isTerminal(os.Stdin.Fd()) && !setupInstall
+	interactive := actions.terminal(os.Stdin.Fd()) && !setupInstall
 	reader := bufio.NewReader(os.Stdin)
 
 	output.Banner()
@@ -209,26 +248,26 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		labels[i] = s.Title()
 	}
 	fmt.Printf("  Installing: %s", strings.Join(labels, ", "))
-	if runtime.GOOS == "darwin" {
+	if actions.platform == "darwin" {
 		fmt.Print(" + Menubar (default)")
 	}
 	fmt.Println()
 	fmt.Println()
 
 	for _, s := range surfaces {
-		r := setup.Install(s)
+		r := actions.installSurface(s)
 		printInstallResult(r)
 	}
 	// Menubar is installed by default on macOS, regardless of selection.
 	var menubarResult setup.InstallResult
-	if runtime.GOOS == "darwin" {
-		menubarResult = setup.InstallMenubar()
+	if actions.platform == "darwin" {
+		menubarResult = actions.installMenubar()
 		printInstallResult(menubarResult)
 	}
 
 	// CTR — the universal wake primitive — is wired on every machine so `ctr`
 	// (shell) and `/ctr` (Claude) work everywhere, present and future.
-	if summary, err := InstallCTR(); err != nil {
+	if summary, err := actions.installCTR(); err != nil {
 		fmt.Printf("  ⚠ CTR         not wired: %v\n", err)
 	} else {
 		fmt.Printf("  ✓ CTR         %s\n", strings.Join(summary, " · "))
@@ -239,7 +278,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	fmt.Println("  Step 2 / 4 — Dependencies")
 	fmt.Println()
 
-	deps := setup.Dependencies()
+	deps := actions.dependencies()
 	type depState struct {
 		dep       setup.Dependency
 		installed bool
@@ -248,7 +287,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	var rows [][]string
 	missingRequired, missingOptional := 0, 0
 	for _, d := range deps {
-		ok, ver := d.Installed()
+		ok, ver := actions.installed(d)
 		states = append(states, depState{dep: d, installed: ok})
 		icon, status := "✅", "installed"
 		if !ok {
@@ -281,7 +320,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			q := fmt.Sprintf("Install %s (%s) — %s?", st.dep.Name, label, st.dep.InstallCmd)
 			if promptYesNo(reader, q, st.dep.Required) {
 				fmt.Printf("  Installing %s...\n", st.dep.Name)
-				if err := st.dep.Install(os.Stdout, os.Stderr); err != nil {
+				if err := actions.installDependency(st.dep, os.Stdout, os.Stderr); err != nil {
 					output.Warn("  %s install failed: %v", st.dep.Name, err)
 					fmt.Printf("    Manual: %s\n", st.dep.InstallCmd)
 				} else {
@@ -295,7 +334,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 				continue
 			}
 			fmt.Printf("  Installing %s... ", st.dep.Name)
-			if err := st.dep.Install(os.Stdout, os.Stderr); err != nil {
+			if err := actions.installDependency(st.dep, os.Stdout, os.Stderr); err != nil {
 				fmt.Printf("❌ %v\n", err)
 				fmt.Printf("    Manual: %s\n", st.dep.InstallCmd)
 			} else {
@@ -311,7 +350,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	fmt.Println("  Step 3 / 4 — Full Disk Access")
 	fmt.Println()
 
-	fdaOK := setup.FullDiskAccessGranted()
+	fdaOK := actions.fullDiskAccess()
 	if fdaOK {
 		output.Success("  Full Disk Access: granted.")
 	} else {
@@ -319,7 +358,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		fmt.Println("  Without it, scans hit a permission prompt for every protected folder.")
 		fmt.Println()
 		fmt.Println("  Add this binary to Full Disk Access:")
-		fmt.Printf("    %s\n", setup.BinaryPath())
+		fmt.Printf("    %s\n", actions.binaryPath())
 		if term := os.Getenv("TERM_PROGRAM"); term != "" {
 			fmt.Printf("  (and your terminal app: %s)\n", term)
 		}
@@ -330,7 +369,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			openPane = promptYesNo(reader, "Open System Settings → Full Disk Access now?", true)
 		}
 		if openPane {
-			if err := setup.OpenFullDiskAccessPane(); err != nil {
+			if err := actions.openFullDiskAccess(); err != nil {
 				output.Warn("  Could not open System Settings: %v", err)
 				fmt.Println("  Open manually: System Settings → Privacy & Security → Full Disk Access")
 			} else {
@@ -339,7 +378,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			if interactive {
 				fmt.Print("  Press Enter once granted to re-check... ")
 				_, _ = reader.ReadString('\n')
-				if setup.FullDiskAccessGranted() {
+				if actions.fullDiskAccess() {
 					fdaOK = true
 					output.Success("  Full Disk Access: granted.")
 				} else {
@@ -356,7 +395,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	fmt.Println("  Step 4 / 4 — Agent routing")
 	fmt.Println()
 
-	if added, err := setup.RegisterAgentWake(); err != nil {
+	if added, err := actions.registerWake(); err != nil {
 		output.Warn("  Skipped: %v", err)
 	} else if len(added) == 0 {
 		output.Success("  Ready: no new AI CLIs to register.")
@@ -373,8 +412,8 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	// duties) and migrate away any legacy per-duty LaunchAgents.
 	// Permissions/installs belong in setup (feedback_permissions_in_install);
 	// macOS only; idempotent.
-	if runtime.GOOS == "darwin" {
-		printInstallResult(setup.InstallRouterDaemons())
+	if actions.platform == "darwin" {
+		printInstallResult(actions.installRouter())
 	}
 
 	// Reboot-durable local model broker (ADR-045, owner directive 2026-07-23
@@ -382,27 +421,27 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	// (KeepAlive), so the on-device model survives crashes and reboots without
 	// cloud help. Retires the legacy one-shot `ai.sirsi.gemma` launcher.
 	// Skips cleanly on machines without the MLX runtime.
-	if runtime.GOOS == "darwin" {
-		printInstallResult(setup.InstallGemmaBroker())
+	if actions.platform == "darwin" {
+		printInstallResult(actions.installBroker())
 	}
 
 	// Arm the 𓆄 Ma'at pre-push gate (Rule A17) when run inside a Pantheon source
 	// clone, so contributors push pre-gated (gofmt + vet + golangci-lint + tests)
 	// instead of finding failures in CI. Cross-platform; skips for end users who
 	// installed the binary outside the repo. Idempotent.
-	printInstallResult(setup.ArmMaatGate())
+	printInstallResult(actions.armGate())
 
 	// Local-frames default (ADR-042/ADR-044): when setup runs inside a git repo
 	// with a GitHub remote and gh is authenticated, offer to register this Mac
 	// as the repo's build worker — builds on owned silicon by default, the
 	// rented cloud as the exception. Default-yes; idempotent (install no-ops
 	// when the repo's runner dir is already configured). macOS only.
-	if runtime.GOOS == "darwin" && interactive {
-		if ownerRepo := runner.CurrentGitHubRepo(); ownerRepo != "" {
+	if actions.platform == "darwin" && interactive {
+		if ownerRepo := actions.currentRepo(); ownerRepo != "" {
 			fmt.Println()
 			if promptYesNo(reader, fmt.Sprintf("  Run %s's builds on this Mac (self-hosted CI)?", ownerRepo), true) {
 				owner, repo := runner.ParseRepoArg(ownerRepo)
-				if err := runner.Install(owner, repo, func(line string) { fmt.Println("  " + line) }); err != nil {
+				if err := actions.installRunner(owner, repo, func(line string) { fmt.Println("  " + line) }); err != nil {
 					output.Warn("  Runner install skipped: %v", err)
 				}
 			}
@@ -413,11 +452,11 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	fmt.Println()
 	// Re-evaluate required deps after any installs above.
 	missingRequired = 0
-	for _, d := range setup.Dependencies() {
+	for _, d := range actions.dependencies() {
 		if !d.Required {
 			continue
 		}
-		if ok, _ := d.Installed(); !ok {
+		if ok, _ := actions.installed(d); !ok {
 			missingRequired++
 		}
 	}
