@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 )
 
 // Activity — the provenance ledger from `sirsi activity --json`.
@@ -40,6 +41,11 @@ type activityScreen struct {
 	maatQuery, maatScope, maatStatus, maatCursor string
 	maatEditing                                  bool
 	maatDraft                                    string
+	receiptCancel                                context.CancelFunc
+	receiptGeneration                            uint64
+	receiptLoading                               bool
+	receiptResult                                *maat.PreflightReceiptRead
+	receiptError                                 string
 }
 
 func newActivityScreen() *activityScreen {
@@ -58,7 +64,7 @@ func (s *activityScreen) State() loadState { return s.state }
 // Busy reports an in-flight evidence read. Activity is read-only — it never
 // dispatches an action, so loading is its only busy state (quit guard, P2#8).
 func (s *activityScreen) Busy() bool {
-	return s.state == stateLoading || s.maatState == stateLoading
+	return s.state == stateLoading || s.maatState == stateLoading || s.receiptLoading
 }
 
 func (s *activityScreen) HintIDs() []CommandID {
@@ -132,6 +138,18 @@ func (s *activityScreen) Update(msg tea.Msg, caps Capabilities) (Screen, tea.Cmd
 		s.maatSelected = clampSelection(s.maatSelected, len(s.maatReport.Cases))
 		return s, nil
 
+	case maatReceiptLoaded:
+		if m.generation != s.receiptGeneration || !s.showMaat || s.maatDetail != m.index || s.maatDetail < 0 || s.maatDetail >= len(s.maatReport.Cases) || s.maatReport.Cases[s.maatDetail].Evidence != m.evidence {
+			return s, nil
+		}
+		s.receiptLoading = false
+		if m.err != nil {
+			s.receiptError = "Historical receipt unavailable or unverifiable."
+			return s, nil
+		}
+		s.receiptResult = &m.read
+		return s, nil
+
 	case keyMsg:
 		return s.handleCmd(m.cmd)
 	}
@@ -176,9 +194,19 @@ func (s *activityScreen) handleCmd(cmd Command) (Screen, tea.Cmd) {
 }
 
 func (s *activityScreen) handleMaatCmd(cmd Command) (Screen, tea.Cmd) {
+	if cmd.ID == CmdMaatReceipt {
+		if s.maatState == stateReady && !s.maatEditing && s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
+			return s, s.loadHistoricalReceipt(s.maatDetail)
+		}
+		return s, nil
+	}
+	if cmd.ID != CmdMoveUp && cmd.ID != CmdMoveDown && cmd.ID != CmdTop && cmd.ID != CmdBottom {
+		s.cancelHistoricalReceipt()
+	}
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
-		if len(raw) > 0 && string(raw) != "null" {
+		_, hasReceipt := parseHistoricalReceiptIdentity(s.maatReport.Cases[s.maatDetail].Evidence)
+		if (len(raw) > 0 && string(raw) != "null") || hasReceipt == nil || s.receiptLoading || s.receiptError != "" || s.receiptResult != nil {
 			switch cmd.ID {
 			case CmdMoveDown:
 				s.maatDetailScroll++
@@ -382,6 +410,16 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		c := s.maatReport.Cases[s.maatDetail]
 		tail = append(tail, "", "  "+Paint("── "+c.Category+" ", TokAccent, caps))
+		if _, err := parseHistoricalReceiptIdentity(c.Evidence); err == nil {
+			tail = append(tail, "  h read historical receipt")
+		}
+		if s.receiptLoading {
+			tail = append(tail, "  reading historical receipt…")
+		}
+		if s.receiptError != "" {
+			tail = append(tail, "  "+s.receiptError)
+		}
+		tail = append(tail, historicalReceiptLines(s.receiptResult, c)...)
 		if c.Assessed != "" {
 			tail = append(tail, "  "+Paint("assessment: ", TokDim, caps)+c.Assessed)
 		}
@@ -453,7 +491,8 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 	// view, so neither can silently displace the other at minimum height.
 	if s.maatDetail >= 0 && s.maatDetail < len(s.maatReport.Cases) {
 		raw := s.maatReport.Cases[s.maatDetail].DiskGrowthAlert
-		if len(raw) > 0 && string(raw) != "null" {
+		_, hasReceipt := parseHistoricalReceiptIdentity(s.maatReport.Cases[s.maatDetail].Evidence)
+		if (len(raw) > 0 && string(raw) != "null") || hasReceipt == nil || s.receiptLoading || s.receiptError != "" || s.receiptResult != nil {
 			budget := height - len(lines) - 1
 			if budget < 1 {
 				budget = 1

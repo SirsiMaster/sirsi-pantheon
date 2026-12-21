@@ -36,4 +36,9 @@
 // every non-interactive context (piped, redirected, --json, --quiet, or
 // SIRSI_NO_TUI=1) prints help unchanged. Startup is lazy: only the first screen
 // loads on Init, so the first frame is never blocked on a scan.
+//
+// Historical Ma'at receipt inspection is an explicit Activity case-detail
+// read through the running Sirsi CLI. It verifies the captured receipt, action,
+// registry and optional store binding, fences canceled/late results, and never
+// invokes receipt recovery or treats historical output as authorization.
 package tui
