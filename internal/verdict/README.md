@@ -15,9 +15,9 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
    - `cleaner.ValidatePath` (protected system paths)
    - the personal folders
    - the never list
-   - a write in the last 24 hours, checked two levels deep and skipped for tool-managed caches
+   - a write in the last 24 hours anywhere in the scanned tree, including tool-managed caches
    - git-tracked files
-   - an open file directly in the path
+   - an open file in the path or its descendants
 2. **Learned authority.** `Store.Match` finds the pattern for the path or its nearest ancestor. A pattern whose last verdict was `nogo` returns `nogo`. Otherwise the path is `go` once the pattern's confidence reaches 0.90, or 0.98 when the path is flagged sensitive.
 
 ## Learning
@@ -39,6 +39,9 @@ ADR-121 records the decision behind this package. `Weigh` judges one path and re
 - **Local data only.** `~/.config/anubis/learned/` is created with mode 0700 and its files with 0600. Nothing is uploaded (Rule A11).
 
 ## Known limits
+
+- The recent-write scan reads directories in batches, holds at most 64 descriptors, and refuses on errors, symlinks, detected changes, over 100,000 entries or a 20-second cooperative deadline. Unsupported platforms refuse the scan. Modification times can be changed or restored and do not prove that all writes were observed. A blocked filesystem call can exceed that deadline. It is not a filesystem snapshot: concurrent writes or replacements after observation can change the result.
+- An owner reference proves the owner item names the path, not that it approves the decision; this change does not establish decision authenticity.
 
 - `InUse` walks the whole tree (`lsof +D`) or uses the file as the operand; exit 1 with output or diagnostics counts as in use. `Weigh` hands probes the symlink-resolved path.
 - Paths outside `$HOME` that `ValidatePath` does not protect return `ask`, never `go`, until a verdict is recorded for them.

@@ -19,7 +19,7 @@ Each path gets one of four answers:
 Add `--sensitive` to require 0.98 confidence instead of 0.90.
 
 ```bash
-sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle
+sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle --owner-ref OWNER_ITEM_ID
 sirsi anubis verdict record ~/Development/.worktrees/fw-loadtest-20261208 --nogo --by finalwishes
 sirsi anubis verdict record ~/.sirsi/hardware-admin --never --by owner
 ```
@@ -40,15 +40,26 @@ Measures the folders in your home directory and shows what grew since the last r
 
 Every command accepts `--json`.
 
-## What can never be cleaned
+## Checks before a verdict
 
 These rules come before anything learned, and no verdict can override them:
 - protected system paths
 - your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
 - anything on the never list
-- anything written in the last 24 hours, except caches managed by their own tool
+- recent modification times observed during the scan, including in tool-managed caches
 - anything git-tracked, such as source code or a team's worktree
-- anything with a file open directly inside it
+- open files visible to the current user's `lsof` query
+
+The recent-write scan refuses when it cannot finish, encounters a nested
+symlink, exceeds 100,000 entries, or exceeds its 20-second processing limit.
+A blocked filesystem call can take longer. The scan observes modification
+times on a changing filesystem, not a snapshot: restored timestamps, changes
+before or after a check, and other users' open files may be missed. Earlier
+path validation and any later cleanup also happen separately from the scan.
+A `go` verdict is not proof that a later deletion is safe.
+
+An owner reference is checked for the owner and the path, but the check does
+not verify that the item's text approves the action.
 
 ## How learning works
 
@@ -56,3 +67,5 @@ These rules come before anything learned, and no verdict can override them:
 - A pattern is authorized once its confidence reaches 0.90. One "go" from you is enough; a team needs eight consistent answers.
 - One later "nogo" stops the pattern until a "go" reverses it.
 - Everything learned stays on this machine in `~/.config/anubis/learned/`.
+
+The scan is advisory: modification times can be restored or fail to reveal writes, and a non-snapshot filesystem cannot establish concurrent safety. Directory identity and metadata changes detected during traversal cause refusal. Darwin and Linux scans use no-follow descriptor-relative traversal; other platforms refuse. The descriptor limit is 64.
