@@ -3,8 +3,9 @@
 package verdict
 
 import (
-	"golang.org/x/sys/unix"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func statMtime(s unix.Stat_t) time.Time { return time.Unix(s.Mtim.Sec, s.Mtim.Nsec) }
