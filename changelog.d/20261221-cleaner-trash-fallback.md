@@ -1,1 +1,0 @@
-- Cleanup requests that specify Trash now fail without removing the target when Trash is unavailable; they no longer silently fall back to permanent deletion.
