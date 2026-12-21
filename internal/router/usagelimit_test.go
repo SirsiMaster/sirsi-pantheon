@@ -121,7 +121,7 @@ func TestInformerUsageLimitKeepsFruitlessAndWaitsAnHour(t *testing.T) {
 	}
 }
 
-func TestInformerIncompleteFailureOutputDelaysRetry(t *testing.T) {
+func TestInformerIncompleteFailureOutputUsesNormalBackoff(t *testing.T) {
 	root := informerEnv(t)
 	oldDir := getDispatchDir()
 	SetDispatchDir(t.TempDir())
@@ -134,11 +134,12 @@ func TestInformerIncompleteFailureOutputDelaysRetry(t *testing.T) {
 	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, outputIncomplete: true, depthAtDispatch: 1}
 	lane.scored, lane.fruitless = false, 2
 	lane.pass(time.Now())
-	if !lane.scored || lane.fruitless != 2 {
+	if !lane.scored || lane.fruitless != 3 {
 		t.Fatalf("scored=%v fruitless=%d", lane.scored, lane.fruitless)
 	}
-	if d := time.Until(lane.next); d < 59*time.Minute || d > 61*time.Minute {
-		t.Fatalf("retry in %s, want about one hour", d)
+	want := wakeLoopBackoff(3, informerBackstop)
+	if d := time.Until(lane.next); d < want-5*time.Second || d > want+5*time.Second {
+		t.Fatalf("retry in %s, want normal backoff %s", d, want)
 	}
 	if blocked, err := providerQuotaBlocked(agent); err != nil || blocked {
 		t.Fatalf("incomplete text must not create a durable quota hold: blocked=%v err=%v", blocked, err)
@@ -224,7 +225,7 @@ func TestWakeLoopUsageLimitWaitsAnHourAndPublishes(t *testing.T) {
 	}
 }
 
-func TestWakeLoopIncompleteFailureOutputDelaysRetry(t *testing.T) {
+func TestWakeLoopIncompleteFailureOutputUsesNormalBackoff(t *testing.T) {
 	SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
 	defer SetLoadAvgFn(nil)
 	hermeticDispatchDir(t)
@@ -263,10 +264,10 @@ func TestWakeLoopIncompleteFailureOutputDelaysRetry(t *testing.T) {
 	if lane == nil || lane.LastOutcome != OutcomeExitedError {
 		t.Fatalf("missing honest incomplete-output error: %+v", lane)
 	}
-	if n := len(consumerLines(t, log)); n != 1 {
-		t.Fatalf("%d dispatches, want one", n)
+	if n := len(consumerLines(t, log)); n < 2 {
+		t.Fatalf("%d dispatches, want normal retry after incomplete output", n)
 	}
-	if d := time.Until(lane.HoldUntil); d < 59*time.Minute || d > 61*time.Minute {
-		t.Fatalf("retry in %s, want about one hour", d)
+	if d := time.Until(lane.HoldUntil); d > time.Minute {
+		t.Fatalf("retry in %s, want normal backoff", d)
 	}
 }

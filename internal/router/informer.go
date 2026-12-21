@@ -375,21 +375,18 @@ func (l *informerLane) pass(now time.Time) {
 			l.fruitless = 0
 			if usageLimited {
 				l.next = ulNext
-			} else if unknownOutput {
-				l.next = now.Add(usageLimitWait)
-				log.Printf("informer %s: consumer failed with incomplete output; retry delayed", l.agentID)
 			}
 		} else if usageLimited {
 			l.next = ulNext // fruitless unchanged
-		} else if unknownOutput {
-			l.next = now.Add(usageLimitWait)
-			log.Printf("informer %s: consumer failed with incomplete output; retry delayed", l.agentID)
 		} else {
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
 			l.next = now.Add(wait)
 			log.Printf("informer %s: consumer made NO PROGRESS (depth %d -> %d); backing off %s (%d consecutive)",
 				l.agentID, l.run.depthAtDispatch, depth, wait, l.fruitless)
+		}
+		if unknownOutput {
+			log.Printf("informer %s: consumer failed with incomplete output; provider cause unknown", l.agentID)
 		}
 	}
 

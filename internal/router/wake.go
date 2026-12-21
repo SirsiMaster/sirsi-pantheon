@@ -1604,15 +1604,15 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				if usageLimited {
 					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
 				} else if unknownOutput {
-					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeExitedError, "consumer failed; output was incomplete, retry delayed", time.Now().Add(usageLimitWait)
+					lane.LastOutcome, lane.LastDetail = OutcomeExitedError, "consumer failed; output was incomplete, provider cause unknown"
 				}
 			} else if usageLimited {
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
-			} else if unknownOutput {
-				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeExitedError, time.Now().UTC(), "consumer failed; output was incomplete, retry delayed", time.Now().Add(usageLimitWait)
 			} else {
 				switch k := knownExitedFailure(tailText, run.err); {
+				case unknownOutput:
+					lane.LastOutcome = OutcomeExitedError
 				case k != "":
 					lane.LastOutcome = k
 				case run.err != nil:
@@ -1621,10 +1621,13 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					lane.LastOutcome = OutcomeNoProgress
 				}
 				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), strings.TrimSpace(tailText)
+				if unknownOutput {
+					lane.LastDetail = "consumer failed; output was incomplete, provider cause unknown"
+				}
 				// A recurring failure is recognized, not rediscovered: the catalog says what
 				// it is and what the fix is, so the lane and the operator read the answer
 				// instead of waiting for a person to diagnose it again.
-				if ms := knownfail.Match(tailText); len(ms) > 0 {
+				if ms := knownfail.Match(tailText); !unknownOutput && len(ms) > 0 {
 					lane.LastDetail = ms[0].Summary(version.Version)
 					log.Printf("wake-loop %s: %s", agentID, lane.LastDetail)
 				}

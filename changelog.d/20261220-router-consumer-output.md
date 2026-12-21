@@ -1,1 +1,1 @@
-- Router wake and informer workers collect a bounded output tail before scoring an exit; failures with incomplete output are reported as uncertain and retried later instead of being classified from a partial diagnostic.
+- Router wake and informer workers collect a bounded output tail before scoring an exit; incomplete output is reported as uncertain and uses the ordinary progress backoff rather than being classified as a provider quota from partial text.
