@@ -25,10 +25,10 @@ func TestDeclaredAttendedLaneIsNeverOverridden(t *testing.T) {
 	root := writeReg(t, `{"agents":{
 	  "att":{"id":"att","type":"codex","attended":true,"wake":{"mechanism":"launchagent"}},
 	  "wrk":{"id":"wrk","type":"codex","wake":{"mechanism":"launchagent"}}}}`)
-	if !attendedSessionOwnsInbox(root, "att", 3) {
+	if !attendedSessionOwnsInbox(root, "att", "wake-loop "+"att", 3) {
 		t.Fatal("declared attended lane was not held")
 	}
-	if attendedSessionOwnsInbox(root, "wrk", 3) {
+	if attendedSessionOwnsInbox(root, "wrk", "wake-loop "+"wrk", 3) {
 		t.Fatal("undeclared lane was held")
 	}
 	if hold, _ := currentHold(root, "att", 0, time.Time{}); hold != HoldAttended {

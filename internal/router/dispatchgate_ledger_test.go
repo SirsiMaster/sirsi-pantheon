@@ -25,7 +25,7 @@ func ledgerEnv(t *testing.T, agent string) string {
 
 func TestSpawnCeilingMissingLedgerIsZero(t *testing.T) {
 	p := ledgerEnv(t, "ledger-missing")
-	if over, n := spawnCeilingReached("ledger-missing", time.Now()); over || n != 0 {
+	if over, n := spawnCeilingReached("ledger-missing", "wake-loop "+"ledger-missing", time.Now()); over || n != 0 {
 		t.Fatalf("missing ledger: over=%v n=%d, want open/0", over, n)
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -65,7 +65,7 @@ func TestSpawnCeilingHoldsClosedOnBadLedger(t *testing.T) {
 			if tc.file {
 				before, _ = os.ReadFile(p)
 			}
-			if over, _ := spawnCeilingReached("ledger-bad", now); !over {
+			if over, _ := spawnCeilingReached("ledger-bad", "wake-loop "+"ledger-bad", now); !over {
 				t.Fatal("bad ledger read the gate OPEN — the ceiling failed open")
 			}
 			fi, err := os.Stat(p)
@@ -93,14 +93,14 @@ func TestSpawnCeilingCorruptLedgerAgesOutByMtime(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if over, _ := spawnCeilingReached("ledger-aged", now); !over {
+	if over, _ := spawnCeilingReached("ledger-aged", "wake-loop "+"ledger-aged", now); !over {
 		t.Fatal("fresh corrupt ledger must hold the gate")
 	}
 	old := now.Add(-2 * time.Hour)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if over, n := spawnCeilingReached("ledger-aged", now); over || n != 0 {
+	if over, n := spawnCeilingReached("ledger-aged", "wake-loop "+"ledger-aged", now); over || n != 0 {
 		t.Fatalf("corrupt ledger older than the window still holds the lane: over=%v n=%d", over, n)
 	}
 	if _, err := os.Stat(p + ".corrupt"); err != nil {
@@ -109,7 +109,7 @@ func TestSpawnCeilingCorruptLedgerAgesOutByMtime(t *testing.T) {
 	if err := recordDispatch("ledger-aged", now); err != nil {
 		t.Fatal(err)
 	}
-	if over, n := spawnCeilingReached("ledger-aged", now); over || n != 1 {
+	if over, n := spawnCeilingReached("ledger-aged", "wake-loop "+"ledger-aged", now); over || n != 1 {
 		t.Fatalf("after recovery: over=%v n=%d, want open/1", over, n)
 	}
 }

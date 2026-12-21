@@ -440,7 +440,7 @@ func (l *informerLane) pass(now time.Time) {
 	run.depthAtDispatch = depth
 	run.observe(items, tload)
 	releaseMarkerOnExit(l.routerRoot, l.agentID, run)
-	noteConsumerDispatched(l.agentID, now)
+	noteConsumerDispatched(l.agentID, "informer "+l.agentID, now)
 	log.Printf("informer %s: dispatched consumer pid %d %v (depth %d)", l.agentID, run.pid, rc.Argv, depth)
 	recordInformerPush(l.agentID, markDeliveryAttempted(l.routerRoot, l.agentID))
 }

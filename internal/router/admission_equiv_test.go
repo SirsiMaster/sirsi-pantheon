@@ -18,6 +18,7 @@ import (
 // latch state, for every combination of gate states. Do not "improve" it.
 func legacyGateChain(in dispatchGateInput, l *dispatchGateLatch) bool {
 	agentID, depth, consumer, run := in.AgentID, in.Depth, in.Consumer, in.Run
+	wl := "wake-loop " + agentID
 	if in.Fruitless >= wakeLoopFruitlessQuarantine {
 		if !l.quarantineLogged {
 			l.quarantineLogged = true
@@ -34,12 +35,12 @@ func legacyGateChain(in dispatchGateInput, l *dispatchGateLatch) bool {
 	} else if !in.QuotaBlocked && consumer != nil && !consumer.Resident && in.InboxErr == nil && depth > 0 && !run.running() &&
 		(run == nil || in.Scored) &&
 		time.Now().After(in.NextDispatchAllowed) &&
-		!fabricDispatchQuarantined(agentID, depth) && !fabricDispatchOverloaded(agentID, depth) &&
-		!measurementWindowOpen(agentID, depth) && !attendedSessionOwnsInbox(in.RouterRoot, agentID, depth) &&
-		!workerLacksAnswerGrant(in.RouterRoot, agentID, depth) &&
-		!hostConsumerSlotsFull(in.RouterRoot, agentID, "wake-loop "+agentID, depth) {
+		!fabricDispatchQuarantined(wl, depth) && !fabricDispatchOverloaded(wl, depth) &&
+		!measurementWindowOpen(wl, depth) && !attendedSessionOwnsInbox(in.RouterRoot, agentID, wl, depth) &&
+		!workerLacksAnswerGrant(in.RouterRoot, agentID, wl, depth) &&
+		!hostConsumerSlotsFull(in.RouterRoot, agentID, wl, depth) {
 
-		over, n := spawnCeilingReached(agentID, time.Now())
+		over, n := spawnCeilingReached(agentID, wl, time.Now())
 		if over && !l.ceilingLogged {
 			l.ceilingLogged = true
 			log.Printf("wake-loop %s: SPAWN CEILING reached (%d dispatches in the last hour, max %d) "+

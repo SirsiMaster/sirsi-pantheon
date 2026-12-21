@@ -120,3 +120,62 @@ func TestHostSlotHoldLogsCallerPrefix(t *testing.T) {
 		})
 	}
 }
+
+// Every log line the gate chain can emit carries the CALLER's prefix: on the informer
+// path none may say wake-loop, and wake-loop output is unchanged when LogPrefix is empty.
+func TestGateLogsCallerPrefix(t *testing.T) {
+	past := time.Now().Add(-time.Hour)
+	for _, g := range []struct {
+		name string
+		mod  func(t *testing.T, in *dispatchGateInput)
+		want string // tail of the log line, after "<prefix>: "
+	}{
+		{"quarantine", func(_ *testing.T, in *dispatchGateInput) { in.Fruitless = wakeLoopFruitlessQuarantine }, "QUARANTINED after"},
+		{"measurement window", func(t *testing.T, _ *dispatchGateInput) {
+			p := filepath.Join(t.TempDir(), "rails.lock")
+			if err := os.WriteFile(p, []byte("bench"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("MAAT_RAILS_LOCK", p)
+		}, "dispatch held — measurement window open"},
+		{"answer grant", func(_ *testing.T, _ *dispatchGateInput) {
+			setLaneGrantFn(func(string, string) bool { return false })
+		}, "dispatch held — the lead lane has not granted"},
+		{"attended", func(_ *testing.T, _ *dispatchGateInput) {
+			setAttendedLiveFn(func(string, string) bool { return true })
+		}, "dispatch held — an attended session is live"},
+		{"spawn ceiling", func(t *testing.T, in *dispatchGateInput) {
+			for i := 0; i < wakeLoopMaxSpawnsPerHour; i++ {
+				if err := recordDispatch(in.AgentID, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, "SPAWN CEILING reached"},
+	} {
+		for _, p := range []struct{ name, prefix, full string }{
+			{"wake-loop", "", "wake-loop gate-agent"},
+			{"informer", "informer gate-agent", "informer gate-agent"},
+		} {
+			t.Run(g.name+"/"+p.name, func(t *testing.T) {
+				root := openGateEnv(t)
+				var buf bytes.Buffer
+				oldOut, oldFlags := log.Writer(), log.Flags()
+				log.SetOutput(&buf)
+				defer func() { log.SetOutput(oldOut); log.SetFlags(oldFlags) }()
+				in := baseGateInput(root)
+				in.NextDispatchAllowed = past
+				in.LogPrefix = p.prefix
+				g.mod(t, &in)
+				if d := dispatchGatesOpen(in, &dispatchGateLatch{}); d.Open {
+					t.Fatalf("gate did not close: %+v", d)
+				}
+				if want := p.full + ": " + g.want; !strings.Contains(buf.String(), want) {
+					t.Fatalf("log missing %q:\n%s", want, buf.String())
+				}
+				if p.prefix != "" && strings.Contains(buf.String(), "wake-loop") {
+					t.Fatalf("informer path must not mention wake-loop:\n%s", buf.String())
+				}
+			})
+		}
+	}
+}
