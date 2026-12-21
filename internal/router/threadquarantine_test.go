@@ -267,3 +267,37 @@ func TestQuarantineUnquarantineRefusesForeignHostRecord(t *testing.T) {
 		t.Fatalf("record changed: %s", got)
 	}
 }
+
+func TestUnquarantineDoesNotReportReleaseWhenSaveFails(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("save-fails", "quarantined", time.Hour)
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	root := writeThreads(t, th)
+	if err := os.Chmod(root, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0700) })
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	_, releaseErr := UnquarantineThread(root, th.ThreadID)
+	_ = w.Close()
+	os.Stderr = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releaseErr == nil {
+		t.Fatal("expected the unwritable registry save to fail")
+	}
+	if strings.Contains(string(out), "released from quarantine") {
+		t.Fatalf("reported an unsaved release: %q", out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+		t.Fatalf("stored status = %s, want quarantined", got)
+	}
+}

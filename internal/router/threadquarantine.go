@@ -57,6 +57,16 @@ type QuarantineChange struct {
 // and drops the note. It reports whether anything changed. The caller owns the
 // save; last_seen_at is the caller's to refresh when the release is a proof of life.
 func releaseQuarantine(t *Thread, why string) bool {
+	if !releaseQuarantineState(t) {
+		return false
+	}
+	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: %s\n", t.ThreadID, t.AgentID, why)
+	return true
+}
+
+// releaseQuarantineState changes only the candidate record. Callers which
+// report a durable operator action must wait until the write has succeeded.
+func releaseQuarantineState(t *Thread) bool {
 	if t == nil || t.Status != ThreadStatusQuarantined {
 		return false
 	}
@@ -66,7 +76,6 @@ func releaseQuarantine(t *Thread, why string) bool {
 	}
 	t.Status = prior
 	t.Quarantine = nil
-	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: %s\n", t.ThreadID, t.AgentID, why)
 	return true
 }
 
@@ -239,9 +248,8 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		if t.Status != ThreadStatusQuarantined {
 			return fmt.Errorf("thread %q is %s, not quarantined", threadID, t.Status)
 		}
-		// Decide ownership BEFORE releasing: releaseQuarantine prints, and
-		// SaveThreadRegistry silently skips another host's record, so a foreign
-		// release would report success and persist nothing.
+		// SaveThreadRegistry silently skips another host's record; reject it
+		// before mutating the candidate instead of reporting an unsaved release.
 		foreignCloud := false
 		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) {
 			if !routerstore.IsCloudExecutorHost(t.Host) {
@@ -249,7 +257,7 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 			}
 			foreignCloud = true
 		}
-		releaseQuarantine(t, "released by operator")
+		releaseQuarantineState(t)
 		out = t
 		if foreignCloud {
 			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
@@ -259,5 +267,6 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 	if err != nil {
 		return nil, err
 	}
+	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: released by operator\n", out.ThreadID, out.AgentID)
 	return out, nil
 }

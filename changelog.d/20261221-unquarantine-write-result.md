@@ -1,0 +1,1 @@
+- Manual thread unquarantine reports a release only after the registry write succeeds; a refused or failed write no longer emits a misleading release message. Refs: ADR-067, `internal/router/threadquarantine.go`.
