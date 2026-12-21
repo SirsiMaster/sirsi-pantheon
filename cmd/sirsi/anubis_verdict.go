@@ -45,6 +45,8 @@ the owner (weight 10) and by the
 owning lanes or apps (weight 1) on the same path pattern. A pattern is
 authorized at 0.90 confidence (0.98 with --sensitive); one later no-go stops it.
 
+A go verdict is not proof that a later cleanup is safe. Tool-wide cleaners
+may affect other paths and require separate scope verification and authority.
 Nothing here deletes anything. Learned data stays on this machine.`,
 }
 
