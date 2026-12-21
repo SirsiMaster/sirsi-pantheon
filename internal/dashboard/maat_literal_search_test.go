@@ -69,7 +69,7 @@ func TestMaatKnowledgeHTTPLiteralSearch(t *testing.T) {
 	for _, tc := range fixture.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			server.apiMaatKnowledge(response, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?source=claude&query="+url.QueryEscape(tc.Query), nil))
+			server.apiMaatKnowledge(response, knowledgeRequest("/api/maat/knowledge?source=claude&query="+url.QueryEscape(tc.Query)))
 			if response.Code != http.StatusOK {
 				t.Fatalf("literal search HTTP %d: %s", response.Code, response.Body.String())
 			}
@@ -96,7 +96,7 @@ func TestMaatKnowledgeHTTPLiteralSearch(t *testing.T) {
 		t.Run(fmt.Sprintf("invalid_%d", i), func(t *testing.T) {
 			before := calls
 			response := httptest.NewRecorder()
-			server.apiMaatKnowledge(response, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?query="+url.QueryEscape(query), nil))
+			server.apiMaatKnowledge(response, knowledgeRequest("/api/maat/knowledge?query="+url.QueryEscape(query)))
 			if response.Code != http.StatusBadRequest || calls != before || !strings.Contains(response.Body.String(), "invalid_search_query") || !strings.Contains(response.Body.String(), "literal words") {
 				t.Fatalf("malformed literal query reached producer or lost guidance: HTTP %d %s", response.Code, response.Body.String())
 			}
