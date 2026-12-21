@@ -410,8 +410,8 @@ func TestAdoptedConsumerExitIsScoredBeforeReplacement(t *testing.T) {
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("RunWakeLoop: %v", err)
 	}
-	if outcome != string(OutcomeOK) {
-		t.Fatalf("adopted consumer exit was not scored before replacement: lane outcome %q, want %q", outcome, OutcomeOK)
+	if outcome != string(OutcomeExitUnknown) {
+		t.Fatalf("adopted consumer exit was not reported unknown before replacement: lane outcome %q, want %q", outcome, OutcomeExitUnknown)
 	}
 }
 
