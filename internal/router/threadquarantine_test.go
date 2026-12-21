@@ -1,9 +1,15 @@
 package router
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 func quarThread(id, status string, idle time.Duration) *Thread {
@@ -213,5 +219,51 @@ func TestQuarantineOrphanHostsOptIn(t *testing.T) {
 	}
 	if statusOf(t, root, "cloud").Status != ThreadStatusQuarantined || statusOf(t, root, "mac").Status != ThreadStatusActive {
 		t.Fatal("orphan opt-in must park only the cloud-host row")
+	}
+}
+
+// A record owned by another (non-cloud) host cannot be released from here: the
+// registry save skips foreign hosts, so the old path printed "released" and
+// persisted nothing (101 M5 threads, 2026-12-21).
+func TestQuarantineUnquarantineRefusesForeignHostRecord(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	th := quarThread("mac-thr", "quarantined", time.Hour)
+	th.Host = "some-other-host-zz"
+	th.Quarantine = &ThreadQuarantine{At: time.Now().UTC(), By: "tester", Reason: "unit", PriorStatus: ThreadStatusActive}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	// releaseQuarantine prints its "released" line on stderr; capture it.
+	old := os.Stderr
+	r, w, _ := os.Pipe()
+	os.Stderr = w
+	root := t.TempDir()
+	_, uerr := UnquarantineThread(root, "mac-thr")
+	w.Close()
+	os.Stderr = old
+	out, _ := io.ReadAll(r)
+
+	if uerr == nil || !strings.Contains(uerr.Error(), "some-other-host-zz") {
+		t.Fatalf("want an error naming the owning host, got %v", uerr)
+	}
+	if strings.Contains(string(out), "released") {
+		t.Fatalf("printed a release that cannot persist: %q", out)
+	}
+	if got := statusOf(t, root, "mac-thr").Status; got != ThreadStatusQuarantined {
+		t.Fatalf("record changed: %s", got)
 	}
 }
