@@ -1,0 +1,238 @@
+package mcp
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
+)
+
+type fixtureMaatReceiptReader struct {
+	read   maat.PreflightReceiptRead
+	err    error
+	closed bool
+}
+
+func (r *fixtureMaatReceiptReader) TryReadPreflightReceipt(string) (maat.PreflightReceiptRead, error) {
+	return r.read, r.err
+}
+
+func (r *fixtureMaatReceiptReader) Close() error { r.closed = true; return nil }
+
+func TestMaatHistoricalReceiptProjectsVerifiedReceiptWithoutPrivateText(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "store")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := maat.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := maat.Scope{Component: "private-component", Profile: "/private/profile", Operation: "private-operation"}
+	evidence, err := store.PutEvidence([]byte("private evidence text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident, err := maat.NewIncident(maat.FailureSignature{
+		Namespace: "pantheon", Version: "v1", FailureClass: "fixture", Operation: scope.Operation,
+		Component: scope.Component, Invariant: "fixture-invariant", ErrorCode: "fixture-code",
+	}, evidence, scope, maat.ActiveIncidentGuardID, maat.ActiveIncidentGuardVersion,
+		[]maat.RecoveryAction{{ID: "fixture", Label: "private-label", Instruction: "private-recovery-instruction"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(incident); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.Preflight(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Decision != maat.PreflightReject || len(receipt.RecoveryActions) == 0 {
+		t.Fatalf("fixture did not retain a recovery-bearing rejection: %+v", receipt)
+	}
+	retained, err := store.RetainPreflightReceipt(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := retained.Reference().ReceiptSHA256
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	open := func() (maatReceiptReader, error) { return maat.OpenExistingStore(root) }
+	result, err := readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": digest}, open)
+	if err != nil || result == nil || result.IsError || len(result.Content) != 1 {
+		t.Fatalf("result = %+v, error = %v", result, err)
+	}
+	raw := result.Content[0].Text
+	if result.Content[0].MimeType != "application/json" || strings.Contains(raw, "private-") || strings.Contains(raw, "/private/profile") {
+		t.Fatalf("projection disclosed scope or has wrong content type: %q", raw)
+	}
+	var got maatHistoricalReceiptProjection
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Schema != maatReceiptProjectionSchema || got.ReceiptSHA256 != digest || got.ActionManifestSHA256 != receipt.ActionManifestSHA256 || got.RegistrySnapshotSHA256 != receipt.RegistrySnapshotSHA256 || got.HistoricalDecision != receipt.Decision || got.Freshness != "historical" || got.RegistryRelation != "same" || got.ActionAuthorized || !got.DetailsWithheld {
+		t.Fatalf("projection lost receipt identity or claimed authority: %+v", got)
+	}
+}
+
+func TestMaatHistoricalReceiptRejectsInvalidInputBeforeOpen(t *testing.T) {
+	opened := 0
+	open := func() (maatReceiptReader, error) { opened++; return nil, errors.New("private /path") }
+	good := strings.Repeat("a", 64)
+	for _, args := range []map[string]interface{}{
+		nil, {"receipt_sha256": 7}, {"receipt_sha256": "A" + good[1:]},
+		{"receipt_sha256": good[:63]}, {"receipt_sha256": good + " "}, {"receipt_sha256": strings.Repeat("a", 2<<20)},
+		{"receipt_sha256": good, "store": "/private"},
+	} {
+		result, err := readMaatHistoricalReceipt(args, open)
+		if err != nil || result == nil || !result.IsError || opened != 0 {
+			t.Fatalf("args = %v, result = %+v, err = %v, opens = %d", args, result, err, opened)
+		}
+	}
+	result, err := readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": good}, open)
+	if err != nil || result == nil || !result.IsError || opened != 1 || strings.Contains(result.Content[0].Text, "/path") {
+		t.Fatalf("open failure was not sanitized: %+v %v", result, err)
+	}
+}
+
+func TestMaatHistoricalReceiptRejectsFalseAuthorityAndMismatchedReads(t *testing.T) {
+	receipt := maat.PreflightReceipt{
+		Schema: maat.MemorySchema, Action: maat.Scope{Component: "fixture", Profile: "local", Operation: "inspect"},
+		ActionManifestSHA256: strings.Repeat("a", 64), RegistrySnapshotSHA256: strings.Repeat("b", 64),
+		Decision: maat.PreflightPass, EvaluatedAtUTC: time.Now().UTC(),
+	}
+	digest, err := receipt.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := maat.PreflightReceiptRead{Schema: maat.PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: receipt, Freshness: "historical", RegistryRelation: "same", ReadAtUTC: time.Now().UTC()}
+	for name, change := range map[string]func(*maat.PreflightReceiptRead){
+		"authority": func(r *maat.PreflightReceiptRead) { r.ActionAuthorized = true },
+		"freshness": func(r *maat.PreflightReceiptRead) { r.Freshness = "current" },
+		"relation":  func(r *maat.PreflightReceiptRead) { r.RegistryRelation = "unknown" },
+		"identity":  func(r *maat.PreflightReceiptRead) { r.ReceiptSHA256 = strings.Repeat("c", 64) },
+		"contents":  func(r *maat.PreflightReceiptRead) { r.Receipt.Action.Operation = "changed" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := base
+			change(&read)
+			reader := &fixtureMaatReceiptReader{read: read}
+			result, err := readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return reader, nil })
+			if err != nil || result == nil || !result.IsError || !reader.closed {
+				t.Fatalf("read = %+v, result = %+v, err = %v", read, result, err)
+			}
+		})
+	}
+	reader := &fixtureMaatReceiptReader{err: errors.New("private /path")}
+	result, err := readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return reader, nil })
+	if err != nil || result == nil || !result.IsError || !reader.closed || strings.Contains(result.Content[0].Text, "/path") {
+		t.Fatalf("read error was not sanitized: %+v %v", result, err)
+	}
+}
+
+func TestMaatHistoricalReceiptDoesNotCreateOrRecoverCustody(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	result, err := handleMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": strings.Repeat("a", 64)})
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("uninitialized store: %+v %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".sirsi")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lookup created or accessed unexpected custody: %v", err)
+	}
+
+	root := filepath.Join(t.TempDir(), "store")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := maat.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("uncommitted private receipt")
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	leaf := filepath.Join(root, "evidence", digest)
+	if err := os.WriteFile(leaf, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = readMaatHistoricalReceipt(map[string]interface{}{"receipt_sha256": digest}, func() (maatReceiptReader, error) { return maat.OpenExistingStore(root) })
+	if err != nil || result == nil || !result.IsError {
+		t.Fatalf("uncommitted receipt was accepted: %+v %v", result, err)
+	}
+	after, err := os.ReadFile(leaf)
+	if err != nil || string(after) != string(data) {
+		t.Fatalf("uncommitted leaf changed: %q %v", after, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "writes"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("lookup created a recovery record: %v %v", entries, err)
+	}
+}
+
+func TestMaatHistoricalReceiptIsRegisteredAndReadsDefaultStore(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if _, err := maat.InitializeDefaultStore(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := maat.OpenDefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.Preflight(maat.Scope{Component: "fixture", Profile: "local", Operation: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := store.RetainPreflightReceipt(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer()
+	count := 0
+	for _, tool := range server.tools {
+		if tool.Name == "maat_historical_receipt" {
+			count++
+			if len(tool.InputSchema.Required) != 1 || tool.InputSchema.Required[0] != "receipt_sha256" || tool.InputSchema.AdditionalProperties == nil || *tool.InputSchema.AdditionalProperties {
+				t.Fatalf("unsafe receipt tool schema: %+v", tool.InputSchema)
+			}
+		}
+	}
+	if count != 1 || server.toolHandlers["maat_historical_receipt"] == nil {
+		t.Fatalf("receipt registrations = %d", count)
+	}
+	params, err := json.Marshal(ToolCallParams{Name: "maat_historical_receipt", Arguments: map[string]interface{}{"receipt_sha256": retained.Reference().ReceiptSHA256}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := server.handleToolsCall(&Request{JSONRPC: "2.0", ID: json.RawMessage("1"), Params: params})
+	if response == nil || response.Error != nil {
+		t.Fatalf("MCP response: %+v", response)
+	}
+	result, ok := response.Result.(*ToolResult)
+	if !ok || result.IsError || len(result.Content) != 1 {
+		t.Fatalf("MCP receipt result: %+v", response.Result)
+	}
+	var got maatHistoricalReceiptProjection
+	if err := json.Unmarshal([]byte(result.Content[0].Text), &got); err != nil || got.ReceiptSHA256 != retained.Reference().ReceiptSHA256 || got.ActionAuthorized || !got.DetailsWithheld {
+		t.Fatalf("MCP receipt = %+v, error = %v", got, err)
+	}
+}

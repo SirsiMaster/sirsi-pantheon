@@ -44,6 +44,14 @@ Client                          Server (anubis mcp)
 | `ghost_report` | Hunt dead app remnants | `target` (optional filter) |
 | `health_check` | System health summary | none |
 | `classify_files` | Semantic file classification | `paths` (comma-separated, required) |
+| `maat_historical_receipt` | Read a privacy-limited projection of one retained local Ma'at preflight | `receipt_sha256` (exact lowercase SHA-256, required) |
+
+`maat_historical_receipt` opens only the existing default local failure-memory
+store and refuses busy locks, missing or unverifiable custody. It does not
+initialize or recover a store. The output withholds free-text scope, findings,
+recovery instructions and store identity. Its digest identifies the original
+retained receipt, not the redacted projection. A historical decision or an
+unchanged registry is not a fresh preflight or authorization to act.
 
 ## Resources
 

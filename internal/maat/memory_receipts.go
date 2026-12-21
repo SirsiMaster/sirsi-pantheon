@@ -184,6 +184,17 @@ func (s *Store) ReadPreflightReceipt(digest string) (PreflightReceiptRead, error
 	defer s.unlock()
 	return s.preflightReceiptReadLocked(digest)
 }
+
+// TryReadPreflightReceipt reads the same verified historical receipt without
+// waiting to acquire the registry lock. A busy registry is not a pass.
+func (s *Store) TryReadPreflightReceipt(digest string) (PreflightReceiptRead, error) {
+	if err := s.lock(unix.LOCK_SH | unix.LOCK_NB); err != nil {
+		return PreflightReceiptRead{}, err
+	}
+	defer s.unlock()
+	return s.preflightReceiptReadLocked(digest)
+}
+
 func (s *Store) preflightReceiptReadLocked(digest string) (PreflightReceiptRead, error) {
 	r, err := s.readPreflightReceiptLocked(digest)
 	if err != nil {
