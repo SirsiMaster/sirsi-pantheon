@@ -313,13 +313,11 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	fmt.Println()
 
 	fdaOK := setup.FullDiskAccessGranted()
-	if fdaOK {
-		output.Success("  Full Disk Access: granted.")
-	} else {
-		output.Warn("  Full Disk Access: not granted.")
-		fmt.Println("  Without it, scans hit a permission prompt for every protected folder.")
+	printSetupFDAProbe(fdaOK)
+	if !fdaOK {
+		fmt.Println("  Access to protected folders may be limited; review Full Disk Access settings if needed.")
 		fmt.Println()
-		fmt.Println("  Add this binary to Full Disk Access:")
+		fmt.Println("  Binary to review in Full Disk Access settings:")
 		fmt.Printf("    %s\n", setup.BinaryPath())
 		if term := os.Getenv("TERM_PROGRAM"); term != "" {
 			fmt.Printf("  (and your terminal app: %s)\n", term)
@@ -338,13 +336,13 @@ func runSetup(_ *cobra.Command, _ []string) error {
 				fmt.Println("  Opened System Settings. Drag the binary above into the list and toggle it on.")
 			}
 			if interactive {
-				fmt.Print("  Press Enter once granted to re-check... ")
+				fmt.Print("  Press Enter to retry the probe... ")
 				_, _ = reader.ReadString('\n')
 				if setup.FullDiskAccessGranted() {
 					fdaOK = true
-					output.Success("  Full Disk Access: granted.")
+					printSetupFDAProbe(true)
 				} else {
-					output.Warn("  Still not detected — a terminal restart is sometimes required.")
+					printSetupFDAProbe(false)
 				}
 			}
 		} else if !interactive {
@@ -426,6 +424,14 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
+func printSetupFDAProbe(passed bool) {
+	if passed {
+		output.Success("  System TCC-directory read probe passed; this is not a complete permission audit.")
+		return
+	}
+	output.Warn("  System TCC-directory read probe did not pass; the reason is unknown.")
+}
+
 func printSetupSummary(missingRequired int, fdaOK bool) {
 	if setupReady(missingRequired, fdaOK) {
 		output.Success("  Required dependencies and the system TCC-directory read probe passed. Review surface results above; try: sirsi scan")
@@ -436,7 +442,7 @@ func printSetupSummary(missingRequired int, fdaOK bool) {
 		fmt.Printf("    • %d required dependency(ies) still missing\n", missingRequired)
 	}
 	if !fdaOK {
-		fmt.Println("    • Full Disk Access not yet granted")
+		fmt.Println("    • System TCC-directory read probe did not pass; reason unknown")
 	}
 	fmt.Println("  Re-run 'sirsi setup' after addressing the above.")
 }
