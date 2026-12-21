@@ -3,6 +3,7 @@
 package setup
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 )
@@ -32,4 +33,12 @@ func publishFreshMenubarPlist(path string, content []byte) error {
 		return err
 	}
 	return os.Link(tmp, path)
+}
+
+func publishFreshMenubarPlistWithIdentity(string, []byte) (*os.File, error) {
+	return nil, errors.New("menubar agent identity is unavailable on this platform")
+}
+
+func verifyPublishedMenubarPlist(string, *os.File, []byte) error {
+	return errors.New("menubar agent identity is unavailable on this platform")
 }

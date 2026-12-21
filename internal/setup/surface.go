@@ -327,10 +327,10 @@ func bootstrapCurrentMenubar(path string) error {
 }
 
 func installMenubar(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error) InstallResult {
-	return installMenubarWithPublisher(inspect, bootstrap, publishFreshMenubarPlist)
+	return installMenubarWithPublisher(inspect, bootstrap, publishFreshMenubarPlistWithIdentity)
 }
 
-func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error, publish func(string, []byte) error) InstallResult {
+func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), bootstrap func(string) error, publish func(string, []byte) (*os.File, error)) InstallResult {
 	res := InstallResult{Surface: SurfaceMenubar}
 	if runtime.GOOS != "darwin" {
 		res.Status, res.Message = StatusSkipped, "menubar is macOS only"
@@ -394,10 +394,19 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 		res.Status, res.Message = StatusFailed, err.Error()
 		return res
 	}
-	if err := publish(path, []byte(content)); err != nil {
+	identity, err := publish(path, []byte(content))
+	if err != nil {
+		if identity != nil {
+			_ = identity.Close()
+		}
 		res.Status, res.Message = StatusFailed, "menubar agent publication failed: "+err.Error()
 		return res
 	}
+	if identity == nil {
+		res.Status, res.Message = StatusFailed, "menubar agent publication identity unavailable; no load attempted"
+		return res
+	}
+	defer func() { _ = identity.Close() }()
 	quarantined, err = menubarQuarantined()
 	if err != nil {
 		res.Status, res.Message = StatusFailed, "menubar quarantine state unavailable after install; no load attempted"
@@ -405,6 +414,10 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 	}
 	if quarantined {
 		res.Status, res.Message = StatusSkipped, "menubar was quarantined during setup; no load attempted"
+		return res
+	}
+	if err := verifyPublishedMenubarPlist(path, identity, []byte(content)); err != nil {
+		res.Status, res.Message = StatusFailed, "menubar agent changed after publication; no load attempted: "+err.Error()
 		return res
 	}
 	if err := bootstrap(path); err != nil {

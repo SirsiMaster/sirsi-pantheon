@@ -3,10 +3,12 @@
 package setup
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -21,6 +23,20 @@ func publishFreshMenubarPlist(path string, content []byte) error {
 }
 
 func publishFreshMenubarPlistWithSync(path string, content []byte, syncDir func(int) error) error {
+	return publishFreshMenubarPlistWithCapture(path, content, syncDir, nil)
+}
+
+func publishFreshMenubarPlistWithIdentity(path string, content []byte) (*os.File, error) {
+	var identity *os.File
+	err := publishFreshMenubarPlistWithCapture(path, content, unix.Fsync, func(file *os.File) { identity = file })
+	return identity, err
+}
+
+func publishFreshMenubarPlistWithCapture(path string, content []byte, syncDir func(int) error, capture func(*os.File)) error {
+	return publishFreshMenubarPlistWithOps(path, content, syncDir, capture, unix.FcntlInt)
+}
+
+func publishFreshMenubarPlistWithOps(path string, content []byte, syncDir func(int) error, capture func(*os.File), duplicate func(uintptr, int, int) (int, error)) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Base(path) == "." || filepath.Base(path) == "/" {
 		return errors.New("invalid menubar agent path")
 	}
@@ -57,6 +73,20 @@ func publishFreshMenubarPlistWithSync(path string, content []byte, syncDir func(
 		_ = f.Close()
 		return err
 	}
+	var identity *os.File
+	defer func() {
+		if identity != nil {
+			_ = identity.Close()
+		}
+	}()
+	if capture != nil {
+		pinned, err := duplicate(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			_ = f.Close()
+			return fmt.Errorf("pin menubar agent identity: %w", err)
+		}
+		identity = os.NewFile(uintptr(pinned), name)
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -75,6 +105,50 @@ func publishFreshMenubarPlistWithSync(path string, content []byte, syncDir func(
 	}
 	if err := menubarPublicationDirectoryMatches(dir, filepath.Dir(path)); err != nil {
 		return fmt.Errorf("menubar agent publication outcome unknown: %w", err)
+	}
+	if capture != nil {
+		capture(identity)
+		identity = nil // ownership passes to the caller
+	}
+	return nil
+}
+
+// verifyPublishedMenubarPlist checks the current leaf without following a
+// symlink and compares both its inode and content with the publication. It
+// detects drift at this instant; launchctl later opens a pathname independently.
+func verifyPublishedMenubarPlist(path string, identity *os.File, expected []byte) error {
+	return verifyPublishedMenubarPlistWithOpen(path, identity, expected, unix.Open)
+}
+
+func verifyPublishedMenubarPlistWithOpen(path string, identity *os.File, expected []byte, openPath func(string, int, uint32) (int, error)) error {
+	if identity == nil {
+		return errors.New("menubar agent publication identity unavailable")
+	}
+	pinned, err := identity.Stat()
+	if err != nil || !pinned.Mode().IsRegular() {
+		return errors.New("menubar agent publication identity unavailable")
+	}
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() || !os.SameFile(pinned, before) {
+		return errors.New("menubar agent path changed after publication")
+	}
+	fd, err := openPath(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open published menubar agent: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(pinned, opened) {
+		return errors.New("menubar agent identity changed after publication")
+	}
+	actual, err := io.ReadAll(io.LimitReader(f, int64(len(expected))+1))
+	if err != nil || !bytes.Equal(actual, expected) {
+		return errors.New("menubar agent content changed after publication")
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(pinned, current) {
+		return errors.New("menubar agent path changed after publication")
 	}
 	return nil
 }
