@@ -1,6 +1,8 @@
 # Pantheon deity and module replacement map
 
 Source snapshot: `e0f89788e6d6c8be4028b3ec680084910f305f18` (private v0.24.160 source candidate; focused Go normal/race qualification passed, broader release qualification remains separate).
+The disk-growth boundary below reflects the later opt-in Ma’at advisory source;
+the other rows retain the historical snapshot scope.
 Owner: Pantheon source maintainer. Identity/domain authority:
 `docs/DEITY_REGISTRY.md`; source-level display metadata is
 `internal/deity/registry.go`. Neither a name nor a source directory proves that
@@ -15,7 +17,7 @@ every associated user workflow is complete.
 | Ma'at — quality and System One | `internal/maat` and its casebook/decision/knowledge/knownfail/localreceipt/schedule packages; `docs/stacklab/maat/canon`, `maat-system-one-recipe-v1.json` | Preserve deterministic offline baseline, evidence identity, bounded scans, assessment/case/repair semantics and fresh effect consent; no competing Seshat surface |
 | Isis — health/remedy | `internal/isis`, `autoheal`, `guard`, platform adapters | Preserve typed finding-to-effect/postcheck/recovery and protected-work rules; no generic permission to kill/enable services |
 | Seshat — compatibility ingestion | `internal/seshat`, Ma'at knowledge adapters | Retain cache/ingestion compatibility only; user-facing knowledge, decisions and fixes belong to Ma'at |
-| Anubis — hygiene | `internal/jackal`, `cmd/sirsi/diskgrowth.go`, `ka`, `cleaner`, `scales`, `reaper`, `trashreceipt`, `mailops`; `DISK_GROWTH_SNAPSHOT_V1.md` | Preserve scoped review/confirmation, trash-first or irreversible explicit action, exact selected objects and before/after proof; disk-growth comparison is report-only until Ma’at integration and alert delivery are qualified |
+| Anubis — hygiene | `internal/jackal`, `cmd/sirsi/diskgrowth.go`, `ka`, `cleaner`, `scales`, `reaper`, `trashreceipt`, `mailops`; `DISK_GROWTH_SNAPSHOT_V1.md` | Preserve scoped review/confirmation, trash-first or irreversible explicit action, exact selected objects and before/after proof; disk-growth comparison is report-only by default, with an explicit opt-in local Ma’at advisory. Scheduled collection and notification delivery remain separate |
 | Seba — infrastructure/hardware view | `internal/seba`, `platform`, `vitals`, `insight` | Observe qualified hardware/topology data with its owner/freshness; no assumed physical-rail/model qualification |
 | Osiris — checkpoints | `internal/osiris`, checkpoint consumers | Preserve uncommitted-work identity and recoverability; never stand in for Ma'at quality acceptance |
 | Stele — shared event substrate | `internal/stele`, `ledger`, `oplog` | Preserve event schema/hash/provenance; event liveness is not task completion |

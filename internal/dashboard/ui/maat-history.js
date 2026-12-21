@@ -58,6 +58,17 @@
  let bits=['status: '+(d.status||'open'),'decision: '+(d.kind||'unknown')+' → '+(d.determination||'unknown'),'assessment: '+(d.assessed||'unknown')];
    if(d.affected)bits.push('affected: '+d.affected);
    if(d.evidence)bits.push('evidence: '+d.evidence);
+   if(d.disk_growth_alert){
+    const g=d.disk_growth_alert,keys=['before_allocated_bytes','after_allocated_bytes','bytes_per_day','threshold_bytes_per_day','max_depth','excluded_count'];
+    if(g.schema!=='sirsi.maat.disk-growth-alert.v1')bits.push('disk growth: unsupported advisory format; no measurement inferred');
+    else if(!keys.every(k=>Number.isSafeInteger(g[k]))||typeof g.before_at!=='string'||typeof g.after_at!=='string')bits.push('disk growth: exact measurements unavailable in this browser; inspect the CLI receipt');
+    else{
+     bits.push('observed: '+g.before_at+' → '+g.after_at);
+     bits.push('allocated estimates: '+g.before_allocated_bytes+' → '+g.after_allocated_bytes+' bytes; '+g.bytes_per_day+' bytes/day; threshold '+g.threshold_bytes_per_day+' bytes/day');
+     bits.push('scope: maximum depth '+g.max_depth+' (0 means unlimited); '+g.excluded_count+' exclusions');
+     bits.push('estimates are not guaranteed reclaimable; hashes do not authenticate supplied snapshots; no cleanup is authorized');
+    }
+   }
    if(d.next_action){
     bits.push('next: '+(d.next_action.title||'review the retained evidence')+(d.next_action.detail?' — '+d.next_action.detail:''));
     if(Array.isArray(d.next_action.steps))d.next_action.steps.forEach(function(step){bits.push('recovery level '+(step.level||'?')+': '+(step.title||'unnamed')+(step.detail?' — '+step.detail:''));});
@@ -88,6 +99,22 @@
  for(const k of ['verified_repair_evidence','repair_outcome_evidence','pending_repair_attempt_evidence'])if(d[k])bits.push(k+': '+d[k]);
  return bits.join(" · ");
  }
+ // JSON.parse cannot retain integers beyond JavaScript's safe range. Never
+ // redisplay a rounded measurement as an exact receipt value.
+ function caseReceiptJSON(c){
+  const copy=Object.assign({},c),g=c&&c.disk_growth_alert;
+  if(g!==undefined){
+   const known=g&&g.schema==='sirsi.maat.disk-growth-alert.v1';
+   const exact=v=>{
+    if(typeof v==='number'&&(!known||!Number.isSafeInteger(v)))return 'Exact number unavailable in browser; inspect the CLI receipt.';
+    if(Array.isArray(v))return v.map(exact);
+    if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).map(([k,x])=>[k,exact(x)]));
+    return v;
+   };
+   copy.disk_growth_alert=exact(g);
+  }
+  return JSON.stringify(copy,null,2);
+ }
  function mount(parent){
   const root=element('div',undefined,parent);let disposed=false;
   const cases=section(root,"Ma’at recorded history — read only");
@@ -110,7 +137,7 @@
     if(!v.cases.length)status(cb,h.count_scope==='after-cursor'?'No matches remain after this cursor.':invalid?'No valid matches; history integrity is incomplete.':'No matches in this complete query.');
     v.cases.forEach(c=>{const row=element('article',undefined,cb);element('h4',(c.priority||'normal')+' · '+c.status+' · '+c.category,row);
      element('p',c.why||c.determination,row);element('p',caseBasis(c),row);element('p','Evidence: '+(c.evidence||'none recorded'),row);
-     const d=element('details',undefined,row);element('summary','Recorded case and same-snapshot links',d);element('pre',JSON.stringify(c,null,2),d);
+     const d=element('details',undefined,row);element('summary','Recorded case and same-snapshot links',d);element('pre',caseReceiptJSON(c),d);
     });
    }
    const next=cursor(v);if(next)button(cb,h.coverage==='partial'?'Continue scan':'Load older',()=>caseRead.start(s.params,next),s.busy);
@@ -153,5 +180,5 @@
   caseRead.start(caseParams());knowledgeRead.start(knowledgeParams());
   return function(){if(disposed)return;disposed=true;caseRead.dispose();knowledgeRead.dispose();root.remove()};
  }
- return {createRead,validateCases,validateKnowledge,caseBasis,mount};
+ return {createRead,validateCases,validateKnowledge,caseBasis,caseReceiptJSON,mount};
 });
