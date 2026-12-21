@@ -355,7 +355,7 @@ func currentHoldWith(routerRoot, agentID string, fruitless int, nextDispatchAllo
 	if time.Now().Before(nextDispatchAllowed) {
 		return HoldBackoff, nextDispatchAllowed, ""
 	}
-	if over, _ := spawnCeilingReached(agentID, time.Now()); over {
+	if over, _ := spawnCeilingReached(agentID, "wake-loop "+agentID, time.Now()); over {
 		return HoldCeiling, time.Time{}, ""
 	}
 	return "", time.Time{}, ""

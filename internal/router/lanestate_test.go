@@ -234,13 +234,13 @@ func TestAttendedSessionHoldsHeadlessDispatch(t *testing.T) {
 	defer setAttendedLiveFn(nil)
 
 	setAttendedLiveFn(func(_, agent string) bool { return agent == "lane-a" })
-	if !attendedSessionOwnsInbox("root", "lane-a", 3) {
+	if !attendedSessionOwnsInbox("root", "lane-a", "wake-loop "+"lane-a", 3) {
 		t.Fatal("attended session live: dispatch must be held")
 	}
 	if h, _ := currentHold("root", "lane-a", 0, time.Time{}); h != HoldAttended {
 		t.Fatalf("lane state hold = %q, want %q", h, HoldAttended)
 	}
-	if attendedSessionOwnsInbox("root", "lane-b", 3) {
+	if attendedSessionOwnsInbox("root", "lane-b", "wake-loop "+"lane-b", 3) {
 		t.Fatal("no attended session on lane-b: it must dispatch")
 	}
 	if h, _ := currentHold("root", "lane-b", 0, time.Time{}); h == HoldAttended {

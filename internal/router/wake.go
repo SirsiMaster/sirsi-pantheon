@@ -872,7 +872,7 @@ func (r *consumerRun) running() bool {
 // has stood the whole fabric down via `sirsi router quarantine`. Checked right
 // before every consumer dispatch so the marker holds against the loop's own
 // restart, not just against the launchd-level revivers (fabricquarantine.go).
-func fabricDispatchQuarantined(agentID string, depth int) bool {
+func fabricDispatchQuarantined(prefix string, depth int) bool {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return false // cannot resolve home — fail open, same stance as an unreadable load average
@@ -880,7 +880,7 @@ func fabricDispatchQuarantined(agentID string, depth int) bool {
 	if !IsFabricQuarantined(home) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — fabric quarantined (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — fabric quarantined (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -888,13 +888,13 @@ func fabricDispatchQuarantined(agentID string, depth int) bool {
 // is at or above the core count, in which case dispatch defers this pass and
 // retries next tick rather than piling another lane on an already-saturated
 // host (incident 2026-08-06: load average 36 on 18 cores from just 3 lanes).
-func fabricDispatchOverloaded(agentID string, depth int) bool {
+func fabricDispatchOverloaded(prefix string, depth int) bool {
 	hold, load, cores := shouldDeferDispatch()
 	if !hold {
 		return false
 	}
-	msg := fmt.Sprintf("wake-loop %s: dispatch deferred — CPU load %.2f of %d cores (inbox depth %d)",
-		agentID, load, cores, depth)
+	msg := fmt.Sprintf("%s: dispatch deferred — CPU load %.2f of %d cores (inbox depth %d)",
+		prefix, load, cores, depth)
 	log.Print(msg)
 	RecordHeal(msg)
 	return true
@@ -920,13 +920,13 @@ func railsLockPath() string {
 // mid-window loads the CPU and invalidates the run (2026-09-30: the 19:12
 // cablepull quiet reservation on m1 was invalidated by a Claude shell). The
 // session already running is left alone; only new dispatches wait.
-func measurementWindowOpen(agentID string, depth int) bool {
+func measurementWindowOpen(prefix string, depth int) bool {
 	holder, open := railsLockHolder()
 	if !open {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — measurement window open (rails.lock held by %q; inbox depth %d)",
-		agentID, holder, depth)
+	log.Printf("%s: dispatch held — measurement window open (rails.lock held by %q; inbox depth %d)",
+		prefix, holder, depth)
 	return true
 }
 
@@ -980,15 +980,15 @@ func declaredAttendedLane(routerRoot, agentID string) bool {
 // claude-finalwishes-m5 collision, 2026-10-02: a worker acknowledged and worked
 // PR #893 while the owner's interactive session never saw it. The attended
 // session wins; the worker resumes as soon as it is gone.
-func attendedSessionOwnsInbox(routerRoot, agentID string, depth int) bool {
+func attendedSessionOwnsInbox(routerRoot, agentID, prefix string, depth int) bool {
 	if declaredAttendedLane(routerRoot, agentID) {
-		log.Printf("wake-loop %s: dispatch held — lane is declared attended; a secondary consumer never overrides it (inbox depth %d)", agentID, depth)
+		log.Printf("%s: dispatch held — lane is declared attended; a secondary consumer never overrides it (inbox depth %d)", prefix, depth)
 		return true
 	}
 	if !getAttendedLiveFn()(routerRoot, agentID) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — an attended session is live on this lane (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — an attended session is live on this lane (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -1033,11 +1033,11 @@ func setLaneGrantFn(fn func(routerRoot, agentID string) bool) {
 // worker the answering role (owner 2026-10-18: lead lanes answer). Without it the
 // loop kept spawning sessions that did the work and were then refused at close:
 // claude-apollo-m5-rail logged ~150 refused CloseItems overnight on 2026-10-19.
-func workerLacksAnswerGrant(routerRoot, agentID string, depth int) bool {
+func workerLacksAnswerGrant(routerRoot, agentID, prefix string, depth int) bool {
 	if getLaneGrantFn()(routerRoot, agentID) {
 		return false
 	}
-	log.Printf("wake-loop %s: dispatch held — the lead lane has not granted this worker the answering role (registry worker_answers); its lead answers (inbox depth %d)", agentID, depth)
+	log.Printf("%s: dispatch held — the lead lane has not granted this worker the answering role (registry worker_answers); its lead answers (inbox depth %d)", prefix, depth)
 	return true
 }
 
@@ -1719,7 +1719,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				// #642: admitConsumer published the durable marker (fail-closed) and
 				// set run.startedAt. On exit, drop the marker only if it is still ours.
 				releaseMarkerOnExit(routerRoot, agentID, run)
-				noteConsumerDispatched(agentID, time.Now())
+				noteConsumerDispatched(agentID, "wake-loop "+agentID, time.Now())
 				log.Printf("wake-loop %s: dispatched consumer pid %d %v (depth %d)",
 					agentID, run.pid, consumer.Argv, depth)
 			}

@@ -100,7 +100,7 @@ func TestSpawnCeilingSurvivesProcessRestart(t *testing.T) {
 		}
 	}
 	// Simulating a restart = simply reading again; nothing is held in memory.
-	over, n := spawnCeilingReached(agent, now)
+	over, n := spawnCeilingReached(agent, "wake-loop "+agent, now)
 	if !over {
 		t.Fatalf("ceiling not reached with %d dispatches in the hour (max %d)", n, wakeLoopMaxSpawnsPerHour)
 	}
@@ -116,7 +116,7 @@ func TestSpawnCeilingIgnoresEntriesOlderThanAnHour(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		_ = recordDispatch(agent, now.Add(-2*time.Hour))
 	}
-	if over, n := spawnCeilingReached(agent, now); over {
+	if over, n := spawnCeilingReached(agent, "wake-loop "+agent, now); over {
 		t.Errorf("stale entries counted: over=%v n=%d — the window is not rolling", over, n)
 	}
 }
@@ -128,7 +128,7 @@ func TestSpawnCeilingAllowsAHealthyLane(t *testing.T) {
 	for i := 0; i < wakeLoopMaxSpawnsPerHour-1; i++ {
 		_ = recordDispatch(agent, now)
 	}
-	if over, _ := spawnCeilingReached(agent, now); over {
+	if over, _ := spawnCeilingReached(agent, "wake-loop "+agent, now); over {
 		t.Error("ceiling tripped below the limit — a healthy lane would be starved")
 	}
 }

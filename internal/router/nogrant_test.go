@@ -16,10 +16,10 @@ func TestWorkerWithoutAnswerGrantHoldsDispatch(t *testing.T) {
 	  "granted":{"id":"granted","type":"claude","worker_answers":true,"wake":{"mechanism":"launchagent"}},
 	  "led":{"id":"led","type":"claude","wake":{"mechanism":"launchagent"}}}}`)
 
-	if !workerLacksAnswerGrant(root, "led", 3) {
+	if !workerLacksAnswerGrant(root, "led", "wake-loop "+"led", 3) {
 		t.Fatal("a lane with no worker_answers grant was not held")
 	}
-	if workerLacksAnswerGrant(root, "granted", 3) {
+	if workerLacksAnswerGrant(root, "granted", "wake-loop "+"granted", 3) {
 		t.Fatal("a granted lane was held")
 	}
 	if hold, _ := currentHold(root, "led", 0, time.Time{}); hold != HoldNoGrant {
@@ -28,7 +28,7 @@ func TestWorkerWithoutAnswerGrantHoldsDispatch(t *testing.T) {
 	if hold, _ := currentHold(root, "granted", 0, time.Time{}); hold == HoldNoGrant {
 		t.Fatal("a granted lane reported the no_grant hold")
 	}
-	if !workerLacksAnswerGrant(writeReg(t, `{not json`), "granted", 3) {
+	if !workerLacksAnswerGrant(writeReg(t, `{not json`), "granted", "wake-loop "+"granted", 3) {
 		t.Fatal("an unreadable registry must hold (the service would refuse the answer)")
 	}
 }

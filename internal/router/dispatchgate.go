@@ -231,11 +231,11 @@ var ledgerHeldLogged sync.Map
 // spawnCeilingReached reports whether this agent has hit its hourly ceiling. An
 // unusable ledger holds the gate closed and reports n = -1 (unknown), with the
 // reason logged once.
-func spawnCeilingReached(agentID string, now time.Time) (bool, int) {
+func spawnCeilingReached(agentID, prefix string, now time.Time) (bool, int) {
 	n, err := recentDispatchCount(agentID, now, time.Hour)
 	if err != nil {
 		if prev, _ := ledgerHeldLogged.Swap(agentID, err.Error()); prev != err.Error() {
-			log.Printf("wake-loop %s: SPAWN CEILING HELD CLOSED — %v", agentID, err)
+			log.Printf("%s: SPAWN CEILING HELD CLOSED — %v", prefix, err)
 		}
 		return true, -1
 	}
