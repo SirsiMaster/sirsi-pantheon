@@ -619,8 +619,7 @@ func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
 	sb.WriteString("    x-axis [")
 	labels := make([]string, len(sorted))
 	for i, f := range sorted {
-		base := filepath.Base(f.path)
-		labels[i] = fmt.Sprintf("\"%s\"", escapeXYLabel(base))
+		labels[i] = fmt.Sprintf("\"%s\"", escapeXYLabel(f.path))
 	}
 	sb.WriteString(strings.Join(labels, ", "))
 	sb.WriteString("]\n")
