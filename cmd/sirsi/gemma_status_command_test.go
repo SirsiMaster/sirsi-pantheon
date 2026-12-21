@@ -168,6 +168,13 @@ func TestGemmaStatusPromptEscape(t *testing.T) {
 }
 
 func TestGemmaStatusActualRootJSON(t *testing.T) {
+	if os.Getenv("PANTHEON_GEMMA_STATUS_FIXTURE") == "1" && len(os.Args) == 2 && os.Args[1] == "-test.run=^TestGemmaStatusActualRootJSON$" {
+		rootCmd.SetArgs([]string{"gemma", "status", "--json"})
+		if err := rootCmd.Execute(); err != nil {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
 	home := t.TempDir()
 	path := filepath.Join(home, "Library", "LaunchAgents", "ai.sirsi.gemma-broker.plist.quarantined")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -178,8 +185,8 @@ func TestGemmaStatusActualRootJSON(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, testBinary, "gemma", "status", "--json")
-	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGemmaStatusActualRootJSON$")
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PANTHEON_GEMMA_STATUS_FIXTURE=1"}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("root command: %v output=%q", err, out)
