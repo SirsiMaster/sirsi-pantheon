@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.211] — 2026-12-20
+
+- Preserve existing matching applications when starting the Pantheon menu bar. Modern instances still use their shared local lease; older instances that do not use it may remain open and produce a second icon.
+
+- feat(maat): Show the recorded disk-growth advisory's scope, exact measurements and evidence in terminal case details, with its read-only limits. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.
+
 ## [0.24.210] — 2026-12-20
 
 - Fixed a router liveness check that could retire a live worker supervisor when its command did not contain its logical agent's model name. Worker reaping still checks PID and process start time; interactive surface command checks are unchanged.
