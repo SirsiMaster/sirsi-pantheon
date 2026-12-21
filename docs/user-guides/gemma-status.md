@@ -13,7 +13,8 @@ its prior best-effort broker PID-file synchronization after an endpoint responds
 Add `--json` to either command for machine-readable observations. JSON from
 `serve --status` replaces the previously unstructured output under that flag;
 the human-readable wording also describes observations rather than declaring
-the service warm.
+the service warm. `no_http_200` includes both non-200 responses and connection
+failures; the candidate scope does not assert that every candidate was contacted.
 
 `status` is a subcommand. To send it as the start of a prompt, use the separator:
 `sirsi gemma -- status` or `sirsi gemma --task draft -- status update`.

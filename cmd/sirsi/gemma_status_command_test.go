@@ -75,7 +75,7 @@ func TestGemmaStatusObservationsAndSync(t *testing.T) {
 		name, endpoint, wantState string
 		syncRequested, wantSync   bool
 	}{
-		{"unavailable", "", "no_responding_endpoint", false, false},
+		{"unavailable", "", "no_http_200", false, false},
 		{"responding-read-only", "http://127.0.0.1:1", "endpoint_responding", false, false},
 		{"responding-legacy", "http://127.0.0.1:1", "endpoint_responding", true, true},
 	} {
@@ -90,7 +90,7 @@ func TestGemmaStatusObservationsAndSync(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.State != tc.wantState || got.Endpoint != tc.endpoint || synced != tc.wantSync || (got.PIDSync != "") != tc.wantSync {
+			if got.State != tc.wantState || got.Endpoint != tc.endpoint || got.CandidateScope != "saved_broker_port_if_valid_then_default_v1_models" || synced != tc.wantSync || (got.PIDSync != "") != tc.wantSync {
 				t.Fatalf("status=%+v synced=%t", got, synced)
 			}
 		})
@@ -160,6 +160,21 @@ func TestGemmaStatusProbeAcceptsDirectModelsResponse(t *testing.T) {
 	defer server.Close()
 	if !gemmaStatusPing(server.URL) {
 		t.Fatal("direct local models response was not recognized")
+	}
+}
+
+func TestGemmaStatusProbeRejectsNon200AndConnectionFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	base := server.URL
+	if gemmaStatusPing(base) {
+		server.Close()
+		t.Fatal("HTTP 503 was reported as HTTP 200")
+	}
+	server.Close()
+	if gemmaStatusPing(base) {
+		t.Fatal("connection failure was reported as HTTP 200")
 	}
 }
 
