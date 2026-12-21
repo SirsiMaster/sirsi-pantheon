@@ -1,0 +1,1 @@
+- The `claude-mail` lane now reaches cylton@sirsi.ai through `sirsi-mail` (scripts/sirsi_mail.py), which can read, label and draft but has no send, reply, forward, delete, trash, spam or settings verb, and refuses labels that would trash or spam. The lane runs under `dontAsk` with an explicit allow list.
