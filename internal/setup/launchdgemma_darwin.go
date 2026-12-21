@@ -114,7 +114,7 @@ func inspectGemmaNative(ctx context.Context, thread, machine string) (GemmaWorke
 		return p, errors.New("Gemma lifecycle: exact native uid501 controller required")
 	}
 	home, e := os.UserHomeDir()
-	if e != nil || home != "/Users/thekryptodragon" {
+	if e != nil || filepath.Dir(home) != "/Users" {
 		return p, errors.New("Gemma lifecycle: native profile home mismatch")
 	}
 	plist := filepath.Join(home, "Library", "LaunchAgents", GemmaNativeWorkerLabel+".plist")
@@ -303,7 +303,11 @@ func NativeGemmaWorkerLifecycle(ctx context.Context, action, thread, owner, mach
 		_, e = serviceRead(c, "/bin/launchctl", "bootout", "gui/501/"+GemmaNativeWorkerLabel)
 		return e
 	}, startLegacy: func(c context.Context) error {
-		_, e := serviceRead(c, "/bin/launchctl", "bootstrap", "gui/501", "/Users/thekryptodragon/Library/LaunchAgents/"+GemmaNativeWorkerLabel+".plist")
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return e
+		}
+		_, e = serviceRead(c, "/bin/launchctl", "bootstrap", "gui/501", filepath.Join(home, "Library", "LaunchAgents", GemmaNativeWorkerLabel+".plist"))
 		return e
 	}, wait: func(c context.Context) error {
 		select {

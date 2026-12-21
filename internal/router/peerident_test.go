@@ -251,6 +251,7 @@ func TestUnplacedRowIsReportedNotGuessed(t *testing.T) {
 }
 
 func TestSSHRunnerEndpointOrder(t *testing.T) {
+	useFleetPeers(t)
 	old := sshOnceFn
 	t.Cleanup(func() { sshOnceFn = old })
 	var tried []string
@@ -266,7 +267,7 @@ func TestSSHRunnerEndpointOrder(t *testing.T) {
 		return r
 	}
 	res := sshRunnerWith("/usr/bin/true")(context.Background(), "M5")
-	if res.Exit != 10 || strings.Join(tried, ",") != "100.92.193.26,M5.local" {
+	if res.Exit != 10 || strings.Join(tried, ",") != "192.0.2.2,peer-b.local" {
 		t.Fatalf("tailnet first then .local only after 255: res=%+v tried=%v", res, tried)
 	}
 	// a real answer from the tailnet address never tries .local
@@ -301,6 +302,16 @@ func TestPeerSSHLiveTrue(t *testing.T) {
 	id := os.Getenv("SIRSI_PEER_SSH_LIVE")
 	if id == "" {
 		t.Skip("set SIRSI_PEER_SSH_LIVE=M1|M5|M5-Studio to run a real ssh of /usr/bin/true")
+	}
+	path, err := peerFleetPathFn()
+	if err == nil {
+		var tg map[string]peerTarget
+		if tg, err = loadPeerTargets(path); err == nil {
+			setPeerTargets(tg)
+		}
+	}
+	if err != nil {
+		t.Skipf("no usable fleet-peers file: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), PeerHealBudget)
 	defer cancel()

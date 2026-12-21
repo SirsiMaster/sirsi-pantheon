@@ -10,8 +10,8 @@
 # broken = alarm, no noise in between.
 
 set -uo pipefail
-ROUTER_ROOT="/Users/thekryptodragon/Development/sirsi-pantheon/.agents/idea-router"
-REPO_ROOT="/Users/thekryptodragon/Development/sirsi-pantheon"
+ROUTER_ROOT="$HOME/Development/sirsi-pantheon/.agents/idea-router"
+REPO_ROOT="$HOME/Development/sirsi-pantheon"
 LOG="$ROUTER_ROOT/logs/sweep.log"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 . "$ROUTER_ROOT/router-env.sh"

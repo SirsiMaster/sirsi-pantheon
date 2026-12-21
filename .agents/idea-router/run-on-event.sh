@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-REPO="/Users/thekryptodragon/Development/sirsi-pantheon"
+REPO="$HOME/Development/sirsi-pantheon"
 LOG_DIR="${REPO}/.agents/idea-router/logs"
 WAKE_LOG="${LOG_DIR}/wake.log"
 

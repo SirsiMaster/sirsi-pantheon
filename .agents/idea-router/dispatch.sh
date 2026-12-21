@@ -10,8 +10,8 @@
 # matching CLI once with a router-focused prompt. No daemon, no polling loop.
 
 set -uo pipefail
-ROUTER_ROOT="/Users/thekryptodragon/Development/sirsi-pantheon/.agents/idea-router"
-REPO_ROOT="/Users/thekryptodragon/Development/sirsi-pantheon"
+ROUTER_ROOT="$HOME/Development/sirsi-pantheon/.agents/idea-router"
+REPO_ROOT="$HOME/Development/sirsi-pantheon"
 LOG="$ROUTER_ROOT/logs/dispatch.log"
 export PATH="$HOME/.local/bin:/Applications/Codex.app/Contents/Resources:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 CODEX_BIN="/Applications/Codex.app/Contents/Resources/codex"

@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
@@ -28,17 +30,101 @@ type peerTarget struct {
 	hosts       []string
 }
 
-var peerSSHTarget = map[string]peerTarget{
-	"M1":        {"sirsimasterdev@sirsi-m1", "sirsi-m1", []string{"100.88.242.95", "M1.local"}},
-	"M5":        {"thekryptodragon@sirsi-m5", "sirsi-m5", []string{"100.92.193.26", "M5.local"}},
-	"M5-Studio": {"sirsimasterdev@sirsi-studio", "sirsi-studio", []string{"100.87.95.88", "M5-Studio.local"}},
+// The route table is private fleet data (logins, tailnet addresses), so it is NOT in this public repository.
+// It is read from ~/.sirsi/fleet-peers.json (mode 0600, owned by the user):
+//
+//	{"peers":{"<machineID>":{"dest":"user@alias","alias":"alias","hosts":["host-or-ip","host.local"]}}}
+//
+// A missing or invalid file turns the peer-heal duty off.
+const peerFleetFileName = "fleet-peers.json"
+
+var (
+	peerIDRE    = regexp.MustCompile(`^[A-Za-z0-9-]{1,32}$`)
+	peerTokenRE = regexp.MustCompile(`^[A-Za-z0-9@._][A-Za-z0-9@._-]*$`) // never starts with "-": these reach ssh argv
+)
+
+// peerFleetPathFn is the seam tests replace with a fixture path.
+var peerFleetPathFn = func() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".sirsi", peerFleetFileName), nil
+}
+
+var (
+	peerTargetsMu  sync.RWMutex
+	peerTargetsCur = map[string]peerTarget{}
+)
+
+func peerTargets() map[string]peerTarget {
+	peerTargetsMu.RLock()
+	defer peerTargetsMu.RUnlock()
+	return peerTargetsCur
+}
+
+func setPeerTargets(m map[string]peerTarget) {
+	peerTargetsMu.Lock()
+	defer peerTargetsMu.Unlock()
+	peerTargetsCur = m
+}
+
+// loadPeerTargets reads and strictly validates the private peer file. It refuses a symlink, a file not owned by
+// this uid, and any group/world access bit.
+func loadPeerTargets(path string) (map[string]peerTarget, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file (symlinks are refused)")
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("mode %04o: must be 0600 (no group or world access)", fi.Mode().Perm())
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return nil, errors.New("not owned by the current user")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Peers map[string]struct {
+			Dest  string   `json:"dest"`
+			Alias string   `json:"alias"`
+			Hosts []string `json:"hosts"`
+		} `json:"peers"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("invalid JSON: %w", err)
+	}
+	if len(raw.Peers) == 0 {
+		return nil, errors.New("no peers listed")
+	}
+	out := map[string]peerTarget{}
+	for id, p := range raw.Peers {
+		if !peerIDRE.MatchString(id) {
+			return nil, errors.New("a machine id is not [A-Za-z0-9-]{1,32}")
+		}
+		if len(p.Hosts) == 0 || len(p.Hosts) > 4 {
+			return nil, fmt.Errorf("peer %s: needs 1 to 4 hosts", id)
+		}
+		for _, v := range append([]string{p.Dest, p.Alias}, p.Hosts...) {
+			if !peerTokenRE.MatchString(v) {
+				return nil, fmt.Errorf("peer %s: a dest/alias/host value has characters outside [A-Za-z0-9@._-] or starts with '-'", id)
+			}
+		}
+		out[id] = peerTarget{dest: p.Dest, alias: p.Alias, hosts: p.Hosts}
+	}
+	return out, nil
 }
 
 // peerSSHArgv builds the argv (after /usr/bin/ssh) for running command on one peer at one address. The strict
 // options of fabric-run.sh (key only, pinned host key under a fixed alias), plus -F /dev/null so no user ssh
 // config can change the route. No ProxyCommand, no dependence on a checkout.
 func peerSSHArgv(machineID, host, command string) ([]string, error) {
-	t, ok := peerSSHTarget[machineID]
+	t, ok := peerTargets()[machineID]
 	if !ok {
 		return nil, fmt.Errorf("peer-heal: %q is not a known machine", machineID)
 	}
@@ -108,7 +194,7 @@ func runSSHOnce(ctx context.Context, argv []string) PeerRunResult {
 // failure (exit 255), all inside the caller's context budget.
 func sshRunnerWith(command string) func(context.Context, string) PeerRunResult {
 	return func(ctx context.Context, id string) PeerRunResult {
-		t, ok := peerSSHTarget[id]
+		t, ok := peerTargets()[id]
 		if !ok {
 			return PeerRunResult{Err: fmt.Errorf("%q is not a known machine", id)}
 		}
@@ -235,6 +321,18 @@ func RunPeerHealDuty(routerRoot, _ string) error {
 			Log:    func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) },
 		}
 	})
+	// Load the private route table once per cycle; without it the duty is OFF (one log line, never a panic).
+	path, perr := peerFleetPathFn()
+	var targets map[string]peerTarget
+	if perr == nil {
+		targets, perr = loadPeerTargets(path)
+	}
+	if perr != nil {
+		setPeerTargets(map[string]peerTarget{})
+		peerHealer.logOnce("fleet-file", "peer-heal: OFF: ~/.sirsi/%s missing or invalid (%v)", peerFleetFileName, perr)
+		return nil
+	}
+	setPeerTargets(targets)
 	loaded, lerr := LoadMachines(routerRoot)
 	ms, note := registryWithFallback(loaded, lerr)
 	if note != "" {

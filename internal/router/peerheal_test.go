@@ -455,14 +455,15 @@ func TestParseGuardLineIsStrictAndBounded(t *testing.T) {
 }
 
 func TestPeerSSHArgvFixedAndStrict(t *testing.T) {
-	argv, err := peerSSHArgv("M1", "100.88.242.95", PeerGuardCommand)
+	useFleetPeers(t)
+	argv, err := peerSSHArgv("M1", "192.0.2.1", PeerGuardCommand)
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(argv, " ")
 	for _, want := range []string{"-F /dev/null", "-oBatchMode=yes", "-oPasswordAuthentication=no", "-oStrictHostKeyChecking=yes",
-		"-oHostKeyAlias=sirsi-m1", "-oHostKeyAlgorithms=ssh-ed25519", "-oUserKnownHostsFile=", "-oConnectTimeout=10", "-n",
-		"-oHostName=100.88.242.95", "sirsimasterdev@sirsi-m1"} {
+		"-oHostKeyAlias=peer-a", "-oHostKeyAlgorithms=ssh-ed25519", "-oUserKnownHostsFile=", "-oConnectTimeout=10", "-n",
+		"-oHostName=192.0.2.1", "user@peer-a"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv missing %q: %s", want, joined)
 		}
@@ -481,19 +482,19 @@ func TestPeerSSHArgvFixedAndStrict(t *testing.T) {
 	if PeerGuardCommand != "/usr/local/libexec/sirsi-pantheon/sirsi router relay guard --once" {
 		t.Fatalf("fixed command drifted: %q", PeerGuardCommand)
 	}
-	if a, _ := peerSSHArgv("M5", "100.92.193.26", "x"); !strings.Contains(strings.Join(a, " "), "thekryptodragon@sirsi-m5") {
+	if a, _ := peerSSHArgv("M5", "192.0.2.2", "x"); !strings.Contains(strings.Join(a, " "), "user@peer-b") {
 		t.Error("M5 must map to its own login")
 	}
-	if a, _ := peerSSHArgv("M5-Studio", "M5-Studio.local", "x"); !strings.Contains(strings.Join(a, " "), "sirsimasterdev@sirsi-studio") {
+	if a, _ := peerSSHArgv("M5-Studio", "peer-c.local", "x"); !strings.Contains(strings.Join(a, " "), "user@peer-c") {
 		t.Error("Studio mapping")
 	}
 	for _, bad := range []string{"", "M1; rm -rf /", "m1", "evil"} {
-		if _, err := peerSSHArgv(bad, "100.88.242.95", "x"); err == nil {
+		if _, err := peerSSHArgv(bad, "192.0.2.1", "x"); err == nil {
 			t.Errorf("unknown machine %q accepted", bad)
 		}
 	}
 	// an address that is not in the fixed table can never reach ssh, even for a known machine
-	for _, bad := range []string{"", "evil.example", "-oProxyCommand=x", "100.92.193.26"} {
+	for _, bad := range []string{"", "evil.example", "-oProxyCommand=x", "192.0.2.2"} {
 		if _, err := peerSSHArgv("M1", bad, "x"); err == nil {
 			t.Errorf("address %q accepted for M1", bad)
 		}
