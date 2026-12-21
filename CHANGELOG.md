@@ -14,7 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Stale-branch advisories no longer recommend force deletion, and the stale-branch cleaner refuses unverified findings, including older saved findings.
 
-- File cleanup through the standard DeleteFile helper now reports failure and preserves the target if Trash is unavailable; this does not cover rule-specific cleaners.
+- When Trash is requested, the standard DeleteFile helper refuses permanent fallback if the platform does not support Trash. Rule-specific cleaners are outside this change.
 
 ## [0.24.217] — 2026-12-21
 
