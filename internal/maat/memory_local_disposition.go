@@ -119,7 +119,10 @@ func (s *Store) PreviewLocalPreventionDisposition(key, headKey, bodySHA, caseEvi
 	if err != nil {
 		return LocalPreventionDispositionPreview{}, err
 	}
-	row, found, err := j.FindByEvidence("failure memory preflight", caseEvidence)
+	row, found, err := j.findByEvidenceContext(s.readContextOrBackground(), "failure memory preflight", caseEvidence)
+	if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+		return LocalPreventionDispositionPreview{}, ctxErr
+	}
 	if err != nil || !found || row.FailureMemoryReceipt == nil || row.FailureMemoryReceipt.StoreBinding != s.receiptBinding() {
 		return LocalPreventionDispositionPreview{}, errors.New("maat memory: captured local Casebook receipt is missing or foreign")
 	}
@@ -200,7 +203,10 @@ func (s *Store) localDispositionRecords(intent localDispositionIntent) (localDis
 	if err != nil {
 		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, err
 	}
-	row, found, err := j.FindByEvidence("failure memory preflight", origin)
+	row, found, err := j.findByEvidenceContext(s.readContextOrBackground(), "failure memory preflight", origin)
+	if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, ctxErr
+	}
 	if err != nil || !found || row.FailureMemoryReceipt == nil || row.FailureMemoryReceipt.StoreBinding != s.receiptBinding() {
 		return localDispositionProof{}, nil, Decision{}, LocalPreventionDispositionReceipt{}, errors.New("maat memory: originating Casebook custody is unavailable")
 	}
@@ -539,14 +545,17 @@ func (s *Store) verifyLocalOwnerDispositionProofLocked(e LocalPreventionEvent) e
 		return err
 	}
 	expected, event, _, _, err := s.localDispositionRecords(intent)
-	if err != nil || event == nil || digestEqual(expected, proof) != nil || digestEqual(*event, e) != nil {
+	if err != nil {
+		return fmt.Errorf("maat memory: read local disposition records: %w", err)
+	}
+	if event == nil || digestEqual(expected, proof) != nil || digestEqual(*event, e) != nil {
 		return errors.New("maat memory: local event does not bind its exact explicit owner consent")
 	}
 	j, err := NewDefaultDecisionJournal()
 	if err != nil {
 		return err
 	}
-	return strictLocalOwnerConclusionReadback(j, proof.OwnerReview, proof.OwnerAcceptance)
+	return strictLocalOwnerConclusionReadbackContext(s.readContextOrBackground(), j, proof.OwnerReview, proof.OwnerAcceptance)
 }
 
 func (s *Store) pendingLocalDispositionsLocked(exclude string) ([]string, error) {
@@ -593,7 +602,10 @@ func (s *Store) pendingLocalDispositionsLockedContext(ctx context.Context, exclu
 			if err != nil {
 				return nil, err
 			}
-			if ok, err := decisionEvidenceReadback(j.Path, projection); err != nil || !ok {
+			if ok, err := decisionEvidenceReadbackContext(ctx, j.Path, projection); err != nil || !ok {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
 				return nil, errors.New("maat memory: completed disposition projection is unavailable")
 			}
 		}

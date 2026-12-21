@@ -248,6 +248,76 @@ func TestDispositionReadsPreserveCancellation(t *testing.T) {
 	}
 }
 
+func TestDecisionJournalContextPreservesReadbackAndCancels(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	plan := f.preview(t, "accept-only")
+	if _, err := f.store.CommitLocalPreventionDisposition(plan.PlanSHA256, plan.PlanSHA256); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	intent, err := f.store.readDispositionIntentLocked(plan.PlanSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, _, _, _, err := f.store.localDispositionRecords(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := strictLocalOwnerConclusionReadbackContext(context.Background(), f.journal, proof.OwnerReview, proof.OwnerAcceptance); err != nil {
+		t.Fatalf("normal journal readback: %v", err)
+	}
+	if err := strictLocalOwnerConclusionReadbackContext(&cancelAfterChecks{remaining: 3}, f.journal, proof.OwnerReview, proof.OwnerAcceptance); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled journal readback was masked: %v", err)
+	}
+	if _, err := f.journal.scanStrictContext(&cancelAfterChecks{remaining: 3}, func(Decision) bool { return false }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled strict scan was masked: %v", err)
+	}
+}
+
+func TestLocalOwnerProofPreservesNestedCancellation(t *testing.T) {
+	f := failedLocalLifecycleFixture(t)
+	plan := f.preview(t, "retire-local-prevention")
+	if _, err := f.store.CommitLocalPreventionDisposition(plan.PlanSHA256, plan.PlanSHA256); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.store.ReadLivenessFailure(f.intake.IncidentKey)
+	if err != nil || len(view.Events) != 1 {
+		t.Fatalf("retired fixture: events=%d err=%v", len(view.Events), err)
+	}
+	if err := f.store.lock(unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	defer f.store.unlock()
+	event := view.Events[0]
+	probe := &cancelAfterChecks{remaining: 100000}
+	storeView := f.store.readView(probe)
+	if err := storeView.verifyEvidence(event.EvidenceSHA256); err != nil {
+		t.Fatal(err)
+	}
+	data, err := storeView.readExact(storeView.evidenceFD, event.EvidenceSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proof localDispositionProof
+	if err := decodeLocalRecord(data, &proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeView.readDispositionIntentLocked(proof.PlanSHA256); err != nil {
+		t.Fatal(err)
+	}
+	checksBeforeNestedReceipt := 100000 - probe.remaining
+	if err := f.store.verifyLocalOwnerDispositionProofLocked(event); err != nil {
+		t.Fatalf("normal owner proof: %v", err)
+	}
+	err = f.store.readView(&cancelAfterChecks{remaining: checksBeforeNestedReceipt + 2}).verifyLocalOwnerDispositionProofLocked(event)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation in nested originating receipt was masked: %v", err)
+	}
+}
+
 func TestPendingLivenessContextPreservesAttemptAndCancels(t *testing.T) {
 	f := beginLocalLifecycleFixture(t)
 	if err := f.store.lock(unix.LOCK_SH); err != nil {

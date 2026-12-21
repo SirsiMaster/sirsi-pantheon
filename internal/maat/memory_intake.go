@@ -716,8 +716,11 @@ func (s *Store) localAttemptSettledLocked(a LivenessWatchAttempt) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	ok, err := decisionEvidenceReadback(j.Path, debt.Decision)
+	ok, err := decisionEvidenceReadbackContext(s.readContextOrBackground(), j.Path, debt.Decision)
 	if err != nil || !ok {
+		if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+			return false, ctxErr
+		}
 		return false, errors.New("maat memory: exact terminal Casebook readback is unavailable")
 	}
 	return true, nil
