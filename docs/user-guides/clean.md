@@ -1,7 +1,7 @@
 # `sirsi clean` — reclaim storage, safely
 
-**One-line:** move the waste your last scan found to the Trash — dry-run by
-default, so the amount you preview is exactly the amount you reclaim.
+**One-line:** preview the waste your last scan found, then move selected items
+to the Trash after confirmation. Sizes are estimates, not measured free space.
 
 `clean` is the apply half of Anubis. `sirsi scan` finds the waste; `sirsi clean`
 removes it. It never scans on its own and never deletes without a preview first.
@@ -10,15 +10,14 @@ removes it. It never scans on its own and never deletes without a preview first.
 
 Reads the findings from your most recent `sirsi scan`, filters them to the items
 that are safe to remove (caches, logs, temp files, stale build artifacts), shows
-you exactly what would go, and — only when you confirm — moves those items to the
+a summary and up to ten target paths, and — only when you confirm — moves selected items to the
 **Trash** (recoverable), not a permanent delete.
 
 Two safety properties are enforced in code, not by convention:
 
-- **Preview matches apply (Rule A1).** The set of items shown in the dry-run is
-  the *identical* set that `--confirm` moves to Trash. `--confirm` cannot widen
-  the scope — the selector that picks targets has no "confirm" input at all, so
-  apply structurally cannot touch anything the preview didn't list.
+- **Preview and apply use the same selection rules (Rule A1).** A later run can
+  read a newer scan, and items can change, disappear, or fail between preview
+  and apply. Review the targets shown for the run you are confirming.
 - **Protected paths are hardcoded.** 25 protected paths (system roots, keychains,
   `.ssh`/`.gnupg`/`.git`, your `~/Desktop`, `~/Documents`, `~/Downloads`, etc.)
   are compiled in and **cannot be overridden** by any flag, config, or input.
@@ -71,15 +70,18 @@ A default preview (dry-run):
   Completed in 1ms
 
   Cleanable items     28
-  Reclaimable space   1.4 GB
+  Estimated target size   1.4 GB
 
   ── What's Next ──
   sirsi clean --confirm   Apply cleanup (items moved to Trash)
   sirsi scan              Run a fresh scan to update findings
 ```
 
-The `1.4 GB` shown is exactly what `--confirm` will move to Trash — no surprise
-widening.
+The `1.4 GB` shown is an estimate for the selected targets. Moving files to
+Trash does not itself establish that disk space was reclaimed; review Trash
+separately before permanently emptying it. Cleanup reports a partial failure
+and returns a nonzero status if any rule reports an error. Known Git maintenance
+operations that cannot use Trash are excluded from preview and apply.
 
 ## When to use
 
@@ -94,8 +96,9 @@ widening.
   recoverable. Nothing is permanently deleted by `clean`.
 - If a cleanup operation requests Trash and the platform cannot provide it,
   the affected item is left in place rather than permanently deleted.
-- **Every move is logged.** Each action is recorded to the operations ledger; see
-  `sirsi activity` for the audit trail.
+- **Review the result.** `sirsi activity` records cleanup activity, but a
+  recorded path alone does not prove that its move succeeded. Check the result
+  and rescan after a partial failure.
 - **Scan-derived only.** `clean` can only act on paths a scan already surfaced —
   it does not walk the filesystem itself and cannot be pointed at arbitrary paths.
 - **`--only` (advanced).** The `sirsi anubis clean` subcommand adds a repeatable

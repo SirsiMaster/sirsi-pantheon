@@ -352,10 +352,16 @@ func runWeigh(ctx context.Context) error {
 // findings are never auto-cleaned.
 func selectCleanTargets(findings []jackal.Finding, includeCaution bool) []jackal.Finding {
 	var safe, caution []jackal.Finding
+	nonTrash := map[string]bool{"docker_dangling_images": true}
+	for _, rule := range rules.AllRules() {
+		if capability, ok := rule.(interface{ TrashCompatible() bool }); ok && !capability.TrashCompatible() {
+			nonTrash[rule.Name()] = true
+		}
+	}
 	for _, f := range findings {
-		// Docker cannot move images to Trash. Exclude even old saved findings
-		// from both the Trash preview and apply path.
-		if f.RuleName == "docker_dangling_images" {
+		// Exclude persisted findings for known non-Trash operations from both
+		// preview and apply, including scans recorded by older versions.
+		if nonTrash[f.RuleName] {
 			continue
 		}
 		switch f.Severity {
@@ -467,10 +473,8 @@ func runJudge(ctx context.Context) error {
 		findings = append(findings, f)
 	}
 
-	// Scope is governed by --include-caution ONLY (not --confirm), so the preview
-	// (dry-run) and the apply (--confirm) target the IDENTICAL set — the amount
-	// shown is exactly what moves to Trash (Rule A1: preview == apply). The pure
-	// selector has no confirm parameter, so apply structurally cannot widen scope.
+	// The selector does not depend on --confirm. A later invocation may read a
+	// newer scan, and selected files may change or fail before a move completes.
 	target := selectCleanTargets(findings, anubisIncludeCaution)
 	// --only narrows the set to a UI-curated subset. It runs BEFORE the
 	// dry-run/confirm split, so preview and apply target the identical set
@@ -482,7 +486,7 @@ func runJudge(ctx context.Context) error {
 			output.Info("None of the selected paths are cleanable in the latest scan. Run `sirsi scan` to refresh.")
 			return nil
 		}
-		output.Info("No safe findings to clean. Use --include-caution to also target caution items.")
+		output.Info("No findings eligible for Trash cleanup. Use --include-caution to also target caution items.")
 		return nil
 	}
 
@@ -515,7 +519,7 @@ func runJudge(ctx context.Context) error {
 			Duration: time.Since(start),
 		}
 		cr.AddEvidence("Cleanable items", fmt.Sprintf("%d", len(target)))
-		cr.AddEvidence("Reclaimable space", jackal.FormatSize(totalCleanable))
+		cr.AddEvidence("Estimated target size", jackal.FormatSize(totalCleanable))
 		cr.AddNextAction("sirsi clean --confirm", "Apply cleanup (items moved to Trash)")
 		cr.AddNextAction("sirsi scan", "Run a fresh scan to update findings")
 		cr.Render()
@@ -552,26 +556,45 @@ func runJudge(ctx context.Context) error {
 
 	// Inscribe judgment to Stele.
 	stele.Inscribe("anubis", stele.TypeAnubisJudge, "", map[string]string{
-		"cleaned":     fmt.Sprintf("%d", cleanResult.Cleaned),
-		"bytes_freed": fmt.Sprintf("%d", cleanResult.BytesFreed),
-		"skipped":     fmt.Sprintf("%d", cleanResult.Skipped),
+		"cleaned":               fmt.Sprintf("%d", cleanResult.Cleaned),
+		"bytes_target_estimate": fmt.Sprintf("%d", cleanResult.BytesFreed),
+		"skipped":               fmt.Sprintf("%d", cleanResult.Skipped),
+		"errors":                fmt.Sprintf("%d", len(cleanResult.Errors)),
 	})
 
+	cr, outcomeErr := cleanApplyOutcome(cleanResult, time.Since(start))
+	cr.Render()
+	return outcomeErr
+}
+
+// cleanApplyOutcome reports operation results without treating a move to Trash
+// as measured free disk space. Error text may contain sensitive local paths, so
+// the result reports a count rather than copying it into other surfaces.
+func cleanApplyOutcome(result *jackal.CleanResult, duration time.Duration) (*output.CommandResult, error) {
+	summary := fmt.Sprintf("Cleanup processed %d items (%s estimated).", result.Cleaned, jackal.FormatSize(result.BytesFreed))
+	if len(result.Errors) > 0 {
+		summary = fmt.Sprintf("Cleanup incomplete: %d items processed; %d errors.", result.Cleaned, len(result.Errors))
+	}
 	cr := &output.CommandResult{
 		Command:  "sirsi clean",
-		Summary:  fmt.Sprintf("Cleaned %d items. Reclaimed %s.", cleanResult.Cleaned, jackal.FormatSize(cleanResult.BytesFreed)),
-		Duration: time.Since(start),
+		Summary:  summary,
+		Duration: duration,
 	}
-	cr.AddEvidence("Items cleaned", fmt.Sprintf("%d", cleanResult.Cleaned))
-	cr.AddEvidence("Space reclaimed", jackal.FormatSize(cleanResult.BytesFreed))
-	if cleanResult.Skipped > 0 {
-		cr.AddWarning("Skipped %d items (protected or errors)", cleanResult.Skipped)
+	cr.AddEvidence("Items processed", fmt.Sprintf("%d", result.Cleaned))
+	cr.AddEvidence("Estimated target size", jackal.FormatSize(result.BytesFreed))
+	if result.Skipped > 0 {
+		cr.AddWarning("Skipped %d items (protected or errors)", result.Skipped)
+	}
+	if len(result.Errors) > 0 {
+		cr.AddError("%d cleanup errors; details are not included in this result", len(result.Errors))
 	}
 	cr.AddNextAction("sirsi scan", "Verify cleanup with a fresh scan")
 	cr.AddNextAction("sirsi ghosts", "Hunt remaining ghost app residuals")
 	cr.AddNextAction("sirsi diagnose", "Check overall system health")
-	cr.Render()
-	return nil
+	if len(result.Errors) > 0 {
+		return cr, fmt.Errorf("cleanup incomplete: %d errors; review the result and rescan", len(result.Errors))
+	}
+	return cr, nil
 }
 
 func cleanupApplyPaused() bool {

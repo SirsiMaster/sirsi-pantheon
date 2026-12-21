@@ -37,6 +37,26 @@ var repoRoot string
 // SHA on re-run.
 var testStoreDB string
 
+func cleanOutcomeHelperInvocation(args []string, home, fixtureHome string) bool {
+	return home != "" && home == fixtureHome && len(args) == 3 &&
+		args[1] == "-test.run=^TestRunJudgeReturnsErrorForUnknownRule$" && args[2] == "-test.count=1"
+}
+
+func TestCleanOutcomeHelperInvocation(t *testing.T) {
+	exact := []string{"test-binary", "-test.run=^TestRunJudgeReturnsErrorForUnknownRule$", "-test.count=1"}
+	if !cleanOutcomeHelperInvocation(exact, "/tmp/home", "/tmp/home") {
+		t.Fatal("isolated helper invocation was not recognized")
+	}
+	for _, args := range [][]string{{"test-binary"}, {"test-binary", "-test.run=.", "-test.count=1"}, append(exact, "-test.v")} {
+		if cleanOutcomeHelperInvocation(args, "/tmp/home", "/tmp/home") {
+			t.Fatalf("ordinary test selection bypasses setup: %q", args)
+		}
+	}
+	if cleanOutcomeHelperInvocation(exact, "/tmp/one", "/tmp/two") || cleanOutcomeHelperInvocation(exact, "", "") {
+		t.Fatal("mismatched fixture home bypasses setup")
+	}
+}
+
 func TestMain(m *testing.M) {
 	// TestSubmitCommandExitCode (maatsubmit_test.go) re-executes this same
 	// compiled test binary as a subprocess to observe a real os.Exit, via
@@ -45,7 +65,9 @@ func TestMain(m *testing.M) {
 	// each of those subprocess invocations was pure waste (up to 4x per test
 	// run) and, under concurrent build load, a source of spurious timeouts
 	// unrelated to the helper's own logic. Skip straight to m.Run().
-	if os.Getenv("MAAT_SUBMIT_HELPER") == "1" {
+	// The cleanup outcome fixture also re-executes only itself with an isolated
+	// HOME and exercises runJudge directly; it does not use testBinary.
+	if os.Getenv("MAAT_SUBMIT_HELPER") == "1" || cleanOutcomeHelperInvocation(os.Args, os.Getenv("HOME"), os.Getenv("PANTHEON_CLEAN_OUTCOME_FIXTURE_HOME")) {
 		os.Exit(m.Run())
 	}
 

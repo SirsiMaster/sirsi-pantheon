@@ -1,0 +1,2 @@
+- `sirsi clean` reports partial failures and estimated target size without presenting a move to Trash as measured reclaimed disk space.
+- Git maintenance rules refuse Trash-mode requests instead of performing non-reversible Git operations under a Trash-only confirmation.
