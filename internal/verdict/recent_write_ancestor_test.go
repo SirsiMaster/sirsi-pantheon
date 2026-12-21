@@ -69,3 +69,28 @@ func TestRecentWriteAncestorMetadataAndIdentity(t *testing.T) {
 		})
 	}
 }
+
+// An ancestor remains part of the trusted path after it has been opened.
+func TestRecentWriteRejectsAncestorPermissionChangeDuringTraversal(t *testing.T) {
+	root := canonicalTemp(t)
+	ancestor := filepath.Join(root, "observed-ancestor")
+	target := filepath.Join(ancestor, "target")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ancestor, 0700) })
+	changed := false
+	hooks := scanHooks{readDir: func(f *os.File, n int) ([]os.DirEntry, error) {
+		if f.Name() == "target" && !changed {
+			changed = true
+			if err := os.Chmod(ancestor, 0500); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f.ReadDir(n)
+	}}
+	_, err := scanRecent(target, 10, 64, time.Second, hooks)
+	if !changed || err == nil || !strings.Contains(err.Error(), "ancestor changed: observed-ancestor") {
+		t.Fatalf("ancestor mutation not rejected: changed=%v err=%v", changed, err)
+	}
+}

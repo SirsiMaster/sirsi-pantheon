@@ -88,7 +88,8 @@ func scanRecent(path string, maxEntries, maxFDs int, timeout time.Duration, hook
 			return fmt.Errorf("ancestor is not directory: %s", parts[i])
 		}
 		// Ancestors are traversed, not enumerated: unrelated sibling writes can
-		// change their timestamps. Identity is still checked on open and restat.
+		// change their timestamps. Identity and access metadata are checked at
+		// open and restat; restored intermediate changes remain unobservable.
 		child, err := s.openDir(parent, parts[i], before, false)
 		if err != nil {
 			return err
@@ -101,8 +102,8 @@ func scanRecent(path string, maxEntries, maxFDs int, timeout time.Duration, hook
 		if err := s.hooks.statAt(parent, parts[i], &after, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return fmt.Errorf("restat ancestor: %w", err)
 		}
-		if !sameIdentity(before, after) {
-			return fmt.Errorf("ancestor replaced: %s", parts[i])
+		if !sameAncestor(before, after) {
+			return fmt.Errorf("ancestor changed: %s", parts[i])
 		}
 		return nil
 	}
@@ -123,6 +124,9 @@ func (s *recentScanner) checkTime() error {
 func sameIdentity(a, b unix.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
 }
+func sameAncestor(a, b unix.Stat_t) bool {
+	return sameIdentity(a, b) && a.Mode == b.Mode && a.Uid == b.Uid && a.Gid == b.Gid
+}
 func (s *recentScanner) openDir(parent int, name string, expected unix.Stat_t, checkMetadata bool) (*os.File, error) {
 	if s.fds >= s.maxFDs {
 		return nil, fmt.Errorf("recent-write descriptor limit")
@@ -138,7 +142,7 @@ func (s *recentScanner) openDir(parent int, name string, expected unix.Stat_t, c
 		s.closeDir(f)
 		return nil, fmt.Errorf("fstat %s: %w", name, err)
 	}
-	if !sameIdentity(expected, actual) || expected.Mode != actual.Mode || expected.Uid != actual.Uid || expected.Gid != actual.Gid || (checkMetadata && !sameMetadata(expected, actual)) {
+	if !sameAncestor(expected, actual) || (checkMetadata && !sameMetadata(expected, actual)) {
 		s.closeDir(f)
 		return nil, fmt.Errorf("directory changed: %s", name)
 	}
