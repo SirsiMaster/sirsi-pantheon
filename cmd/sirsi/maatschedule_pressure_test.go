@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"strings"
@@ -39,6 +40,15 @@ func TestShouldDeferPressureExit(t *testing.T) {
 			}
 			if !strings.Contains(string(out), tc.want) || strings.Contains(string(out), "panic:") {
 				t.Fatalf("unexpected %s output: %s", tc.mode, out)
+			}
+			if tc.mode == "json" {
+				var result struct {
+					Defer   bool                  `json:"defer"`
+					Current *schedule.Reservation `json:"current"`
+				}
+				if err := json.Unmarshal(out, &result); err != nil || !result.Defer || result.Current != nil {
+					t.Fatalf("pressure JSON must report defer=true and current=null: %+v, %v; output: %s", result, err, out)
+				}
 			}
 		})
 	}
