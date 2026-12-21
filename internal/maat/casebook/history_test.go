@@ -275,7 +275,7 @@ func TestSearchHistoryExactCaseIDFiltersBeforeLinkedQualification(t *testing.T) 
 		if result.Window.Coverage == maat.HistoryCoverageComplete {
 			break
 		}
-		if len(result.View.Cases) != 0 || result.Window.NextCursor == "" || result.Window.NextCursor == query.Cursor {
+		if result.Window.Coverage != maat.HistoryCoveragePartial || len(result.View.Cases) != 0 || result.Window.NextCursor == "" || result.Window.NextCursor == query.Cursor {
 			t.Fatalf("provisional or stalled history: %+v", result)
 		}
 		query.Cursor = result.Window.NextCursor
