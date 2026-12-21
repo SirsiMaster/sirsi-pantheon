@@ -8,6 +8,9 @@ as a fruitless run. Observed durable action still resets prior failure counts.
 The wake loop publishes the report before replacement or retirement; failed
 publication holds both until a subsequent heartbeat succeeds. An existing
 durable provider quota remains the higher-priority lane report and dispatch gate.
+The lane also publishes the time an adopted exit was observed as a separate
+fact; a quota transition cannot erase it in that controller's heartbeat. It
+does not contain or recover an exit status, and is not an outcome ledger.
 This is a wake-loop-local publication barrier: a separately running informer
 has its own scoring and admission and does not wait for that heartbeat. The
 backoff counters are process-local and reset on controller restart.

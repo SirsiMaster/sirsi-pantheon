@@ -1,1 +1,1 @@
-Report an adopted router consumer's unobservable exit as unknown rather than successful, publish it before replacement or retirement, and apply bounded uncertainty backoff. This does not recover its result or close the controller-death dispatch window.
+Report an adopted router consumer's unobservable exit as unknown rather than successful, publish it before replacement or retirement, preserve its observation across quota transitions, and apply bounded uncertainty backoff. This does not recover its result or close the controller-death dispatch window.

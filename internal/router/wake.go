@@ -1484,9 +1484,13 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			return fmt.Errorf("read durable provider quota hold: %w", quotaErr)
 		}
 		if quotaBlocked {
+			if lane.LastOutcome != OutcomeProviderQuota {
+				lane.LastDetail = ""
+			}
 			lane.LastOutcome = OutcomeProviderQuota
 		} else if lane.LastOutcome == OutcomeProviderQuota {
 			lane.LastOutcome = OutcomeNoneYet
+			lane.LastDetail = ""
 		}
 		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
 		if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{
@@ -1613,6 +1617,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			quotaBlocked = quotaBlocked || providerBlocked
 			unknownOutput := run.outputIncomplete
 			if run.done == nil {
+				lane.AdoptedExitObservedAt = time.Now().UTC()
 				if run.acted {
 					fruitless, uncertain = 0, 0
 					lane.LastProgressAt = time.Now().UTC()

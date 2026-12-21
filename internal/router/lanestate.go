@@ -37,7 +37,10 @@ type LaneState struct {
 	QuarantineScope  string    `json:"quarantine_scope,omitempty"` // lane, fabric, or both; absent on older workers
 	HoldUntil        time.Time `json:"hold_until,omitempty"`       // zero = until the condition clears
 	LastProgressAt   time.Time `json:"last_progress_at,omitempty"`
-	PublishedAt      time.Time `json:"published_at,omitempty"`
+	// AdoptedExitObservedAt records an observation, independently of the
+	// current quota verdict or subsequent consumer outcomes. It is not an exit result.
+	AdoptedExitObservedAt time.Time `json:"adopted_exit_observed_at,omitempty"`
+	PublishedAt           time.Time `json:"published_at,omitempty"`
 }
 
 // ClassifyConsumerFailure turns a failed consumer's tail output into one of the
@@ -174,8 +177,14 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 			if d := strings.TrimSpace(l.LastDetail); d != "" {
 				res.ReportSummary = strings.TrimSpace(res.ReportSummary + ": " + trimDetail(d))
 			}
+			if !l.AdoptedExitObservedAt.IsZero() && l.LastOutcome != OutcomeExitUnknown {
+				res.ReportSummary += "; adopted consumer exit status and output unavailable"
+			}
 		}
 		switch {
+		case l != nil && l.LastOutcome == OutcomeProviderQuota:
+			res.Verdict = "PROVIDER_QUOTA"
+			res.Detail = "provider quota blocked; explicit availability evidence required before retry"
 		// A declared-attended lane publishes no consumer ON PURPOSE (its loop never
 		// stands in for the session), so its truth is the attended hold below, not
 		// "no working consumer" — that misread sent SSA's reviews chasing a broken
@@ -186,9 +195,6 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 			if idle != nil {
 				res.Detail += "; " + idleSession(now, idle)
 			}
-		case l != nil && l.LastOutcome == OutcomeProviderQuota:
-			res.Verdict = "PROVIDER_QUOTA"
-			res.Detail = "provider quota blocked; explicit availability evidence required before retry"
 		case l != nil && l.LastOutcome == OutcomeUsageLimit:
 			res.Verdict = VerdictUsageLimit
 			res.Detail = l.LastDetail
@@ -230,9 +236,12 @@ func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Tim
 				res.Detail += " (last run made progress " + ago(now, l.LastProgressAt) + ")"
 			case l.LastOutcome == OutcomeExitUnknown:
 				res.Detail += " (adopted consumer exit status and output unavailable)"
-			case l.LastOutcome == OutcomeNoneYet:
+			case l.LastOutcome == OutcomeNoneYet && l.AdoptedExitObservedAt.IsZero():
 				res.Detail += " (no consumer run since this loop started: not yet proven)"
 			}
+		}
+		if l != nil && !l.AdoptedExitObservedAt.IsZero() && !strings.Contains(res.Detail, "adopted consumer exit status and output unavailable") {
+			res.Detail += "; adopted consumer exit status and output unavailable"
 		}
 	case stale != nil:
 		res.Verdict, res.Thread = VerdictUnreachable, stale.ThreadID
