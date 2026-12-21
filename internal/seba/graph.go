@@ -3,9 +3,9 @@ package seba
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"time"
 
@@ -56,6 +56,7 @@ type InfraGraph struct {
 	Hostname    string `json:"hostname"`
 	Platform    string `json:"platform"`
 	inscribe    func(string, string, string, map[string]string)
+	writeHTML   func(string, string) error
 }
 
 // NodeColors maps node types to display colors.
@@ -384,23 +385,28 @@ document.getElementById('sta').innerHTML=
 </html>`, g.Hostname, g.Hostname, g.Platform, g.GeneratedAt,
 		string(graphJSON), colorsJSON)
 
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("create dir: %w", err)
+	writeHTML := g.writeHTML
+	if writeHTML == nil {
+		writeHTML = writeLocalHTML
 	}
-	if err := os.WriteFile(outputPath, []byte(html), 0644); err != nil {
-		return err
+	renderErr := writeHTML(outputPath, html)
+	if renderErr != nil && !errors.Is(renderErr, errHTMLInstalledCleanup) {
+		return renderErr
 	}
 	inscribe := g.inscribe
 	if inscribe == nil {
 		inscribe = stele.Inscribe
 	}
-	inscribe("seba", stele.TypeSebaRender, "", map[string]string{
+	data := map[string]string{
 		"nodes":  fmt.Sprintf("%d", len(g.Nodes)),
 		"edges":  fmt.Sprintf("%d", len(g.Edges)),
 		"output": outputPath,
-	})
-	return nil
+	}
+	if renderErr != nil {
+		data["cleanup"] = "failed"
+	}
+	inscribe("seba", stele.TypeSebaRender, "", data)
+	return renderErr
 }
 
 func mustJSON(v interface{}) string {

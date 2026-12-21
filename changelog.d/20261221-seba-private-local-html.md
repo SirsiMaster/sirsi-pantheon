@@ -1,3 +1,3 @@
 ### Fixed
 
-- Seba's local HTML output is generated with owner-only POSIX file permissions and replaces the final pathname without following a pre-existing output symlink. Existing directory trust and platform ACLs still apply.
+- On macOS, Seba's local HTML renderers secure an empty staging directory, clear inherited ACLs before writing, request mode 0600, and replace the final path without following existing links. The output directory must be trusted.

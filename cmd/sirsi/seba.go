@@ -260,7 +260,6 @@ func runSebaScan(cmd *cobra.Command, args []string) error {
 	// Render HTML if requested
 	if sebaFormat == "html" {
 		htmlPath := filepath.Join(".pantheon", "infra-map.html")
-		_ = os.MkdirAll(filepath.Dir(htmlPath), 0755)
 		if err := graph.RenderHTML(htmlPath); err != nil {
 			return fmt.Errorf("render HTML: %w", err)
 		}

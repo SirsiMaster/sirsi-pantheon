@@ -51,6 +51,15 @@ the page loads Mermaid and fonts from CDNs. Some diagrams contain local machine
 details, so review the output before sharing it. The command does not write to
 the project's public `docs` tree.
 
+On macOS, the renderer secures an empty staging directory before creating the
+output file, removes inherited ACLs, and requests POSIX mode 0600 before writing.
+It fails if those steps fail. The output directory and its ancestors must be
+trusted. A successful rewrite replaces the output as a new file, without
+preserving links or ACLs from the old file. Windows access depends on inherited
+ACLs, which this command does not qualify. Old copies and already-open files
+keep their existing permissions. The diagram page loads third-party JavaScript,
+which can access page contents; the viewer is not an offline privacy boundary.
+
 ### Project registry
 ```bash
 sirsi seba book               # List git repos in current directory
