@@ -107,6 +107,22 @@ func TestGemmaStatusMarkerUnknownDoesNotProbe(t *testing.T) {
 	}
 }
 
+func TestGemmaStatusNonRegularMarkerIsUnknown(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "Library", "LaunchAgents", "ai.sirsi.gemma-broker.plist.quarantined")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	present, gotPath, markerErr := gemmaStatusMarker(home)
+	probed := false
+	var out bytes.Buffer
+	err := gemmaServeStatusWith(&out, home, true, false, present, gotPath, markerErr, func(string) string { probed = true; return "" }, func(string) {})
+	var got gemmaServiceStatus
+	if err != nil || markerErr == nil || json.Unmarshal(out.Bytes(), &got) != nil || got.State != "quarantine_marker_unknown" || probed {
+		t.Fatalf("status=%s markerErr=%v probed=%t err=%v", out.String(), markerErr, probed, err)
+	}
+}
+
 func TestGemmaStatusProbeDoesNotFollowRedirect(t *testing.T) {
 	redirected := false
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected = true; w.WriteHeader(http.StatusOK) }))

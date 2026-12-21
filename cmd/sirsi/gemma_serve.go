@@ -134,6 +134,11 @@ type gemmaServiceStatus struct {
 }
 
 func gemmaServeStatus(w io.Writer, home string, asJSON, syncPID bool) error {
+	present, path, err := gemmaStatusMarker(home)
+	return gemmaServeStatusWith(w, home, asJSON, syncPID, present, path, err, gemmaStatusServerBase, liveness.SyncGemmaPidFile)
+}
+
+func gemmaStatusMarker(home string) (bool, string, error) {
 	path := filepath.Join(home, "Library", "LaunchAgents", setup.GemmaBrokerLabel+".plist.quarantined")
 	st, err := os.Lstat(path)
 	present := err == nil
@@ -143,7 +148,7 @@ func gemmaServeStatus(w io.Writer, home string, asJSON, syncPID bool) error {
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
-	return gemmaServeStatusWith(w, home, asJSON, syncPID, present, path, err, gemmaStatusServerBase, liveness.SyncGemmaPidFile)
+	return present, path, err
 }
 
 func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined bool, quarantinePath string, markerErr error, findBase func(string) string, sync func(string)) error {
