@@ -1,1 +1,0 @@
-Anubis path verdicts now warn that tool-wide cleaner scope is unverified instead of presenting a cleaner command as authorized. A path verdict does not assess sibling data or configured tool scope. Help describes the bounded recent-write scan, its incomplete-traversal refusal, and the limits of a go verdict.

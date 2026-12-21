@@ -1,5 +1,14 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.214 release candidate
+
+- Label incomplete-output wake logs as scoring decisions and include the observed consumer PID.
+- Anubis path verdicts now warn that tool-wide cleaner scope is unverified instead of presenting a cleaner command as authorized. A path verdict does not assess sibling data or configured tool scope. Help describes the bounded recent-write scan, its incomplete-traversal refusal, and the limits of a go verdict.
+- Fix Anubis advisory recent-write checks to scan descendants and refuse incomplete scans, including errors, nested links and resource limits. This remains advisory and does not authenticate owner decisions or execute cleanup.
+- Harden the advisory recent-write scan with bounded descriptor-relative no-follow traversal on macOS and Linux, refusing incomplete scans and detected mutations. Unsupported platforms refuse; metadata observation is not a filesystem snapshot or proof of concurrent safety.
+- Add a read-only `sirsi menubar inspect` command to observe local launch agents, disabled overrides, and quarantine state. Bound launchctl output and report timeouts and cancellation without exposing command errors. Observations are non-atomic and do not prove that the interface is responsive.
+- feat(maat): Show recorded disk-growth advisory measurements and evidence in native case details and the dashboard. The browser directs users to the CLI receipt when an integer cannot be represented exactly; this does not schedule scans or authorize cleanup. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.
+
 ## 2026-12-20 — v0.24.213 release candidate
 
 - Log incomplete consumer output in each wake lane so operators can count occurrences over time.

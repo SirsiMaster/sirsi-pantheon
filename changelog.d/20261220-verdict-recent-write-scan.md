@@ -1,1 +1,0 @@
-Fix Anubis advisory recent-write checks to scan descendants and refuse incomplete scans, including errors, nested links and resource limits. This remains advisory and does not authenticate owner decisions or execute cleanup.
