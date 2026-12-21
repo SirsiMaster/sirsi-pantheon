@@ -1,0 +1,1 @@
+- Document the unbound cleanup owner-reference flaw and add isolated, non-authoritative decision-contract fixtures; production authorization remains unchanged pending an approved contract and safe migration.
