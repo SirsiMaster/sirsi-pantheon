@@ -128,7 +128,8 @@ func itoa(n int) string {
 }
 
 func TestScanFlagsAndPasses(t *testing.T) {
-	if got := scan("x.go", "dial 100.100.1.2:22"); len(got) != 1 {
+	// built at run time: this file is scanned too and must not contain a literal outside the fixture block
+	if got := scan("x.go", "dial 100."+"100.1.2:22"); len(got) != 1 {
 		t.Fatalf("a tailnet address must be flagged: %v", got)
 	}
 	if got := scan("x_test.go", "dial 100.64.0.1:22"); len(got) != 0 {
@@ -137,10 +138,10 @@ func TestScanFlagsAndPasses(t *testing.T) {
 	if got := scan("x.go", "dial 100.64.0.1:22"); len(got) != 1 {
 		t.Fatalf("a fixture-range address outside a test file must be flagged: %v", got)
 	}
-	if got := scan("x_test.go", "dial 100.101.0.1"); len(got) != 1 {
+	if got := scan("x_test.go", "dial 100."+"101.0.1"); len(got) != 1 {
 		t.Fatalf("a test may only use the fixture block: %v", got)
 	}
-	if got := scan("x.go", "net 100.64.0.0/10 and 10.0.0.1 and 100.200.1.1"); len(got) != 0 {
+	if got := scan("x.go", "net 100.64.0.0/10 and 10.0.0.1 and 100."+"200.1.1"); len(got) != 0 {
 		t.Fatalf("CIDR notation, other ranges and non-CGNAT 100.x are not findings: %v", got)
 	}
 	if got := scan("x.go", "/Users/example/x"); len(got) != 0 {
