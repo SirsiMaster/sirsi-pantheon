@@ -32,6 +32,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify release commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
