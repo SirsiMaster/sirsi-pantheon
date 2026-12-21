@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -68,7 +67,7 @@ func TestMaatHistoryHTTPBoundedOlderLinkedMatch(t *testing.T) {
 			url += "&cursor=" + cursor
 		}
 		rec := httptest.NewRecorder()
-		s.apiMaatCasebook(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		s.apiMaatCasebook(rec, casebookRequest(url))
 		if rec.Code != 200 {
 			t.Fatalf("history status=%d body=%s", rec.Code, rec.Body.String())
 		}
@@ -106,7 +105,7 @@ func TestMaatHistoryHTTPRejectsBeforeProducerAndHonorsCancellation(t *testing.T)
 	}})
 	for _, query := range []string{"limit=0", "limit=1&limit=2", "q=a&query=b", "scope=bad", "cursor=bad", "status=unknown", "future=ignored"} {
 		rec := httptest.NewRecorder()
-		s.apiMaatCasebook(rec, httptest.NewRequest(http.MethodGet, "/api/maat/casebook?"+query, nil))
+		s.apiMaatCasebook(rec, casebookRequest("/api/maat/casebook?"+query))
 		if rec.Code != 400 {
 			t.Fatalf("%s status=%d", query, rec.Code)
 		}
@@ -117,7 +116,7 @@ func TestMaatHistoryHTTPRejectsBeforeProducerAndHonorsCancellation(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rec := httptest.NewRecorder()
-	s.apiMaatCasebook(rec, httptest.NewRequest(http.MethodGet, "/api/maat/casebook", nil).WithContext(ctx))
+	s.apiMaatCasebook(rec, casebookRequest("/api/maat/casebook").WithContext(ctx))
 	if rec.Code != 408 || !strings.Contains(rec.Body.String(), "read_cancelled") { //nolint:misspell // Assert the existing wire identifier exactly.
 		t.Fatalf("cancellation=%d %s", rec.Code, rec.Body.String())
 	}
@@ -127,7 +126,7 @@ func TestMaatHistoryHTTPSnapshotChangeIsNotCompleteEmpty(t *testing.T) {
 		return casebook.HistorySearchResult{}, maat.ErrHistorySnapshotChanged
 	}})
 	rec := httptest.NewRecorder()
-	s.apiMaatCasebook(rec, httptest.NewRequest(http.MethodGet, "/api/maat/casebook", nil))
+	s.apiMaatCasebook(rec, casebookRequest("/api/maat/casebook"))
 	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "snapshot_changed") || strings.Contains(rec.Body.String(), `"cases":[]`) {
 		t.Fatalf("drift disguised as empty: %d %s", rec.Code, rec.Body.String())
 	}
@@ -147,7 +146,7 @@ func TestMaatKnowledgeHTTPReadModesAndMalformedRefusal(t *testing.T) {
 			query += "&id=" + id
 		}
 		rec := httptest.NewRecorder()
-		s.apiMaatKnowledge(rec, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge"+query, nil))
+		s.apiMaatKnowledge(rec, knowledgeRequest("/api/maat/knowledge"+query))
 		if rec.Code != 200 || selected.Mode != mode {
 			t.Fatalf("mode=%s response=%d", mode, rec.Code)
 		}
@@ -155,7 +154,7 @@ func TestMaatKnowledgeHTTPReadModesAndMalformedRefusal(t *testing.T) {
 	before := reads
 	for _, query := range []string{"mode=write", "mode=detail&id=bad", "mode=detail&id=" + id + "&q=discarded", "history=1", "revision=-1", "cursor=e30", "source=claude&source=other"} {
 		rec := httptest.NewRecorder()
-		s.apiMaatKnowledge(rec, httptest.NewRequest(http.MethodGet, "/api/maat/knowledge?"+query, nil))
+		s.apiMaatKnowledge(rec, knowledgeRequest("/api/maat/knowledge?"+query))
 		if rec.Code != 400 {
 			t.Fatalf("invalid query accepted=%s status=%d", query, rec.Code)
 		}

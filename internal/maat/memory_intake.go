@@ -118,7 +118,7 @@ func (s *Store) RunLivenessWatchDirectAttempt(attempt LivenessWatchAttempt,
 		s.unlock()
 		return completed, nil
 	}
-	if _, err := readExact(s.attemptsFD, attempt.ID+".invocation-v1.json"); err == nil {
+	if _, err := s.readExact(s.attemptsFD, attempt.ID+".invocation-v1.json"); err == nil {
 		s.unlock()
 		return LivenessDirectResult{}, errors.New("maat memory: invocation already claimed; inspect retained completion or unknown action, never replay")
 	} else if !errors.Is(err, unix.ENOENT) {
@@ -218,7 +218,7 @@ func (s *Store) verifyStartedAttemptLocked(attempt LivenessWatchAttempt) error {
 	if validateLivenessAttempt(attempt, attempt.ID, s.storeUUID) != nil || !validUUID(s.storeUUID) {
 		return errors.New("maat memory: attempt does not bind initialized local custody")
 	}
-	data, err := readExact(s.attemptsFD, attempt.ID+".started.json")
+	data, err := s.readExact(s.attemptsFD, attempt.ID+".started.json")
 	if err != nil {
 		return err
 	}
@@ -327,7 +327,7 @@ func (s *Store) RememberLivenessFailure(id string) (FailureIntakeReceipt, error)
 		}
 		return existing, nil
 	} else if !errors.Is(err, unix.ENOENT) {
-		data, readErr := readExact(s.attemptsFD, id+".intake-v1.json")
+		data, readErr := s.readExact(s.attemptsFD, id+".intake-v1.json")
 		if readErr != nil || s.verifyCommittedBytes("attempts", id+".intake-v1.json", data) == nil {
 			return FailureIntakeReceipt{}, err
 		}
@@ -395,7 +395,7 @@ func (s *Store) readFailureIntakeLocked(id string) (FailureIntakeReceipt, error)
 		return r, errors.New("maat memory: ineligible failure claimed active status")
 	}
 	if r.Disposition == "active-linked" {
-		introduction, err := readExact(s.incidentFD, r.IncidentKey+".json")
+		introduction, err := s.readExact(s.incidentFD, r.IncidentKey+".json")
 		if err != nil {
 			return r, err
 		}
@@ -408,7 +408,7 @@ func (s *Store) readFailureIntakeLocked(id string) (FailureIntakeReceipt, error)
 		}
 		if r.OccurrenceKey != initialKey {
 			leaf := r.OccurrenceKey + ".json"
-			data, err := readExact(s.transitionFD, leaf)
+			data, err := s.readExact(s.transitionFD, leaf)
 			if err != nil {
 				return r, err
 			}
@@ -428,7 +428,7 @@ func (s *Store) verifyLocalFailureProofLocked(digest string) error {
 	if err := s.verifyEvidence(digest); err != nil {
 		return err
 	}
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return err
 	}
@@ -470,7 +470,7 @@ func (s *Store) writeLocalAttemptLocked(leaf string, value any) error {
 	return s.createOrVerify("attempts", s.attemptsFD, leaf, data)
 }
 func (s *Store) readLocalAttemptLocked(leaf string, value any) error {
-	data, err := readExact(s.attemptsFD, leaf)
+	data, err := s.readExact(s.attemptsFD, leaf)
 	if err != nil {
 		return err
 	}
@@ -576,7 +576,7 @@ func (s *Store) ReconcileLivenessWatchCompletion(id string) (LivenessDirectResul
 	if err := s.readLocalAttemptLocked(id+".invocation-v1.json", &claim); err != nil {
 		return LivenessDirectResult{}, err
 	}
-	witnessBytes, err := readExact(s.attemptsFD, id+".completion-v1.json")
+	witnessBytes, err := s.readExact(s.attemptsFD, id+".completion-v1.json")
 	if err != nil {
 		return LivenessDirectResult{}, err
 	}
@@ -623,7 +623,7 @@ func (s *Store) CloseLivenessWatchBeforeInvocation(a LivenessWatchAttempt, obser
 		s.unlock()
 		return LivenessDirectResult{}, err
 	}
-	if _, err := readExact(s.attemptsFD, a.ID+".invocation-v1.json"); err == nil {
+	if _, err := s.readExact(s.attemptsFD, a.ID+".invocation-v1.json"); err == nil {
 		s.unlock()
 		return LivenessDirectResult{}, errors.New("maat memory: invocation already claimed; no non-invocation assertion is possible")
 	} else if !errors.Is(err, unix.ENOENT) {
@@ -651,7 +651,7 @@ func (s *Store) validateCompletionBindingsLocked(c LivenessCompletion, a Livenes
 	if validateLivenessAttempt(a, a.ID, s.storeUUID) != nil || a.CompletionProtocolVersion != 1 || c.Schema != localCompletionSchema || c.StoreUUID != s.storeUUID || c.AttemptID != a.ID || c.AttemptSHA256 != aDigest || c.ActionManifestSHA256 != a.ActionManifestSHA256 || c.PreflightReceiptSHA256 != a.PreflightReceiptSHA256 || c.Producer != localWatchProducer || c.Scope != localWatchScope() || c.OwnerUID != a.Manifest.UID || c.Host != claim.Host || c.Host == "" || len(c.Host) > 256 || c.ManagedLabel != a.Manifest.ManagedLabel || c.TargetPlistPath != a.Manifest.TargetPlistPath || c.ExpectedPlistSHA256 != a.Manifest.ExpectedPlistSHA256 || claim.Schema != "sirsi.maat.liveness-invocation.v1" || claim.StoreUUID != s.storeUUID || claim.AttemptID != a.ID || claim.AttemptSHA256 != aDigest || claim.StartedAtUTC.Before(a.StartedAtUTC) || c.RecordedAtUTC.Before(claim.StartedAtUTC) {
 		return errors.New("maat memory: completion does not bind the exact invocation and target")
 	}
-	bytes, err := readExact(s.evidenceFD, c.PreflightReceiptSHA256)
+	bytes, err := s.readExact(s.evidenceFD, c.PreflightReceiptSHA256)
 	if err != nil {
 		return err
 	}
@@ -716,8 +716,11 @@ func (s *Store) localAttemptSettledLocked(a LivenessWatchAttempt) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	ok, err := decisionEvidenceReadback(j.Path, debt.Decision)
+	ok, err := decisionEvidenceReadbackContext(s.readContextOrBackground(), j.Path, debt.Decision)
 	if err != nil || !ok {
+		if ctxErr := s.readContextOrBackground().Err(); ctxErr != nil {
+			return false, ctxErr
+		}
 		return false, errors.New("maat memory: exact terminal Casebook readback is unavailable")
 	}
 	return true, nil
@@ -742,7 +745,10 @@ func (s *Store) validateLocalAttemptNamespaceLocked(names []string, started map[
 					return err
 				}
 				var actual LocalPreventionDispositionReceipt
-				if err := s.readLocalAttemptLocked(name, &actual); err != nil || digestEqual(actual, expected) != nil {
+				if err := s.readLocalAttemptLocked(name, &actual); err != nil {
+					return fmt.Errorf("maat memory: read local disposition completion: %w", err)
+				}
+				if digestEqual(actual, expected) != nil {
 					return errors.New("maat memory: invalid local disposition completion")
 				}
 			}
@@ -826,7 +832,7 @@ func (s *Store) ReconcileLivenessWatchData() error {
 	if err := s.lock(unix.LOCK_SH); err != nil {
 		return err
 	}
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		s.unlock()
 		return err

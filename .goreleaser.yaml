@@ -82,6 +82,7 @@ archives:
       - LICENSE
       - README.md
       - CHANGELOG.md
+      - internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt
       - configs/default_rules.yaml
       - configs/example_policy.yaml
       - configs/workspace_template.yaml
@@ -98,6 +99,9 @@ nfpms:
       - deb
       - rpm
     bindir: /usr/local/bin
+    contents:
+      - src: internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt
+        dst: /usr/share/doc/sirsi-pantheon/THIRD-PARTY-NOTICES.txt
 
 brews:
   - name: sirsi-pantheon

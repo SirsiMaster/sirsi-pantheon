@@ -1,6 +1,7 @@
 package maat
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -253,20 +254,34 @@ func (s *Store) PendingLivenessWatchAttempt() (LivenessWatchAttempt, error) {
 }
 
 func (s *Store) pendingLivenessWatchAttemptLocked() (LivenessWatchAttempt, error) {
-	if _, err := s.verifyWriteJournal(); err != nil {
+	return s.pendingLivenessWatchAttemptLockedContext(s.readContextOrBackground())
+}
+
+func (s *Store) pendingLivenessWatchAttemptLockedContext(ctx context.Context) (LivenessWatchAttempt, error) {
+	if _, err := s.verifyWriteJournalAllowContext(ctx, ""); err != nil {
 		return LivenessWatchAttempt{}, fmt.Errorf("maat memory: attempt history is unverifiable: %w", err)
 	}
-	return s.pendingLivenessWatchAttemptRowsLocked()
+	return s.pendingLivenessWatchAttemptRowsLockedContext(ctx)
 }
 
 func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, error) {
-	names, err := readDirectoryNames(s.attemptsFD)
+	return s.pendingLivenessWatchAttemptRowsLockedContext(s.readContextOrBackground())
+}
+
+// Nested typed-record validators remain synchronous; cancellation is
+// cooperative between records and cannot interrupt an individual syscall.
+func (s *Store) pendingLivenessWatchAttemptRowsLockedContext(ctx context.Context) (LivenessWatchAttempt, error) {
+	s = s.readView(ctx)
+	names, err := readDirectoryNamesContext(ctx, s.attemptsFD)
 	if err != nil {
 		return LivenessWatchAttempt{}, err
 	}
 	started := map[string]LivenessWatchAttempt{}
 	outcomes := map[string]LivenessWatchOutcome{}
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		switch {
 		case isDiagnosticRecordLeaf(name):
 			if err := s.validateDiagnosticRecordLeafLocked(name); err != nil {
@@ -277,7 +292,7 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 			if !validUUID(id) {
 				return LivenessWatchAttempt{}, errors.New("maat memory: malformed liveness-watch attempt namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := readExactContext(ctx, s.attemptsFD, name)
 			if err != nil {
 				return LivenessWatchAttempt{}, err
 			}
@@ -291,7 +306,7 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 			if !validUUID(id) {
 				return LivenessWatchAttempt{}, errors.New("maat memory: malformed liveness-watch outcome namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := readExactContext(ctx, s.attemptsFD, name)
 			if err != nil {
 				return LivenessWatchAttempt{}, err
 			}
@@ -316,6 +331,9 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 	}
 	var pending *LivenessWatchAttempt
 	for id, attempt := range started {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		if outcome, ok := outcomes[id]; ok {
 			if err := validateLivenessOutcome(outcome, attempt); err != nil {
 				return LivenessWatchAttempt{}, err
@@ -341,9 +359,15 @@ func (s *Store) pendingLivenessWatchAttemptRowsLocked() (LivenessWatchAttempt, e
 		pending = &attempt
 	}
 	for id := range outcomes {
+		if err := ctx.Err(); err != nil {
+			return LivenessWatchAttempt{}, err
+		}
 		if _, ok := started[id]; !ok {
 			return LivenessWatchAttempt{}, errors.New("maat memory: outcome has no matching attempt")
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return LivenessWatchAttempt{}, err
 	}
 	if pending == nil {
 		return LivenessWatchAttempt{}, ErrNoIncompleteLivenessWatchAttempt
@@ -439,7 +463,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 	if _, err := s.verifyWriteJournal(); err != nil {
 		return nil, fmt.Errorf("maat memory: projection history is unverifiable: %w", err)
 	}
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +483,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 			if !validUUID(id) {
 				return nil, errors.New("maat memory: malformed projection namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := s.readExact(s.attemptsFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -467,7 +491,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 			if err := json.Unmarshal(data, &debt); err != nil || debt.Attempt.ID != id || validateLivenessProjectionDebt(debt, s.storeUUID) != nil {
 				return nil, errors.New("maat memory: invalid liveness-watch projection debt")
 			}
-			attemptBytes, err := readExact(s.attemptsFD, id+".started.json")
+			attemptBytes, err := s.readExact(s.attemptsFD, id+".started.json")
 			if err != nil {
 				return nil, errors.New("maat memory: projection debt has no durable attempt")
 			}
@@ -475,7 +499,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 			if err := json.Unmarshal(attemptBytes, &attempt); err != nil || digestEqual(attempt, debt.Attempt) != nil {
 				return nil, errors.New("maat memory: projection debt attempt readback differs")
 			}
-			if outcomeBytes, outcomeErr := readExact(s.attemptsFD, id+".outcome.json"); outcomeErr == nil {
+			if outcomeBytes, outcomeErr := s.readExact(s.attemptsFD, id+".outcome.json"); outcomeErr == nil {
 				var outcome LivenessWatchOutcome
 				if json.Unmarshal(outcomeBytes, &outcome) != nil || digestEqual(outcome, debt.Outcome) != nil {
 					return nil, errors.New("maat memory: projection debt outcome readback differs")
@@ -489,7 +513,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 			if !validUUID(id) {
 				return nil, errors.New("maat memory: malformed projection receipt namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := s.readExact(s.attemptsFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -505,7 +529,7 @@ func (s *Store) pendingLivenessWatchProjectionsLocked() ([]LivenessWatchProjecti
 		if !ok {
 			return nil, errors.New("maat memory: projection receipt has no matching debt")
 		}
-		outcomeBytes, err := readExact(s.attemptsFD, id+".outcome.json")
+		outcomeBytes, err := s.readExact(s.attemptsFD, id+".outcome.json")
 		if err != nil {
 			return nil, errors.New("maat memory: completed projection receipt has no durable outcome")
 		}
@@ -539,7 +563,7 @@ func (s *Store) MarkLivenessWatchProjectionReadBack(debt LivenessWatchProjection
 	if err != nil || !sameProjectionDebt(stored, debt) {
 		return errors.New("maat memory: liveness-watch projection debt is missing or changed")
 	}
-	outcomeBytes, err := readExact(s.attemptsFD, debt.Attempt.ID+".outcome.json")
+	outcomeBytes, err := s.readExact(s.attemptsFD, debt.Attempt.ID+".outcome.json")
 	if err != nil {
 		return errors.New("maat memory: projection outcome is not durably recorded")
 	}
@@ -553,7 +577,7 @@ func (s *Store) MarkLivenessWatchProjectionReadBack(debt LivenessWatchProjection
 		return err
 	}
 	name := debt.Attempt.ID + ".projection-receipt.json"
-	if existing, err := readExact(s.attemptsFD, name); err == nil {
+	if existing, err := s.readExact(s.attemptsFD, name); err == nil {
 		var prior LivenessWatchProjectionReceipt
 		if json.Unmarshal(existing, &prior) != nil || prior.Schema != receipt.Schema || prior.AttemptID != receipt.AttemptID || prior.DebtSHA256 != receipt.DebtSHA256 || prior.JournalKey != receipt.JournalKey || prior.ReadBackAtUTC.IsZero() {
 			return errors.New("maat memory: existing projection receipt differs")
@@ -577,7 +601,7 @@ func (s *Store) readLivenessWatchProjectionLocked(id string) (LivenessWatchProje
 	if !validUUID(id) {
 		return LivenessWatchProjectionDebt{}, errors.New("maat memory: invalid projection attempt ID")
 	}
-	data, err := readExact(s.attemptsFD, id+".projection.json")
+	data, err := s.readExact(s.attemptsFD, id+".projection.json")
 	if err != nil {
 		return LivenessWatchProjectionDebt{}, err
 	}
@@ -585,7 +609,7 @@ func (s *Store) readLivenessWatchProjectionLocked(id string) (LivenessWatchProje
 	if err := json.Unmarshal(data, &debt); err != nil || validateLivenessProjectionDebt(debt, s.storeUUID) != nil {
 		return LivenessWatchProjectionDebt{}, errors.New("maat memory: invalid liveness-watch projection debt")
 	}
-	attemptBytes, err := readExact(s.attemptsFD, id+".started.json")
+	attemptBytes, err := s.readExact(s.attemptsFD, id+".started.json")
 	if err != nil {
 		return LivenessWatchProjectionDebt{}, errors.New("maat memory: projection debt has no durable attempt")
 	}

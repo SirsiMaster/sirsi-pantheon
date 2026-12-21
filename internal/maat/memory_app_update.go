@@ -284,7 +284,7 @@ func (s *Store) pendingAppUpdateAttemptLocked() (AppUpdateAttempt, error) {
 	} else if !errors.Is(err, ErrNoIncompleteLivenessWatchAttempt) {
 		return AppUpdateAttempt{}, fmt.Errorf("maat memory: shared liveness history is unverifiable: %w", err)
 	}
-	names, err := readDirectoryNames(s.attemptsFD)
+	names, err := s.readDirectoryNames(s.attemptsFD)
 	if err != nil {
 		return AppUpdateAttempt{}, err
 	}
@@ -297,7 +297,7 @@ func (s *Store) pendingAppUpdateAttemptLocked() (AppUpdateAttempt, error) {
 			if !validUUID(id) {
 				return AppUpdateAttempt{}, errors.New("maat memory: malformed whole-app update attempt namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := s.readExact(s.attemptsFD, name)
 			if err != nil {
 				return AppUpdateAttempt{}, err
 			}
@@ -311,7 +311,7 @@ func (s *Store) pendingAppUpdateAttemptLocked() (AppUpdateAttempt, error) {
 			if !validUUID(id) {
 				return AppUpdateAttempt{}, errors.New("maat memory: malformed whole-app update outcome namespace")
 			}
-			data, err := readExact(s.attemptsFD, name)
+			data, err := s.readExact(s.attemptsFD, name)
 			if err != nil {
 				return AppUpdateAttempt{}, err
 			}
@@ -529,7 +529,7 @@ func (s *Store) recoverPreparedAppUpdateWritesLocked() error {
 	if s == nil || s.writesFD < 0 {
 		return errors.New("maat memory: store is closed")
 	}
-	names, err := readDirectoryNames(s.writesFD)
+	names, err := s.readDirectoryNames(s.writesFD)
 	if err != nil {
 		return err
 	}
@@ -541,7 +541,7 @@ func (s *Store) recoverPreparedAppUpdateWritesLocked() error {
 		if !validDigest(key) {
 			return errors.New("maat memory: malformed prepared write record")
 		}
-		data, err := readExact(s.writesFD, name)
+		data, err := s.readExact(s.writesFD, name)
 		if err != nil {
 			return err
 		}
@@ -564,12 +564,12 @@ func (s *Store) recoverPreparedAppUpdateWritesLocked() error {
 		if !validUUID(id) {
 			return errors.New("maat memory: malformed prepared app-update attempt identity")
 		}
-		if _, err := readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
+		if _, err := s.readExact(s.writesFD, intent.Key+".committed.json"); err == nil {
 			continue
 		} else if !errors.Is(err, unix.ENOENT) {
 			return err
 		}
-		leaf, err := readExact(s.attemptsFD, intent.Leaf)
+		leaf, err := s.readExact(s.attemptsFD, intent.Leaf)
 		if errors.Is(err, unix.ENOENT) {
 			continue
 		}
@@ -586,7 +586,7 @@ func (s *Store) recoverPreparedAppUpdateWritesLocked() error {
 				return errors.New("maat memory: prepared app-update attempt is not a valid typed record")
 			}
 		} else {
-			started, err := readExact(s.attemptsFD, id+".app-update-started.json")
+			started, err := s.readExact(s.attemptsFD, id+".app-update-started.json")
 			if err != nil {
 				return errors.New("maat memory: prepared app-update outcome has no exact started attempt")
 			}

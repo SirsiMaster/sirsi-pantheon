@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>𓇽 Seba — The Star Map | Sirsi Pantheon</title>
-<meta name="description" content="Architectural diagrams generated from live project analysis by Seba, the Pantheon mapping engine.">
+<meta name="description" content="Historical architecture diagram snapshot by Seba, the Pantheon mapping engine.">
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -306,14 +306,14 @@ script[type="text/mermaid"] {
     </div>
 <div class="nav-category">
       <div class="nav-cat-label">🖥️ System</div>
-      <a class="nav-item" data-idx="11" onclick="showDiagram(11)">Apple M1 Max · 10 cores · 32 GB</a>
-      <a class="nav-item" data-idx="12" onclick="showDiagram(12)">15.5/32.0 GB (49%)</a>
-      <a class="nav-item" data-idx="13" onclick="showDiagram(13)">Apple M1 Max (10 cores)</a>
-      <a class="nav-item" data-idx="14" onclick="showDiagram(14)">Apple M1 Max (Apple Metal)</a>
-      <a class="nav-item" data-idx="15" onclick="showDiagram(15)">Top 20 by RSS</a>
-      <a class="nav-item" data-idx="16" onclick="showDiagram(16)">14 Listening</a>
-      <a class="nav-item" data-idx="17" onclick="showDiagram(17)">2 Hosts</a>
-      <a class="nav-item" data-idx="18" onclick="showDiagram(18)">1 Volumes</a>
+      <a class="nav-item" data-idx="11" onclick="showDiagram(11)">System overview (omitted)</a>
+      <a class="nav-item" data-idx="12" onclick="showDiagram(12)">Memory pressure (omitted)</a>
+      <a class="nav-item" data-idx="13" onclick="showDiagram(13)">CPU topology (omitted)</a>
+      <a class="nav-item" data-idx="14" onclick="showDiagram(14)">GPU architecture (omitted)</a>
+      <a class="nav-item" data-idx="15" onclick="showDiagram(15)">Process memory (omitted)</a>
+      <a class="nav-item" data-idx="16" onclick="showDiagram(16)">Network ports (omitted)</a>
+      <a class="nav-item" data-idx="17" onclick="showDiagram(17)">SSH connections (omitted)</a>
+      <a class="nav-item" data-idx="18" onclick="showDiagram(18)">Disk usage (omitted)</a>
     </div>
 <div class="nav-category">
       <div class="nav-cat-label">🔀 Git & Ops</div>
@@ -339,6 +339,7 @@ script[type="text/mermaid"] {
   </div>
 
   <div class="content">
+    <p role="note">Historical diagram snapshot: other views may not reflect current source or runtime. Generate diagrams locally to inspect the current project.</p>
     
     <div class="slide" id="slide-0" data-category="Pantheon" style="display:block">
       <div class="slide-header">
@@ -358,8 +359,8 @@ script[type="text/mermaid"] {
         Thoth["𓁟 Thoth<br/>Memory & Knowledge"]
         Maat["𓆄 Ma'at<br/>Truth & Governance"]
         Isis["𓆄 Isis<br/>The Healer"]
-        Seshat["𓁆 Seshat<br/>The Scribe"]
     end
+    Seshat["𓁆 Seshat<br/>Legacy ingestion adapter"]
 
     subgraph MachineGods["𓀰 Machine Gods — Infrastructure & OS"]
         Horus["𓂀 Horus<br/>The Eye"]
@@ -378,7 +379,7 @@ script[type="text/mermaid"] {
     Maat -->|"weighs"| Isis
     Isis -->|"heals"| Thoth
     Thoth -->|"records"| Net
-    Seshat -->|"bridges"| Thoth
+    Seshat -->|"compatibility input"| Maat
 
     Horus -->|"manifest"| Anubis
     Horus -->|"manifest"| Ka
@@ -419,14 +420,12 @@ script[type="text/mermaid"] {
     Thoth["𓁟 Thoth<br/>Knowledge"]
     Hapi["𓈗 Hapi<br/>Compute"]
     Seba["𓇽 Seba<br/>Mapping"]
-    Seshat["𓁆 Seshat<br/>Scribe"]
 
     Binary --> Anubis
     Binary --> Maat
     Binary --> Thoth
     Binary --> Hapi
     Binary --> Seba
-    Binary --> Seshat
 
     FS[("📁 Filesystem")]
     Git[("🔀 Git History")]
@@ -441,7 +440,6 @@ script[type="text/mermaid"] {
     Hapi --> FS
     Seba --> Network
     Seba --> FS
-    Seshat --> Config
 </script>
     </div>
     <div class="slide" id="slide-2" data-category="Pantheon" style="display:none">
@@ -455,52 +453,36 @@ script[type="text/mermaid"] {
       <h2>𓇽 Memory Architecture — Knowledge Flow</h2>
       <div class="mermaid-viewport" id="viewport-2"></div>
       <script type="text/mermaid" id="mmd-src-2">graph TD
-    subgraph Sources["📥 Knowledge Sources"]
-        Gemini["🤖 Gemini AI Mode"]
-        NotebookLM["📓 NotebookLM"]
-        Antigravity["💎 Antigravity IDE"]
-        GitLog["🔀 Git History"]
+    subgraph Sources["Local compatibility input"]
+        Claude["Claude local records<br/>explicit refresh"]
+        Legacy["Legacy local cache<br/>migration when present"]
     end
-
-    subgraph ThothEngine["𓁟 Thoth — The Memory"]
-        MemoryYAML["memory.yaml<br/>Project Identity"]
-        Journal["journal.md<br/>Auto-Sync Log"]
-        Rules["ANUBIS_RULES.md<br/>Governance Canon"]
+    subgraph Adapter["𓁆 Seshat — compatibility only"]
+        Normalize["Local adapters<br/>normalize source records"]
     end
-
-    subgraph SeshatBridge["𓁆 Seshat — The Bridge"]
-        Extract["Extract Conversations"]
-        Package["Package as Sources"]
-        Inject["Inject as Knowledge Items"]
+    subgraph MaatKnowledge["𓆄 Ma'at — knowledge authority"]
+        Filter["Sensitivity checks<br/>and source coverage"]
+        Archive[("Private local archive<br/>retained knowledge items")]
+        Projection["Bounded read projection<br/>provenance and history"]
     end
-
-    subgraph Storage["💾 Persistent Storage"]
-        KI["Knowledge Items<br/>.gemini/antigravity/knowledge/"]
-        Brain["Brain Logs<br/>.gemini/antigravity/brain/"]
-        DotThoth[".thoth/ Directory"]
+    subgraph Surfaces["Operator surfaces"]
+        CLI["CLI"]
+        MCP["MCP"]
+        Native["Mac app"]
+        Dashboard["Local dashboard"]
     end
-
-    Gemini -->|"Takeout export"| Extract
-    Extract --> Package
-    Package -->|"upload"| NotebookLM
-    NotebookLM -->|"distill"| Inject
-    Inject --> KI
-
-    Antigravity -->|"reads"| KI
-    Antigravity -->|"writes"| Brain
-    GitLog -->|"thoth sync"| Journal
-    GitLog -->|"thoth sync"| MemoryYAML
-
-    KI --> Antigravity
-    DotThoth --- MemoryYAML
-    DotThoth --- Journal
-    DotThoth --- Rules
-
-    style Gemini fill:#4285F4,stroke:#3367D6,color:#fff
-    style NotebookLM fill:#EA4335,stroke:#C5221F,color:#fff
-    style Antigravity fill:#9B59B6,stroke:#8E44AD,color:#fff
-    style KI fill:#1A1A5E,stroke:#C8A951,color:#C8A951
-    style Brain fill:#1A1A5E,stroke:#C8A951,color:#C8A951</script>
+    Thoth["𓁟 Thoth<br/>Separate session memory"]
+    Claude --> Normalize
+    Legacy -->|"migration during explicit refresh"| Filter
+    Normalize --> Filter
+    Filter --> Archive
+    Archive --> Projection
+    Projection --> CLI
+    Projection --> MCP
+    Projection --> Native
+    Projection --> Dashboard
+    TUI["TUI knowledge inspection<br/>not yet wired"]
+    Projection -. "future" .-> TUI</script>
     </div>
     <div class="slide" id="slide-3" data-category="Pantheon" style="display:none">
       <div class="slide-header">
@@ -592,13 +574,13 @@ script[type="text/mermaid"] {
     </div>
     <div class="slide" id="slide-5" data-category="Code Analysis" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">📦 Code Analysis → 𓇽 Module Dependency Map — internal/ Import Graph</span>
+        <span class="breadcrumb">📦 Code Analysis → 𓇽 Module Dependency Map — Historical Top-Level Package Imports</span>
         <div class="slide-actions">
           <span class="slide-counter">6 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(5)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 Module Dependency Map — internal/ Import Graph</h2>
+      <h2>𓇽 Module Dependency Map — Historical Top-Level Package Imports</h2>
       <div class="mermaid-viewport" id="viewport-5"></div>
       <script type="text/mermaid" id="mmd-src-5">graph TD
     subgraph Anubis
@@ -612,10 +594,11 @@ script[type="text/mermaid"] {
         sight["sight"]
         stealth["stealth"]
     end
-    subgraph Ma'at
+    subgraph MaatPillar["Ma'at"]
         isis["isis"]
         maat["maat"]
         scales["scales"]
+        seshat["seshat"]
     end
     subgraph Thoth
         brain["brain"]
@@ -632,11 +615,8 @@ script[type="text/mermaid"] {
         scarab["scarab"]
         seba["seba"]
     end
-    subgraph Seshat
-        mcp["mcp"]
-        seshat["seshat"]
-    end
     subgraph Core
+        mcp["mcp"]
         neith["neith"]
         output["output"]
         platform["platform"]
@@ -865,10 +845,6 @@ script[type="text/mermaid"] {
     sebaBookCmd["book<br/><small>𓇽 Build the \"Pantheon Book\" project registry</small>"]
     sebaFleetCmd["fleet<br/><small>𓆣 Network discovery and container audit (The...</small>"]
     sebaDiagramCmd["diagram<br/><small>𓇽 Generate architectural Mermaid diagrams</small>"]
-    seshatCmd["seshat<br/><small>𓁆 Seshat — Gemini Bridge & AI Scribe Engine</small>"]
-    seshatSyncCmd["sync<br/><small>𓁆 Bidirectional knowledge sync and extraction</small>"]
-    seshatListCmd["list<br/><small>𓁆 List Antigravity brain Knowledge Items</small>"]
-    seshatMcpCmd["mcp<br/><small>𓁆 Start the Model Context Protocol (MCP) con...</small>"]
     thothCmd["thoth<br/><small>𓁟 Thoth — Persistent Knowledge & Brain Man...</small>"]
     thothSyncCmd["sync<br/><small>Auto-sync memory.yaml and journal.md from sourc...</small>"]
     thothBrainCmd["brain<br/><small>Manage neural weights (CoreML/ONNX) for Pro-tie...</small>"]
@@ -894,9 +870,6 @@ script[type="text/mermaid"] {
     sebaCmd --> sebaBookCmd
     sebaCmd --> sebaFleetCmd
     sebaCmd --> sebaDiagramCmd
-    seshatCmd --> seshatSyncCmd
-    seshatCmd --> seshatListCmd
-    seshatCmd --> seshatMcpCmd
     thothCmd --> thothSyncCmd
     thothCmd --> thothBrainCmd
 </script>
@@ -1176,262 +1149,114 @@ script[type="text/mermaid"] {
     </div>
     <div class="slide" id="slide-11" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 System Overview — Apple M1 Max · 10 cores · 32 GB</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">12 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(11)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 System Overview — Apple M1 Max · 10 cores · 32 GB</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-11"></div>
       <script type="text/mermaid" id="mmd-src-11">graph TD
-    Machine["🏛️ Apple M1 Max<br/>darwin"]
-    CPU["🖥️ CPU<br/>10 cores · arm64"]
-    Machine --> CPU
-    RAM["💾 RAM<br/>32 GB total · 16 GB used (49%)"]
-    Machine --> RAM
-    GPU["🎮 Apple M1 Max<br/>Apple Metal"]
-    Machine --> GPU
-    ANE["🧠 Neural Engine<br/>ML Acceleration"]
-    Machine --> ANE
-    GoRT["🐹 Go Runtime<br/>1 goroutines"]
-    CPU --> GoRT
-    Procs["⚡ 845 Processes<br/>5 groups"]
-    RAM --> Procs
-    Orphans["⚠️ 1 Orphans<br/>937 MB"]
-    Procs --> Orphans
-    style Orphans fill:#E74C3C,stroke:#C0392B,color:#fff
-
-    style Machine fill:#2C3E50,stroke:#1A252F,color:#fff
-    style CPU fill:#4285F4,stroke:#3367D6,color:#fff
-    style RAM fill:#1A1A5E,stroke:#C8A951,color:#C8A951
-    style GPU fill:#333333,stroke:#C8A951,color:#C8A951
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-12" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 Memory Pressure — 15.5/32.0 GB (49%)</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">13 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(12)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 Memory Pressure — 15.5/32.0 GB (49%)</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-12"></div>
       <script type="text/mermaid" id="mmd-src-12">graph TD
-    RAM["💾 System RAM<br/>32.0 GB Total"]
-    Used["🔴 Used: 15.5 GB<br/>49%"]
-    Free["🟢 Free: 13.8 GB<br/>51%"]
-    RAM --> Used
-    RAM --> Free
-
-    style Used fill:#2ECC71,stroke:#27AE60,color:#000
-    style Free fill:#1ABC9C,stroke:#16A085,color:#000
-
-    subgraph groups["📊 Process Groups by RSS"]
-        grp_other["other<br/>773 procs · 19530 MB"]
-        grp_app_helper["app_helper<br/>46 procs · 9551 MB"]
-        grp_electron["electron<br/>2 procs · 945 MB"]
-        grp_node["node<br/>22 procs · 131 MB"]
-        grp_lsp["lsp<br/>2 procs · 53 MB"]
-    end
-    Used --> groups
-
-    Orphans["⚠️ Orphans: 1<br/>937 MB"]
-    Used --> Orphans
-    style Orphans fill:#E74C3C,stroke:#C0392B,color:#fff
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-13" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 CPU Topology — Apple M1 Max (10 cores)</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">14 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(13)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 CPU Topology — Apple M1 Max (10 cores)</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-13"></div>
       <script type="text/mermaid" id="mmd-src-13">graph TD
-    CPU["🖥️ Apple M1 Max<br/>arm64 · 10 cores"]
-    subgraph cores["CPU Cores"]
-        pcores["⚡ P-Cores: 5<br/>High Performance"]
-        ecores["🔋 E-Cores: 5<br/>Efficiency"]
-    end
-    CPU --> cores
-
-    RAM["💾 RAM: 32 GB"]
-    CPU --> RAM
-    GoRT["🐹 Go Runtime<br/>GOMAXPROCS=10<br/>goroutines=1"]
-    CPU --> GoRT
-    Kernel["🔧 Kernel 25.3.0"]
-    CPU --> Kernel
-
-    style CPU fill:#4285F4,stroke:#3367D6,color:#fff
-    style RAM fill:#1A1A5E,stroke:#C8A951,color:#C8A951
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-14" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 GPU Architecture — Apple M1 Max (Apple Metal)</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">15 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(14)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 GPU Architecture — Apple M1 Max (Apple Metal)</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-14"></div>
       <script type="text/mermaid" id="mmd-src-14">graph TD
-    SoC["🔲 Apple M1 Max<br/>darwin"]
-    GPU["🎮 Apple M1 Max<br/>Apple Metal"]
-    SoC --> GPU
-    Metal["🔮 Metal: Metal 4"]
-    GPU --> Metal
-    Driver["🔧 Total Number of Cores: 32"]
-    GPU --> Driver
-    ANE["🧠 Apple Neural Engine<br/>16-core · ML Acceleration"]
-    SoC --> ANE
-    style ANE fill:#9B59B6,stroke:#8E44AD,color:#fff
-    style GPU fill:#333333,stroke:#C8A951,color:#C8A951
-    style SoC fill:#2C3E50,stroke:#1A252F,color:#fff
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-15" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 Process Memory Map — Top 20 by RSS</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">16 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(15)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 Process Memory Map — Top 20 by RSS</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-15"></div>
-      <script type="text/mermaid" id="mmd-src-15">graph LR
-    p0["language_server_macos_arm<br/>PID 2378 · 1292 MB · 80.5% CPU"]
-    style p0 fill:#E74C3C,stroke:#C0392B,color:#fff
-    p1["Antigravity Helper (Re...<br/>PID 1020 · 1270 MB · 62.3% CPU"]
-    style p1 fill:#E74C3C,stroke:#C0392B,color:#fff
-    p2["Antigravity Helper (Pl...<br/>PID 2351 · 1060 MB · 106.6% CPU"]
-    style p2 fill:#E74C3C,stroke:#C0392B,color:#fff
-    p3["Electron<br/>PID 660 · 936 MB · 0.0% CPU"]
-    style p3 fill:#F39C12,stroke:#E67E22,color:#000
-    p4["Antigravity Helper (Re...<br/>PID 3498 · 900 MB · 1.0% CPU"]
-    style p4 fill:#F39C12,stroke:#E67E22,color:#000
-    p5["Google Chrome<br/>PID 650 · 570 MB · 0.0% CPU"]
-    style p5 fill:#F39C12,stroke:#E67E22,color:#000
-    p6["Antigravity Helper (Pl...<br/>PID 17847 · 514 MB · 0.0% CPU"]
-    style p6 fill:#F39C12,stroke:#E67E22,color:#000
-    p7["ANECompilerService<br/>PID 47663 · 491 MB · 0.0% CPU"]
-    style p7 fill:#F39C12,stroke:#E67E22,color:#000
-    p8["corespotlightd<br/>PID 725 · 434 MB · 0.0% CPU"]
-    style p8 fill:#F39C12,stroke:#E67E22,color:#000
-    p9["Messages<br/>PID 662 · 428 MB · 0.0% CPU"]
-    style p9 fill:#F39C12,stroke:#E67E22,color:#000
-    p10["mds_stores<br/>PID 571 · 410 MB · 0.0% CPU"]
-    style p10 fill:#F39C12,stroke:#E67E22,color:#000
-    p11["Google Chrome Helper (...<br/>PID 77308 · 393 MB · 0.0% CPU"]
-    style p11 fill:#F39C12,stroke:#E67E22,color:#000
-    p12["Google Chrome<br/>PID 25397 · 354 MB · 0.0% CPU"]
-    style p12 fill:#F39C12,stroke:#E67E22,color:#000
-    p13["Google Chrome Helper (...<br/>PID 83628 · 289 MB · 0.0% CPU"]
-    style p13 fill:#F39C12,stroke:#E67E22,color:#000
-    p14["Google Chrome Helper (...<br/>PID 922 · 289 MB · 0.0% CPU"]
-    style p14 fill:#F39C12,stroke:#E67E22,color:#000
-    p15["Google Chrome Helper (...<br/>PID 25438 · 266 MB · 0.0% CPU"]
-    style p15 fill:#F39C12,stroke:#E67E22,color:#000
-    p16["Google Chrome Helper (...<br/>PID 5324 · 262 MB · 0.0% CPU"]
-    style p16 fill:#F39C12,stroke:#E67E22,color:#000
-    p17["spotlightknowledged<br/>PID 97228 · 245 MB · 0.0% CPU"]
-    style p17 fill:#3498DB,stroke:#2980B9,color:#fff
-    p18["WindowServer<br/>PID 425 · 211 MB · 39.7% CPU"]
-    style p18 fill:#3498DB,stroke:#2980B9,color:#fff
-    p19["Google Chrome Helper (...<br/>PID 25416 · 208 MB · 0.0% CPU"]
-    style p19 fill:#3498DB,stroke:#2980B9,color:#fff
+      <script type="text/mermaid" id="mmd-src-15">graph TD
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-16" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 Network Ports — 14 Listening</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">17 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(16)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 Network Ports — 14 Listening</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-16"></div>
-      <script type="text/mermaid" id="mmd-src-16">graph LR
-    Machine["🖥️ darwin"]
-
-    port0[":3283<br/>unknown"]
-    Machine --> port0
-    style port0 fill:#3498DB,stroke:#2980B9,color:#fff
-    port1[":6379<br/>unknown"]
-    Machine --> port1
-    style port1 fill:#3498DB,stroke:#2980B9,color:#fff
-    port2[":49336<br/>unknown"]
-    Machine --> port2
-    port3[":49351<br/>unknown"]
-    Machine --> port3
-    port4[":49193<br/>unknown"]
-    Machine --> port4
-    port5[":7000<br/>unknown"]
-    Machine --> port5
-    style port5 fill:#3498DB,stroke:#2980B9,color:#fff
-    port6[":5432<br/>unknown"]
-    Machine --> port6
-    style port6 fill:#3498DB,stroke:#2980B9,color:#fff
-    port7[":49327<br/>unknown"]
-    Machine --> port7
-    port8[":49378<br/>unknown"]
-    Machine --> port8
-    port9[":49430<br/>unknown"]
-    Machine --> port9
-    port10[":49337<br/>unknown"]
-    Machine --> port10
-    port11[":9222<br/>unknown"]
-    Machine --> port11
-    style port11 fill:#3498DB,stroke:#2980B9,color:#fff
-    port12[":55994<br/>unknown"]
-    Machine --> port12
-    port13[":5000<br/>unknown"]
-    Machine --> port13
-    style port13 fill:#3498DB,stroke:#2980B9,color:#fff
+      <script type="text/mermaid" id="mmd-src-16">graph TD
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-17" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 SSH Connection Map — 2 Hosts</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">18 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(17)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 SSH Connection Map — 2 Hosts</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-17"></div>
-      <script type="text/mermaid" id="mmd-src-17">graph LR
-    Local["🖥️ Local Machine"]
-
-    ssh0["github.com<br/>user: git<br/>:22"]
-    Local -->|SSH| ssh0
-    style ssh0 fill:#2C3E50,stroke:#1A252F,color:#C8A951
-    ssh1["github.com-sirsimaster<br/>github.com<br/>user: git<br/>:22"]
-    Local -->|SSH| ssh1
-    style ssh1 fill:#2C3E50,stroke:#1A252F,color:#C8A951
+      <script type="text/mermaid" id="mmd-src-17">graph TD
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-18" data-category="System" style="display:none">
       <div class="slide-header">
-        <span class="breadcrumb">🖥️ System → 𓇽 Disk Usage — 1 Volumes</span>
+        <span class="breadcrumb">System → Local system details omitted</span>
         <div class="slide-actions">
           <span class="slide-counter">19 / 23</span>
           <button class="btn-copy" onclick="copyMermaid(18)">📋 Copy</button>
         </div>
       </div>
-      <h2>𓇽 Disk Usage — 1 Volumes</h2>
+      <h2>Local system details omitted from published snapshot</h2>
       <div class="mermaid-viewport" id="viewport-18"></div>
       <script type="text/mermaid" id="mmd-src-18">graph TD
-    disk0["/<br/>12Gi / 926Gi (2%)"]
-    style disk0 fill:#2ECC71,stroke:#27AE60,color:#000
+    Notice["Local system details omitted from this published snapshot"]
 </script>
     </div>
     <div class="slide" id="slide-19" data-category="Git & Ops" style="display:none">

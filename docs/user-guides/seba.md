@@ -43,10 +43,27 @@ sirsi seba diagram --type hierarchy         # Deity hierarchy
 sirsi seba diagram --type dataflow          # CLI data flow
 sirsi seba diagram --type modules           # Go import graph
 sirsi seba diagram --type all               # All diagrams
-sirsi seba diagram --type all --html        # Self-contained HTML
+sirsi seba diagram --type all --html        # Local HTML diagram page
 ```
 
-Generates Mermaid diagrams. With `--html`, produces a standalone page with rendered diagrams.
+Generates Mermaid diagrams. With `--html`, writes `.pantheon/diagrams.html` locally;
+the page uses bundled Mermaid and system fonts instead of fetching scripts or
+fonts. Its content security policy blocks external resource connections. Some
+diagrams contain local machine details, so review the output before sharing it.
+The command does not write to the project's public `docs` tree. The separate
+checked-in historical `docs/seba.html` page can still load external resources.
+
+On macOS, the renderer secures an empty staging directory before creating the
+output file, removes inherited ACLs, and requests POSIX mode 0600 before writing.
+It stops before writing if any step fails or the secured staging directory
+contains an entry. A user who opened that directory before ACL removal may still
+list it and see the temporary filename. The secured file denies that user read
+and write access. The output directory and its ancestors must be
+trusted. A successful rewrite replaces the output as a new file, without
+preserving links or ACLs from the old file. Windows access depends on inherited
+ACLs, which this command does not qualify. Old copies and already-open files
+keep their existing permissions. Bundled third-party code can still read the
+page contents; the offline policy is not a complete sandbox for hostile data.
 
 ### Project registry
 ```bash
@@ -73,3 +90,6 @@ Network scanning requires explicit `--confirm-network` flag. Docker audit works 
 | Architecture mapping | Full | Full | Partial |
 | Fleet discovery | Full | Full | Not supported |
 | Diagrams | Full | Full | Full |
+
+Third-party notices appear in the generated viewer and can also be printed with
+`sirsi seba diagram --licenses`.

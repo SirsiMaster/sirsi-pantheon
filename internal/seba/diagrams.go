@@ -2,15 +2,15 @@
 //
 // 𓇽 Seba Diagram Engine — Multi-Format Architectural Mapping
 //
-// Generates real, usable Mermaid diagrams from live project analysis:
+// Generates Mermaid diagrams from architecture templates and project analysis:
 //   - Divine Hierarchy (deity relationships & governance)
 //   - Data Flow (per-deity and per-application)
 //   - Module Dependency Map (Go import graph)
-//   - Memory Architecture (Thoth knowledge flow)
+//   - Memory Architecture (Ma'at knowledge and Thoth session memory)
 //   - Governance Cycle (Ma'at → Isis → Thoth loop)
 //   - CI/CD Pipeline
 //
-// All diagrams are generated from live filesystem scanning — never hardcoded.
+// Some diagrams use fixed architecture templates; others scan the project.
 //
 // Usage:
 //
@@ -24,9 +24,13 @@
 package seba
 
 import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"go/parser"
 	"go/token"
+	stdhtml "html"
 	"os"
 	"path/filepath"
 	"sort"
@@ -120,8 +124,8 @@ func generateHierarchy() (*DiagramResult, error) {
         Thoth["𓁟 Thoth<br/>Memory & Knowledge"]
         Maat["𓆄 Ma'at<br/>Truth & Governance"]
         Isis["𓆄 Isis<br/>The Healer"]
-        Seshat["𓁆 Seshat<br/>The Scribe"]
     end
+    Seshat["𓁆 Seshat<br/>Legacy ingestion adapter"]
 
     subgraph MachineGods["𓀰 Machine Gods — Infrastructure & OS"]
         Horus["𓂀 Horus<br/>The Eye"]
@@ -140,7 +144,7 @@ func generateHierarchy() (*DiagramResult, error) {
     Maat -->|"weighs"| Isis
     Isis -->|"heals"| Thoth
     Thoth -->|"records"| Net
-    Seshat -->|"bridges"| Thoth
+    Seshat -->|"compatibility input"| Maat
 
     Horus -->|"manifest"| Anubis
     Horus -->|"manifest"| Ka
@@ -213,8 +217,6 @@ func generateDataFlow(projectRoot string) (*DiagramResult, error) {
 		case "seba":
 			sb.WriteString(fmt.Sprintf("    %s --> Network\n", id))
 			sb.WriteString(fmt.Sprintf("    %s --> FS\n", id))
-		case "seshat":
-			sb.WriteString(fmt.Sprintf("    %s --> Config\n", id))
 		}
 	}
 
@@ -242,12 +244,11 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 	// Classify modules into pillars
 	pillars := map[string][]string{
 		"Anubis": {"cleaner", "guard", "jackal", "ka", "mirror", "horus", "ignore", "sight", "stealth"},
-		"Ma'at":  {"maat", "isis", "scales"},
+		"Ma'at":  {"maat", "isis", "scales", "seshat"},
 		"Thoth":  {"thoth", "brain", "logging"},
 		"Hapi":   {"hapi", "yield", "profile"},
 		"Seba":   {"seba", "scarab", "osiris"},
-		"Seshat": {"seshat", "mcp"},
-		"Core":   {"output", "platform", "updater", "neith"},
+		"Core":   {"output", "platform", "updater", "neith", "mcp"},
 	}
 
 	pillarOf := map[string]string{}
@@ -267,14 +268,18 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 		pillarModules[p] = append(pillarModules[p], m)
 	}
 
-	pillarOrder := []string{"Anubis", "Ma'at", "Thoth", "Hapi", "Seba", "Seshat", "Core", "Other"}
+	pillarOrder := []string{"Anubis", "Ma'at", "Thoth", "Hapi", "Seba", "Core", "Other"}
 	for _, p := range pillarOrder {
 		mods, ok := pillarModules[p]
 		if !ok || len(mods) == 0 {
 			continue
 		}
 		sort.Strings(mods)
-		sb.WriteString(fmt.Sprintf("    subgraph %s\n", p))
+		if p == "Ma'at" {
+			sb.WriteString("    subgraph MaatPillar[\"Ma'at\"]\n")
+		} else {
+			sb.WriteString(fmt.Sprintf("    subgraph %s\n", p))
+		}
 		for _, m := range mods {
 			sb.WriteString(fmt.Sprintf("        %s[\"%s\"]\n", m, m))
 		}
@@ -295,12 +300,12 @@ func generateModules(projectRoot string) (*DiagramResult, error) {
 
 	return &DiagramResult{
 		Type:    DiagramModules,
-		Title:   "𓇽 Module Dependency Map — internal/ Import Graph",
+		Title:   "𓇽 Module Dependency Map — Top-Level Package Imports",
 		Mermaid: sb.String(),
 	}, nil
 }
 
-// scanModuleDeps parses all Go files in internal/ and extracts internal import edges.
+// scanModuleDeps parses non-test Go files directly in each top-level internal module.
 func scanModuleDeps(projectRoot string) ([]ModuleDep, []string) {
 	internalDir := filepath.Join(projectRoot, "internal")
 	entries, err := os.ReadDir(internalDir)
@@ -359,52 +364,36 @@ func scanModuleDeps(projectRoot string) ([]ModuleDep, []string) {
 
 func generateMemory() (*DiagramResult, error) {
 	mermaid := `graph TD
-    subgraph Sources["📥 Knowledge Sources"]
-        Gemini["🤖 Gemini AI Mode"]
-        NotebookLM["📓 NotebookLM"]
-        Antigravity["💎 Antigravity IDE"]
-        GitLog["🔀 Git History"]
+    subgraph Sources["Local compatibility input"]
+        Claude["Claude local records<br/>explicit refresh"]
+        Legacy["Legacy local cache<br/>migration when present"]
     end
-
-    subgraph ThothEngine["𓁟 Thoth — The Memory"]
-        MemoryYAML["memory.yaml<br/>Project Identity"]
-        Journal["journal.md<br/>Auto-Sync Log"]
-        Rules["ANUBIS_RULES.md<br/>Governance Canon"]
+    subgraph Adapter["𓁆 Seshat — compatibility only"]
+        Normalize["Local adapters<br/>normalize source records"]
     end
-
-    subgraph SeshatBridge["𓁆 Seshat — The Bridge"]
-        Extract["Extract Conversations"]
-        Package["Package as Sources"]
-        Inject["Inject as Knowledge Items"]
+    subgraph MaatKnowledge["𓆄 Ma'at — knowledge authority"]
+        Filter["Sensitivity checks<br/>and source coverage"]
+        Archive[("Private local archive<br/>retained knowledge items")]
+        Projection["Bounded read projection<br/>provenance and history"]
     end
-
-    subgraph Storage["💾 Persistent Storage"]
-        KI["Knowledge Items<br/>.gemini/antigravity/knowledge/"]
-        Brain["Brain Logs<br/>.gemini/antigravity/brain/"]
-        DotThoth[".thoth/ Directory"]
+    subgraph Surfaces["Operator surfaces"]
+        CLI["CLI"]
+        MCP["MCP"]
+        Native["Mac app"]
+        Dashboard["Local dashboard"]
     end
-
-    Gemini -->|"Takeout export"| Extract
-    Extract --> Package
-    Package -->|"upload"| NotebookLM
-    NotebookLM -->|"distill"| Inject
-    Inject --> KI
-
-    Antigravity -->|"reads"| KI
-    Antigravity -->|"writes"| Brain
-    GitLog -->|"thoth sync"| Journal
-    GitLog -->|"thoth sync"| MemoryYAML
-
-    KI --> Antigravity
-    DotThoth --- MemoryYAML
-    DotThoth --- Journal
-    DotThoth --- Rules
-
-    style Gemini fill:#4285F4,stroke:#3367D6,color:#fff
-    style NotebookLM fill:#EA4335,stroke:#C5221F,color:#fff
-    style Antigravity fill:#9B59B6,stroke:#8E44AD,color:#fff
-    style KI fill:#1A1A5E,stroke:#C8A951,color:#C8A951
-    style Brain fill:#1A1A5E,stroke:#C8A951,color:#C8A951`
+    Thoth["𓁟 Thoth<br/>Separate session memory"]
+    Claude --> Normalize
+    Legacy -->|"migration during explicit refresh"| Filter
+    Normalize --> Filter
+    Filter --> Archive
+    Archive --> Projection
+    Projection --> CLI
+    Projection --> MCP
+    Projection --> Native
+    Projection --> Dashboard
+    TUI["TUI knowledge inspection<br/>not yet wired"]
+    Projection -. "future" .-> TUI`
 
 	return &DiagramResult{
 		Type:    DiagramMemory,
@@ -516,7 +505,6 @@ func discoverDeities(projectRoot string) []deityInfo {
 		{"thoth", "𓁟", "Knowledge"},
 		{"hapi", "𓈗", "Compute"},
 		{"seba", "𓇽", "Mapping"},
-		{"seshat", "𓁆", "Scribe"},
 	}
 
 	var found []deityInfo
@@ -529,7 +517,21 @@ func discoverDeities(projectRoot string) []deityInfo {
 	return found
 }
 
-// RenderDiagramsHTML produces a self-contained, navigable HTML page.
+//go:embed vendor/mermaid/mermaid-11.17.2.min.js
+var bundledMermaid string
+
+//go:embed vendor/mermaid/THIRD-PARTY-NOTICES.txt
+var bundledMermaidNotices string
+
+// MermaidNotices returns the license notices accompanying the bundled viewer.
+func MermaidNotices() string { return bundledMermaidNotices }
+
+func cspScriptHash(script string) string {
+	digest := sha256.Sum256([]byte(script))
+	return base64.StdEncoding.EncodeToString(digest[:])
+}
+
+// RenderDiagramsHTML produces a local, network-restricted navigable HTML page.
 func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 	// Categorize diagrams
 	categories := map[string][]string{
@@ -574,12 +576,12 @@ func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 			if dashIdx := strings.Index(label, "—"); dashIdx > 0 {
 				label = strings.TrimSpace(label[dashIdx+len("—"):])
 			}
-			if len(label) > 35 {
-				label = label[:32] + "..."
+			if runes := []rune(label); len(runes) > 35 {
+				label = string(runes[:32]) + "..."
 			}
 			sidebarItems.WriteString(fmt.Sprintf(`
-      <a class="nav-item%s" data-idx="%d" onclick="showDiagram(%d)">%s</a>`,
-				active, idx, idx, label))
+      <a class="nav-item%s" href="#" data-idx="%d">%s</a>`,
+				active, idx, stdhtml.EscapeString(label)))
 			idx++
 		}
 		sidebarItems.WriteString("\n    </div>\n")
@@ -610,30 +612,139 @@ func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 			if slideIdx == 0 {
 				display = "block"
 			}
-			// Script tags treat content as raw text — only need to escape </script>
-			safeMermaid := strings.ReplaceAll(d.Mermaid, "</script>", "<\\/script>")
+			// Base64 prevents diagram text from terminating its inert data element.
+			safeMermaid := base64.StdEncoding.EncodeToString([]byte(d.Mermaid))
+			safeTitle := stdhtml.EscapeString(d.Title)
 			slides.WriteString(fmt.Sprintf(`
     <div class="slide" id="slide-%d" data-category="%s" style="display:%s">
       <div class="slide-header">
         <span class="breadcrumb">%s %s → %s</span>
         <div class="slide-actions">
           <span class="slide-counter">%d / %d</span>
-          <button class="btn-copy" onclick="copyMermaid(%d)">📋 Copy</button>
+          <button class="btn-copy" data-idx="%d">📋 Copy</button>
         </div>
       </div>
       <h2>%s</h2>
       <div class="mermaid-viewport" id="viewport-%d"></div>
-      <script type="text/mermaid" id="mmd-src-%d">%s</script>
+      <script type="application/octet-stream" id="mmd-src-%d">%s</script>
     </div>`,
 				slideIdx, cat, display,
-				catIcons[cat], cat, d.Title,
+				catIcons[cat], cat, safeTitle,
 				slideIdx+1, totalDiagrams,
 				slideIdx,
-				d.Title,
+				safeTitle,
 				slideIdx, slideIdx, safeMermaid))
 			slideIdx++
 		}
 	}
+
+	mainScript := fmt.Sprintf(`
+mermaid.initialize({
+  startOnLoad: false,
+  securityLevel: 'strict',
+  theme: 'dark',
+  themeVariables: {
+    primaryColor: '#0A3D2E',
+    primaryTextColor: '#C8A951',
+    primaryBorderColor: '#23B87C',
+    lineColor: '#23B87C',
+    secondaryColor: '#0D1F18',
+    tertiaryColor: '#06120D',
+    fontFamily: 'Outfit, -apple-system, sans-serif'
+  }
+});
+
+let currentIdx = 0;
+const total = %d;
+const rendered = {};
+
+async function renderSlide(idx) {
+  if (rendered[idx]) return;
+  const src = document.getElementById('mmd-src-' + idx);
+  const vp = document.getElementById('viewport-' + idx);
+  if (!src || !vp) return;
+  try {
+    const id = 'mmd-svg-' + idx;
+    const { svg } = await mermaid.render(id, diagramSource(src));
+    const template = document.createElement('template');
+    template.innerHTML = svg;
+    template.content.querySelectorAll('a').forEach(link => {
+      link.removeAttribute('href');
+      link.removeAttribute('xlink:href');
+      link.removeAttribute('target');
+    });
+    vp.replaceChildren(template.content);
+    rendered[idx] = true;
+  } catch (e) {
+    const message = document.createElement('p');
+    message.style.cssText = 'color:#E74C3C;padding:1rem;';
+    message.textContent = 'Render error: ' + e.message;
+    vp.replaceChildren(message);
+  }
+}
+
+async function showDiagram(idx) {
+  if (idx < 0 || idx >= total) return;
+
+  const prev = document.getElementById('slide-' + currentIdx);
+  if (prev) prev.style.display = 'none';
+
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+
+  currentIdx = idx;
+  const slide = document.getElementById('slide-' + idx);
+  if (slide) {
+    slide.style.display = 'block';
+    slide.style.animation = 'none';
+    slide.offsetHeight;
+    slide.style.animation = 'fadeIn 0.3s ease';
+    await renderSlide(idx);
+  }
+
+  const navItem = document.querySelector('.nav-item[data-idx="' + idx + '"]');
+  if (navItem) {
+    navItem.classList.add('active');
+    navItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+function nextDiagram() { showDiagram(currentIdx + 1); }
+function prevDiagram() { showDiagram(currentIdx - 1); }
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); nextDiagram(); }
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')    { e.preventDefault(); prevDiagram(); }
+});
+
+function diagramSource(src) {
+  const bytes = Uint8Array.from(atob(src.textContent.trim()), c => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+async function copyMermaid(idx) {
+  const src = document.getElementById('mmd-src-' + idx);
+  const btn = document.querySelector('#slide-' + idx + ' .btn-copy');
+  if (!src || !btn) return;
+  try {
+    await navigator.clipboard.writeText(diagramSource(src));
+    btn.textContent = '✅ Copied!';
+  } catch (_) {
+    btn.textContent = 'Copy unavailable';
+  }
+  setTimeout(() => btn.textContent = '📋 Copy', 2000);
+}
+
+document.getElementById('prev-diagram').addEventListener('click', prevDiagram);
+document.getElementById('next-diagram').addEventListener('click', nextDiagram);
+document.querySelectorAll('.nav-item').forEach(item => item.addEventListener('click', e => {
+  e.preventDefault(); showDiagram(Number(item.dataset.idx));
+}));
+document.querySelectorAll('.btn-copy').forEach(button => button.addEventListener('click', () => copyMermaid(Number(button.dataset.idx))));
+
+// Render first diagram on load
+window.addEventListener('load', () => renderSlide(0));
+`, totalDiagrams)
+	csp := "default-src 'none'; script-src 'sha256-" + cspScriptHash(bundledMermaid) + "' 'sha256-" + cspScriptHash(mainScript) + "'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
 
 	html := fmt.Sprintf(`<!DOCTYPE html>
 <html lang="en">
@@ -641,11 +752,9 @@ func RenderDiagramsHTML(diagrams []*DiagramResult, outputPath string) error {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>𓇽 Seba — The Star Map | Sirsi Pantheon</title>
-<meta name="description" content="Architectural diagrams generated from live project analysis by Seba, the Pantheon mapping engine.">
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Outfit:wght@300;400;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<meta name="description" content="Architecture templates and project analysis by Seba, the Pantheon mapping engine.">
+<meta http-equiv="Content-Security-Policy" content="%s">
+<script>%s</script>
 <style>
 :root {
   --gold: hsl(45, 52%%, 55%%);       /* Accent/highlights ONLY */
@@ -923,19 +1032,19 @@ script[type="text/mermaid"] {
     <h1>𓇽 SEBA</h1>
     <p>The Star Map · %d diagrams</p>
   </div>
-  <a class="sidebar-back" href="index.html">← Back to Pantheon</a>
+
   %s
   <div class="sidebar-footer">
     <p>𓇶 Sirsi Pantheon v1.0.0-rc1</p>
-    <a href="https://sirsi.ai">sirsi.ai</a>
+    <span>sirsi.ai</span>
   </div>
 </nav>
 
 <main class="main">
   <div class="top-bar">
     <div class="nav-arrows">
-      <button onclick="prevDiagram()" title="Previous (←)">←</button>
-      <button onclick="nextDiagram()" title="Next (→)">→</button>
+      <button id="prev-diagram" title="Previous (←)">←</button>
+      <button id="next-diagram" title="Next (→)">→</button>
     </div>
     <span class="kbd-hint">← → arrow keys to navigate</span>
   </div>
@@ -943,96 +1052,12 @@ script[type="text/mermaid"] {
   <div class="content">
     %s
   </div>
+  <details style="padding:1rem"><summary>Third-party notices</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">%s</pre></details>
 </main>
 
-<script>
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'dark',
-  themeVariables: {
-    primaryColor: '#0A3D2E',
-    primaryTextColor: '#C8A951',
-    primaryBorderColor: '#23B87C',
-    lineColor: '#23B87C',
-    secondaryColor: '#0D1F18',
-    tertiaryColor: '#06120D',
-    fontFamily: 'Outfit, -apple-system, sans-serif'
-  }
-});
-
-let currentIdx = 0;
-const total = %d;
-const rendered = {};
-
-async function renderSlide(idx) {
-  if (rendered[idx]) return;
-  const src = document.getElementById('mmd-src-' + idx);
-  const vp = document.getElementById('viewport-' + idx);
-  if (!src || !vp) return;
-  try {
-    const id = 'mmd-svg-' + idx;
-    const { svg } = await mermaid.render(id, src.textContent);
-    vp.innerHTML = svg;
-    rendered[idx] = true;
-  } catch (e) {
-    vp.innerHTML = '<p style="color:#E74C3C;padding:1rem;">Render error: ' + e.message + '</p>';
-  }
-}
-
-async function showDiagram(idx) {
-  if (idx < 0 || idx >= total) return;
-
-  const prev = document.getElementById('slide-' + currentIdx);
-  if (prev) prev.style.display = 'none';
-
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-
-  currentIdx = idx;
-  const slide = document.getElementById('slide-' + idx);
-  if (slide) {
-    slide.style.display = 'block';
-    slide.style.animation = 'none';
-    slide.offsetHeight;
-    slide.style.animation = 'fadeIn 0.3s ease';
-    await renderSlide(idx);
-  }
-
-  const navItem = document.querySelector('.nav-item[data-idx="' + idx + '"]');
-  if (navItem) {
-    navItem.classList.add('active');
-    navItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }
-}
-
-function nextDiagram() { showDiagram(currentIdx + 1); }
-function prevDiagram() { showDiagram(currentIdx - 1); }
-
-document.addEventListener('keydown', e => {
-  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); nextDiagram(); }
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')    { e.preventDefault(); prevDiagram(); }
-});
-
-function copyMermaid(idx) {
-  const src = document.getElementById('mmd-src-' + idx);
-  if (src) {
-    navigator.clipboard.writeText(src.textContent);
-    const btn = document.querySelector('#slide-' + idx + ' .btn-copy');
-    if (btn) {
-      btn.textContent = '✅ Copied!';
-      setTimeout(() => btn.textContent = '📋 Copy', 2000);
-    }
-  }
-}
-
-// Render first diagram on load
-window.addEventListener('load', () => renderSlide(0));
-</script>
+<script>%s</script>
 </body>
-</html>`, totalDiagrams, sidebarItems.String(), slides.String(), totalDiagrams)
+</html>`, csp, bundledMermaid, totalDiagrams, sidebarItems.String(), slides.String(), stdhtml.EscapeString(bundledMermaidNotices), mainScript)
 
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create dir: %w", err)
-	}
-	return os.WriteFile(outputPath, []byte(html), 0o644)
+	return writeLocalHTML(outputPath, html)
 }

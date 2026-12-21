@@ -31,16 +31,41 @@ func TestDispatchConsumerCapturesOutputTail(t *testing.T) {
 		t.Fatal("want a non-nil exit error for exit 3")
 	}
 	// Both streams: the fatal line lands on either one depending on the consumer.
-	// Poll — the copier is a separate goroutine from Wait, by design.
-	var got string
-	for i := 0; i < 100; i++ {
-		got = run.tail.String()
-		if strings.Contains(got, "to-stdout") && strings.Contains(got, "to-stderr") {
+	// Exit is not ready for scoring until the output already written by the
+	// consumer has reached the tail, even if a descendant still holds the pipe.
+	got := run.tail.String()
+	if !strings.Contains(got, "to-stdout") || !strings.Contains(got, "to-stderr") {
+		t.Fatalf("captured tail missing output at completion: %q", got)
+	}
+}
+
+func TestDispatchConsumerKeepsDrainingDescendantOutput(t *testing.T) {
+	run, err := dispatchConsumer(&ResolvedConsumer{
+		Argv: []string{"/bin/sh", "-c", "(sleep 0.5; echo descendant) & echo parent; exit 1"},
+		Cwd:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("consumer completion waited for descendant")
+	}
+	if !run.outputIncomplete {
+		t.Fatal("a pipe still held by the descendant must be reported incomplete")
+	}
+	if got := run.tail.String(); !strings.Contains(got, "parent") {
+		t.Fatalf("parent output missing when completion published: %q", got)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(run.tail.String(), "descendant") {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("captured tail missing output: %q", got)
+	t.Fatalf("descendant output not drained: %q", run.tail.String())
 }
 
 // The ring is what keeps a 1.4 MB transcript out of the log while keeping the

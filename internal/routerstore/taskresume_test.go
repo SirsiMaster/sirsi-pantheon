@@ -401,6 +401,57 @@ func TestTaskResumeHTTPActualOwnCallerAndRemintCompletion(t *testing.T) {
 	}
 }
 
+// Reproduce a fresh supervisor thread masked by an inherited provider marker
+// against the real resume HTTP handler, without touching the live ledger.
+func TestTaskResumeFreshExecutorWithStaleParentMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker string
+		wantOK       bool
+	}{
+		{"inherited stale marker", "thr-stale-parent", false},
+		{"provider identity removed", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, req := taskResumeFixture(t)
+			if err := s.UpsertThreads([]ThreadRecord{{ThreadID: "thr-stale-parent", Agent: req.Agent, Host: "fixture-host", Status: "closed", LastSeenAt: s.clock().UTC().Format(time.RFC3339Nano), Payload: json.RawMessage(`{"surface":"api"}`)}}); err != nil {
+				t.Fatal(err)
+			}
+			h, err := Handler(s, ServerOptions{Token: "fixture-bootstrap", RuleOfRa: "off"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+			token, _, err := s.MintScopedHostToken("fixture-host", "fixture", []string{req.Agent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prev, prevSession := IdentityHook, SessionIDHook
+			t.Cleanup(func() { IdentityHook, SessionIDHook = prev, prevSession })
+			IdentityHook = func() (string, string) { return req.Agent, tc.marker }
+			SessionIDHook = func() string { return "" }
+			t.Setenv("SIRSI_AGENT_ID", req.Agent)
+			t.Setenv("SIRSI_THREAD_ID", "fixture-thread")
+			c := NewMemoryOnlyRemoteStore(srv.URL, token)
+			c.host = "fixture-host"
+			t.Cleanup(func() { _ = c.Close() })
+			_, err = c.ResumeTaskClaim(context.Background(), req)
+			if !tc.wantOK {
+				t.Logf("stale marker refusal: %v", err)
+			}
+			if tc.wantOK && err != nil {
+				t.Fatalf("fresh executor inspect: %v", err)
+			}
+			if !tc.wantOK && (err == nil || !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "thr-stale-parent")) {
+				t.Fatalf("expected stale-parent refusal, got %v", err)
+			}
+			if taskResumeAuditCount(t, s) != 0 {
+				t.Fatal("inspection changed audit")
+			}
+		})
+	}
+}
+
 func TestTaskResumeRequestClosedAndBounded(t *testing.T) {
 	for _, bad := range []string{
 		`{"version":1,"action":"inspect","Action":"claim"}`,

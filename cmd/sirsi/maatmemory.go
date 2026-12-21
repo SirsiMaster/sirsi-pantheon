@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,6 +146,7 @@ func init() {
 	maatFailureMemoryReceiptCmd.Flags().StringVar(&maatMemoryReceiptSHA, "sha256", "", "exact retained preflight receipt SHA256")
 	maatFailureMemoryReceiptCmd.Flags().StringVar(&maatMemoryReceiptStore, "store", "", "optional absolute existing private legacy store; never initializes")
 	maatFailureMemoryReceiptCmd.Flags().BoolVar(&maatJSON, "json", false, "JSON output")
+	maatFailureMemoryReceiptCmd.Flags().BoolVar(&maatMemoryReceiptNoWait, "no-wait", false, "read without waiting for store locks; never recovers")
 	maatFailureMemoryReceiptCmd.Flags().BoolVar(&maatMemoryReceiptRecover, "recover", false, "complete only this exact already-retained interrupted receipt; no action or projection")
 	maatFailureMemoryReceiptCmd.Flags().BoolVar(&maatMemoryReceiptConfirm, "confirm", false, "confirm exact historical receipt write recovery")
 	maatFailureMemoryReceiptCmd.Flags().StringVar(&maatMemoryPreparedTarget, "prepared-target", "", "exact captured prepared receipt target from the read-only inspector; requires --recover --confirm")
@@ -163,6 +165,7 @@ func openMaatMemoryExisting(root string) (*maat.Store, error) {
 }
 
 var maatMemoryReceiptStore string
+var maatMemoryReceiptNoWait bool
 var maatMemoryReceiptRecover bool
 var maatMemoryReceiptConfirm bool
 var maatMemoryPreparedTarget string
@@ -175,7 +178,16 @@ var maatFailureMemoryReceiptCmd = &cobra.Command{
 		if maatMemoryPreparedTarget != "" && !maatMemoryReceiptRecover {
 			return errors.New("prepared receipt target requires explicit --recover --confirm; no bytes changed")
 		}
-		store, err := openMaatMemoryExisting(maatMemoryReceiptStore)
+		if maatMemoryReceiptNoWait && maatMemoryReceiptRecover {
+			return errors.New("no-wait is read-only and cannot recover a receipt")
+		}
+		var store *maat.Store
+		var err error
+		if maatMemoryReceiptNoWait && strings.TrimSpace(maatMemoryReceiptStore) == "" {
+			store, err = maat.TryOpenDefaultStore()
+		} else {
+			store, err = openMaatMemoryExisting(maatMemoryReceiptStore)
+		}
 		if err != nil {
 			return fmt.Errorf("open existing receipt custody: %w", err)
 		}
@@ -183,6 +195,12 @@ var maatFailureMemoryReceiptCmd = &cobra.Command{
 		var receipt maat.PreflightReceiptRead
 		if maatMemoryReceiptRecover {
 			receipt, err = recoverMaatPreparedReceipt(store, maatMemoryReceiptSHA, maatMemoryPreparedTarget)
+		} else if maatMemoryReceiptNoWait {
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			receipt, err = store.TryReadPreflightReceiptContext(ctx, maatMemoryReceiptSHA)
 		} else {
 			receipt, err = store.ReadPreflightReceipt(maatMemoryReceiptSHA)
 		}

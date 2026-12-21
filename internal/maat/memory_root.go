@@ -98,7 +98,21 @@ func OpenDefaultStore() (*Store, error) {
 	return openDefaultStoreAt(home)
 }
 
+// TryOpenDefaultStore opens existing bound custody without waiting for its
+// initialization lock. It never creates or repairs a store.
+func TryOpenDefaultStore() (*Store, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("maat memory: resolve home: %w", err)
+	}
+	return openDefaultStoreAtMode(home, unix.LOCK_SH|unix.LOCK_NB)
+}
+
 func openDefaultStoreAt(home string) (*Store, error) {
+	return openDefaultStoreAtMode(home, unix.LOCK_SH)
+}
+
+func openDefaultStoreAtMode(home string, lockMode int) (*Store, error) {
 	parentFD, err := openDefaultStoreParent(home, false)
 	if err != nil {
 		return nil, fmt.Errorf("maat memory: default store parent unavailable: %w", err)
@@ -109,7 +123,7 @@ func openDefaultStoreAt(home string) (*Store, error) {
 		return nil, fmt.Errorf("maat memory: default store initialization lock unavailable: %w", err)
 	}
 	defer unix.Close(lockFD)
-	if err := unix.Flock(lockFD, unix.LOCK_SH); err != nil {
+	if err := unix.Flock(lockFD, lockMode); err != nil {
 		return nil, fmt.Errorf("maat memory: lock default store binding: %w", err)
 	}
 	defer func() {

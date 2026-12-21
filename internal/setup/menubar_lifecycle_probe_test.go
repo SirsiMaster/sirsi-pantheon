@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMenubarLifecycleProbe(t *testing.T) {
@@ -53,6 +54,108 @@ func TestMenubarLifecycleProbe(t *testing.T) {
 	got, err = InspectMenubarLifecycle(context.Background(), home, 501, runner)
 	if err != nil || got.Canonical.Loaded != "absent" || got.Legacy.Disabled != "unset" {
 		t.Fatalf("absent: %+v %v", got, err)
+	}
+}
+
+func TestMenubarProbeReportsRunnerFailureCause(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		run  MenubarProbeRunner
+		want string
+	}{
+		{"output limit string writer", context.Background(), func(_ context.Context, w io.Writer, _ ...string) error {
+			_, err := io.WriteString(w, strings.Repeat("x", menubarProbeLimit+1))
+			return err
+		}, "launchctl output exceeds limit"},
+		{"output limit reader from", context.Background(), func(_ context.Context, w io.Writer, _ ...string) error {
+			_, err := io.Copy(w, io.LimitReader(strings.NewReader(strings.Repeat("x", menubarProbeLimit+1)), menubarProbeLimit+1))
+			return err
+		}, "launchctl output exceeds limit"},
+		{"deadline", expired, func(ctx context.Context, _ io.Writer, _ ...string) error { return ctx.Err() }, "launchctl observation timed out"},
+		{"canceled", canceled, func(ctx context.Context, _ io.Writer, _ ...string) error { return ctx.Err() }, "launchctl observation canceled"},
+		{"sanitized failure", context.Background(), func(context.Context, io.Writer, ...string) error { return errors.New("private detail") }, "launchctl observation unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := InspectMenubarLifecycle(tc.ctx, home, 501, tc.run)
+			if err == nil || err.Error() != tc.want || got != (MenubarLifecycleState{}) {
+				t.Fatalf("observation = %+v, error = %v; want empty observation and %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMenubarProbeDropsPartialStateOnLaterFailure(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	run := func(_ context.Context, w io.Writer, args ...string) error {
+		calls++
+		switch calls {
+		case 1:
+			_, err := io.WriteString(w, "gui/501 = {\n services = {\n123 0 ai.sirsi.pantheon\n456 0 ai.sirsi.pantheon-menubar\n }\n}\n")
+			return err
+		case 2:
+			_, err := io.WriteString(w, "disabled services = {\n}\n")
+			return err
+		case 3:
+			_, err := io.WriteString(w, args[1]+" = {\n\tpath = /fixture/agent.plist\n\tprogram = /fixture/menubar\n}\n")
+			return err
+		default:
+			return errors.New("private runner detail")
+		}
+	}
+	got, err := InspectMenubarLifecycle(context.Background(), home, 501, run)
+	if calls != 4 || got != (MenubarLifecycleState{}) || err == nil || err.Error() != "launchctl observation unavailable" {
+		t.Fatalf("calls = %d, observation = %+v, error = %v", calls, got, err)
+	}
+}
+
+func TestMenubarProbeCancellationDuringRunner(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	type outcome struct {
+		state MenubarLifecycleState
+		err   error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		state, err := InspectMenubarLifecycle(ctx, home, 501, func(ctx context.Context, _ io.Writer, _ ...string) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		done <- outcome{state, err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not start")
+	}
+	cancel()
+	select {
+	case got := <-done:
+		if got.state != (MenubarLifecycleState{}) || got.err == nil || got.err.Error() != "launchctl observation canceled" {
+			t.Fatalf("observation = %+v, error = %v", got.state, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not stop after cancellation")
 	}
 }
 

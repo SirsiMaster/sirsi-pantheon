@@ -24,6 +24,20 @@ class ArtifactModesTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
 
+    def test_app_builders_copy_notice_before_signing(self):
+        repo = Path(__file__).resolve().parent.parent
+        builders = {
+            "Makefile": ('@cp internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt Pantheon.app/Contents/Resources/THIRD-PARTY-NOTICES.txt', '@codesign --force'),
+            "macapp/build-app.sh": ('cp "$THIRD_PARTY_NOTICES" "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"', 'codesign --force'),
+            "scripts/build-dmg.sh": ('cp "${PROJECT_ROOT}/internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt" "${BUNDLE_DIR}/Contents/Resources/THIRD-PARTY-NOTICES.txt"', '# --- Code signing ---'),
+        }
+        for builder, (copy, signing) in builders.items():
+            with self.subTest(builder=builder):
+                source = (repo / builder).read_text()
+                self.assertIn(copy, source)
+                self.assertIn(signing, source)
+                self.assertLess(source.index(copy), source.index(signing))
+
     def test_public_app_minimum_matches_swift_deployment_target_and_builders(self):
         repo = Path(__file__).resolve().parent.parent
         package = (repo / "macapp/Package.swift").read_text()

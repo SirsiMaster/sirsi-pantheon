@@ -11,7 +11,7 @@
 //
 // The package decides and records. It never deletes, moves or runs a cleaner:
 // execution stays with the existing cleaner (trash-first) or the owning tool's
-// own clean command, which Weigh names in Verdict.Native.
+// tool-wide commands require separate scope verification and authorization.
 package verdict
 
 import (
@@ -56,7 +56,8 @@ type Verdict struct {
 	Owner      string  `json:"owner,omitempty"`
 	Confidence float64 `json:"confidence"`
 	Threshold  float64 `json:"threshold"`
-	Native     string  `json:"native,omitempty"`
+	Native     string  `json:"native,omitempty"` // reserved; no tool-wide command is authorized
+	Advisory   string  `json:"advisory,omitempty"`
 }
 
 // Probe holds every host read Weigh performs (Rule A16). Fields are per
@@ -64,13 +65,13 @@ type Verdict struct {
 type Probe struct {
 	Home        string
 	Now         func() time.Time
-	Validate    func(path string) error                         // protected-path check
-	Resolve     func(path string) (string, error)               // symlink-resolved real path
-	Contains    func(path string) error                         // error if anything under path is protected
-	NewestWrite func(path string, depth int) (time.Time, error) // newest mtime, depth-limited
-	GitTracked  func(path string) bool                          // any tracked file at or under path
-	InUse       func(path string) bool                          // open handle at or anywhere under the path
-	Running     func(pattern string) bool                       // a process matching pattern is running
+	Validate    func(path string) error              // protected-path check
+	Resolve     func(path string) (string, error)    // symlink-resolved real path
+	Contains    func(path string) error              // error if anything under path is protected
+	NewestWrite func(path string) (time.Time, error) // newest mtime, or error if traversal incomplete
+	GitTracked  func(path string) bool               // any tracked file at or under path
+	InUse       func(path string) bool               // open handle at or anywhere under the path
+	Running     func(pattern string) bool            // a process matching pattern is running
 }
 
 // Weigh judges one path. sensitive raises the threshold to 0.98.
@@ -84,10 +85,21 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if sensitive {
 		v.Threshold = SensitiveThreshold
 	}
-	native, hasNative := NativeFor(norm)
-	if hasNative {
-		v.Native = native.Command
+	var matchedTools []Native
+	addTool := func(path string) {
+		native, ok := NativeFor(path)
+		if !ok {
+			return
+		}
+		for _, existing := range matchedTools {
+			if existing.Path == native.Path {
+				return
+			}
+		}
+		matchedTools = append(matchedTools, native)
+		v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
 	}
+	addTool(norm)
 
 	// Stage 1: the floor.
 	if err := p.Validate(abs); err != nil {
@@ -99,6 +111,20 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err != nil {
 		return refuse(v, "cannot resolve path: "+err.Error())
 	}
+	resolvedOriginal := Normalize(real, p.Home)
+	resolvedNorm := resolvedOriginal
+	if p.Home != "" && resolvedNorm != "~" && !strings.HasPrefix(resolvedNorm, "~/") {
+		// The home path itself can be an alias. Resolve it before deciding that
+		// a real path lies outside the known tool-cache roots.
+		homeReal, err := p.Resolve(p.Home)
+		if err != nil {
+			return refuse(v, "cannot resolve home path: "+err.Error())
+		}
+		resolvedNorm = Normalize(real, homeReal)
+	}
+	// An alias to a known tool path needs the same scope warning and busy check.
+	addTool(resolvedOriginal)
+	addTool(resolvedNorm)
 	if err := p.Validate(real); err != nil {
 		return refuse(v, "protected target: "+err.Error())
 	}
@@ -107,7 +133,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err := p.Contains(real); err != nil {
 		return refuse(v, "contains protected material: "+err.Error())
 	}
-	for _, n := range []string{norm, Normalize(real, p.Home)} {
+	for _, n := range []string{norm, resolvedOriginal, resolvedNorm} {
 		for _, dir := range personal {
 			if under(n, "~/"+dir) || under("~/"+dir, n) {
 				return refuse(v, "personal folder ~/"+dir+" is out of scope")
@@ -121,7 +147,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	}
 	// A tool-managed cache is cleaned BY its tool, but the tool does not make
 	// an actively written tree safe: the recent-write floor applies to all.
-	newest, err := p.NewestWrite(real, 2)
+	newest, err := p.NewestWrite(real)
 	if err != nil {
 		return refuse(v, "cannot read modification times: "+err.Error())
 	}
@@ -137,7 +163,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 
 	// Stage 2: learned authority. A refusal on the path, above it, or anywhere
 	// inside it (by either spelling) wins over every grant.
-	for _, n := range []string{norm, Normalize(real, p.Home)} {
+	for _, n := range []string{norm, resolvedOriginal, resolvedNorm} {
 		if r := s.Refusal(n); r != nil {
 			v.Pattern, v.Owner = r.Glob, r.Owner
 			return refuse(v, "a refusal covers or lies inside this path: "+r.Glob)
@@ -157,9 +183,11 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		v.Action, v.Reason = Ask, "learned confidence below threshold"
 		return v
 	}
-	if hasNative && native.Busy != "" && p.Running(native.Busy) {
-		v.Action, v.Reason = Defer, "authorized, but its tool is running now ("+native.Busy+")"
-		return v
+	for _, native := range matchedTools {
+		if native.Busy != "" && p.Running(native.Busy) {
+			v.Action, v.Reason = Defer, "authorized, but its tool is running now ("+native.Busy+")"
+			return v
+		}
 	}
 	v.Action, v.Reason = Go, "authorized by "+pat.LastBy+" on "+pat.Glob
 	return v

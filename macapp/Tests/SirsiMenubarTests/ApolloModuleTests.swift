@@ -4,20 +4,69 @@ import Network
 import Combine
 @testable import SirsiMenubar
 
-private final class FixtureRequestCounter: @unchecked Sendable {
+private final class FixtureHTTPStatus: @unchecked Sendable {
     private let lock = NSLock()
-    private var value = 0
+    private var healthy = false
 
-    func next() -> Int {
+    func status() -> String {
         lock.lock()
         defer { lock.unlock() }
-        value += 1
-        return value
+        return healthy ? "200 OK" : "500 Internal Server Error"
+    }
+
+    func recover() {
+        lock.lock()
+        defer { lock.unlock() }
+        healthy = true
+    }
+}
+
+@MainActor private final class FixtureNavigationObserver: NSObject, WKNavigationDelegate {
+    let controller: ApolloWebController
+    private(set) var mainResponseStatuses: [Int] = []
+
+    init(controller: ApolloWebController) { self.controller = controller }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        controller.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
+            mainResponseStatuses.append(http.statusCode)
+        }
+        controller.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        controller.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        controller.webView(webView, didFinish: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        controller.webView(webView, didFail: navigation, withError: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        controller.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
 }
 
 final class ApolloModuleTests: XCTestCase {
     private func allows(_ s: String) -> Bool { ApolloOrigin.allows(URL(string: s)) }
+
+    func testHTTPFixtureKeepsFailingUntilExplicitRecovery() {
+        let fixture = FixtureHTTPStatus()
+        XCTAssertEqual(fixture.status(), "500 Internal Server Error")
+        XCTAssertEqual(fixture.status(), "500 Internal Server Error")
+        fixture.recover()
+        XCTAssertEqual(fixture.status(), "200 OK")
+    }
 
     func testOnlyTheExactLoopbackOriginIsAllowed() {
         for ok in ["http://127.0.0.1:8488/", "http://127.0.0.1:8488/?embed=pantheon#chat", "HTTP://127.0.0.1:8488/x",
@@ -101,11 +150,11 @@ final class ApolloModuleTests: XCTestCase {
         listener.stateUpdateHandler = { state in
             if case .ready = state { listening.fulfill() }
         }
-        let requests = FixtureRequestCounter()
+        let fixture = FixtureHTTPStatus()
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
-                let status = requests.next() == 1 ? "500 Internal Server Error" : "200 OK"
+                let status = fixture.status()
                 let body = "<html><body>Apollo fixture</body></html>"
                 let response = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
@@ -115,11 +164,16 @@ final class ApolloModuleTests: XCTestCase {
         await fulfillment(of: [listening], timeout: 5)
         let port = try XCTUnwrap(listener.port?.rawValue)
         let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        // An earlier request must not make WebKit's first navigation succeed.
+        let (_, earlierResponse) = try await URLSession.shared.data(from: url)
+        XCTAssertEqual((earlierResponse as? HTTPURLResponse)?.statusCode, 500)
         let controller = ApolloWebController(makeDataStore: { .nonPersistent() }, readOverview: { nil },
                                               pageURL: url, allowsURL: { candidate in
             guard let candidate else { return false }
             return candidate.scheme == "http" && candidate.host == "127.0.0.1" && candidate.port == Int(port)
         })
+        let navigationObserver = FixtureNavigationObserver(controller: controller)
+        controller.webView.navigationDelegate = navigationObserver
         let failed = expectation(description: "HTTP 500 is not ready")
         var observation = controller.$load.dropFirst().sink { state in
             if state == .failed { failed.fulfill() }
@@ -127,7 +181,9 @@ final class ApolloModuleTests: XCTestCase {
         controller.loadPage()
         await fulfillment(of: [failed], timeout: 10)
         XCTAssertEqual(controller.state, .unreachable)
+        XCTAssertTrue(navigationObserver.mainResponseStatuses.contains(500))
         observation.cancel()
+        fixture.recover()
         let recovered = expectation(description: "HTTP 200 becomes ready")
         observation = controller.$load.dropFirst().sink { state in
             if state == .loaded { recovered.fulfill() }
@@ -135,6 +191,7 @@ final class ApolloModuleTests: XCTestCase {
         controller.loadPage()
         await fulfillment(of: [recovered], timeout: 10)
         XCTAssertEqual(controller.state, .ready)
+        XCTAssertTrue(navigationObserver.mainResponseStatuses.contains(200))
         observation.cancel()
     }
 

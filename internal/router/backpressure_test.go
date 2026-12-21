@@ -48,7 +48,7 @@ func TestFabricDispatchOverloadedRecordsHeal(t *testing.T) {
 	drainHeals()
 	SetLoadAvgFn(func() (float64, bool) { return float64(runtime.NumCPU()) + 5, true })
 
-	if !fabricDispatchOverloaded("worker-agent", 3) {
+	if !fabricDispatchOverloaded("wake-loop "+"worker-agent", 3) {
 		t.Fatal("expected dispatch to be held")
 	}
 	heals := drainHeals()

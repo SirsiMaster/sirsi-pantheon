@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 )
+
+type tailnetAdmittedKey struct{}
 
 // The tailnet entrance: `tailscale serve` terminates HTTPS on the Mac's
 // MagicDNS name and forwards to a listener that serves only this handler,
@@ -52,6 +55,14 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 			http.Error(w, "this console admits signed-in sirsi.ai tailnet users only", http.StatusForbidden)
 			return
 		}
+		// The retained receipt contains linkable local history. The tailnet
+		// entrance is shared with other signed-in users, so it does not inherit
+		// the workstation-local receipt reader's scope.
+		if r.URL.Path == maatHistoricalReceiptPath {
+			w.Header().Set("Cache-Control", "no-store")
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/healthz" {
 			// The board's fallback page checks consoles from another origin; it may
 			// read this one answer, which says nothing but "up".
@@ -71,7 +82,9 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 			_, _ = fmt.Fprintln(w, login)
 			return
 		}
-		next.ServeHTTP(w, r)
+		// This unexported context marker is set only after identity admission;
+		// request headers cannot grant the tailnet listener's authority.
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tailnetAdmittedKey{}, true)))
 	})
 }
 

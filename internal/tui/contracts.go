@@ -193,27 +193,28 @@ type maatSystemOneVerdict struct {
 }
 
 type maatCase struct {
-	DiskGrowthAlert              json.RawMessage         `json:"disk_growth_alert,omitempty"`
-	VerifiedRepairEvidence       string                  `json:"verified_repair_evidence,omitempty"`
-	RepairOutcomeEvidence        string                  `json:"repair_outcome_evidence,omitempty"`
-	PendingRepairAttemptEvidence string                  `json:"pending_repair_attempt_evidence,omitempty"`
-	SystemOneCalibration         *maat.CalibrationRecord `json:"system_one_calibration,omitempty"`
-	ID                           string                  `json:"id"`
-	Time                         string                  `json:"time"`
-	Kind                         string                  `json:"kind"`
-	Category                     string                  `json:"category"`
-	Status                       string                  `json:"status"`
-	Priority                     string                  `json:"priority"`
-	Requester                    string                  `json:"requester"`
-	Resource                     string                  `json:"resource"`
-	Affected                     string                  `json:"affected"`
-	Determination                string                  `json:"determination"`
-	Assessed                     string                  `json:"assessed"`
-	Why                          string                  `json:"why"`
-	Evidence                     string                  `json:"evidence"`
-	Resolution                   string                  `json:"resolution"`
-	NextAction                   *maatResolutionPath     `json:"next_action"`
-	SystemOne                    *maatSystemOneVerdict   `json:"system_one"`
+	FailureMemoryReceipt         *maat.PreflightReceiptReference `json:"failure_memory_receipt,omitempty"`
+	DiskGrowthAlert              json.RawMessage                 `json:"disk_growth_alert,omitempty"`
+	VerifiedRepairEvidence       string                          `json:"verified_repair_evidence,omitempty"`
+	RepairOutcomeEvidence        string                          `json:"repair_outcome_evidence,omitempty"`
+	PendingRepairAttemptEvidence string                          `json:"pending_repair_attempt_evidence,omitempty"`
+	SystemOneCalibration         *maat.CalibrationRecord         `json:"system_one_calibration,omitempty"`
+	ID                           string                          `json:"id"`
+	Time                         string                          `json:"time"`
+	Kind                         string                          `json:"kind"`
+	Category                     string                          `json:"category"`
+	Status                       string                          `json:"status"`
+	Priority                     string                          `json:"priority"`
+	Requester                    string                          `json:"requester"`
+	Resource                     string                          `json:"resource"`
+	Affected                     string                          `json:"affected"`
+	Determination                string                          `json:"determination"`
+	Assessed                     string                          `json:"assessed"`
+	Why                          string                          `json:"why"`
+	Evidence                     string                          `json:"evidence"`
+	Resolution                   string                          `json:"resolution"`
+	NextAction                   *maatResolutionPath             `json:"next_action"`
+	SystemOne                    *maatSystemOneVerdict           `json:"system_one"`
 }
 
 type maatCasebookSummary struct {

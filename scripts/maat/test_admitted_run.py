@@ -489,6 +489,44 @@ class RegistryDeadlineTests(unittest.TestCase):
             runner.Native().call('thread', 'heartbeat', '--thread', 'thr-parent')
         self.assertIsNone(run.call_args.kwargs['env'])
 
+    def test_fresh_payload_drops_parent_provider_ids_only(self):
+        parent = dict(CLAUDE_CODE_SESSION_ID='claude', CODEX_SESSION_ID='root',
+                      CODEX_THREAD_ID='conversation', SIRSI_AGENT_ID='lane',
+                      SIRSI_THREAD_ID='thr-executor', OTHER='preserved')
+        child = runner.fabric_payload_environment(parent, True)
+        for key in ('CLAUDE_CODE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID'):
+            self.assertNotIn(key, child)
+            self.assertIn(key, parent)
+        self.assertEqual(child['SIRSI_THREAD_ID'], 'thr-executor')
+        self.assertEqual(child['SIRSI_AGENT_ID'], 'lane')
+        self.assertEqual(child['OTHER'], 'preserved')
+        self.assertEqual(runner.fabric_payload_environment(parent, False), parent)
+        observed = subprocess.run([sys.executable, '-c',
+            'import json,os; print(json.dumps({k:os.getenv(k) for k in '
+            '["CODEX_THREAD_ID","CODEX_SESSION_ID","CLAUDE_CODE_SESSION_ID","SIRSI_THREAD_ID"]}))'],
+            env=child, check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(observed.stdout), dict(CODEX_THREAD_ID=None,
+            CODEX_SESSION_ID=None, CLAUDE_CODE_SESSION_ID=None, SIRSI_THREAD_ID='thr-executor'))
+
+    def test_fresh_executor_supervise_payload_does_not_inherit_provider(self):
+        native = runner.Native()
+        native.executor_thread = 'thread'
+        row = admission()
+        native.registered = mock.Mock()
+        native.reserve = mock.Mock(return_value=dict(granted=True, reservation=row))
+        native.lookup = mock.Mock(return_value=row)
+        native.release = mock.Mock()
+        command = [sys.executable, '-c',
+                   'import os; assert os.environ["SIRSI_THREAD_ID"] == "thread"; '
+                   'assert all(k not in os.environ for k in '
+                   '("CLAUDE_CODE_SESSION_ID","CODEX_SESSION_ID","CODEX_THREAD_ID"))']
+        env = dict(SIRSI_AGENT_ID='lane', SIRSI_THREAD_ID='thread',
+                   CLAUDE_CODE_SESSION_ID='parent', CODEX_SESSION_ID='root', CODEX_THREAD_ID='parent')
+        record = {}
+        with mock.patch.dict(os.environ, env):
+            code = runner.supervise(command, 'm5', 'lane', 'thread', 'work', 10, native, record)
+        self.assertEqual(code, 0, record)
+
     def test_executor_registration_is_bound_to_this_process_not_origin_pid(self):
         for agent in ['lane-from-m5', 'lane-from-m1', 'lane-from-studio']:
             native = runner.Native()

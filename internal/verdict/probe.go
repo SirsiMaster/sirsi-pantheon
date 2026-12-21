@@ -37,32 +37,6 @@ func DefaultProbe() (Probe, error) {
 	}, nil
 }
 
-// newestWrite returns the newest mtime at path and up to depth levels below.
-func newestWrite(path string, depth int) (time.Time, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return time.Time{}, err
-	}
-	newest := info.ModTime()
-	if !info.IsDir() || depth == 0 {
-		return newest, nil
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return time.Time{}, err
-	}
-	for _, e := range entries {
-		t, err := newestWrite(filepath.Join(path, e.Name()), depth-1)
-		if err != nil {
-			continue // vanished between ReadDir and Lstat
-		}
-		if t.After(newest) {
-			newest = t
-		}
-	}
-	return newest, nil
-}
-
 // gitTracked reports whether path is, holds, or sits in tracked git material.
 // Only a clean "not a git repository" answer and a clean empty listing count as
 // untracked; a missing git, timeout, dubious-ownership or corrupt-index error

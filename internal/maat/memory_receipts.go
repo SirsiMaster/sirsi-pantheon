@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -184,14 +185,42 @@ func (s *Store) ReadPreflightReceipt(digest string) (PreflightReceiptRead, error
 	defer s.unlock()
 	return s.preflightReceiptReadLocked(digest)
 }
+
+// TryReadPreflightReceipt reads the same verified historical receipt without
+// waiting to acquire the registry lock. A busy registry is not a pass.
+func (s *Store) TryReadPreflightReceipt(digest string) (PreflightReceiptRead, error) {
+	return s.TryReadPreflightReceiptContext(context.Background(), digest)
+}
+
+// TryReadPreflightReceiptContext propagates cancellation through the
+// cooperative history scans. An individual filesystem call can still block;
+// callers must not treat its deadline as a hard upper bound.
+func (s *Store) TryReadPreflightReceiptContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
+	if err := ctx.Err(); err != nil {
+		return PreflightReceiptRead{}, err
+	}
+	if err := s.lock(unix.LOCK_SH | unix.LOCK_NB); err != nil {
+		return PreflightReceiptRead{}, err
+	}
+	defer s.unlock()
+	return s.preflightReceiptReadLockedContext(ctx, digest)
+}
+
 func (s *Store) preflightReceiptReadLocked(digest string) (PreflightReceiptRead, error) {
-	r, err := s.readPreflightReceiptLocked(digest)
+	return s.preflightReceiptReadLockedContext(s.readContextOrBackground(), digest)
+}
+
+func (s *Store) preflightReceiptReadLockedContext(ctx context.Context, digest string) (PreflightReceiptRead, error) {
+	r, err := s.readPreflightReceiptLockedContext(ctx, digest)
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}
 	relation := "unverifiable"
 	if r.RegistrySnapshotVersion == 2 {
-		current, currentErr := s.preflightBoundLocked(r.Action, r.ActionManifestSHA256, resolveMemoryGuard)
+		current, currentErr := s.preflightBoundLockedContext(ctx, r.Action, r.ActionManifestSHA256, resolveMemoryGuard)
+		if err := ctx.Err(); err != nil {
+			return PreflightReceiptRead{}, err
+		}
 		if validDigest(current.RegistrySnapshotSHA256) && (currentErr == nil || current.Decision == PreflightUnverifiable) {
 			relation = "changed"
 			if current.RegistrySnapshotSHA256 == r.RegistrySnapshotSHA256 {
@@ -199,25 +228,36 @@ func (s *Store) preflightReceiptReadLocked(digest string) (PreflightReceiptRead,
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return PreflightReceiptRead{}, err
+	}
 	return PreflightReceiptRead{Schema: PreflightReceiptReadSchema, ReceiptSHA256: digest, Receipt: r,
 		StoreBinding: s.receiptBinding(), ReadAtUTC: time.Now().UTC(), Freshness: "historical", RegistryRelation: relation}, nil
 }
 
 func (s *Store) readPreflightReceiptLocked(digest string) (PreflightReceipt, error) {
-	if _, err := s.verifyWriteJournal(); err != nil {
+	return s.readPreflightReceiptLockedContext(s.readContextOrBackground(), digest)
+}
+
+func (s *Store) readPreflightReceiptLockedContext(ctx context.Context, digest string) (PreflightReceipt, error) {
+	if _, err := s.verifyWriteJournalAllowContext(ctx, ""); err != nil {
 		return PreflightReceipt{}, err
 	}
-	return s.readPreflightReceiptObjectLocked(digest)
+	return s.readPreflightReceiptObjectLockedContext(ctx, digest)
 }
 
 // Caller has validated the full WAL, or exactly one known prepared local
 // reconciliation target; this helper never relaxes the object's own custody.
 func (s *Store) readPreflightReceiptObjectLocked(digest string) (PreflightReceipt, error) {
+	return s.readPreflightReceiptObjectLockedContext(s.readContextOrBackground(), digest)
+}
+
+func (s *Store) readPreflightReceiptObjectLockedContext(ctx context.Context, digest string) (PreflightReceipt, error) {
 	if !validDigest(digest) {
 		return PreflightReceipt{}, errors.New("maat memory: invalid receipt digest")
 	}
 
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := readExactContext(ctx, s.evidenceFD, digest)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return PreflightReceipt{}, fmt.Errorf("%w: %w", ErrHistoricalReceiptUnavailable, err)
@@ -228,10 +268,17 @@ func (s *Store) readPreflightReceiptObjectLocked(digest string) (PreflightReceip
 	if hex.EncodeToString(sum[:]) != digest {
 		return PreflightReceipt{}, errors.New("maat memory: receipt digest mismatch")
 	}
-	if err := s.verifyCommittedBytes("evidence", digest, data); err != nil {
+	if err := s.verifyCommittedBytesContext(ctx, "evidence", digest, data); err != nil {
 		return PreflightReceipt{}, err
 	}
-	return decodePreflightReceipt(data)
+	receipt, err := decodePreflightReceipt(data)
+	if err != nil {
+		return PreflightReceipt{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return PreflightReceipt{}, err
+	}
+	return receipt, nil
 }
 
 // Canonical comparison rejects duplicate/case-aliased keys, unknown fields,
@@ -325,6 +372,10 @@ func decodePreflightReceipt(data []byte) (PreflightReceipt, error) {
 // Requires the exact canonical WAL pair for these bytes, not merely an
 // unrelated valid journal. Callers hold the shared or exclusive store lock.
 func (s *Store) verifyCommittedBytes(namespace, leaf string, data []byte) error {
+	return s.verifyCommittedBytesContext(s.readContextOrBackground(), namespace, leaf, data)
+}
+
+func (s *Store) verifyCommittedBytesContext(ctx context.Context, namespace, leaf string, data []byte) error {
 	intent, err := newWriteIntent(namespace, leaf, data)
 	if err != nil {
 		return err
@@ -335,7 +386,10 @@ func (s *Store) verifyCommittedBytes(namespace, leaf string, data []byte) error 
 		name     string
 		expected []byte
 	}{{intent.Key + ".prepared.json", prepared}, {intent.Key + ".committed.json", committed}} {
-		actual, err := readExact(s.writesFD, record.name)
+		actual, err := readExactContext(ctx, s.writesFD, record.name)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil || !bytes.Equal(actual, record.expected) {
 			return errors.New("maat memory: exact committed object custody is unavailable")
 		}
@@ -365,7 +419,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 		return false, err
 	}
 	expected, _ := json.Marshal(intent)
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if errors.Is(err, unix.ENOENT) {
 		return false, nil
 	}
@@ -375,7 +429,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 	if !bytes.Equal(prepared, expected) {
 		return false, errors.New("maat memory: prepared receipt intent differs from exact target and bytes")
 	}
-	commit, err := readExact(s.writesFD, intent.Key+".committed.json")
+	commit, err := s.readExact(s.writesFD, intent.Key+".committed.json")
 	if err == nil {
 		expectedCommit, _ := json.Marshal(writeCommit{Schema: MemorySchema, IntentKey: intent.Key})
 		if !bytes.Equal(commit, expectedCommit) {
@@ -389,7 +443,7 @@ func (s *Store) resumePreparedPreflightLocked(digest string, data []byte, allowM
 	if _, err := s.verifyWriteJournalAllow(intent.Key); err != nil {
 		return false, err
 	}
-	target, err := readExact(s.evidenceFD, digest)
+	target, err := s.readExact(s.evidenceFD, digest)
 	if errors.Is(err, unix.ENOENT) && allowMissingTarget {
 		target = data
 	} else if err != nil {
@@ -422,7 +476,7 @@ func (s *Store) RecoverPreflightReceipt(digest string) (PreflightReceiptRead, er
 }
 
 func (s *Store) recoverPreflightReceiptLocked(digest string) (PreflightReceiptRead, error) {
-	data, err := readExact(s.evidenceFD, digest)
+	data, err := s.readExact(s.evidenceFD, digest)
 	if err != nil {
 		return PreflightReceiptRead{}, fmt.Errorf("maat memory: complete retained receipt bytes required for recovery: %w", err)
 	}
@@ -438,7 +492,7 @@ func (s *Store) recoverPreflightReceiptLocked(digest string) (PreflightReceiptRe
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}
-	prepared, err := readExact(s.writesFD, intent.Key+".prepared.json")
+	prepared, err := s.readExact(s.writesFD, intent.Key+".prepared.json")
 	if err != nil {
 		return PreflightReceiptRead{}, err
 	}

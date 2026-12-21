@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -323,9 +324,33 @@ type Store struct {
 	lockFD       int
 	attemptsFD   int
 	storeUUID    string
+	// A private per-call view may carry cancellation into nested read helpers.
+	// It shares descriptors with its owning Store and must never be closed.
+	readContext context.Context
 	// Private per-instance interruption seam. Production constructors leave it
 	// nil; fixtures can fail only after the real target's durable readback.
 	beforeWriteCommit func(writeIntent) error
+}
+
+func (s *Store) readView(ctx context.Context) *Store {
+	view := *s
+	view.readContext = ctx
+	return &view
+}
+
+func (s *Store) readContextOrBackground() context.Context {
+	if s != nil && s.readContext != nil {
+		return s.readContext
+	}
+	return context.Background()
+}
+
+func (s *Store) readExact(parentFD int, name string) ([]byte, error) {
+	return readExactContext(s.readContextOrBackground(), parentFD, name)
+}
+
+func (s *Store) readDirectoryNames(fd int) ([]string, error) {
+	return readDirectoryNamesContext(s.readContextOrBackground(), fd)
 }
 
 // writeIntent is a tiny, create-only write-ahead record.  It is durable before
@@ -588,7 +613,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 		return IncidentTransition{}, err
 	}
 	defer s.unlock()
-	data, err := readExact(s.incidentFD, predecessorKey+".json")
+	data, err := s.readExact(s.incidentFD, predecessorKey+".json")
 	if err != nil {
 		return IncidentTransition{}, fmt.Errorf("maat memory: read transition predecessor: %w", err)
 	}
@@ -602,7 +627,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 	if err := s.verifyEvidence(predecessor.EvidenceSHA256); err != nil {
 		return IncidentTransition{}, fmt.Errorf("maat memory: transition evidence unavailable: %w", err)
 	}
-	names, err := readDirectoryNames(s.transitionFD)
+	names, err := s.readDirectoryNames(s.transitionFD)
 	if err != nil {
 		return IncidentTransition{}, err
 	}
@@ -610,7 +635,7 @@ func (s *Store) Transition(predecessorKey string, status IncidentStatus) (Incide
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			return IncidentTransition{}, errors.New("maat memory: malformed transition namespace")
 		}
-		priorBytes, err := readExact(s.transitionFD, name)
+		priorBytes, err := s.readExact(s.transitionFD, name)
 		if err != nil {
 			return IncidentTransition{}, err
 		}
@@ -697,17 +722,22 @@ func (s *Store) issuePreflightBoundLocked(action Scope, manifestDigest string, r
 // matching recurrence cannot be committed between the final assessment and
 // durable attempt creation.
 func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
+	return s.preflightBoundLockedContext(s.readContextOrBackground(), action, manifestDigest, resolve)
+}
+
+func (s *Store) preflightBoundLockedContext(ctx context.Context, action Scope, manifestDigest string, resolve func(string, string) (memoryGuard, bool)) (PreflightReceipt, error) {
 	if s == nil || s.incidentFD < 0 {
 		return PreflightReceipt{}, errors.New("maat memory: store is closed")
 	}
+	s = s.readView(ctx)
 	if err := action.validate(); err != nil {
 		return PreflightReceipt{}, err
 	}
-	_, err := s.verifyWriteJournal()
+	_, err := s.verifyWriteJournalAllowContext(ctx, "")
 	if err != nil {
 		return PreflightReceipt{Schema: MemorySchema, Action: action, Decision: PreflightUnverifiable, EvaluatedAtUTC: time.Now().UTC()}, err
 	}
-	names, err := readDirectoryNames(s.incidentFD)
+	names, err := readDirectoryNamesContext(ctx, s.incidentFD)
 	if err != nil {
 		return PreflightReceipt{}, err
 	}
@@ -729,16 +759,20 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	_, _ = snapshot.Write([]byte("\n"))
 	incidents := make(map[string]Incident, len(names))
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: malformed incident namespace")
 		}
-		data, err := readExact(s.incidentFD, name)
+		data, err := readExactContext(ctx, s.incidentFD, name)
 		if err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
-		if err := s.verifyCommittedBytes("incidents", name, data); err != nil {
+		if err := s.verifyCommittedBytesContext(ctx, "incidents", name, data); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
@@ -747,7 +781,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: invalid incident record")
 		}
-		if err := s.verifyEvidence(incident.EvidenceSHA256); err != nil {
+		if err := s.verifyEvidenceContext(ctx, incident.EvidenceSHA256); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, fmt.Errorf("maat memory: incident evidence unavailable: %w", err)
 		}
@@ -756,7 +790,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		_, _ = snapshot.Write([]byte("incidents/" + name + "\x00" + hex.EncodeToString(fileDigest[:]) + "\n"))
 		incidents[incident.Key] = incident
 	}
-	transitionNames, err := readDirectoryNames(s.transitionFD)
+	transitionNames, err := readDirectoryNamesContext(ctx, s.transitionFD)
 	if err != nil {
 		receipt.Decision = PreflightUnverifiable
 		return receipt, err
@@ -764,16 +798,20 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	terminal := make(map[string]IncidentTransition, len(transitionNames))
 	localEvents := []LocalPreventionEvent{}
 	for _, name := range transitionNames {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if !strings.HasSuffix(name, ".json") || !validDigest(strings.TrimSuffix(name, ".json")) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: malformed transition namespace")
 		}
-		data, err := readExact(s.transitionFD, name)
+		data, err := readExactContext(ctx, s.transitionFD, name)
 		if err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
-		if err := s.verifyCommittedBytes("transitions", name, data); err != nil {
+		if err := s.verifyCommittedBytesContext(ctx, "transitions", name, data); err != nil {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, err
 		}
@@ -790,7 +828,7 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 				receipt.Decision = PreflightUnverifiable
 				return receipt, errors.New("maat memory: invalid local transition")
 			}
-			if err := s.verifyEvidence(event.EvidenceSHA256); err != nil {
+			if err := s.verifyEvidenceContext(ctx, event.EvidenceSHA256); err != nil {
 				receipt.Decision = PreflightUnverifiable
 				return receipt, err
 			}
@@ -818,18 +856,26 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		_, _ = snapshot.Write([]byte("transitions/" + name + "\x00" + hex.EncodeToString(fileDigest[:]) + "\n"))
 	}
 	for _, event := range localEvents {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if i, ok := incidents[event.IncidentKey]; !ok || !localManagedWatchIncident(i) {
 			receipt.Decision = PreflightUnverifiable
 			return receipt, errors.New("maat memory: orphan or foreign local transition")
 		}
 	}
 	for key, i := range incidents {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		if localManagedWatchIncident(i) {
 			if _, legacy := terminal[key]; legacy {
 				receipt.Decision = PreflightUnverifiable
 				return receipt, errors.New("maat memory: unsupported legacy terminal on a local prevention family")
 			}
-			head, _, err := s.localFamilyLocked(i, localEvents)
+			head, _, err := s.localFamilyLockedContext(ctx, i, localEvents)
 			if err != nil {
 				receipt.Decision = PreflightUnverifiable
 				return receipt, err
@@ -846,6 +892,10 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 	seenGuards := map[string]bool{}
 	var guardErr error
 	for _, key := range sortedIncidentKeys(incidents) {
+		if err := ctx.Err(); err != nil {
+			receipt.Decision = PreflightUnverifiable
+			return receipt, err
+		}
 		incident := incidents[key]
 		if _, closed := terminal[incident.Key]; closed || incident.Status != IncidentActive || !incident.Scope.matches(action) {
 			continue
@@ -883,12 +933,12 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		receipt.RecoveryReference = "maat-recovery:" + hex.EncodeToString(recoveryDigest[:])
 	}
 	if action == localWatchScope() {
-		if _, err := s.pendingLivenessWatchAttemptLocked(); err == nil {
+		if _, err := s.pendingLivenessWatchAttemptLockedContext(ctx); err == nil {
 			guardErr = errors.Join(guardErr, errors.New("maat memory: unresolved local action/intake/projection; inspect and reconcile without replay"))
 		} else if !errors.Is(err, ErrNoIncompleteLivenessWatchAttempt) {
 			guardErr = errors.Join(guardErr, err)
 		}
-		if debts, err := s.pendingLocalDispositionsLocked(""); err != nil {
+		if debts, err := s.pendingLocalDispositionsLockedContext(ctx, ""); err != nil {
 			guardErr = errors.Join(guardErr, err)
 		} else if len(debts) > 0 {
 			guardErr = errors.Join(guardErr, errors.New("maat memory: local owner disposition projection debt requires data-only reconciliation"))
@@ -896,6 +946,10 @@ func (s *Store) preflightBoundLocked(action Scope, manifestDigest string, resolv
 		if guardErr != nil {
 			receipt.Decision = PreflightUnverifiable
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		receipt.Decision = PreflightUnverifiable
+		return receipt, err
 	}
 	return receipt, guardErr
 }
@@ -910,7 +964,11 @@ func sortedIncidentKeys(incidents map[string]Incident) []string {
 }
 
 func (s *Store) verifyEvidence(expectedDigest string) error {
-	data, err := readExact(s.evidenceFD, expectedDigest)
+	return s.verifyEvidenceContext(s.readContextOrBackground(), expectedDigest)
+}
+
+func (s *Store) verifyEvidenceContext(ctx context.Context, expectedDigest string) error {
+	data, err := readExactContext(ctx, s.evidenceFD, expectedDigest)
 	if err != nil {
 		return err
 	}
@@ -918,7 +976,7 @@ func (s *Store) verifyEvidence(expectedDigest string) error {
 	if hex.EncodeToString(sum[:]) != expectedDigest {
 		return errors.New("maat memory: evidence bytes do not match digest")
 	}
-	return s.verifyCommittedBytes("evidence", expectedDigest, data)
+	return s.verifyCommittedBytesContext(ctx, "evidence", expectedDigest, data)
 }
 
 func openOrCreateDirectory(parentFD int, name string) (int, error) {
@@ -1082,10 +1140,14 @@ func (s *Store) verifyWriteJournal() ([]string, error) {
 // verifyWriteJournalAllow is used only by a retry of the exact prepared
 // intent.  It never permits a different pending write to be bypassed.
 func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, error) {
+	return s.verifyWriteJournalAllowContext(s.readContextOrBackground(), allowedPreparedKey)
+}
+
+func (s *Store) verifyWriteJournalAllowContext(ctx context.Context, allowedPreparedKey string) ([]string, error) {
 	if s == nil || s.writesFD < 0 {
 		return nil, errors.New("maat memory: store is closed")
 	}
-	names, err := readDirectoryNames(s.writesFD)
+	names, err := readDirectoryNamesContext(ctx, s.writesFD)
 	if err != nil {
 		return nil, err
 	}
@@ -1093,6 +1155,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 	committed := make(map[string]bool)
 	lines := make([]string, 0, len(names))
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var key string
 		switch {
 		case strings.HasSuffix(name, ".prepared.json"):
@@ -1100,7 +1165,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 			if !validDigest(key) {
 				return nil, errors.New("maat memory: malformed prepared write record")
 			}
-			data, err := readExact(s.writesFD, name)
+			data, err := readExactContext(ctx, s.writesFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -1116,7 +1181,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 			if !validDigest(key) {
 				return nil, errors.New("maat memory: malformed committed write record")
 			}
-			data, err := readExact(s.writesFD, name)
+			data, err := readExactContext(ctx, s.writesFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -1132,6 +1197,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		}
 	}
 	for key, intent := range prepared {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !committed[key] {
 			if key == allowedPreparedKey {
 				continue
@@ -1142,7 +1210,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		data, err := readExact(fd, intent.Leaf)
+		data, err := readExactContext(ctx, fd, intent.Leaf)
 		if err != nil {
 			return nil, fmt.Errorf("maat memory: committed target unreadable: %w", err)
 		}
@@ -1152,6 +1220,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		}
 	}
 	for key := range committed {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if _, ok := prepared[key]; !ok {
 			return nil, errors.New("maat memory: write commit has no intent")
 		}
@@ -1176,6 +1247,13 @@ func (s *Store) namespaceFD(namespace string) (int, error) {
 }
 
 func readExact(parentFD int, name string) ([]byte, error) {
+	return readExactContext(context.Background(), parentFD, name)
+}
+
+func readExactContext(ctx context.Context, parentFD int, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Nonblocking open lets Fstat reject FIFOs/devices without waiting for a peer.
 	// Regular-file reads retain the same size and opened-object checks below.
 	fd, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -1192,7 +1270,17 @@ func readExact(parentFD int, name string) ([]byte, error) {
 	}
 	buf := make([]byte, stat.Size)
 	for read := 0; read < len(buf); {
-		n, readErr := unix.Read(fd, buf[read:])
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Check cancellation between bounded chunks instead of asking one
+		// syscall to read the entire retained object. A single filesystem
+		// syscall can still block and is not governed by this context.
+		end := read + (64 << 10)
+		if end > len(buf) {
+			end = len(buf)
+		}
+		n, readErr := unix.Read(fd, buf[read:end])
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -1206,6 +1294,9 @@ func readExact(parentFD int, name string) ([]byte, error) {
 		return nil, err
 	}
 	if err := validateMemoryObjectReadback(stat, after, uint32(os.Geteuid())); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return buf, nil
@@ -1230,6 +1321,16 @@ func validateMemoryObjectReadback(before, after unix.Stat_t, ownerUID uint32) er
 }
 
 func readDirectoryNames(fd int) ([]string, error) {
+	return readDirectoryNamesContext(context.Background(), fd)
+}
+
+// readDirectoryNamesContext checks cancellation between bounded batches. It
+// cannot interrupt an individual filesystem operation; callers must not
+// mistake its deadline for a hard bound on an unresponsive filesystem.
+func readDirectoryNamesContext(ctx context.Context, fd int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dup, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -1240,16 +1341,26 @@ func readDirectoryNames(fd int) ([]string, error) {
 		return nil, errors.New("maat memory: duplicate directory descriptor unavailable")
 	}
 	defer file.Close()
-	entries, err := file.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Name() == "." || entry.Name() == ".." {
-			continue
+	names := make([]string, 0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		names = append(names, entry.Name())
+		entries, readErr := file.ReadDir(128)
+		for _, entry := range entries {
+			if entry.Name() != "." && entry.Name() != ".." {
+				names = append(names, entry.Name())
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	sort.Strings(names)
 	return names, nil

@@ -32,6 +32,31 @@ func informerEnv(t *testing.T) string {
 	return root
 }
 
+func TestInformerAdoptedExitUsesUncertaintyBackoff(t *testing.T) {
+	root := informerEnv(t)
+	lane := newInformerLane(root, "adopt-uncertain", &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	now := time.Now()
+	for i := 1; i <= wakeLoopFruitlessQuarantine+2; i++ {
+		lane.run = &consumerRun{pid: 99999999, depthAtDispatch: -1}
+		lane.scored = false
+		lane.pass(now)
+		want := i
+		if want > wakeLoopFruitlessQuarantine {
+			want = wakeLoopFruitlessQuarantine
+		}
+		if !lane.scored || lane.fruitless != 0 || lane.uncertain != want || lane.next.Sub(now) != wakeLoopBackoff(want, informerBackstop) {
+			t.Fatalf("iteration %d: scored=%v fruitless=%d uncertain=%d delay=%v", i, lane.scored, lane.fruitless, lane.uncertain, lane.next.Sub(now))
+		}
+	}
+	lane.run = &consumerRun{pid: 99999999, depthAtDispatch: -1, acted: true}
+	lane.scored = false
+	lane.fruitless = 3
+	lane.pass(now)
+	if lane.fruitless != 0 || lane.uncertain != 1 {
+		t.Fatalf("real progress not preserved: fruitless=%d uncertain=%d", lane.fruitless, lane.uncertain)
+	}
+}
+
 // loggingConsumer appends its pid to a log then sleeps, so a spawn is countable.
 func loggingConsumer(t *testing.T) (*ResolvedConsumer, string) {
 	t.Helper()

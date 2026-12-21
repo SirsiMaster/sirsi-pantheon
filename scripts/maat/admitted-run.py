@@ -635,6 +635,14 @@ def fabric_gate_environment(env):
     return result
 
 
+def fabric_payload_environment(env, fresh_executor):
+    result = env.copy()
+    if fresh_executor:
+        for key in ('CLAUDE_CODE_SESSION_ID', 'CODEX_SESSION_ID', 'CODEX_THREAD_ID'):
+            result.pop(key, None)
+    return result
+
+
 def wait_unreleased_fabric_child(child):
     # Popen.wait() can synthesize status 0 on ECHILD. Under the helper's
     # interpreter trust assumption, accept only its explicit refusal status.
@@ -991,8 +999,7 @@ class Native:
         identity = 'thr-'+uuid.uuid4().hex
         # A job is not its launching IDE conversation. CLI register/close
         # publish/remove provider-session markers, so inherited provider IDs
-        # must never reach these control subprocesses. Keep the payload's
-        # environment intact; isolate only this executor's control calls.
+        # must never reach these control subprocesses or this executor's payload.
         self.executor_controls = True
         try:
             row = self.call('thread', 'register', '--agent', agent, '--surface', 'worker', '--thread', identity,
@@ -1597,7 +1604,9 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
             record['stop_cause'] = 'job_timeout'
             raise Refused('Recurring job total lifetime exceeded before spawn')
         record.update(admission=identity, borrowed=owned is None, status='admitted')
-        child_env = os.environ.copy()
+        # A fresh executor is not the launching provider conversation: its
+        # marker or session hint must not replace the verified thread.
+        child_env = fabric_payload_environment(os.environ, isinstance(backend, Native) and bool(backend.executor_thread))
         # An immutable execution fact is not power authority. Native custody
         # additionally requires its canonical management delegation and exact
         # actual-parent/start/admission binding; no caller-created grant file.

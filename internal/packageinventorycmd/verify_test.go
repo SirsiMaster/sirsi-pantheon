@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/seba"
 )
 
 type frozenReceiptWriterFixture struct {
@@ -540,6 +542,7 @@ func makeCommandBundle(t *testing.T) (string, string, string, string, string) {
 		"Contents/MacOS/sirsi-menubar":               []byte("menu"),
 		"Contents/Resources/ai.sirsi.pantheon.plist": []byte("Label=ai.sirsi.pantheon\n"),
 		"Contents/Resources/sirsi-logo-white.png":    []byte("canonical Sirsi application-mark bytes\n"),
+		"Contents/Resources/THIRD-PARTY-NOTICES.txt": []byte(seba.MermaidNotices()),
 	} {
 		if err := os.WriteFile(filepath.Join(app, filepath.FromSlash(rel)), data, 0o644); err != nil {
 			t.Fatal(err)

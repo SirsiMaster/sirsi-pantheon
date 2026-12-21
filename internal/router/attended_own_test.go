@@ -46,7 +46,7 @@ func TestAttendedSessionLive_OwnFinishedWorkerIsNotAttended(t *testing.T) {
 	if AttendedSessionLive(root, "codex-lane") {
 		t.Fatal("the record of a consumer this loop dispatched held its own lane")
 	}
-	if attendedSessionOwnsInbox(root, "codex-lane", 1) {
+	if attendedSessionOwnsInbox(root, "codex-lane", "wake-loop "+"codex-lane", 1) {
 		t.Fatal("wake-loop hold path held the lane for its own finished worker")
 	}
 }
@@ -69,7 +69,7 @@ func TestAttendedSessionLive_OwnConsumerMatchNeedsEverything(t *testing.T) {
 		if !AttendedSessionLive(root, "codex-lane") {
 			t.Errorf("%s: must still count as attended", name)
 		}
-		if !attendedSessionOwnsInbox(root, "codex-lane", 1) {
+		if !attendedSessionOwnsInbox(root, "codex-lane", "wake-loop "+"codex-lane", 1) {
 			t.Errorf("%s: wake-loop hold path must still hold", name)
 		}
 	}

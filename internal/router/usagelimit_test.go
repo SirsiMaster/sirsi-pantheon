@@ -3,14 +3,34 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	stdlog "log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+type lockedWakeLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *lockedWakeLog) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *lockedWakeLog) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
 
 const liveUsageLimit = "ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 21st, 2026 6:21 PM."
 
@@ -72,6 +92,81 @@ func TestUsageLimitDetailNamesAccountProviderTextAndRetry(t *testing.T) {
 	}
 }
 
+func TestUsageLimitRetryDeadlineUsesWorkerExitTime(t *testing.T) {
+	exited := time.Now().Add(-2 * time.Hour)
+	_, next, ok := usageLimitExitAt("ul-delayed", liveUsageLimit, errors.New("exit 1"), exited)
+	if !ok || !next.Equal(exited.Add(usageLimitWait)) || !next.Before(time.Now()) {
+		t.Fatalf("delayed scoring extended retry: ok=%v next=%v exit=%v", ok, next, exited)
+	}
+	_, fallback, ok := usageLimitExitAt("ul-unknown-time", liveUsageLimit, errors.New("exit 1"), time.Time{})
+	if !ok || time.Until(fallback) < 59*time.Minute || time.Until(fallback) > 61*time.Minute {
+		t.Fatalf("unknown exit-time fallback: ok=%v next=%v", ok, fallback)
+	}
+}
+
+func TestUsageLimitRetryUsesObservedConsumerExit(t *testing.T) {
+	start := time.Now()
+	run, err := dispatchConsumer(&ResolvedConsumer{
+		Argv: []string{"/bin/sh", "-c", "printf \"You've hit your usage limit.\\n\"; exit 1"},
+		Env:  os.Environ(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("fixture consumer did not exit")
+	}
+	end := time.Now()
+	if run.exitedAt.Before(start) || run.exitedAt.After(end) || run.outputIncomplete {
+		t.Fatalf("exit observation outside fixture lifetime or incomplete output: exit=%v start=%v end=%v incomplete=%v", run.exitedAt, start, end, run.outputIncomplete)
+	}
+	_, next, ok := usageLimitExitAt("ul-child", run.tail.String(), run.err, run.exitedAt)
+	if !ok || !next.Equal(run.exitedAt.Add(usageLimitWait)) {
+		t.Fatalf("consumer exit did not set retry deadline: ok=%v next=%v exit=%v", ok, next, run.exitedAt)
+	}
+}
+
+func TestInformerDelayedUsageScoreDoesNotRestartTheHour(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	exited := time.Now().Add(-2 * time.Hour)
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte(liveUsageLimit))
+	lane := newInformerLane(root, "ul-delayed-informer", &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, exitedAt: exited, depthAtDispatch: 1}
+	lane.scored = false
+	lane.pass(time.Now()) // empty inbox prevents a replacement fixture process
+	if !lane.scored || !lane.next.Equal(exited.Add(usageLimitWait)) {
+		t.Fatalf("delayed score: scored=%v next=%v exit=%v", lane.scored, lane.next, exited)
+	}
+}
+
+func TestInformerUsageScoreWaitsForLedgerReadRecovery(t *testing.T) {
+	root := informerEnv(t)
+	exited := time.Now().Add(-2 * time.Hour)
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte(liveUsageLimit))
+	lane := newInformerLane(root, "ul-ledger-recovery", &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, exitedAt: exited, depthAtDispatch: 1}
+	lane.scored = false
+	oldLoad := informerTaskLoadFn
+	t.Cleanup(func() { informerTaskLoadFn = oldLoad })
+	informerTaskLoadFn = func(string, string) (TaskLoad, error) { return TaskLoad{}, errors.New("fixture ledger unavailable") }
+	lane.pass(time.Now())
+	if lane.scored || !lane.next.IsZero() {
+		t.Fatalf("incomplete ledger scored the exit: scored=%v next=%v", lane.scored, lane.next)
+	}
+	informerTaskLoadFn = func(string, string) (TaskLoad, error) { return TaskLoad{}, nil }
+	lane.pass(time.Now()) // empty inbox prevents a replacement fixture process
+	if !lane.scored || !lane.next.Equal(exited.Add(usageLimitWait)) || !lane.next.Before(time.Now()) {
+		t.Fatalf("recovered ledger restarted the wait: scored=%v next=%v exit=%v", lane.scored, lane.next, exited)
+	}
+}
+
 func TestUsageLimitPingVerdict(t *testing.T) {
 	now := time.Now()
 	reg := &ThreadRegistry{Threads: map[string]*Thread{"t": {
@@ -118,6 +213,72 @@ func TestInformerUsageLimitKeepsFruitlessAndWaitsAnHour(t *testing.T) {
 		if blocked, err := providerQuotaBlocked("ul-informer"); err != nil || blocked {
 			t.Errorf("durable quota hold armed for a temporary condition: blocked=%v err=%v", blocked, err)
 		}
+	}
+}
+
+func TestInformerIncompleteOutputUsesNormalBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"failed", errors.New("exit 1")}, {"successful", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := informerEnv(t)
+			oldDir := getDispatchDir()
+			SetDispatchDir(t.TempDir())
+			t.Cleanup(func() { SetDispatchDir(oldDir) })
+			agent := "incomplete-output-informer"
+			sendItem(t, root, agent, "work")
+			lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+			tail := &ringTail{max: consumerTailBytes}
+			_, _ = tail.Write([]byte("You've hit your monthly spend limit."))
+			lane.run = &consumerRun{done: closedChan(), err: tc.err, tail: tail, outputIncomplete: true, depthAtDispatch: 1}
+			lane.scored, lane.fruitless = false, 2
+			lane.pass(time.Now())
+			if !lane.scored || lane.fruitless != 2 || lane.uncertain != 1 {
+				t.Fatalf("scored=%v fruitless=%d uncertain=%d", lane.scored, lane.fruitless, lane.uncertain)
+			}
+			want := wakeLoopBackoff(2, informerBackstop)
+			if d := time.Until(lane.next); d < want-5*time.Second || d > want+5*time.Second {
+				t.Fatalf("retry in %s, want normal backoff %s", d, want)
+			}
+			if blocked, err := providerQuotaBlocked(agent); err != nil || blocked {
+				t.Fatalf("incomplete text must not create a durable quota hold: blocked=%v err=%v", blocked, err)
+			}
+		})
+	}
+}
+
+func TestInformerRepeatedIncompleteOutputBacksOffWithoutQuarantine(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	agent := "incomplete-repeat-informer"
+	sendItem(t, root, agent, "work")
+	lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	now := time.Now()
+	for i := 1; i <= wakeLoopFruitlessQuarantine+2; i++ {
+		lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), outputIncomplete: true, depthAtDispatch: 1}
+		lane.scored = false
+		lane.pass(now)
+		want := i
+		if want > wakeLoopFruitlessQuarantine {
+			want = wakeLoopFruitlessQuarantine
+		}
+		if lane.fruitless != 0 || lane.uncertain != want {
+			t.Fatalf("iteration %d: fruitless=%d uncertain=%d", i, lane.fruitless, lane.uncertain)
+		}
+		if got := lane.next.Sub(now); got != wakeLoopBackoff(want, informerBackstop) {
+			t.Fatalf("iteration %d: backoff=%s", i, got)
+		}
+	}
+	// Actual work resets the uncertainty escalation; this run still gets the
+	// initial uncertainty delay because its output is incomplete.
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), outputIncomplete: true, depthAtDispatch: -1}
+	lane.scored = false
+	lane.pass(now)
+	if lane.fruitless != 0 || lane.uncertain != 1 || lane.next.Sub(now) != wakeLoopBackoff(1, informerBackstop) {
+		t.Fatalf("progress did not reset uncertainty: fruitless=%d uncertain=%d next=%s", lane.fruitless, lane.uncertain, lane.next.Sub(now))
 	}
 }
 
@@ -197,5 +358,72 @@ func TestWakeLoopUsageLimitWaitsAnHourAndPublishes(t *testing.T) {
 	}
 	if !strings.Contains(lane.LastDetail, "retries hourly") {
 		t.Errorf("detail %q", lane.LastDetail)
+	}
+}
+
+func TestWakeLoopIncompleteOutputUsesNormalBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, exit, outcome, logExit string
+	}{{"failed", "1", OutcomeExitedError, "exit status 1"}, {"successful", "0", OutcomeNoProgress, "<nil>"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var wakeLog lockedWakeLog
+			previousLog := stdlog.Writer()
+			stdlog.SetOutput(&wakeLog)
+			defer stdlog.SetOutput(previousLog)
+			SetLoadAvgFn(func() (float64, bool) { return 0.1, true })
+			defer SetLoadAvgFn(nil)
+			hermeticDispatchDir(t)
+			dir := t.TempDir()
+			script := filepath.Join(dir, "consumer.sh")
+			log := filepath.Join(dir, "fired.txt")
+			body := "#!/bin/sh\necho x >> " + log + "\nsleep 3 &\ncat <<'EOF'\n" + liveUsageTail(liveUsageLimit) + "EOF\nexit " + tc.exit + "\n"
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			agent := "incomplete-output-wake"
+			root := wakeTestRoot(t, AgentConfig{ID: agent, Type: "worker", Consumer: ConsumerConfig{Command: []string{script, consumerAgentPlaceholder}}})
+			sendItem(t, root, agent, "work")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- RunWakeLoop(ctx, root, agent, 40*time.Millisecond) }()
+			var lane *LaneState
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) && lane == nil {
+				time.Sleep(50 * time.Millisecond)
+				reg, err := LoadThreadRegistry(root)
+				if err != nil {
+					continue
+				}
+				for _, thr := range reg.Threads {
+					if thr.AgentID == agent && thr.Lane != nil && strings.Contains(thr.Lane.LastDetail, "output incomplete") {
+						copy := *thr.Lane
+						lane = &copy
+					}
+				}
+			}
+			time.Sleep(300 * time.Millisecond)
+			cancel()
+			<-done
+			foundLog := false
+			for _, line := range strings.Split(wakeLog.String(), "\n") {
+				if strings.Contains(line, "wake-loop "+agent+": consumer output incomplete; provider cause unknown (pid=") &&
+					strings.Contains(line, " scored_progress=false exit="+tc.logExit+")") {
+					foundLog = true
+				}
+			}
+			if !foundLog {
+				t.Fatalf("missing incomplete-output wake log: %s", wakeLog.String())
+			}
+			if lane == nil || lane.LastOutcome != tc.outcome {
+				t.Fatalf("missing honest incomplete-output error: %+v", lane)
+			}
+			if n := len(consumerLines(t, log)); n < 2 {
+				t.Fatalf("%d dispatches, want normal retry after incomplete output", n)
+			}
+			if d := time.Until(lane.HoldUntil); d > time.Minute {
+				t.Fatalf("retry in %s, want normal backoff", d)
+			}
+		})
 	}
 }

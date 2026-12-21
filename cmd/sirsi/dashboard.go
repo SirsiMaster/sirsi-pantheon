@@ -99,6 +99,7 @@ func runDashboard(cmd *cobra.Command, args []string) {
 		MaatCasebookFn:      collectDashboardMaatCasebook,
 		MaatKnowledgeFn:     collectDashboardMaatKnowledge,
 		MaatHistoryFn:       collectDashboardMaatHistory,
+		MaatReceiptFn:       casebook.ReadHistoricalReceipt,
 		MaatKnowledgeReadFn: collectDashboardMaatKnowledgeRead,
 		ApolloTelemetryFn: func() (apollo.TelemetryRead, error) {
 			home, err := os.UserHomeDir()

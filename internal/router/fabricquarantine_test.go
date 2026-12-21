@@ -9,7 +9,7 @@ func TestFabricDispatchQuarantineHolds(t *testing.T) {
 	defer SetFabricQuarantinedFn(nil)
 	SetFabricQuarantinedFn(func(string) bool { return true })
 
-	if !fabricDispatchQuarantined("worker-agent", 3) {
+	if !fabricDispatchQuarantined("wake-loop "+"worker-agent", 3) {
 		t.Fatal("quarantined fabric must hold dispatch")
 	}
 }
@@ -18,7 +18,7 @@ func TestFabricDispatchQuarantineAllows(t *testing.T) {
 	defer SetFabricQuarantinedFn(nil)
 	SetFabricQuarantinedFn(func(string) bool { return false })
 
-	if fabricDispatchQuarantined("worker-agent", 3) {
+	if fabricDispatchQuarantined("wake-loop "+"worker-agent", 3) {
 		t.Fatal("unquarantined fabric must not hold dispatch")
 	}
 }

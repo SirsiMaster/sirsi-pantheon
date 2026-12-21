@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/packageinventory"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/seba"
 )
 
 func TestRunEmitsNonExecutingInventory(t *testing.T) {
@@ -37,6 +38,7 @@ func TestRunEmitsNonExecutingInventory(t *testing.T) {
 		"Contents/MacOS/sirsi-menubar":                                             []byte("menubar bytes"),
 		"Contents/Resources/ai.sirsi.pantheon.plist":                               launchAgent,
 		"Contents/Resources/sirsi-logo-white.png":                                  brandLogo,
+		"Contents/Resources/THIRD-PARTY-NOTICES.txt":                               []byte(seba.MermaidNotices()),
 		"Contents/Resources/StackLab/anubis-trash-receipt-v1.json":                 []byte(`{"schema":"sirsi.stacklab.recipe.v1","id":"stacklab.recipe.anubis-trash-receipt"}`),
 		"Contents/Resources/StackLab/apollo-sne-telemetry-v1.json":                 []byte(`{"schema":"sirsi.stacklab.apollo-telemetry.v1"}`),
 		"Contents/Resources/StackLab/maat-system-one-recipe-v1.json":               []byte(`{"schema":"sirsi.stacklab.recipe.v1"}`),
@@ -103,8 +105,8 @@ func TestRunEmitsNonExecutingInventory(t *testing.T) {
 	if err != nil || string(receipt) != fmt.Sprintf("info_sha256=%x\napollo_profile_sha256=absent\n", sha256.Sum256(info)) {
 		t.Fatalf("standalone inventory did not write the exact initial digest pair: receipt=%q err=%v", receipt, err)
 	}
-	if len(report.Entries) != 27 {
-		t.Fatalf("inventory contains %d entries, want complete 27-entry unsigned payload", len(report.Entries))
+	if len(report.Entries) != 28 {
+		t.Fatalf("inventory contains %d entries, want complete 28-entry unsigned payload", len(report.Entries))
 	}
 	wantPaths := map[string]string{}
 	for _, dir := range []string{"Contents", "Contents/MacOS", "Contents/Resources", "Contents/Resources/StackLab", "Contents/Resources/StackLab/v2"} {
@@ -191,7 +193,7 @@ func TestRunEmitsNonExecutingInventory(t *testing.T) {
 	if err := json.Unmarshal(signedOut.Bytes(), &signedReport); err != nil {
 		t.Fatal(err)
 	}
-	if signedReport.EngineCount != 2 || len(signedReport.Entries) != 29 {
+	if signedReport.EngineCount != 2 || len(signedReport.Entries) != 30 {
 		t.Fatalf("signed development inventory omitted signature or engines: engines=%d entries=%d", signedReport.EngineCount, len(signedReport.Entries))
 	}
 }

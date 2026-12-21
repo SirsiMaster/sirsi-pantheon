@@ -16,7 +16,7 @@ import (
 
 // `sirsi anubis verdict` — go/no-go judgment that learns the environment's
 // authorized cleanup patterns (ADR-121). It decides and records; it never
-// deletes. Cleaning stays with `sirsi anubis clean` or the tool's own command.
+// deletes. A tool-wide cleaner needs separate scope verification and authority.
 var (
 	verdictSensitive  bool
 	verdictGo         bool
@@ -36,12 +36,17 @@ var anubisVerdictCmd = &cobra.Command{
 
 Each path first meets a fixed floor nothing can override: protected system
 paths, your personal folders (Desktop, Documents, Downloads, Pictures, Music,
-Movies, iCloud Drive, Mail, Messages, Trash), the never list, anything written
-in the last 24 hours, git-tracked files, and open files. Past the floor, Anubis
-uses what it has learned: verdicts recorded by the owner (weight 10) and by the
+Movies, iCloud Drive, Mail, Messages, Trash), the never list, observed recent
+modification times, git-tracked files, and visible open files. The bounded
+modification scan refuses when it reports an incomplete traversal; neither it
+nor unprivileged lsof proves the absence of all writes or other users' open
+files. Past the floor, Anubis uses what it has learned: verdicts recorded by
+the owner (weight 10) and by the
 owning lanes or apps (weight 1) on the same path pattern. A pattern is
 authorized at 0.90 confidence (0.98 with --sensitive); one later no-go stops it.
 
+A go verdict is not proof that a later cleanup is safe. Tool-wide cleaners
+may affect other paths and require separate scope verification and authority.
 Nothing here deletes anything. Learned data stays on this machine.`,
 }
 
@@ -66,8 +71,8 @@ var verdictWeighCmd = &cobra.Command{
 			if v.Pattern != "" {
 				fmt.Printf(" [confidence %.2f of %.2f]", v.Confidence, v.Threshold)
 			}
-			if v.Native != "" {
-				fmt.Printf("\n      cleaned by: %s", v.Native)
+			if v.Advisory != "" {
+				fmt.Printf("\n      advisory: %s", v.Advisory)
 			}
 			fmt.Println()
 		}

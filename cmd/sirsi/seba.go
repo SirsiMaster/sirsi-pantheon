@@ -27,8 +27,9 @@ var (
 	fleetConfirmNet bool
 
 	// Diagram flags
-	diagramType string
-	diagramHTML bool
+	diagramType     string
+	diagramHTML     bool
+	diagramLicenses bool
 )
 
 var (
@@ -80,8 +81,8 @@ var sebaDiagramCmd = &cobra.Command{
 Available diagram types:
   hierarchy    Divine Hierarchy — deity relationships & governance tree
   dataflow     Data Flow — CLI → Deities → Resources
-  modules      Module Map — internal/ Go import dependency graph
-  memory       Memory Architecture — Thoth/Seshat knowledge flow
+  modules      Module Map — top-level internal/ package imports
+  memory       Memory Architecture — Ma'at knowledge and Thoth session memory
   governance   Governance Cycle — Ma'at → Isis → Thoth loop
   pipeline     CI/CD Pipeline — push → gate → CI → artifacts
   all          Generate all diagrams
@@ -118,7 +119,8 @@ func init() {
 	sebaFleetCmd.Flags().BoolVar(&fleetConfirmNet, "confirm-network", false, "Confirm active scan")
 
 	sebaDiagramCmd.Flags().StringVar(&diagramType, "type", "all", "Diagram type (hierarchy|dataflow|modules|memory|governance|pipeline|all)")
-	sebaDiagramCmd.Flags().BoolVar(&diagramHTML, "html", false, "Generate self-contained HTML with rendered diagrams")
+	sebaDiagramCmd.Flags().BoolVar(&diagramHTML, "html", false, "Generate an offline HTML diagram viewer")
+	sebaDiagramCmd.Flags().BoolVar(&diagramLicenses, "licenses", false, "Print bundled diagram viewer third-party notices")
 
 	sebaComputeCmd.Flags().StringVar(&computeText, "tokenize", "", "Text string to tokenize via ANE/CPU")
 
@@ -132,6 +134,10 @@ func init() {
 }
 
 func runSebaDiagram(cmd *cobra.Command, args []string) error {
+	if diagramLicenses {
+		_, err := fmt.Fprint(cmd.OutOrStdout(), seba.MermaidNotices())
+		return err
+	}
 	start := time.Now()
 
 	// Find project root
@@ -195,13 +201,6 @@ func runSebaDiagram(cmd *cobra.Command, args []string) error {
 		abs, _ := filepath.Abs(htmlPath)
 		output.Success("HTML → %s", abs)
 
-		// Also write to docs/ for deployment as Pantheon sub-page
-		docsPath := filepath.Join("docs", "seba.html")
-		if err := seba.RenderDiagramsHTML(diagrams, docsPath); err != nil {
-			return fmt.Errorf("render docs HTML: %w", err)
-		}
-		docsAbs, _ := filepath.Abs(docsPath)
-		output.Success("Prod → %s", docsAbs)
 	} else {
 		for _, d := range diagrams {
 			sep := strings.Repeat("─", 60)
@@ -267,7 +266,6 @@ func runSebaScan(cmd *cobra.Command, args []string) error {
 	// Render HTML if requested
 	if sebaFormat == "html" {
 		htmlPath := filepath.Join(".pantheon", "infra-map.html")
-		_ = os.MkdirAll(filepath.Dir(htmlPath), 0755)
 		if err := graph.RenderHTML(htmlPath); err != nil {
 			return fmt.Errorf("render HTML: %w", err)
 		}

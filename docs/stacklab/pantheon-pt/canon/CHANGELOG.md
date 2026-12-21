@@ -1,5 +1,52 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.215 release candidate
+
+- Seba's render fixtures use an isolated event sink, preventing synthetic test renders from being appended to the workstation's Stele ledger. Normal renders continue to record their events.
+- Seba's HTML diagram command writes to the local `.pantheon` directory without automatically overwriting the project's public documentation. The checked-in historical page omits machine-specific system snapshots.
+- Seba's knowledge diagram identifies Ma'at as the knowledge authority and Seshat as a compatibility adapter; diagram help describes the current source scope and external HTML dependencies.
+- Ma'at's console can inspect an exact retained historical preflight receipt from its case detail without granting authorization or recovering a store.
+- Ma'at's historical receipt command offers non-waiting read-only lock acquisition, and the TUI uses it to report a busy store without waiting for the lock.
+- Historical Ma'at receipt details now distinguish a case-bound store from an unverified older or legacy store, so the Mac app does not imply custody that the case did not record.
+- Mac receipt inspection uses the non-waiting read path; explicit receipt recovery remains a separate confirmed operation.
+- Add a synthetic measured-finding privacy control for the Ma'at MCP historical receipt projection.
+- Ma'at MCP can read a privacy-limited, non-authorizing projection of an exact retained historical preflight receipt without initializing or recovering its store.
+- Ma'at's workstation knowledge endpoint rejects foreign browser origins and non-loopback Host values before reading retained knowledge, while preserving existing authenticated tailnet access.
+- `sirsi maat should-defer` now reports elevated local memory pressure and exits 97 even without a reservation, instead of panicking in its text output. JSON output and reservation-based decisions retain their existing behavior.
+- Ma’at’s local dashboard can inspect a case-bound historical receipt through a privacy-limited, read-only projection. It rejects stale or ambiguous case history, withholds private detail and never authorizes action.
+- Ma'at's local casebook and decision history rejects requests with an untrusted Host, Origin or browser fetch context, on the workstation listener while preserving existing authenticated tailnet access.
+
+## 2026-12-21 — v0.24.214 release candidate
+
+- Label incomplete-output wake logs as scoring decisions and include the observed consumer PID.
+- Anubis path verdicts now warn that tool-wide cleaner scope is unverified instead of presenting a cleaner command as authorized. A path verdict does not assess sibling data or configured tool scope. Help describes the bounded recent-write scan, its incomplete-traversal refusal, and the limits of a go verdict.
+- Fix Anubis advisory recent-write checks to scan descendants and refuse incomplete scans, including errors, nested links and resource limits. This remains advisory and does not authenticate owner decisions or execute cleanup.
+- Harden the advisory recent-write scan with bounded descriptor-relative no-follow traversal on macOS and Linux, refusing incomplete scans and detected mutations. Unsupported platforms refuse; metadata observation is not a filesystem snapshot or proof of concurrent safety.
+- Add a read-only `sirsi menubar inspect` command to observe local launch agents, disabled overrides, and quarantine state. Bound launchctl output and report timeouts and cancellation without exposing command errors. Observations are non-atomic and do not prove that the interface is responsive.
+- feat(maat): Show recorded disk-growth advisory measurements and evidence in native case details and the dashboard. The browser directs users to the CLI receipt when an integer cannot be represented exactly; this does not schedule scans or authorize cleanup. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.
+
+## 2026-12-20 — v0.24.213 release candidate
+
+- Log incomplete consumer output in each wake lane so operators can count occurrences over time.
+- Report an adopted router consumer's unobservable exit as unknown rather than successful, preserve its observation across quota transitions, and apply bounded uncertainty backoff. The active wake loop publishes before its own replacement or retirement. This does not recover its result or close the controller-death dispatch window.
+- Correct the release supervisor tests to preserve the independent protected-route pin and verify current-source matching on the ordinary route. No release selector or enrollment changes. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.
+- Bind this checkout's protected v164/v165 selector to its pinned supervisor source snapshot while ordinary releases continue to require the maintained source. Existing tags, host enrollment and signing checks remain unchanged. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.
+- Include the protected supervisor source snapshot in the isolated menubar release-contract fixture. Refs: scripts/verify-menubar-release-contract.test.sh, PANTHEON_RULES.md A6.
+- Fix fresh Ma'at executor payloads inheriting a launching provider session that can override their registered router thread. Existing dispatcher and provider-session resolution remain unchanged. Refs: PANTHEON_RULES.md, ADR-062.
+- Stabilize the Apollo WebKit HTTP-error recovery test by holding the fixture in its failure state until the test explicitly requests recovery.
+
+## 2026-12-20 — v0.24.212 release candidate
+
+- Router usage-limit retry timing starts when the current controller observes a worker exit, reducing additional wait when a queue check is delayed. Sleep can extend the wait; restart recovery is unchanged.
+- Router wake and informer workers collect a bounded output tail before scoring an exit; incomplete output is reported as uncertain, uses a separate increasing retry backoff and does not infer a provider quota or consume the no-progress quarantine budget.
+- The informer's "dispatch held — consumer(s) already running on this host" log line now reads `informer <agent>` instead of `wake-loop <agent>`, so an informer hold is no longer mistaken for a second wake-loop dispatch path. Wake-loop output is unchanged.
+- Every dispatch-gate log line (QUARANTINED, fabric quarantine, CPU deferral, measurement window, attended session, answer grant, spawn ceiling, ceiling-held-closed, rate-ledger warning) now uses the caller's prefix, so the informer's lines read `informer <agent>` instead of `wake-loop <agent>`. Wake-loop output is unchanged.
+
+## 2026-12-20 — v0.24.211 release candidate
+
+- Preserve existing matching applications when starting the Pantheon menu bar. Modern instances still use their shared local lease; older instances that do not use it may remain open and produce a second icon.
+- feat(maat): Show the recorded disk-growth advisory's scope, exact measurements and evidence in terminal case details, with its read-only limits. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.
+
 ## 2026-12-20 — v0.24.210 release candidate
 
 - Fixed a router liveness check that could retire a live worker supervisor when its command did not contain its logical agent's model name. Worker reaping still checks PID and process start time; interactive surface command checks are unchanged.

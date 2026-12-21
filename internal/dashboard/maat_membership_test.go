@@ -60,6 +60,7 @@ func TestMaatHTTPExactMembershipRefusesBeforePrivateProducer(t *testing.T) {
 			query := url.Values{tc.key: []string{tc.value}}
 			request := httptest.NewRequest(http.MethodGet, path+"?"+query.Encode(), nil)
 			recorder := httptest.NewRecorder()
+			request.Host = "127.0.0.1:9119"
 			if tc.casebook {
 				server.apiMaatCasebook(recorder, request)
 			} else {

@@ -129,6 +129,9 @@ type Config struct {
 	// case as a new decision or authorization.
 	MaatCasebookFn MaatCasebookProducer
 	MaatHistoryFn  func(context.Context, casebook.HistoryQuery) (casebook.HistorySearchResult, error)
+	// MaatReceiptFn reads only the exact receipt bound to the supplied case.
+	// It returns a privacy-limited historical projection, never an action grant.
+	MaatReceiptFn func(context.Context, casebook.Case) (maat.HistoricalReceiptProjection, error)
 	// MaatKnowledgeFn provides the same sensitivity-filtered local knowledge
 	// view used by the CLI, native app, and MCP. The dashboard never reads the
 	// compatibility cache itself.
@@ -163,18 +166,19 @@ type FleetProducer func() (ledger.Snapshot, error)
 
 // Server is the Pantheon local dashboard HTTP server.
 type Server struct {
-	cfg            Config
-	handler        http.Handler
-	alt            []*http.Server
-	srv            *http.Server
-	unlock         func()
-	mu             sync.RWMutex
-	running        bool
-	runner         *Runner
-	confirm        *ConfirmGuard
-	fleet          *FleetTracker
-	surfaceOrigins map[string]struct{}
-	iap            *iapVerifier
+	cfg             Config
+	handler         http.Handler
+	alt             []*http.Server
+	srv             *http.Server
+	unlock          func()
+	mu              sync.RWMutex
+	running         bool
+	runner          *Runner
+	confirm         *ConfirmGuard
+	fleet           *FleetTracker
+	surfaceOrigins  map[string]struct{}
+	iap             *iapVerifier
+	receiptReadGate chan struct{}
 }
 
 // New creates a dashboard server with all routes registered.
@@ -197,7 +201,7 @@ func New(cfg Config) *Server {
 			allowed[origin] = struct{}{}
 		}
 	}
-	s := &Server{cfg: cfg, confirm: NewConfirmGuard(), fleet: NewFleetTracker(cfg.Unroutable), surfaceOrigins: allowed}
+	s := &Server{cfg: cfg, confirm: NewConfirmGuard(), fleet: NewFleetTracker(cfg.Unroutable), surfaceOrigins: allowed, receiptReadGate: make(chan struct{}, 1)}
 
 	// Initialize runner if we have both an event buffer and a binary path.
 	if cfg.Events != nil && cfg.SirsiBin != "" {
@@ -270,8 +274,9 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("/api/router/v1/ledger", s.apiRouterLedger)
 	mux.HandleFunc("/api/router/v1/jobs", s.apiRouterJobs)
 	mux.HandleFunc("/api/fabric", s.apiFabric) // unified work/message/lane contract
-	mux.HandleFunc("/api/maat/decisions", s.apiMaatDecisions)
-	mux.HandleFunc("/api/maat/casebook", s.apiMaatCasebook)
+	mux.HandleFunc(maatDecisionsPath, s.apiMaatDecisions)
+	mux.HandleFunc(maatCasebookPath, s.apiMaatCasebook)
+	mux.HandleFunc("/api/maat/historical-receipt", s.apiMaatHistoricalReceipt)
 	mux.HandleFunc("/api/maat/knowledge", s.apiMaatKnowledge)
 	mux.HandleFunc("/api/apollo/telemetry", s.apiApolloTelemetry)
 	if cfg.BoardActFn != nil {

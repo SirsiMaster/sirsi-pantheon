@@ -70,6 +70,7 @@ type dispatchGateInput struct {
 	Scored                        bool         // Run's exit has been scored (#636 C1)
 	Fruitless                     int
 	NextDispatchAllowed           time.Time
+	LogPrefix                     string // caller's log prefix ("informer <agent>"); empty = "wake-loop <agent>"
 }
 
 // dispatchGateLatch holds the once-per-episode log latches that used to be
@@ -102,15 +103,19 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 	}
 	eval := func(gate string) { d.Evaluated = append(d.Evaluated, gate) }
 	agentID, depth := in.AgentID, in.Depth
+	prefix := in.LogPrefix
+	if prefix == "" {
+		prefix = "wake-loop " + agentID
+	}
 
 	// A lane that cannot make progress is a bug to REPORT, not a spawn to retry.
 	eval(gateFruitlessQuarantine)
 	if in.Fruitless >= wakeLoopFruitlessQuarantine {
 		if !latch.quarantineLogged {
 			latch.quarantineLogged = true
-			log.Printf("wake-loop %s: QUARANTINED after %d consecutive no-progress dispatches "+
+			log.Printf("%s: QUARANTINED after %d consecutive no-progress dispatches "+
 				"(depth %d) — dispatching stopped; this lane needs a human, not another spawn",
-				agentID, in.Fruitless, depth)
+				prefix, in.Fruitless, depth)
 			msg := fmt.Sprintf("dispatch quarantined: %d consecutive consumers made no progress at depth %d",
 				in.Fruitless, depth)
 			_, _ = Heartbeat(in.RouterRoot, in.ThreadID, HeartbeatUpdate{
@@ -152,42 +157,42 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 		return closed(gateBackoff, "within no-progress backoff")
 	}
 	eval(gateFabricQuarantine)
-	if fabricDispatchQuarantined(agentID, depth) {
+	if fabricDispatchQuarantined(prefix, depth) {
 		return closed(gateFabricQuarantine, "fabric quarantined")
 	}
 	eval(gateOverload)
-	if fabricDispatchOverloaded(agentID, depth) {
+	if fabricDispatchOverloaded(prefix, depth) {
 		return closed(gateOverload, "CPU overloaded")
 	}
 	eval(gateMeasurementWindow)
-	if measurementWindowOpen(agentID, depth) {
+	if measurementWindowOpen(prefix, depth) {
 		return closed(gateMeasurementWindow, "measurement window open")
 	}
 	eval(gateAttended)
-	if attendedSessionOwnsInbox(in.RouterRoot, agentID, depth) {
+	if attendedSessionOwnsInbox(in.RouterRoot, agentID, prefix, depth) {
 		return closed(gateAttended, "attended session owns the inbox")
 	}
 	eval(gateAnswerGrant)
-	if workerLacksAnswerGrant(in.RouterRoot, agentID, depth) {
+	if workerLacksAnswerGrant(in.RouterRoot, agentID, prefix, depth) {
 		return closed(gateAnswerGrant, "worker lacks answering role")
 	}
 	eval(gateHostSlots)
-	if hostConsumerSlotsFull(in.RouterRoot, agentID, depth) {
+	if hostConsumerSlotsFull(in.RouterRoot, agentID, prefix, depth) {
 		return closed(gateHostSlots, "host consumer slots full")
 	}
 
 	// #636 C3 — hard hourly ceiling, enforced independently of everything above.
 	// This is what bounds a future variant whose gate logic is wrong.
 	eval(gateSpawnCeiling)
-	over, n := spawnCeilingReached(agentID, time.Now())
+	over, n := spawnCeilingReached(agentID, prefix, time.Now())
 	if over && n < 0 { // unreadable/malformed ledger: held closed (reason already logged)
 		return closed(gateSpawnCeiling, "dispatch ledger unusable; ceiling held closed")
 	}
 	if over {
 		if !latch.ceilingLogged {
 			latch.ceilingLogged = true
-			log.Printf("wake-loop %s: SPAWN CEILING reached (%d dispatches in the last hour, max %d) "+
-				"— refusing to dispatch", agentID, n, wakeLoopMaxSpawnsPerHour)
+			log.Printf("%s: SPAWN CEILING reached (%d dispatches in the last hour, max %d) "+
+				"— refusing to dispatch", prefix, n, wakeLoopMaxSpawnsPerHour)
 		}
 		return closed(gateSpawnCeiling, fmt.Sprintf("%d dispatches in the last hour (max %d)", n, wakeLoopMaxSpawnsPerHour))
 	}
@@ -200,12 +205,12 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 // ledger. It is the post-spawn half of the gate sequence: it must run only
 // after a consumer actually started (recording on a failed start would burn
 // the ceiling), so it cannot live inside dispatchGatesOpen.
-func noteConsumerDispatched(agentID string, now time.Time) {
+func noteConsumerDispatched(agentID, prefix string, now time.Time) {
 	if err := recordDispatch(agentID, now); err != nil {
 		// Forfeiting rate protection silently is how a ceiling becomes
 		// decorative — say so.
-		log.Printf("wake-loop %s: WARNING could not record dispatch in the rate ledger: %v",
-			agentID, err)
+		log.Printf("%s: WARNING could not record dispatch in the rate ledger: %v",
+			prefix, err)
 	}
 }
 

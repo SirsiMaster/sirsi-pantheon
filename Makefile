@@ -105,6 +105,7 @@ bundle-dev: build-menubar
 	@cp cmd/sirsi-menubar/bundle/PkgInfo Pantheon.app/Contents/PkgInfo
 	@cp cmd/sirsi-menubar/bundle/ai.sirsi.pantheon.plist Pantheon.app/Contents/Resources/ai.sirsi.pantheon.plist
 	@cp docs/assets/sirsi-logo-white.png Pantheon.app/Contents/Resources/sirsi-logo-white.png
+	@cp internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt Pantheon.app/Contents/Resources/THIRD-PARTY-NOTICES.txt
 	@cp -R contracts/stacklab Pantheon.app/Contents/Resources/StackLab
 	@# The bundle, CLI and eventual DMG/PKG are one product identity. Never let
 	@# the source plist's historical template version survive into a local app.
