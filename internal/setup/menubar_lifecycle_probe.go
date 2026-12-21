@@ -259,15 +259,15 @@ func validateMenubarAccountHome(home, accountHome string) error {
 	return nil
 }
 
-// CurrentMenubarAccountHome binds lifecycle mutations to the current GUI user.
-// The path check is observational; callers must still guard later filesystem use.
+// CurrentMenubarAccountHome binds lifecycle mutations to the real account home.
+// It does not establish an active GUI session or fence later filesystem changes.
 func CurrentMenubarAccountHome() (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("menubar lifecycle is macOS only")
 	}
 	uid := os.Getuid()
 	if uid <= 0 || os.Geteuid() != uid {
-		return "", errors.New("menubar lifecycle requires the current GUI user")
+		return "", errors.New("menubar lifecycle requires a non-root user with matching real and effective IDs")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

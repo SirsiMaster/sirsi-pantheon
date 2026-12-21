@@ -581,8 +581,19 @@ func TestLaunchMenubarPreservesQuarantineAndPreference(t *testing.T) {
 	if err := os.WriteFile(menubarPlistPath(), []byte("inert plist"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LaunchSurface(SurfaceMenubar); err == nil {
-		t.Fatal("quarantined launch was reported as successful")
+	inspected, installed, launched := false, false, false
+	_, err := launchSurfaceResolved(SurfaceMenubar, func() (MenubarLifecycleState, error) {
+		inspected = true
+		return fixtureFreshMenubarState()
+	}, "", func() InstallResult { installed = true; return InstallResult{Status: StatusOK} }, func(string) error { launched = true; return nil })
+	if err == nil || !strings.Contains(err.Error(), "quarantined") || inspected || installed || launched {
+		t.Fatalf("quarantine decision: err=%v inspected=%v installed=%v launched=%v", err, inspected, installed, launched)
+	}
+	if _, err := LaunchSurface(SurfaceMenubar); err == nil || !strings.Contains(err.Error(), "mismatched") {
+		t.Fatalf("public entry did not reject mismatched HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".sirsi", "menubar-lifecycle.lock")); !os.IsNotExist(err) {
+		t.Fatalf("mismatched HOME created lifecycle lock: %v", err)
 	}
 	if _, err := os.Stat(surfacePrefPath()); !os.IsNotExist(err) {
 		t.Fatalf("preference written on refusal: %v", err)
@@ -614,8 +625,19 @@ func TestLaunchGUIFallbackPreservesMenubarQuarantine(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("preserve intent"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LaunchSurface(SurfaceGUI); err == nil {
-		t.Fatal("quarantined menubar fallback was reported as successful")
+	inspected, installed, launched := false, false, false
+	_, err := launchSurfaceResolved(SurfaceGUI, func() (MenubarLifecycleState, error) {
+		inspected = true
+		return fixtureFreshMenubarState()
+	}, "", func() InstallResult { installed = true; return InstallResult{Status: StatusOK} }, func(string) error { launched = true; return nil })
+	if err == nil || !strings.Contains(err.Error(), "quarantined") || inspected || installed || launched {
+		t.Fatalf("quarantine fallback: err=%v inspected=%v installed=%v launched=%v", err, inspected, installed, launched)
+	}
+	if _, err := LaunchSurface(SurfaceGUI); err == nil || !strings.Contains(err.Error(), "mismatched") {
+		t.Fatalf("public fallback did not reject mismatched HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".sirsi", "menubar-lifecycle.lock")); !os.IsNotExist(err) {
+		t.Fatalf("mismatched HOME created lifecycle lock: %v", err)
 	}
 	if _, err := os.Stat(surfacePrefPath()); !os.IsNotExist(err) {
 		t.Fatalf("preference written on refusal: %v", err)
