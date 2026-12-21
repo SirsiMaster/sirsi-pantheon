@@ -156,7 +156,7 @@ func (s *activityScreen) Update(msg tea.Msg, caps Capabilities) (Screen, tea.Cmd
 		}
 		s.receiptLoading = false
 		if m.err != nil {
-			s.receiptError = "Historical receipt unavailable or unverifiable."
+			s.receiptError = "Historical receipt busy, unavailable or unverifiable."
 			return s, nil
 		}
 		s.receiptResult = &m.read
@@ -429,7 +429,7 @@ func (s *activityScreen) maatView(height int, caps Capabilities) []string {
 			tail = append(tail, "  reading historical receipt…")
 		}
 		if s.receiptError != "" {
-			tail = append(tail, "  "+s.receiptError)
+			tail = append(tail, "  "+safeCaseText(s.receiptError))
 		}
 		tail = append(tail, historicalReceiptLines(s.receiptResult, c)...)
 		if c.Assessed != "" {
