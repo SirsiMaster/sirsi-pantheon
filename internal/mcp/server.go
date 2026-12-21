@@ -366,10 +366,6 @@ func writeResponseChecked(writer io.Writer, resp Response) error {
 }
 
 // handleRequest routes a request to the appropriate handler.
-func (s *Server) handleRequest(req *Request) *Response {
-	return s.handleRequestContext(context.Background(), req)
-}
-
 func (s *Server) handleRequestContext(ctx context.Context, req *Request) *Response {
 	s.logger.Printf("→ %s", req.Method)
 
