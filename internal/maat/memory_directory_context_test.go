@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -630,5 +631,26 @@ func TestReadDirectoryNamesContext(t *testing.T) {
 	cancel()
 	if got, err := readDirectoryNamesContext(ctx, fd); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("already-canceled listing: got=%v err=%v", got, err)
+	}
+}
+
+func TestReadExactContextCancelsBetweenChunks(t *testing.T) {
+	dir := t.TempDir()
+	want := bytes.Repeat([]byte("synthetic"), 40000)
+	if err := os.WriteFile(filepath.Join(dir, "object"), want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(fd) })
+	got, err := readExactContext(context.Background(), fd, "object")
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("complete object differs: size=%d err=%v", len(got), err)
+	}
+	got, err = readExactContext(&cancelAfterChecks{remaining: 4}, fd, "object")
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("canceled object must not return partial bytes: size=%d err=%v", len(got), err)
 	}
 }

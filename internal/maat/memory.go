@@ -1273,7 +1273,14 @@ func readExactContext(ctx context.Context, parentFD int, name string) ([]byte, e
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		n, readErr := unix.Read(fd, buf[read:])
+		// Check cancellation between bounded chunks instead of asking one
+		// syscall to read the entire retained object. A single filesystem
+		// syscall can still block and is not governed by this context.
+		end := read + (64 << 10)
+		if end > len(buf) {
+			end = len(buf)
+		}
+		n, readErr := unix.Read(fd, buf[read:end])
 		if readErr != nil {
 			return nil, readErr
 		}
