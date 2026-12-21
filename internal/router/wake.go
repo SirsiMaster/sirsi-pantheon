@@ -735,6 +735,9 @@ type consumerRun struct {
 	done chan struct{}
 	err  error
 	tail *ringTail
+	// exitedAt is observed after Wait returns; scheduling may make it later
+	// than the OS exit. It is published before done closes.
+	exitedAt time.Time
 	// outputIncomplete means completion could not join the output reader to
 	// EOF. It is published before done closes, like err.
 	outputIncomplete bool
@@ -1152,6 +1155,7 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 	run := &consumerRun{pid: cmd.Process.Pid, done: make(chan struct{}), tail: tail}
 	go func() {
 		run.err = cmd.Wait()
+		run.exitedAt = time.Now()
 		// Wait for the reader before scoring the exit: otherwise a fast failure
 		// can be classified before its final output reaches the tail. Descendants
 		// may retain the pipe, so bound the drain after the consumer exits.
@@ -1388,6 +1392,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	// exactly once; without it every subsequent tick would re-count the same exit
 	// and quarantine a lane in ten ticks rather than ten dispatches.
 	fruitless := 0
+	uncertain := 0
 	scored := true
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
@@ -1586,7 +1591,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			var usageLimited bool
 			if !run.outputIncomplete {
 				providerBlocked, providerErr = observeProviderQuotaExit(agentID, tailText, run.err)
-				ulDetail, ulNext, usageLimited = usageLimitExit(agentID, tailText, run.err)
+				ulDetail, ulNext, usageLimited = usageLimitExitAt(agentID, tailText, run.err, run.exitedAt)
 			}
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
@@ -1594,9 +1599,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				return fmt.Errorf("persist provider quota hold: %w", providerErr)
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
-			unknownOutput := run.err != nil && run.outputIncomplete
+			unknownOutput := run.outputIncomplete
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
+				uncertain = 0
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
 				if providerBlocked {
 					lane.LastOutcome, lane.LastDetail = OutcomeProviderQuota, strings.TrimSpace(tailText)
@@ -1604,15 +1610,28 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				if usageLimited {
 					lane.LastOutcome, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, ulDetail, ulNext
 				} else if unknownOutput {
-					lane.LastOutcome, lane.LastDetail = OutcomeExitedError, "consumer failed; output was incomplete, provider cause unknown"
+					if run.err != nil {
+						lane.LastOutcome = OutcomeExitedError
+					}
+					lane.LastDetail = "consumer output incomplete; provider cause unknown"
+					nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
 				}
 			} else if usageLimited {
+				uncertain = 0
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
-			} else {
-				switch k := knownExitedFailure(tailText, run.err); {
-				case unknownOutput:
+			} else if unknownOutput {
+				lane.LastOutcome = OutcomeNoProgress
+				if run.err != nil {
 					lane.LastOutcome = OutcomeExitedError
+				}
+				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), "consumer output incomplete; provider cause unknown"
+				// Do not count incomplete diagnostics toward a quarantine. Preserve
+				// the existing backoff floor and any earlier fruitless count.
+				nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
+			} else {
+				uncertain = 0
+				switch k := knownExitedFailure(tailText, run.err); {
 				case k != "":
 					lane.LastOutcome = k
 				case run.err != nil:
@@ -1621,13 +1640,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 					lane.LastOutcome = OutcomeNoProgress
 				}
 				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), strings.TrimSpace(tailText)
-				if unknownOutput {
-					lane.LastDetail = "consumer failed; output was incomplete, provider cause unknown"
-				}
 				// A recurring failure is recognized, not rediscovered: the catalog says what
 				// it is and what the fix is, so the lane and the operator read the answer
 				// instead of waiting for a person to diagnose it again.
-				if ms := knownfail.Match(tailText); !unknownOutput && len(ms) > 0 {
+				if ms := knownfail.Match(tailText); len(ms) > 0 {
 					lane.LastDetail = ms[0].Summary(version.Version)
 					log.Printf("wake-loop %s: %s", agentID, lane.LastDetail)
 				}
