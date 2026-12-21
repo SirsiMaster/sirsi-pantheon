@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/platform"
@@ -68,8 +69,9 @@ func TestDeleteFile_TrashUnavailablePreservesTargets(t *testing.T) {
 		}
 	}
 	for _, target := range []string{file, dir} {
-		if _, err := DeleteFile(target, false, true); err == nil {
-			t.Errorf("DeleteFile(%q) succeeded without trash", target)
+		size, err := DeleteFile(target, false, true)
+		if err == nil || !strings.Contains(err.Error(), "platform does not support trash") || size != 0 {
+			t.Errorf("DeleteFile(%q) = %d, %v; want unsupported-trash error and zero bytes", target, size, err)
 		}
 	}
 	for _, path := range []string{file, filepath.Join(dir, "child.txt")} {

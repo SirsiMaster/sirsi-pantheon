@@ -93,7 +93,7 @@ widening.
 - **Trash-first, always.** On macOS every removed item goes to the Trash and is
   recoverable. Nothing is permanently deleted by `clean`.
 - If a cleanup operation requests Trash and the platform cannot provide it,
-  the operation reports an error instead of silently deleting the item.
+  the affected item is left in place rather than permanently deleted.
 - **Every move is logged.** Each action is recorded to the operations ledger; see
   `sirsi activity` for the audit trail.
 - **Scan-derived only.** `clean` can only act on paths a scan already surfaced —
