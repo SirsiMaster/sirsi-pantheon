@@ -86,10 +86,20 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		v.Threshold = SensitiveThreshold
 	}
 	var matchedTools []Native
-	if native, ok := NativeFor(norm); ok {
+	addTool := func(path string) {
+		native, ok := NativeFor(path)
+		if !ok {
+			return
+		}
+		for _, existing := range matchedTools {
+			if existing.Path == native.Path {
+				return
+			}
+		}
 		matchedTools = append(matchedTools, native)
 		v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
 	}
+	addTool(norm)
 
 	// Stage 1: the floor.
 	if err := p.Validate(abs); err != nil {
@@ -101,7 +111,8 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err != nil {
 		return refuse(v, "cannot resolve path: "+err.Error())
 	}
-	resolvedNorm := Normalize(real, p.Home)
+	resolvedOriginal := Normalize(real, p.Home)
+	resolvedNorm := resolvedOriginal
 	if p.Home != "" && resolvedNorm != "~" && !strings.HasPrefix(resolvedNorm, "~/") {
 		// The home path itself can be an alias. Resolve it before deciding that
 		// a real path lies outside the known tool-cache roots.
@@ -112,12 +123,8 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 		resolvedNorm = Normalize(real, homeReal)
 	}
 	// An alias to a known tool path needs the same scope warning and busy check.
-	if native, ok := NativeFor(resolvedNorm); ok {
-		if len(matchedTools) == 0 || matchedTools[0].Path != native.Path {
-			matchedTools = append(matchedTools, native)
-			v.Advisory = "Tool cleaner scope is unverified and may extend beyond this path; this verdict does not authorize a tool-wide cleaner."
-		}
-	}
+	addTool(resolvedOriginal)
+	addTool(resolvedNorm)
 	if err := p.Validate(real); err != nil {
 		return refuse(v, "protected target: "+err.Error())
 	}
@@ -126,7 +133,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	if err := p.Contains(real); err != nil {
 		return refuse(v, "contains protected material: "+err.Error())
 	}
-	for _, n := range []string{norm, resolvedNorm} {
+	for _, n := range []string{norm, resolvedOriginal, resolvedNorm} {
 		for _, dir := range personal {
 			if under(n, "~/"+dir) || under("~/"+dir, n) {
 				return refuse(v, "personal folder ~/"+dir+" is out of scope")
@@ -156,7 +163,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 
 	// Stage 2: learned authority. A refusal on the path, above it, or anywhere
 	// inside it (by either spelling) wins over every grant.
-	for _, n := range []string{norm, resolvedNorm} {
+	for _, n := range []string{norm, resolvedOriginal, resolvedNorm} {
 		if r := s.Refusal(n); r != nil {
 			v.Pattern, v.Owner = r.Glob, r.Owner
 			return refuse(v, "a refusal covers or lies inside this path: "+r.Glob)

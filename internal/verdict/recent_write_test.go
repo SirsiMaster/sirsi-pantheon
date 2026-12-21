@@ -33,7 +33,7 @@ func TestRecentWriteDeepFixture(t *testing.T) {
 	p := fakeProbe()
 	p.Now = time.Now
 	p.NewestWrite = newestWrite
-	p.Resolve = func(string) (string, error) { return root, nil }
+	p.Resolve = func(path string) (string, error) { return path, nil }
 	v := Weigh(root, authorized(root), p, false)
 	if v.Action != NoGo || !strings.Contains(v.Reason, "written in the last 24 hours") {
 		t.Fatalf("deep recent write returned %s: %s", v.Action, v.Reason)

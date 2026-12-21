@@ -28,7 +28,7 @@ func TestToolCleanerScopeIsNotAuthorizedByPathVerdict(t *testing.T) {
 	}
 	p := fakeProbe()
 	p.Home = home
-	p.NewestWrite = func(path string, _ int) (time.Time, error) {
+	p.NewestWrite = func(path string) (time.Time, error) {
 		info, err := os.Stat(path)
 		if err != nil {
 			return time.Time{}, err
@@ -60,7 +60,7 @@ func TestToolCleanerScopeIsNotAuthorizedByPathVerdict(t *testing.T) {
 	}
 	// Even an authorized exact root cannot establish the configured tool scope.
 	p.Contains = func(string) error { return nil }
-	p.NewestWrite = func(string, int) (time.Time, error) { return now.Add(-72 * time.Hour), nil }
+	p.NewestWrite = func(string) (time.Time, error) { return now.Add(-72 * time.Hour), nil }
 	v := Weigh(root, authorized("~/.npm"), p, false)
 	if v.Action != Go || v.Native != "" || v.Advisory == "" {
 		t.Fatalf("root: %+v", v)
@@ -124,5 +124,17 @@ func TestToolWarningUsesCanonicalHome(t *testing.T) {
 	v := Weigh(alias, authorized("~/alias"), p, false)
 	if v.Action != Go || !strings.Contains(v.Advisory, "scope is unverified") {
 		t.Fatalf("canonical-home alias: %+v", v)
+	}
+	never := authorized("~/alias")
+	never.Never = []string{target}
+	if v = Weigh(alias, never, p, false); v.Action != NoGo {
+		t.Fatalf("physical-path never entry bypassed: %+v", v)
+	}
+	refused := authorized("~/alias")
+	if _, err := refused.Record(target, NoGo, "lane", "", "", false, now); err != nil {
+		t.Fatal(err)
+	}
+	if v = Weigh(alias, refused, p, false); v.Action != NoGo {
+		t.Fatalf("physical-path refusal bypassed: %+v", v)
 	}
 }
