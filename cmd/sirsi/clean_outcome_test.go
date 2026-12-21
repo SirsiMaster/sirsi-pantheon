@@ -93,6 +93,7 @@ func TestSelectCleanTargetsExcludesNonTrashGitOperations(t *testing.T) {
 		{RuleName: "git_large_objects", Severity: jackal.SeveritySafe},
 		{RuleName: "git_orphaned_worktrees", Severity: jackal.SeveritySafe},
 		{RuleName: "git_reflog_bloat", Severity: jackal.SeverityCaution},
+		{RuleName: "oversized_repos", Severity: jackal.SeverityCaution},
 		{RuleName: "git_untracked_artifacts", Severity: jackal.SeveritySafe},
 	}
 	got := selectCleanTargets(findings, true)
