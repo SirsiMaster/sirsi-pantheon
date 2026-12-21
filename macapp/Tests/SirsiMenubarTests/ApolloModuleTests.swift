@@ -21,6 +21,42 @@ private final class FixtureHTTPStatus: @unchecked Sendable {
     }
 }
 
+@MainActor private final class FixtureNavigationObserver: NSObject, WKNavigationDelegate {
+    let controller: ApolloWebController
+    private(set) var mainResponseStatuses: [Int] = []
+
+    init(controller: ApolloWebController) { self.controller = controller }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        controller.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
+            mainResponseStatuses.append(http.statusCode)
+        }
+        controller.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        controller.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        controller.webView(webView, didFinish: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        controller.webView(webView, didFail: navigation, withError: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        controller.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+    }
+}
+
 final class ApolloModuleTests: XCTestCase {
     private func allows(_ s: String) -> Bool { ApolloOrigin.allows(URL(string: s)) }
 
@@ -136,6 +172,8 @@ final class ApolloModuleTests: XCTestCase {
             guard let candidate else { return false }
             return candidate.scheme == "http" && candidate.host == "127.0.0.1" && candidate.port == Int(port)
         })
+        let navigationObserver = FixtureNavigationObserver(controller: controller)
+        controller.webView.navigationDelegate = navigationObserver
         let failed = expectation(description: "HTTP 500 is not ready")
         var observation = controller.$load.dropFirst().sink { state in
             if state == .failed { failed.fulfill() }
@@ -143,6 +181,7 @@ final class ApolloModuleTests: XCTestCase {
         controller.loadPage()
         await fulfillment(of: [failed], timeout: 10)
         XCTAssertEqual(controller.state, .unreachable)
+        XCTAssertTrue(navigationObserver.mainResponseStatuses.contains(500))
         observation.cancel()
         fixture.recover()
         let recovered = expectation(description: "HTTP 200 becomes ready")
@@ -152,6 +191,7 @@ final class ApolloModuleTests: XCTestCase {
         controller.loadPage()
         await fulfillment(of: [recovered], timeout: 10)
         XCTAssertEqual(controller.state, .ready)
+        XCTAssertTrue(navigationObserver.mainResponseStatuses.contains(200))
         observation.cancel()
     }
 
