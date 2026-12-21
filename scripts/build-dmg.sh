@@ -162,6 +162,7 @@ cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/Info.plist" "${BUNDLE_DIR}/Contents
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/PkgInfo"    "${BUNDLE_DIR}/Contents/PkgInfo"
 cp "${PROJECT_ROOT}/cmd/sirsi-menubar/bundle/ai.sirsi.pantheon.plist" "${BUNDLE_DIR}/Contents/Resources/ai.sirsi.pantheon.plist"
 cp "${PROJECT_ROOT}/docs/assets/sirsi-logo-white.png" "${BUNDLE_DIR}/Contents/Resources/sirsi-logo-white.png"
+cp "${PROJECT_ROOT}/internal/seba/vendor/mermaid/THIRD-PARTY-NOTICES.txt" "${BUNDLE_DIR}/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 # Stack Lab is a shipped, inspectable recipe surface rather than build-only
 # documentation.  Keep its contracts alongside the app they describe.
 cp -R "${PROJECT_ROOT}/contracts/stacklab" "${BUNDLE_DIR}/Contents/Resources/StackLab"

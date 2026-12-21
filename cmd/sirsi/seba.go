@@ -27,8 +27,9 @@ var (
 	fleetConfirmNet bool
 
 	// Diagram flags
-	diagramType string
-	diagramHTML bool
+	diagramType     string
+	diagramHTML     bool
+	diagramLicenses bool
 )
 
 var (
@@ -118,7 +119,8 @@ func init() {
 	sebaFleetCmd.Flags().BoolVar(&fleetConfirmNet, "confirm-network", false, "Confirm active scan")
 
 	sebaDiagramCmd.Flags().StringVar(&diagramType, "type", "all", "Diagram type (hierarchy|dataflow|modules|memory|governance|pipeline|all)")
-	sebaDiagramCmd.Flags().BoolVar(&diagramHTML, "html", false, "Generate HTML diagrams (loads Mermaid and fonts from CDNs)")
+	sebaDiagramCmd.Flags().BoolVar(&diagramHTML, "html", false, "Generate an offline HTML diagram viewer")
+	sebaDiagramCmd.Flags().BoolVar(&diagramLicenses, "licenses", false, "Print bundled diagram viewer third-party notices")
 
 	sebaComputeCmd.Flags().StringVar(&computeText, "tokenize", "", "Text string to tokenize via ANE/CPU")
 
@@ -132,6 +134,10 @@ func init() {
 }
 
 func runSebaDiagram(cmd *cobra.Command, args []string) error {
+	if diagramLicenses {
+		_, err := fmt.Fprint(cmd.OutOrStdout(), seba.MermaidNotices())
+		return err
+	}
 	start := time.Now()
 
 	// Find project root
