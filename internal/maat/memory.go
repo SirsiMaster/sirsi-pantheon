@@ -2,6 +2,7 @@ package maat
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1082,10 +1083,14 @@ func (s *Store) verifyWriteJournal() ([]string, error) {
 // verifyWriteJournalAllow is used only by a retry of the exact prepared
 // intent.  It never permits a different pending write to be bypassed.
 func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, error) {
+	return s.verifyWriteJournalAllowContext(context.Background(), allowedPreparedKey)
+}
+
+func (s *Store) verifyWriteJournalAllowContext(ctx context.Context, allowedPreparedKey string) ([]string, error) {
 	if s == nil || s.writesFD < 0 {
 		return nil, errors.New("maat memory: store is closed")
 	}
-	names, err := readDirectoryNames(s.writesFD)
+	names, err := readDirectoryNamesContext(ctx, s.writesFD)
 	if err != nil {
 		return nil, err
 	}
@@ -1093,6 +1098,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 	committed := make(map[string]bool)
 	lines := make([]string, 0, len(names))
 	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var key string
 		switch {
 		case strings.HasSuffix(name, ".prepared.json"):
@@ -1100,7 +1108,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 			if !validDigest(key) {
 				return nil, errors.New("maat memory: malformed prepared write record")
 			}
-			data, err := readExact(s.writesFD, name)
+			data, err := readExactContext(ctx, s.writesFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -1116,7 +1124,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 			if !validDigest(key) {
 				return nil, errors.New("maat memory: malformed committed write record")
 			}
-			data, err := readExact(s.writesFD, name)
+			data, err := readExactContext(ctx, s.writesFD, name)
 			if err != nil {
 				return nil, err
 			}
@@ -1132,6 +1140,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		}
 	}
 	for key, intent := range prepared {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !committed[key] {
 			if key == allowedPreparedKey {
 				continue
@@ -1142,7 +1153,7 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		data, err := readExact(fd, intent.Leaf)
+		data, err := readExactContext(ctx, fd, intent.Leaf)
 		if err != nil {
 			return nil, fmt.Errorf("maat memory: committed target unreadable: %w", err)
 		}
@@ -1152,6 +1163,9 @@ func (s *Store) verifyWriteJournalAllow(allowedPreparedKey string) ([]string, er
 		}
 	}
 	for key := range committed {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if _, ok := prepared[key]; !ok {
 			return nil, errors.New("maat memory: write commit has no intent")
 		}
@@ -1176,6 +1190,13 @@ func (s *Store) namespaceFD(namespace string) (int, error) {
 }
 
 func readExact(parentFD int, name string) ([]byte, error) {
+	return readExactContext(context.Background(), parentFD, name)
+}
+
+func readExactContext(ctx context.Context, parentFD int, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Nonblocking open lets Fstat reject FIFOs/devices without waiting for a peer.
 	// Regular-file reads retain the same size and opened-object checks below.
 	fd, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -1192,6 +1213,9 @@ func readExact(parentFD int, name string) ([]byte, error) {
 	}
 	buf := make([]byte, stat.Size)
 	for read := 0; read < len(buf); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		n, readErr := unix.Read(fd, buf[read:])
 		if readErr != nil {
 			return nil, readErr
@@ -1206,6 +1230,9 @@ func readExact(parentFD int, name string) ([]byte, error) {
 		return nil, err
 	}
 	if err := validateMemoryObjectReadback(stat, after, uint32(os.Geteuid())); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return buf, nil
@@ -1230,6 +1257,16 @@ func validateMemoryObjectReadback(before, after unix.Stat_t, ownerUID uint32) er
 }
 
 func readDirectoryNames(fd int) ([]string, error) {
+	return readDirectoryNamesContext(context.Background(), fd)
+}
+
+// readDirectoryNamesContext checks cancellation between bounded batches. It
+// cannot interrupt an individual filesystem operation; callers must not
+// mistake its deadline for a hard bound on an unresponsive filesystem.
+func readDirectoryNamesContext(ctx context.Context, fd int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	dup, err := unix.Openat(fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -1240,16 +1277,26 @@ func readDirectoryNames(fd int) ([]string, error) {
 		return nil, errors.New("maat memory: duplicate directory descriptor unavailable")
 	}
 	defer file.Close()
-	entries, err := file.ReadDir(-1)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Name() == "." || entry.Name() == ".." {
-			continue
+	names := make([]string, 0)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		names = append(names, entry.Name())
+		entries, readErr := file.ReadDir(128)
+		for _, entry := range entries {
+			if entry.Name() != "." && entry.Name() != ".." {
+				names = append(names, entry.Name())
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	sort.Strings(names)
 	return names, nil
