@@ -274,8 +274,8 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("/api/router/v1/ledger", s.apiRouterLedger)
 	mux.HandleFunc("/api/router/v1/jobs", s.apiRouterJobs)
 	mux.HandleFunc("/api/fabric", s.apiFabric) // unified work/message/lane contract
-	mux.HandleFunc("/api/maat/decisions", s.apiMaatDecisions)
-	mux.HandleFunc("/api/maat/casebook", s.apiMaatCasebook)
+	mux.HandleFunc(maatDecisionsPath, s.apiMaatDecisions)
+	mux.HandleFunc(maatCasebookPath, s.apiMaatCasebook)
 	mux.HandleFunc("/api/maat/historical-receipt", s.apiMaatHistoricalReceipt)
 	mux.HandleFunc("/api/maat/knowledge", s.apiMaatKnowledge)
 	mux.HandleFunc("/api/apollo/telemetry", s.apiApolloTelemetry)

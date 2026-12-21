@@ -24,6 +24,7 @@
    const wire=Object.assign({},p);if(next)wire.cursor=next;
    try{
     const response=await fetcher(path+'?'+new URLSearchParams(wire).toString(),{signal:signal});
+    if(response.status===404&&path==='/api/maat/casebook')throw new Error('Recorded history is unavailable here; use a compatible local dashboard.');
     const value=await response.json();
     if(!response.ok)throw new Error(value.message||value.code||value.error||'Read unavailable');
     validate(value,p);

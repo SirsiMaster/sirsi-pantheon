@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 )
+
+type tailnetAdmittedKey struct{}
 
 // The tailnet entrance: `tailscale serve` terminates HTTPS on the Mac's
 // MagicDNS name and forwards to a listener that serves only this handler,
@@ -79,7 +82,9 @@ func tailnetOnly(next http.Handler, domains []string, loopbackOnly bool) http.Ha
 			_, _ = fmt.Fprintln(w, login)
 			return
 		}
-		next.ServeHTTP(w, r)
+		// This unexported context marker is set only after identity admission;
+		// request headers cannot grant the tailnet listener's authority.
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tailnetAdmittedKey{}, true)))
 	})
 }
 

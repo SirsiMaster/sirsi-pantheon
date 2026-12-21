@@ -133,3 +133,16 @@ test('case receipt tells the user to restart when history changes',async()=>{
  const p=page();p.cases=[row];global.fetch=async url=>url.startsWith('/api/maat/historical-receipt')?{ok:false,status:409}:url.startsWith('/api/maat/casebook')?response(p):response({items:[],total:0,withheld:0,coverage:{}});
  const root=new Node('root');let dispose;try{dispose=ui.mount(root);for(let i=0;i<12;i++)await Promise.resolve();const button=descendants(root).find(n=>n.tag==='button'&&n.textContent==='View historical receipt');assert.ok(button);await button.onclick();assert.match(text(root),/History changed. Restart the history query/);}finally{if(dispose)dispose();global.document=beforeDoc;global.fetch=beforeFetch}
 });
+
+test('unavailable casebook reports a useful local-dashboard message',async()=>{
+ const c=ui.createRead(async()=>({ok:false,status:404,json:async()=>{throw Error('not JSON')}}),'/api/maat/casebook',()=>{},ui.validateCases);
+ await c.start({});assert.match(c.state.error,/compatible local dashboard/);c.dispose();
+});
+
+test('mounted casebook shows local guidance and retry when unavailable',async()=>{
+ const beforeDoc=global.document,beforeFetch=global.fetch;global.document={createElement:t=>new Node(t)};
+ global.fetch=async url=>url.startsWith('/api/maat/casebook')?{ok:false,status:404}:response({items:[],total:0,withheld:0,coverage:{}});
+ const root=new Node('root');let dispose;
+ try{dispose=ui.mount(root);for(let i=0;i<12;i++)await Promise.resolve();assert.match(text(root),/compatible local dashboard/);assert.ok(descendants(root).some(n=>n.tag==='button'&&n.textContent==='Retry'));}
+ finally{if(dispose)dispose();global.document=beforeDoc;global.fetch=beforeFetch}
+});
