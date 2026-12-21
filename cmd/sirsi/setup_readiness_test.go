@@ -63,6 +63,10 @@ func TestSetupOutputHelper(t *testing.T) {
 		printSetupSummary(1, true)
 	case "fda":
 		printSetupSummary(0, false)
+	case "probe-pass":
+		printSetupFDAProbe(true)
+	case "probe-fail":
+		printSetupFDAProbe(false)
 	default:
 		fmt.Fprintln(os.Stderr, "invalid fixture mode")
 		os.Exit(1)
@@ -145,7 +149,9 @@ func TestSetupSummary(t *testing.T) {
 	for _, tc := range []struct{ mode, want, absent string }{
 		{"ready", "Required dependencies and the system TCC-directory read probe passed", "Pantheon is ready"},
 		{"missing", "required dependency(ies) still missing", "are ready"},
-		{"fda", "Full Disk Access not yet granted", "are ready"},
+		{"fda", "System TCC-directory read probe did not pass; reason unknown", "are ready"},
+		{"probe-pass", "not a complete permission audit", "Full Disk Access: granted"},
+		{"probe-fail", "reason is unknown", "Full Disk Access: not granted"},
 	} {
 		out, errout := runSetupOutputFixture(t, tc.mode)
 		combined := out + errout
