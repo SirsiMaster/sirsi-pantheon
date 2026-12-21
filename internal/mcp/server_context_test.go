@@ -3,7 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -17,16 +16,12 @@ func TestContextToolReceivesConnectionCancellation(t *testing.T) {
 		<-ctx.Done()
 		return textResult("canceled", true), nil
 	})
-	input, send := io.Pipe()
+	input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}` + "\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	t.Cleanup(func() { _ = input.Close(); _ = send.Close() })
 	var output bytes.Buffer
 	done := make(chan error, 1)
 	go func() { done <- server.RunWithIOContext(ctx, input, &output) }()
-	if _, err := io.WriteString(send, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cancellable","arguments":{}}}`+"\n"); err != nil {
-		t.Fatal(err)
-	}
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
