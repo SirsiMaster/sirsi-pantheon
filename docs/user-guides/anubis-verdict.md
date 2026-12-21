@@ -2,7 +2,7 @@
 
 `sirsi anubis verdict` decides whether a path may be cleaned. It learns from every answer given by you, or by the app or team that owns the path. Over time it learns which cleanups your machine and organization allow, so it only asks about the ones it hasn't seen before.
 
-It never deletes anything itself. Cleaning stays with `sirsi anubis clean`, which moves files to the Trash first, or with the tool's own clean command, which the verdict names.
+It never deletes anything itself. A verdict covers the judged path only. Tool-wide cleaners can affect other paths or a configured cache elsewhere; even a verdict on a known cache root does not verify or authorize their scope. Verify and authorize the full affected scope separately.
 
 ## Commands
 
@@ -46,7 +46,7 @@ These rules come before anything learned, and no verdict can override them:
 - protected system paths
 - your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
 - anything on the never list
-- recent modification times observed during the scan, including in tool-managed caches
+- modification times in the last 24 hours observed on the target or anywhere in its tree during the bounded scan, including in tool-managed caches
 - anything git-tracked, such as source code or a team's worktree
 - open files visible to the current user's `lsof` query
 
@@ -58,8 +58,8 @@ before or after a check, and other users' open files may be missed. Earlier
 path validation and any later cleanup also happen separately from the scan.
 A `go` verdict is not proof that a later deletion is safe.
 
-An owner reference is checked for the owner and the path, but the check does
-not verify that the item's text approves the action.
+Replace `DECISION_ID` with the owner decision's router item ID. An owner reference is checked for the owner and the path, but the check does
+not verify that the item's text approves the action. Verify approval separately.
 
 ## How learning works
 
