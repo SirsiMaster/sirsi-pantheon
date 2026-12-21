@@ -418,6 +418,9 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 	}
 	if quarantined {
 		res.Status, res.Message = StatusSkipped, "menubar was quarantined during setup; no load attempted"
+		// Publication has already occurred, so this is a partial outcome even
+		// though the newly observed stop intent is respected. Keep it distinct
+		// from a quarantine observed before any publication.
 		return res
 	}
 	if err := verifyPublishedMenubarPlist(path, identity, []byte(content)); err != nil {

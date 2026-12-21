@@ -316,6 +316,56 @@ func TestInstallMenubarPreservesQuarantine(t *testing.T) {
 	}
 }
 
+func TestInstallMenubarReportsPartialPublicationWhenQuarantineAppears(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("LaunchAgent is macOS only")
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := t.TempDir()
+	old := installerAppsDir
+	installerAppsDir = apps
+	t.Cleanup(func() { installerAppsDir = old })
+	t.Setenv("HOME", home)
+	exe := filepath.Join(apps, "Pantheon.app", "Contents", "MacOS", "sirsi-menubar")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, ".sirsi", "menubar-quarantine")
+	bootstrapCalls := 0
+	res := installMenubarWithPublisher(fixtureFreshMenubarState, func(string) error {
+		bootstrapCalls++
+		return nil
+	}, func(path string, content []byte) (*os.File, error) {
+		identity, err := publishFreshMenubarPlistWithIdentity(path, content)
+		if err != nil {
+			return nil, err
+		}
+		if err = os.MkdirAll(filepath.Dir(marker), 0o700); err == nil {
+			err = os.WriteFile(marker, []byte("stop"), 0o600)
+		}
+		if err != nil {
+			_ = identity.Close()
+			return nil, err
+		}
+		return identity, nil
+	})
+	if res.Status != StatusSkipped || res.IntentionalSkip || !strings.Contains(res.Message, "quarantined during setup") || bootstrapCalls != 0 {
+		t.Fatalf("partial publication = %+v, bootstrap calls = %d", res, bootstrapCalls)
+	}
+	if _, err := os.Stat(menubarPlistPath()); err != nil {
+		t.Fatalf("published fixture plist missing: %v", err)
+	}
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "stop" {
+		t.Fatalf("quarantine marker changed: %q %v", b, err)
+	}
+}
+
 func TestInstallMenubarPreservesExistingJobsAndPlists(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("LaunchAgent is macOS only")
