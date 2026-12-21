@@ -13,5 +13,6 @@ Receipt reads are canceled when you leave or change the current view.
 
 The detail includes the retained scope, guard evaluations, incident identities,
 measured checks and recovery guidance. Local receipt text is escaped for the
-terminal. If the case lacks a typed store reference, the view explicitly says
-case-to-store custody is unverified even when the receipt digest matches.
+terminal. If the case lacks a typed store reference, or uses legacy custody without a
+store UUID, the view says case-to-store custody is unverified even when the
+receipt digest matches.

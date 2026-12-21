@@ -9,7 +9,8 @@ Historical preflight inspection is an explicit case-detail action. The reader
 in `maat_receipt.go` accepts the captured receipt/action/registry identity,
 uses the canonical read-only CLI command and checks its response against the
 selected case. A typed case reference binds the returned store; absent that
-reference the UI says case-to-store custody is unverified. Receipt text is
+reference or for legacy custody without a store UUID, the UI says case-to-store
+custody is unverified. Receipt text is
 escaped before terminal rendering. Historical results never grant authority,
 and this path does not initialize, repair or recover a store. Late reads are
 discarded on navigation or cancellation.

@@ -138,7 +138,7 @@ func historicalReceiptLines(read *maat.PreflightReceiptRead, c maatCase) []strin
 	}
 	r := read.Receipt
 	custody := "case-to-store custody verified"
-	if c.FailureMemoryReceipt == nil {
+	if c.FailureMemoryReceipt == nil || read.StoreBinding.State != "initialized" {
 		custody = "case-to-store custody unverified"
 	}
 	lines := []string{"  historical only · no action authorized", "  " + custody,

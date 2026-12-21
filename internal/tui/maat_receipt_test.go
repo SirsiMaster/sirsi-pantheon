@@ -141,7 +141,7 @@ func TestHistoricalReceiptScreenLookupAndStaleResult(t *testing.T) {
 
 func TestHistoricalReceiptRealKeyAtMinimumSize(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	r := maat.PreflightReceipt{Schema: maat.MemorySchema, Action: maat.Scope{Component: "pantheon", Profile: "local-macos", Operation: "fixture"}, ActionManifestSHA256: strings.Repeat("a", 64), RegistrySnapshotSHA256: strings.Repeat("b", 64), Decision: maat.PreflightPass, EvaluatedAtUTC: now}
+	r := maat.PreflightReceipt{Schema: maat.MemorySchema, Action: maat.Scope{Component: "pantheon", Profile: "local-macos", Operation: "fixture\x1b[31m"}, ActionManifestSHA256: strings.Repeat("a", 64), RegistrySnapshotSHA256: strings.Repeat("b", 64), Decision: maat.PreflightPass, EvaluatedAtUTC: now}
 	digest, err := r.Digest()
 	if err != nil {
 		t.Fatal(err)
@@ -163,12 +163,15 @@ func TestHistoricalReceiptRealKeyAtMinimumSize(t *testing.T) {
 	s := app.activeScreen().(*activityScreen)
 	t.Cleanup(s.CancelRead)
 	s.showMaat, s.maatState, s.maatSelected, s.maatDetail = true, stateReady, 0, 0
-	c := maatCase{ID: "fixture", Evidence: evidence, Determination: "pass", Resource: "pantheon", Affected: "local-macos", Assessed: "fixture", Why: strings.Repeat("long ", 80)}
+	c := maatCase{ID: "fixture", Evidence: evidence, Determination: "pass", Resource: "pantheon", Affected: "local-macos", Assessed: "fixture\x1b[31m", Why: strings.Repeat("long ", 80)}
 	for i := 0; i < 40; i++ {
 		s.maatReport.Cases = append(s.maatReport.Cases, c)
 	}
 	s.maatReport.History.Coverage = "complete"
 	frame := strings.Join(app.render(), "\n")
+	if strings.Contains(frame, "\x1b[31m") {
+		t.Fatal("raw case control reached terminal frame")
+	}
 	if !strings.Contains(frame, "h read historical receipt") {
 		t.Fatalf("receipt prompt hidden: %s", frame)
 	}
@@ -203,5 +206,14 @@ func TestHistoricalReceiptDetailsPreserveEvidenceSafely(t *testing.T) {
 		if strings.ContainsRune(line, '\x1b') || len([]rune(line)) > MinWidth {
 			t.Fatalf("unsafe or clipped line: %q", line)
 		}
+	}
+}
+
+func TestHistoricalReceiptLegacyTypedBindingIsUnverified(t *testing.T) {
+	read := &maat.PreflightReceiptRead{StoreBinding: maat.ReceiptStoreBinding{State: "legacy-explicit"}}
+	c := maatCase{FailureMemoryReceipt: &maat.PreflightReceiptReference{StoreBinding: read.StoreBinding}}
+	text := strings.Join(historicalReceiptLines(read, c), "\n")
+	if !strings.Contains(text, "case-to-store custody unverified") || strings.Contains(text, "case-to-store custody verified") {
+		t.Fatalf("legacy custody overstated: %s", text)
 	}
 }
