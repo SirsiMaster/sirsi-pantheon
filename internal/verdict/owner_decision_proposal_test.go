@@ -61,7 +61,9 @@ func TestProposedOwnerDecisionContract(t *testing.T) {
 		})
 	}
 	s := newState()
-	if !s.apply(base, base.path, Go, false) || !s.apply(base, base.path, Go, false) || s.weights[base.path] != OwnerWeight {
+	first := s.apply(base, base.path, Go, false)
+	retry := s.apply(base, base.path, Go, false)
+	if !first || !retry || s.weights[base.path] != OwnerWeight {
 		t.Fatal("retry added weight")
 	}
 	no := proposedDecision{"owner-2", base.path, NoGo, false, 2, true}
