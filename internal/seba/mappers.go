@@ -582,7 +582,7 @@ func generateCommitHeatmap(projectRoot string) (*DiagramResult, error) {
 // ── Map 48: File Change Frequency ───────────────────────────────────
 
 func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
-	cmd := exec.Command("git", "log", "--name-only", "--format=", "--since=90 days ago")
+	cmd := exec.Command("git", "log", "--name-only", "--format=", "-z", "--since=90 days ago")
 	cmd.Dir = projectRoot
 	out, err := cmd.Output()
 	if err != nil {
@@ -590,12 +590,11 @@ func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
 	}
 
 	fileCount := map[string]int{}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for _, path := range strings.Split(string(out), "\x00") {
+		if path == "" {
 			continue
 		}
-		fileCount[line]++
+		fileCount[path]++
 	}
 
 	// Sort by change count descending
@@ -621,10 +620,7 @@ func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
 	labels := make([]string, len(sorted))
 	for i, f := range sorted {
 		base := filepath.Base(f.path)
-		if len(base) > 20 {
-			base = base[:17] + "..."
-		}
-		labels[i] = fmt.Sprintf("\"%s\"", strings.NewReplacer("#", "#35;", "\"", "#quot;").Replace(base))
+		labels[i] = fmt.Sprintf("\"%s\"", escapeXYLabel(base))
 	}
 	sb.WriteString(strings.Join(labels, ", "))
 	sb.WriteString("]\n")
@@ -642,6 +638,32 @@ func generateFileHotspots(projectRoot string) (*DiagramResult, error) {
 		Title:   "𓇽 File Hotspots — Most Changed Files",
 		Mermaid: sb.String(),
 	}, nil
+}
+
+// escapeXYLabel keeps arbitrary path characters inside a Mermaid XY quoted label.
+func escapeXYLabel(label string) string {
+	var out strings.Builder
+	for _, r := range strings.ToValidUTF8(label, "�") {
+		switch r {
+		case '#':
+			out.WriteString("#35;")
+		case '"':
+			out.WriteString("#quot;")
+		case '&':
+			out.WriteString("#amp;")
+		case '<':
+			out.WriteString("#lt;")
+		case '>':
+			out.WriteString("#gt;")
+		default:
+			if r < 32 || r == 127 {
+				fmt.Fprintf(&out, "#%d;", r)
+			} else {
+				out.WriteRune(r)
+			}
+		}
+	}
+	return out.String()
 }
 
 // ── Map 51: Release Timeline ────────────────────────────────────────
