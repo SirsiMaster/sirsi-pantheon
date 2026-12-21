@@ -1,0 +1,5 @@
+# github.com/SirsiMaster/sirsi-pantheon/internal/routeroutcome [github.com/SirsiMaster/sirsi-pantheon/internal/routeroutcome.test]
+internal/routeroutcome/store.go:81:28: invalid operation: st.Mode & unix.S_IFMT != want (mismatched types uint16 and uint32)
+internal/routeroutcome/store.go:81:86: invalid operation: st.Mode & 0777 != map[bool]uint32{…}[dir] (mismatched types uint16 and uint32)
+FAIL	github.com/SirsiMaster/sirsi-pantheon/internal/routeroutcome [build failed]
+FAIL

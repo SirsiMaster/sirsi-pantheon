@@ -1,0 +1,40 @@
+=== RUN   TestFencedStatesAndGeneration
+--- PASS: TestFencedStatesAndGeneration (0.06s)
+=== RUN   TestPublicationFailures
+=== RUN   TestPublicationFailures/marker-sync
+=== RUN   TestPublicationFailures/marker-dir-sync
+=== RUN   TestPublicationFailures/write
+=== RUN   TestPublicationFailures/short-write
+=== RUN   TestPublicationFailures/receipt-sync
+=== RUN   TestPublicationFailures/rename
+=== RUN   TestPublicationFailures/rename-after
+=== RUN   TestPublicationFailures/publish-dir-sync
+--- PASS: TestPublicationFailures (0.15s)
+    --- PASS: TestPublicationFailures/marker-sync (0.01s)
+    --- PASS: TestPublicationFailures/marker-dir-sync (0.02s)
+    --- PASS: TestPublicationFailures/write (0.02s)
+    --- PASS: TestPublicationFailures/short-write (0.02s)
+    --- PASS: TestPublicationFailures/receipt-sync (0.02s)
+    --- PASS: TestPublicationFailures/rename (0.02s)
+    --- PASS: TestPublicationFailures/rename-after (0.02s)
+    --- PASS: TestPublicationFailures/publish-dir-sync (0.02s)
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/symlink
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/fifo
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/oversized
+=== RUN   TestNoSymlinkFIFOOrOversizedRecord/root_symlink
+--- PASS: TestNoSymlinkFIFOOrOversizedRecord (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/symlink (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/fifo (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/oversized (0.00s)
+    --- PASS: TestNoSymlinkFIFOOrOversizedRecord/root_symlink (0.00s)
+=== RUN   TestUnsafeLockDoesNotBlock
+=== RUN   TestUnsafeLockDoesNotBlock/fifo
+=== RUN   TestUnsafeLockDoesNotBlock/symlink
+--- PASS: TestUnsafeLockDoesNotBlock (0.00s)
+    --- PASS: TestUnsafeLockDoesNotBlock/fifo (0.00s)
+    --- PASS: TestUnsafeLockDoesNotBlock/symlink (0.00s)
+=== RUN   TestIndependentProcessWriters
+--- PASS: TestIndependentProcessWriters (1.05s)
+PASS
+ok  	github.com/SirsiMaster/sirsi-pantheon/internal/routeroutcome	2.375s
