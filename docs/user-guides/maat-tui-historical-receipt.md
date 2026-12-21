@@ -17,3 +17,8 @@ measured checks and recovery guidance. Local receipt text is escaped for the
 terminal. If the case lacks a typed store reference, or uses legacy custody without a
 store UUID, the view says case-to-store custody is unverified even when the
 receipt digest matches.
+
+For a command-line read that also avoids waiting on store locks, use
+`sirsi maat failure-memory receipt --sha256 <digest> --no-wait --json`.
+The option cannot be combined with receipt recovery. The ordinary command
+without `--no-wait` retains its existing behavior.
