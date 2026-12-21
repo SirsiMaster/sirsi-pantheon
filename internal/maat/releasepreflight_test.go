@@ -203,7 +203,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		"cmd/sirsi/update.go":            "52656a99fa32c3941c0f49c43620d8dc7bfbc45174511bbe014acd5f2a43a640",
 		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
 		// macOS 13 CLI target and final executable payload verification.
-		"scripts/build-dmg.sh":                 "a30de50b3d7a0b664c0ad54b07fc7003ec966e516730f8c70933bd8df78198e3",
+		"scripts/build-dmg.sh":                 "81952341771555181c7b27644f20f6cad6571139d86345f44403815f7d12f4fb",
 		"scripts/build-pkg.sh":                 "21e7db271bcefc8f1dda7e73928e4b0052de17fc5ffc7c0805e7be5427718da9",
 		"scripts/publish-release-assets.py":    "08e1f43c0f8ea27542009344728401689f321e6d8e9793312ea0aaea4bf6edc9",
 		"scripts/notarize-release-artifact.sh": "cf4112f04f90f1b8ac70e9aecd17ed87652e1718bb82dcecc6801efd03eab433",
