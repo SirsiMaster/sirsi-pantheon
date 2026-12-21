@@ -1,1 +1,0 @@
-- feat(maat): Show recorded disk-growth advisory measurements and evidence in native case details and the dashboard. The browser directs users to the CLI receipt when an integer cannot be represented exactly; this does not schedule scans or authorize cleanup. Refs: `docs/stacklab/pantheon-pt/canon/MAAT_DISK_GROWTH_ALERT_V1.md`, `PANTHEON_RULES.md` A1.
