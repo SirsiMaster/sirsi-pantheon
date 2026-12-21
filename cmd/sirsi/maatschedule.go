@@ -577,7 +577,11 @@ var maatShouldDeferCmd = &cobra.Command{
 		if maatJSON {
 			_ = emitJSON(map[string]any{"defer": defer1, "current": cur})
 		} else if defer1 {
-			fmt.Printf("𓆄 DEFER — %s reserved by %s (%s) until %s\n", args[0], cur.Holder, cur.Regime, orNow(cur.EstEnd))
+			if cur == nil {
+				fmt.Printf("𓆄 DEFER — %s: local memory pressure is elevated\n", args[0])
+			} else {
+				fmt.Printf("𓆄 DEFER — %s reserved by %s (%s) until %s\n", args[0], cur.Holder, cur.Regime, orNow(cur.EstEnd))
+			}
 		} else {
 			fmt.Printf("𓆄 clear — %s\n", args[0])
 		}
