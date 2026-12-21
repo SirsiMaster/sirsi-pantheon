@@ -19,7 +19,7 @@ Each path gets one of four answers:
 Add `--sensitive` to require 0.98 confidence instead of 0.90.
 
 ```bash
-sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle
+sirsi anubis verdict record ~/.gradle/caches --go --by owner --owner gradle --owner-ref OWNER_ITEM_ID
 sirsi anubis verdict record ~/Development/.worktrees/fw-loadtest-20261208 --nogo --by finalwishes
 sirsi anubis verdict record ~/.sirsi/hardware-admin --never --by owner
 ```
@@ -46,9 +46,17 @@ These rules come before anything learned, and no verdict can override them:
 - protected system paths
 - your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
 - anything on the never list
-- anything written in the last 24 hours, except caches managed by their own tool
+- anything written in the last 24 hours, including caches managed by their own tool
 - anything git-tracked, such as source code or a team's worktree
-- anything with a file open directly inside it
+- anything with an open file inside it
+
+The recent-write scan refuses when it cannot finish, encounters a nested
+symlink, reaches 100,000 entries, or exceeds its 20-second processing limit.
+A blocked filesystem call can take longer. The scan observes a changing
+filesystem, not a snapshot; a later write can change the answer.
+
+An owner reference is checked for the owner and the path, but the check does
+not verify that the item's text approves the action.
 
 ## How learning works
 

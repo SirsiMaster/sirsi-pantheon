@@ -64,13 +64,13 @@ type Verdict struct {
 type Probe struct {
 	Home        string
 	Now         func() time.Time
-	Validate    func(path string) error                         // protected-path check
-	Resolve     func(path string) (string, error)               // symlink-resolved real path
-	Contains    func(path string) error                         // error if anything under path is protected
-	NewestWrite func(path string, depth int) (time.Time, error) // newest mtime, depth-limited
-	GitTracked  func(path string) bool                          // any tracked file at or under path
-	InUse       func(path string) bool                          // open handle at or anywhere under the path
-	Running     func(pattern string) bool                       // a process matching pattern is running
+	Validate    func(path string) error              // protected-path check
+	Resolve     func(path string) (string, error)    // symlink-resolved real path
+	Contains    func(path string) error              // error if anything under path is protected
+	NewestWrite func(path string) (time.Time, error) // newest mtime, or error if traversal incomplete
+	GitTracked  func(path string) bool               // any tracked file at or under path
+	InUse       func(path string) bool               // open handle at or anywhere under the path
+	Running     func(pattern string) bool            // a process matching pattern is running
 }
 
 // Weigh judges one path. sensitive raises the threshold to 0.98.
@@ -121,7 +121,7 @@ func Weigh(path string, s *Store, p Probe, sensitive bool) Verdict {
 	}
 	// A tool-managed cache is cleaned BY its tool, but the tool does not make
 	// an actively written tree safe: the recent-write floor applies to all.
-	newest, err := p.NewestWrite(real, 2)
+	newest, err := p.NewestWrite(real)
 	if err != nil {
 		return refuse(v, "cannot read modification times: "+err.Error())
 	}

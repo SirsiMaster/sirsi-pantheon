@@ -21,7 +21,7 @@ func fakeProbe() Probe {
 		Validate:    func(string) error { return nil },
 		Resolve:     func(p string) (string, error) { return p, nil },
 		Contains:    func(string) error { return nil },
-		NewestWrite: func(string, int) (time.Time, error) { return now.Add(-72 * time.Hour), nil },
+		NewestWrite: func(string) (time.Time, error) { return now.Add(-72 * time.Hour), nil },
 		GitTracked:  func(string) bool { return false },
 		InUse:       func(string) bool { return false },
 		Running:     func(string) bool { return false },
@@ -54,11 +54,11 @@ func TestWeigh(t *testing.T) {
 		{"personal folder refused", "/h/Music/x", authorized("~/Music/x"), nil, false, NoGo},
 		{"recent write refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) {
-				p.NewestWrite = func(string, int) (time.Time, error) { return now.Add(-time.Hour), nil }
+				p.NewestWrite = func(string) (time.Time, error) { return now.Add(-time.Hour), nil }
 			}, false, NoGo},
 		{"unreadable mtime refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) {
-				p.NewestWrite = func(string, int) (time.Time, error) { return time.Time{}, errors.New("denied") }
+				p.NewestWrite = func(string) (time.Time, error) { return time.Time{}, errors.New("denied") }
 			}, false, NoGo},
 		{"git-tracked refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
 			func(p *Probe) { p.GitTracked = func(string) bool { return true } }, false, NoGo},
@@ -66,7 +66,7 @@ func TestWeigh(t *testing.T) {
 			func(p *Probe) { p.InUse = func(string) bool { return true } }, false, NoGo},
 		{"native cache still refused on recent writes", "/h/.npm", authorized("~/.npm"),
 			func(p *Probe) {
-				p.NewestWrite = func(string, int) (time.Time, error) { return now, nil }
+				p.NewestWrite = func(string) (time.Time, error) { return now, nil }
 			}, false, NoGo},
 		{"native cache authorized", "/h/.npm", authorized("~/.npm"), nil, false, Go},
 		{"parent of protected material refused", "/h/.gradle/caches", authorized("~/.gradle/caches"),
@@ -392,7 +392,7 @@ func TestFloorIgnoresCaseOfHomePrefix(t *testing.T) {
 func TestRecentWriteReadsTheTarget(t *testing.T) {
 	p := fakeProbe()
 	p.Resolve = func(string) (string, error) { return "/h/real", nil }
-	p.NewestWrite = func(path string, _ int) (time.Time, error) {
+	p.NewestWrite = func(path string) (time.Time, error) {
 		if path != "/h/real" {
 			return now.Add(-72 * time.Hour), nil // the link's own mtime: old
 		}
