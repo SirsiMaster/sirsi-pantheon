@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -161,7 +162,12 @@ type depStatusJSON struct {
 	InstallCmd  string `json:"install_cmd"`
 }
 
-const setupReadinessScope = "required dependencies and Full Disk Access"
+func setupReadinessScope(platform string) string {
+	if platform == "darwin" {
+		return "required dependencies and Full Disk Access"
+	}
+	return "required dependencies (Full Disk Access not applicable)"
+}
 
 func setupReady(missingRequired int, fullDiskAccess bool) bool {
 	return missingRequired == 0 && fullDiskAccess
@@ -416,9 +422,14 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			missingRequired++
 		}
 	}
+	printSetupSummary(missingRequired, fdaOK)
+	return nil
+}
+
+func printSetupSummary(missingRequired int, fdaOK bool) {
 	if setupReady(missingRequired, fdaOK) {
 		output.Success("  Required dependencies and Full Disk Access are ready. Try:  sirsi scan")
-		return nil
+		return
 	}
 	output.Warn("  Setup incomplete:")
 	if missingRequired > 0 {
@@ -428,14 +439,12 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		fmt.Println("    • Full Disk Access not yet granted")
 	}
 	fmt.Println("  Re-run 'sirsi setup' after addressing the above.")
-	return nil
 }
 
 func runSetupJSON() error {
 	deps := setup.Dependencies()
 	rep := setupJSONReport{
 		Platform:       runtime.GOOS,
-		ReadinessScope: setupReadinessScope,
 		FullDiskAccess: setup.FullDiskAccessGranted(),
 		SupervisorOK:   setup.SupervisorInstalled(),
 		BinaryPath:     setup.BinaryPath(),
@@ -462,9 +471,13 @@ func runSetupJSON() error {
 			}
 		}
 	}
-	rep.Ready = setupReady(rep.MissingRequired, rep.FullDiskAccess)
+	return writeSetupJSON(os.Stdout, rep)
+}
 
-	enc := json.NewEncoder(os.Stdout)
+func writeSetupJSON(w io.Writer, rep setupJSONReport) error {
+	rep.Ready = setupReady(rep.MissingRequired, rep.FullDiskAccess)
+	rep.ReadinessScope = setupReadinessScope(rep.Platform)
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
 }
