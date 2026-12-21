@@ -388,12 +388,15 @@ func newFreezeProxy(t *testing.T, target string) *freezeProxy {
 func (p *freezeProxy) freeze() { p.gen.Add(1) }
 
 // A dead HTTP/2 connection (TCP open, peer silent, pings unanswered) is found by
-// the health ping in about 4 s, and the read recovers on a fresh connection.
+// the health ping, and the read recovers on a fresh connection. Production waits
+// pooledPingIdle+pooledPingAck (17 s); the test shortens both to keep the run fast
+// and expects the sum (about 4 s).
 func TestPooledDeadHTTP2ConnectionDetectedByPing(t *testing.T) {
 	f := newFixture(t, fxOpts{reuse: true, h2: true})
 	trusted := f.srv.Client().Transport.(*http.Transport).TLSClientConfig
 	proxy := newFreezeProxy(t, f.srv.Listener.Addr().String())
 	f.attach(t, "https://"+proxy.ln.Addr().String(), true, trusted)
+	f.rl.ReadClient.Transport.(*http.Transport).HTTP2 = &http.HTTP2Config{SendPingTimeout: 2 * time.Second, PingTimeout: 2 * time.Second}
 	if sr := f.do(t, "Inbox"); sr.Status != 200 {
 		t.Fatalf("first read: %d %s", sr.Status, sr.Body)
 	}
@@ -491,7 +494,7 @@ func TestPooledClientEnforcesThePinAndNegotiatesHTTP2(t *testing.T) {
 	}
 	tr := c.Transport.(*http.Transport)
 	if tr.DisableKeepAlives || tr.ResponseHeaderTimeout != 20*time.Second || tr.IdleConnTimeout != 5*time.Second || tr.MaxIdleConnsPerHost != 4 ||
-		tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != 2*time.Second || tr.HTTP2.PingTimeout != 2*time.Second {
+		tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout != 2*time.Second || tr.HTTP2.PingTimeout != 15*time.Second {
 		t.Fatalf("pooled transport tuning wrong: %+v", tr)
 	}
 	// A malformed pin is a build error, so the relay refuses to start.
