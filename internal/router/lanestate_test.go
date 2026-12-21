@@ -40,6 +40,7 @@ func TestPingLaneVerdicts(t *testing.T) {
 	}{
 		{"attended session", regWith(&Thread{AgentID: "a", Surface: "claude", Status: ThreadStatusActive, LastSeenAt: pingNow.Add(-time.Minute)}), AgentConfig{}, VerdictLive, true, "attended"},
 		{"worker with consumer", regWith(worker("a", true, ok, time.Minute)), AgentConfig{}, VerdictWakeable, true, "made progress"},
+		{"adopted worker exit unknown", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeExitUnknown}, time.Minute)), AgentConfig{}, VerdictWakeable, true, "exit status and output unavailable"},
 		{"worker predating lane state", regWith(worker("a", true, nil, time.Minute)), AgentConfig{}, VerdictWakeable, true, "not proven"},
 		{"watch-only loop (heartbeat fresh but no consumer)", regWith(worker("a", false, &LaneState{}, time.Minute)), AgentConfig{}, VerdictWatchOnly, false, "never work it"},
 		{"auth required", regWith(worker("a", true, &LaneState{ConsumerDeclared: true, LastOutcome: OutcomeAuthRequired, LastDetail: "Not logged in"}, time.Minute)), AgentConfig{}, VerdictAuthRequired, false, "Not logged in"},
