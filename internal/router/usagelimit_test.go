@@ -125,6 +125,28 @@ func TestInformerDelayedUsageScoreDoesNotRestartTheHour(t *testing.T) {
 	}
 }
 
+func TestInformerUsageScoreWaitsForLedgerReadRecovery(t *testing.T) {
+	root := informerEnv(t)
+	exited := time.Now().Add(-2 * time.Hour)
+	tail := &ringTail{max: consumerTailBytes}
+	_, _ = tail.Write([]byte(liveUsageLimit))
+	lane := newInformerLane(root, "ul-ledger-recovery", &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), tail: tail, exitedAt: exited, depthAtDispatch: 1}
+	lane.scored = false
+	oldLoad := informerTaskLoadFn
+	t.Cleanup(func() { informerTaskLoadFn = oldLoad })
+	informerTaskLoadFn = func(string, string) (TaskLoad, error) { return TaskLoad{}, errors.New("fixture ledger unavailable") }
+	lane.pass(time.Now())
+	if lane.scored || !lane.next.IsZero() {
+		t.Fatalf("incomplete ledger scored the exit: scored=%v next=%v", lane.scored, lane.next)
+	}
+	informerTaskLoadFn = func(string, string) (TaskLoad, error) { return TaskLoad{}, nil }
+	lane.pass(time.Now()) // empty inbox prevents a replacement fixture process
+	if !lane.scored || !lane.next.Equal(exited.Add(usageLimitWait)) || !lane.next.Before(time.Now()) {
+		t.Fatalf("recovered ledger restarted the wait: scored=%v next=%v exit=%v", lane.scored, lane.next, exited)
+	}
+}
+
 func TestUsageLimitPingVerdict(t *testing.T) {
 	now := time.Now()
 	reg := &ThreadRegistry{Threads: map[string]*Thread{"t": {

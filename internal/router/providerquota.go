@@ -70,7 +70,7 @@ func usageLimitExitAt(agent, tail string, exitErr error, exitedAt time.Time) (de
 		exitedAt = time.Now()
 	}
 	next = exitedAt.Add(usageLimitWait)
-	log.Printf("lane %s: provider usage limit hit: %s; not counted as fruitless; retry deadline %s", agent, line, next.UTC().Format(time.RFC3339))
+	log.Printf("lane %s: provider usage limit hit: %s; not counted as fruitless; estimated retry time %s (sleep can extend wait)", agent, line, next.UTC().Format(time.RFC3339))
 	return "the account on this Mac is out of usage; provider says: " + line + "; this lane retries hourly by itself", next, true
 }
 
