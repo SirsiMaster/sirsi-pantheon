@@ -156,6 +156,33 @@ func TestRecentWriteRejectsEnumerationMutation(t *testing.T) {
 		t.Fatalf("mutation accepted: %v", err)
 	}
 }
+
+func TestRecentWriteRejectsReplacementAfterDirectoryOpen(t *testing.T) {
+	root, outside := canonicalTemp(t), canonicalTemp(t)
+	victim := filepath.Join(root, "victim")
+	if err := os.Mkdir(victim, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "child"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	hooks := scanHooks{readDir: func(f *os.File, n int) ([]os.DirEntry, error) {
+		if f.Name() == "victim" && !swapped {
+			swapped = true
+			if err := os.Rename(victim, filepath.Join(root, "saved")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, victim); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f.ReadDir(n)
+	}}
+	if _, err := scanRecent(root, 100, 64, time.Second, hooks); err == nil || !swapped {
+		t.Fatalf("post-open replacement accepted: swapped=%v err=%v", swapped, err)
+	}
+}
 func TestRecentWriteReadEOF(t *testing.T) {
 	root := canonicalTemp(t)
 	_, err := scanRecent(root, 1, 64, time.Second, scanHooks{readDir: func(*os.File, int) ([]os.DirEntry, error) { return nil, io.EOF }})

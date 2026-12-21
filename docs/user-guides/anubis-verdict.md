@@ -40,20 +40,23 @@ Measures the folders in your home directory and shows what grew since the last r
 
 Every command accepts `--json`.
 
-## What can never be cleaned
+## Checks before a verdict
 
 These rules come before anything learned, and no verdict can override them:
 - protected system paths
 - your personal folders: Desktop, Documents, Downloads, Pictures, Music, Movies, iCloud Drive, Mail, Messages and the Trash
 - anything on the never list
-- anything written in the last 24 hours, including caches managed by their own tool
+- recent modification times observed during the scan, including in tool-managed caches
 - anything git-tracked, such as source code or a team's worktree
-- anything with an open file inside it
+- open files visible to the current user's `lsof` query
 
 The recent-write scan refuses when it cannot finish, encounters a nested
 symlink, exceeds 100,000 entries, or exceeds its 20-second processing limit.
-A blocked filesystem call can take longer. The scan observes a changing
-filesystem, not a snapshot; a later write can change the answer.
+A blocked filesystem call can take longer. The scan observes modification
+times on a changing filesystem, not a snapshot: restored timestamps, changes
+before or after a check, and other users' open files may be missed. Earlier
+path validation and any later cleanup also happen separately from the scan.
+A `go` verdict is not proof that a later deletion is safe.
 
 An owner reference is checked for the owner and the path, but the check does
 not verify that the item's text approves the action.
