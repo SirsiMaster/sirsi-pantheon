@@ -44,6 +44,7 @@ type Expectations struct {
 	PkgInfo              []byte
 	LaunchAgent          []byte
 	BrandLogo            []byte
+	ThirdPartyNotices    []byte
 	ApolloCapability     string
 	ApolloProfile        []byte
 	RequireCodeSignature bool
@@ -80,6 +81,7 @@ var allowed = map[string]string{
 	"Contents/Resources":                            "directory",
 	"Contents/Resources/ai.sirsi.pantheon.plist":    "regular",
 	"Contents/Resources/sirsi-logo-white.png":       "regular",
+	"Contents/Resources/THIRD-PARTY-NOTICES.txt":    "regular",
 	"Contents/Resources/Apollo":                     "directory",
 	"Contents/Resources/Apollo/native-profile.json": "regular",
 	// Stack Lab is shipped inside the app as the versioned, inspectable
@@ -436,6 +438,9 @@ func validateReport(report Report, contents map[string][]byte, expected Expectat
 	case ApolloCapabilityLegacyDevelopment:
 	default:
 		return errors.New("package inventory: explicit Apollo capability is required")
+	}
+	if len(expected.ThirdPartyNotices) == 0 || !hasExact(report, "Contents/Resources/THIRD-PARTY-NOTICES.txt", expected.ThirdPartyNotices) {
+		return errors.New("package inventory: canonical third-party notices mismatch")
 	}
 	if !hasExact(report, "Contents/Info.plist", expected.InfoPlist) || !hasExact(report, "Contents/PkgInfo", expected.PkgInfo) || !hasExact(report, "Contents/Resources/ai.sirsi.pantheon.plist", expected.LaunchAgent) || !hasExact(report, "Contents/Resources/sirsi-logo-white.png", expected.BrandLogo) {
 		return errors.New("package inventory: canonical payload bytes mismatch")

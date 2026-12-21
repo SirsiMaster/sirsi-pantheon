@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/packageinventory"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/seba"
 	"golang.org/x/sys/unix"
 )
 
@@ -153,7 +154,7 @@ func VerifyWithFrozenDigests(inputs Inputs) (packageinventory.Report, FrozenDige
 	}
 	report, err := packageinventory.Verify(inputs.App, packageinventory.Expectations{
 		Version: inputs.Version, Build: inputs.Build, InfoPlist: info,
-		PkgInfo: pkgInfo, LaunchAgent: launchAgent, BrandLogo: brandLogo,
+		PkgInfo: pkgInfo, LaunchAgent: launchAgent, BrandLogo: brandLogo, ThirdPartyNotices: []byte(seba.MermaidNotices()),
 		ApolloCapability: inputs.ApolloCapability, ApolloProfile: apolloProfile,
 		RequireCodeSignature: inputs.RequireCodeSignature,
 	})

@@ -1,0 +1,1 @@
+- Fix macOS package inventory to require the exact third-party notices bundled with the offline Seba viewer, allowing development and release package assembly to verify the complete app payload.
