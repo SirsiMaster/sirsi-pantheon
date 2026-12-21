@@ -49,8 +49,9 @@ func TestOpsCapabilitiesCoverAgentOperationsParity(t *testing.T) {
 		t.Fatalf("ask capability bypasses qualified ask routing: %q", byID["ask"].LocalAICommand)
 	}
 	for id, want := range map[string]string{
-		"review": "sirsi gemma --task analyze <prompt>",
-		"memory": "sirsi gemma --task summarize <prompt>",
+		"review":  "sirsi gemma --task analyze <prompt>",
+		"memory":  "sirsi gemma --task summarize <prompt>",
+		"insight": "sirsi gemma --task analyze <prompt>",
 	} {
 		if byID[id].LocalAICommand != want {
 			t.Fatalf("%s capability command = %q, want %q", id, byID[id].LocalAICommand, want)

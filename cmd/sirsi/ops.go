@@ -142,7 +142,7 @@ func opsCapabilities() []opsCapability {
 			ID:                   "insight",
 			Operation:            "Diagnose host health, hardware pressure, activity, and consistency",
 			DeterministicCommand: "sirsi diagnose; sirsi vitals; sirsi activity; sirsi insight",
-			LocalAICommand:       "sirsi gemma --mode analyze <prompt>",
+			LocalAICommand:       "sirsi gemma --task analyze <prompt>",
 			MenubarSurface:       "Insight",
 			Status:               "ready",
 		},
