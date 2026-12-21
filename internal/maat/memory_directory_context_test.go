@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -417,7 +418,22 @@ func (c *gatedCancelContext) Err() error {
 
 func (c *gatedCancelContext) release() { c.once.Do(func() { close(c.resume) }) }
 
-func TestCanceledReceiptReadReleasesLockForWaitingWriter(t *testing.T) {
+func TestCanceledReceiptReadReleasesContendedLockForWriter(t *testing.T) {
+	const childEnv = "SIRSI_MAAT_RECEIPT_LOCK_FIXTURE_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCanceledReceiptReadReleasesContendedLockForWriter$", "-test.count=1")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		output, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("isolated lock fixture timed out: %v", ctx.Err())
+		}
+		if err != nil {
+			t.Fatalf("isolated lock fixture failed: %v\n%s", err, output)
+		}
+		return
+	}
 	root := privateMemoryStoreRoot(t)
 	reader, err := OpenStore(root)
 	if err != nil {
@@ -452,6 +468,14 @@ func TestCanceledReceiptReadReleasesLockForWaitingWriter(t *testing.T) {
 	case <-ctx.reached:
 	case <-time.After(3 * time.Second):
 		t.Fatal("reader did not reach its gated in-lock check")
+	}
+	// Verify contention independently; the scheduling of the writer goroutine
+	// below does not by itself prove that it has entered the blocking flock.
+	if err := writer.lock(unix.LOCK_EX | unix.LOCK_NB); err == nil {
+		writer.unlock()
+		t.Fatal("writer unexpectedly acquired the reader's shared lock")
+	} else if !errors.Is(err, unix.EWOULDBLOCK) {
+		t.Fatalf("unexpected nonblocking lock error: %v", err)
 	}
 	writeStarted := make(chan struct{})
 	writeDone := make(chan error, 1)
