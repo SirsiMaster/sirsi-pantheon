@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,7 +65,10 @@ func init() {
 	gemmaServeCmd.Flags().IntVar(&gemmaServeConcurrency, "concurrency", 0, "Deprecated: SNE profile owns concurrency")
 	gemmaCmd.AddCommand(gemmaServeCmd)
 	gemmaCmd.AddCommand(newGemmaStatusCmd(func(cmd *cobra.Command) error {
-		home, _ := os.UserHomeDir()
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return fmt.Errorf("gemma status: home directory unavailable")
+		}
 		return gemmaServeStatus(cmd.OutOrStdout(), home, JsonOutput, false)
 	}))
 }
@@ -130,12 +134,23 @@ type gemmaServiceStatus struct {
 }
 
 func gemmaServeStatus(w io.Writer, home string, asJSON, syncPID bool) error {
-	return gemmaServeStatusWith(w, home, asJSON, syncPID, setup.GemmaBrokerQuarantined(), setup.GemmaBrokerQuarantinePath(), gemmaServerBase, liveness.SyncGemmaPidFile)
+	path := filepath.Join(home, "Library", "LaunchAgents", setup.GemmaBrokerLabel+".plist.quarantined")
+	st, err := os.Lstat(path)
+	present := err == nil
+	if err == nil && !st.Mode().IsRegular() {
+		err = errors.New("quarantine marker is not a regular file")
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return gemmaServeStatusWith(w, home, asJSON, syncPID, present, path, err, gemmaStatusServerBase, liveness.SyncGemmaPidFile)
 }
 
-func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined bool, quarantinePath string, findBase func(string) string, sync func(string)) error {
+func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined bool, quarantinePath string, markerErr error, findBase func(string) string, sync func(string)) error {
 	status := gemmaServiceStatus{State: "no_responding_endpoint", ProbeScope: "saved_broker_port_then_default_v1_models"}
-	if quarantined {
+	if markerErr != nil {
+		status.State, status.QuarantinePath, status.ProbeScope = "quarantine_marker_unknown", quarantinePath, ""
+	} else if quarantined {
 		status.State, status.QuarantinePath = "quarantine_marker_present", quarantinePath
 		status.ProbeScope = ""
 	} else if base := findBase(home); base != "" {
@@ -149,6 +164,9 @@ func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined
 		return json.NewEncoder(w).Encode(status)
 	}
 	switch status.State {
+	case "quarantine_marker_unknown":
+		_, err := fmt.Fprintf(w, "Could not inspect the SNE quarantine marker at %s; endpoint was not checked.\n", status.QuarantinePath)
+		return err
 	case "quarantine_marker_present":
 		_, err := fmt.Fprintf(w, "SNE quarantine marker present at %s; process state was not checked. Restore only an accepted candidate with `sirsi gemma serve --restore`.\n", status.QuarantinePath)
 		return err
@@ -159,6 +177,37 @@ func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined
 		_, err := fmt.Fprintln(w, "Neither the saved broker port nor the default port returned HTTP 200 from /v1/models.")
 		return err
 	}
+}
+
+// Status probes only loopback and never follows redirects, so a response from a
+// different host or path cannot be attributed to the selected local endpoint.
+func gemmaStatusServerBase(home string) string {
+	return gemmaStatusServerBaseWith(home, gemmaStatusPing)
+}
+
+func gemmaStatusPing(base string) bool {
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(base + "/v1/models")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func gemmaStatusServerBaseWith(home string, ping func(string) bool) string {
+	if b, err := os.ReadFile(gemmaPortPath(home)); err == nil {
+		if port, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && port > 0 && port <= 65535 {
+			if base := fmt.Sprintf("http://127.0.0.1:%d", port); ping(base) {
+				return base
+			}
+		}
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", gemmaServerDefaultPort)
+	if ping(base) {
+		return base
+	}
+	return ""
 }
 
 var gemmaLaunchctl = func(args ...string) error {

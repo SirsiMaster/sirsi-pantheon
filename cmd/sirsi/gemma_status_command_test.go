@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,7 +82,7 @@ func TestGemmaStatusObservationsAndSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			synced := false
-			err := gemmaServeStatusWith(&out, "/fixture", true, tc.syncRequested, false, "", func(string) string { return tc.endpoint }, func(string) { synced = true })
+			err := gemmaServeStatusWith(&out, "/fixture", true, tc.syncRequested, false, "", nil, func(string) string { return tc.endpoint }, func(string) { synced = true })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,6 +94,42 @@ func TestGemmaStatusObservationsAndSync(t *testing.T) {
 				t.Fatalf("status=%+v synced=%t", got, synced)
 			}
 		})
+	}
+}
+
+func TestGemmaStatusMarkerUnknownDoesNotProbe(t *testing.T) {
+	var out bytes.Buffer
+	probed := false
+	err := gemmaServeStatusWith(&out, "/fixture", true, false, false, "/fixture/marker", errors.New("permission denied"), func(string) string { probed = true; return "" }, func(string) {})
+	var got gemmaServiceStatus
+	if err != nil || json.Unmarshal(out.Bytes(), &got) != nil || got.State != "quarantine_marker_unknown" || probed {
+		t.Fatalf("status=%s probed=%t err=%v", out.String(), probed, err)
+	}
+}
+
+func TestGemmaStatusProbeDoesNotFollowRedirect(t *testing.T) {
+	redirected := false
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected = true; w.WriteHeader(http.StatusOK) }))
+	defer destination.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, http.StatusFound) }))
+	defer server.Close()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".sirsi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	port := server.URL[len("http://127.0.0.1:"):]
+	if err := os.WriteFile(gemmaPortPath(home), []byte(port), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Avoid the actual default port while exercising the production HTTP probe.
+	got := gemmaStatusServerBaseWith(home, func(base string) bool {
+		if base != server.URL {
+			return false
+		}
+		return gemmaStatusPing(base)
+	})
+	if got != "" || redirected {
+		t.Fatalf("base=%q redirected=%t", got, redirected)
 	}
 }
 
@@ -134,9 +173,9 @@ func TestGemmaStatusActualRootJSON(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGemmaStatusActualRootJSON$")
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "PANTHEON_GEMMA_STATUS_FIXTURE=1"}
-	out, err := cmd.Output()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("root command: %v", err)
+		t.Fatalf("root command: %v output=%q", err, out)
 	}
 	var got gemmaServiceStatus
 	if err := json.Unmarshal(out, &got); err != nil || got.State != "quarantine_marker_present" || got.QuarantinePath != path {
