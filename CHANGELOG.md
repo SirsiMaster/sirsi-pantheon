@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.212] — 2026-12-20
+
+- Router usage-limit retry timing starts when the current controller observes a worker exit, reducing additional wait when a queue check is delayed. Sleep can extend the wait; restart recovery is unchanged.
+
+- Router wake and informer workers collect a bounded output tail before scoring an exit; incomplete output is reported as uncertain, uses a separate increasing retry backoff and does not infer a provider quota or consume the no-progress quarantine budget.
+
+- The informer's "dispatch held — consumer(s) already running on this host" log line now reads `informer <agent>` instead of `wake-loop <agent>`, so an informer hold is no longer mistaken for a second wake-loop dispatch path. Wake-loop output is unchanged.
+
+- Every dispatch-gate log line (QUARANTINED, fabric quarantine, CPU deferral, measurement window, attended session, answer grant, spawn ceiling, ceiling-held-closed, rate-ledger warning) now uses the caller's prefix, so the informer's lines read `informer <agent>` instead of `wake-loop <agent>`. Wake-loop output is unchanged.
+
 ## [0.24.211] — 2026-12-20
 
 - Preserve existing matching applications when starting the Pantheon menu bar. Modern instances still use their shared local lease; older instances that do not use it may remain open and produce a second icon.
