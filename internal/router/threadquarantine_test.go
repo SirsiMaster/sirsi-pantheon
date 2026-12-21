@@ -344,28 +344,40 @@ func TestUnquarantineReleaseMessageFollowsFenceRetry(t *testing.T) {
 			th := quarThread("retry", "quarantined", time.Hour)
 			th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
 			root := writeThreads(t, th)
-			calls := 0
-			setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
-				calls++
-				if calls <= tc.failCount {
-					return ErrLostLifecycleFence
-				}
-				return SaveThreadRegistry(root, reg)
-			})
-			t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
-			old := os.Stderr
-			r, w, err := os.Pipe()
+			outputPath := filepath.Join(t.TempDir(), "stderr")
+			w, err := os.Create(outputPath)
 			if err != nil {
 				t.Fatal(err)
 			}
+			var earlyOutput bool
+			var outputErr error
+			checkBeforeSaveReturns := func() {
+				b, err := os.ReadFile(outputPath)
+				if err != nil {
+					outputErr = err
+				}
+				earlyOutput = earlyOutput || strings.Contains(string(b), "released from quarantine")
+			}
+			calls := 0
+			setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
+				calls++
+				checkBeforeSaveReturns()
+				if calls <= tc.failCount {
+					return ErrLostLifecycleFence
+				}
+				err := SaveThreadRegistry(root, reg)
+				checkBeforeSaveReturns()
+				return err
+			})
+			t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
+			old := os.Stderr
 			os.Stderr = w
 			_, releaseErr := UnquarantineThread(root, th.ThreadID)
 			_ = w.Close()
 			os.Stderr = old
-			out, readErr := io.ReadAll(r)
-			_ = r.Close()
-			if readErr != nil || calls != 3 {
-				t.Fatalf("output error: %v; save calls = %d, want 3", readErr, calls)
+			out, readErr := os.ReadFile(outputPath)
+			if readErr != nil || outputErr != nil || calls != 3 || earlyOutput {
+				t.Fatalf("output errors: %v, %v; save calls = %d, want 3; early release message = %v", readErr, outputErr, calls, earlyOutput)
 			}
 			wantMessages, wantStatus := 1, ThreadStatusActive
 			if tc.wantError {
