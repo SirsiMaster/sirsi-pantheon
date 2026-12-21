@@ -139,8 +139,8 @@ func TestInformerIncompleteOutputUsesNormalBackoff(t *testing.T) {
 			lane.run = &consumerRun{done: closedChan(), err: tc.err, tail: tail, outputIncomplete: true, depthAtDispatch: 1}
 			lane.scored, lane.fruitless = false, 2
 			lane.pass(time.Now())
-			if !lane.scored || lane.fruitless != 2 {
-				t.Fatalf("scored=%v fruitless=%d", lane.scored, lane.fruitless)
+			if !lane.scored || lane.fruitless != 2 || lane.uncertain != 1 {
+				t.Fatalf("scored=%v fruitless=%d uncertain=%d", lane.scored, lane.fruitless, lane.uncertain)
 			}
 			want := wakeLoopBackoff(2, informerBackstop)
 			if d := time.Until(lane.next); d < want-5*time.Second || d > want+5*time.Second {
@@ -150,6 +150,40 @@ func TestInformerIncompleteOutputUsesNormalBackoff(t *testing.T) {
 				t.Fatalf("incomplete text must not create a durable quota hold: blocked=%v err=%v", blocked, err)
 			}
 		})
+	}
+}
+
+func TestInformerRepeatedIncompleteOutputBacksOffWithoutQuarantine(t *testing.T) {
+	root := informerEnv(t)
+	oldDir := getDispatchDir()
+	SetDispatchDir(t.TempDir())
+	t.Cleanup(func() { SetDispatchDir(oldDir) })
+	agent := "incomplete-repeat-informer"
+	sendItem(t, root, agent, "work")
+	lane := newInformerLane(root, agent, &ResolvedConsumer{Argv: []string{"/bin/true"}})
+	now := time.Now()
+	for i := 1; i <= wakeLoopFruitlessQuarantine+2; i++ {
+		lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), outputIncomplete: true, depthAtDispatch: 1}
+		lane.scored = false
+		lane.pass(now)
+		want := i
+		if want > wakeLoopFruitlessQuarantine {
+			want = wakeLoopFruitlessQuarantine
+		}
+		if lane.fruitless != 0 || lane.uncertain != want {
+			t.Fatalf("iteration %d: fruitless=%d uncertain=%d", i, lane.fruitless, lane.uncertain)
+		}
+		if got := lane.next.Sub(now); got != wakeLoopBackoff(want, informerBackstop) {
+			t.Fatalf("iteration %d: backoff=%s", i, got)
+		}
+	}
+	// Actual work resets the uncertainty escalation; this run still gets the
+	// initial uncertainty delay because its output is incomplete.
+	lane.run = &consumerRun{done: closedChan(), err: errors.New("exit 1"), outputIncomplete: true, depthAtDispatch: -1}
+	lane.scored = false
+	lane.pass(now)
+	if lane.fruitless != 0 || lane.uncertain != 1 || lane.next.Sub(now) != wakeLoopBackoff(1, informerBackstop) {
+		t.Fatalf("progress did not reset uncertainty: fruitless=%d uncertain=%d next=%s", lane.fruitless, lane.uncertain, lane.next.Sub(now))
 	}
 }
 

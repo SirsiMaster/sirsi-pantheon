@@ -1388,6 +1388,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	// exactly once; without it every subsequent tick would re-count the same exit
 	// and quarantine a lane in ten ticks rather than ten dispatches.
 	fruitless := 0
+	uncertain := 0
 	scored := true
 	var nextDispatchAllowed time.Time
 	var gateLatch dispatchGateLatch
@@ -1597,6 +1598,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			unknownOutput := run.outputIncomplete
 			if run.acted || madeProgress(run.depthAtDispatch, depth) {
 				fruitless = 0
+				uncertain = 0
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastProgressAt, lane.LastDetail = OutcomeOK, time.Now().UTC(), time.Now().UTC(), ""
 				if providerBlocked {
 					lane.LastOutcome, lane.LastDetail = OutcomeProviderQuota, strings.TrimSpace(tailText)
@@ -1608,8 +1610,10 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 						lane.LastOutcome = OutcomeExitedError
 					}
 					lane.LastDetail = "consumer output incomplete; provider cause unknown"
+					nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
 				}
 			} else if usageLimited {
+				uncertain = 0
 				// Temporary: fruitless is neither bumped nor reset, and no durable hold is armed.
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail, nextDispatchAllowed = OutcomeUsageLimit, time.Now().UTC(), ulDetail, ulNext
 			} else if unknownOutput {
@@ -1620,12 +1624,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				lane.LastOutcomeAt, lane.LastDetail = time.Now().UTC(), "consumer output incomplete; provider cause unknown"
 				// Do not count incomplete diagnostics toward a quarantine. Preserve
 				// the existing backoff floor and any earlier fruitless count.
-				attempts := fruitless
-				if attempts < 1 {
-					attempts = 1
-				}
-				nextDispatchAllowed = time.Now().Add(wakeLoopBackoff(attempts, interval))
+				nextDispatchAllowed = time.Now().Add(incompleteOutputBackoff(&uncertain, fruitless, interval))
 			} else {
+				uncertain = 0
 				switch k := knownExitedFailure(tailText, run.err); {
 				case k != "":
 					lane.LastOutcome = k

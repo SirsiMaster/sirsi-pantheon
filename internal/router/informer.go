@@ -268,6 +268,7 @@ type informerLane struct {
 	run       *consumerRun
 	scored    bool
 	fruitless int
+	uncertain int
 	next      time.Time
 	latch     dispatchGateLatch
 	// quarantinedAt is when this process first saw the gate quarantine the lane;
@@ -373,20 +374,21 @@ func (l *informerLane) pass(now time.Time) {
 		unknownOutput := l.run.outputIncomplete
 		if l.run.acted || madeProgress(l.run.depthAtDispatch, depth) {
 			l.fruitless = 0
+			l.uncertain = 0
 			if usageLimited {
 				l.next = ulNext
+			} else if unknownOutput {
+				l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
 			}
 		} else if usageLimited {
+			l.uncertain = 0
 			l.next = ulNext // fruitless unchanged
 		} else if unknownOutput {
 			// The incomplete tail could contain the final refusal diagnostic.
 			// Do not turn that uncertainty into a no-progress quarantine.
-			attempts := l.fruitless
-			if attempts < 1 {
-				attempts = 1
-			}
-			l.next = now.Add(wakeLoopBackoff(attempts, informerBackstop))
+			l.next = now.Add(incompleteOutputBackoff(&l.uncertain, l.fruitless, informerBackstop))
 		} else {
+			l.uncertain = 0
 			l.fruitless++
 			wait := wakeLoopBackoff(l.fruitless, informerBackstop)
 			l.next = now.Add(wait)

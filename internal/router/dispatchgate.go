@@ -74,6 +74,20 @@ func wakeLoopBackoff(fruitless int, interval time.Duration) time.Duration {
 	return d
 }
 
+// incompleteOutputBackoff tracks uncertainty separately from proven
+// no-progress. Repeated incomplete exits slow down without inventing a quota
+// diagnosis or consuming the no-progress quarantine budget.
+func incompleteOutputBackoff(uncertain *int, fruitless int, interval time.Duration) time.Duration {
+	if *uncertain < wakeLoopFruitlessQuarantine {
+		(*uncertain)++
+	}
+	attempts := *uncertain
+	if fruitless > attempts {
+		attempts = fruitless
+	}
+	return wakeLoopBackoff(attempts, interval)
+}
+
 // dispatchLedgerPath is the per-agent spawn ledger. A plain append-only file of
 // unix timestamps, deliberately NOT the router store: the ceiling must hold
 // across a wake-loop restart (the LaunchAgents are KeepAlive=true and 151

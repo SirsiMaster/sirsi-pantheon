@@ -1,1 +1,1 @@
-- Router wake and informer workers collect a bounded output tail before scoring an exit; incomplete output is reported as uncertain without inferring a provider quota or adding a no-progress quarantine penalty from partial text.
+- Router wake and informer workers collect a bounded output tail before scoring an exit; incomplete output is reported as uncertain, uses a separate increasing retry backoff and does not infer a provider quota or consume the no-progress quarantine budget.
