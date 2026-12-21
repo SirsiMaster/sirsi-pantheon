@@ -118,7 +118,7 @@ func TestInstallMenubarSyncFailureDoesNotBootstrapOrReplay(t *testing.T) {
 		t.Fatalf("published plist missing: %v", err)
 	}
 	second := installMenubarWithPublisher(probe, bootstrap, publish)
-	if second.Status != StatusSkipped || bootstrapCalls != 0 || publishCalls != 1 {
+	if second.Status != StatusSkipped || second.IntentionalSkip || bootstrapCalls != 0 || publishCalls != 1 {
 		t.Fatalf("replayed uncertain publication: second=%+v bootstrap=%d publish=%d", second, bootstrapCalls, publishCalls)
 	}
 }

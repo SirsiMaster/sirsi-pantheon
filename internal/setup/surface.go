@@ -115,9 +115,10 @@ func (s Surface) Detail() string {
 
 // InstallResult reports the outcome of enabling one surface.
 type InstallResult struct {
-	Surface Surface
-	Status  Status
-	Message string
+	Surface         Surface
+	Status          Status
+	Message         string
+	IntentionalSkip bool // observed user stop intent; not a generic preserved/unknown state
 }
 
 // ── Menubar ────────────────────────────────────────────────────────────────
@@ -343,6 +344,7 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 	}
 	if quarantined {
 		res.Status, res.Message = StatusSkipped, "menubar is quarantined; existing stop intent was preserved"
+		res.IntentionalSkip = true
 		return res
 	}
 	// Prefer the installer-owned app. Selection checks the executable path, not
@@ -369,6 +371,7 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 	}
 	if err := menubarFreshInstallDecision(state); err != nil {
 		res.Status, res.Message = StatusSkipped, err.Error()
+		res.IntentionalSkip = state.Quarantined
 		return res
 	}
 	if bin != "" {
@@ -387,6 +390,7 @@ func installMenubarWithPublisher(inspect func() (MenubarLifecycleState, error), 
 	}
 	if err := menubarFreshInstallDecision(state); err != nil {
 		res.Status, res.Message = StatusSkipped, err.Error()
+		res.IntentionalSkip = state.Quarantined
 		return res
 	}
 	content, err := menubarPlistContent(target)

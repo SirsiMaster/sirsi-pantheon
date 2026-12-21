@@ -302,7 +302,7 @@ func TestInstallMenubarPreservesQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := installMenubar(fixtureFreshMenubarState, fixtureBootstrap)
-	if res.Status != StatusSkipped {
+	if res.Status != StatusSkipped || !res.IntentionalSkip {
 		t.Fatalf("quarantined setup should stand down: %+v", res)
 	}
 	if b, err := os.ReadFile(marker); err != nil || string(b) != "preserve intent" {
@@ -358,7 +358,7 @@ func TestInstallMenubarPreservesExistingJobsAndPlists(t *testing.T) {
 				state.Legacy.Disabled = "true"
 			}
 			res := installMenubar(func() (MenubarLifecycleState, error) { return state, nil }, fixtureBootstrap)
-			if res.Status != StatusSkipped {
+			if res.Status != StatusSkipped || res.IntentionalSkip {
 				t.Fatalf("existing state not preserved: %+v", res)
 			}
 			if _, err := os.Stat(log); !os.IsNotExist(err) {
@@ -467,7 +467,7 @@ func TestInstallMenubarDoesNotReplayUnknownBootstrap(t *testing.T) {
 		t.Fatalf("unknown result was not reported: %+v", first)
 	}
 	second := installMenubar(probe, bootstrap)
-	if second.Status != StatusSkipped || calls != 1 {
+	if second.Status != StatusSkipped || second.IntentionalSkip || calls != 1 {
 		t.Fatalf("uncertain attempt replayed: second=%+v calls=%d", second, calls)
 	}
 }

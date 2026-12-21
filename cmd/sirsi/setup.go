@@ -174,6 +174,15 @@ type setupJSONReport struct {
 	ReadinessScope  string                     `json:"readiness_scope"`
 }
 
+// A preserved but unqualified configuration is not the same as an observed
+// deliberate stop: the former requires inspection before automation retries.
+func setupMenubarFailure(r setup.InstallResult) error {
+	if r.Status == setup.StatusOK || (r.Status == setup.StatusSkipped && r.IntentionalSkip) {
+		return nil
+	}
+	return fmt.Errorf("menu-bar setup incomplete; other setup actions may already have completed: %s", r.Message)
+}
+
 func runSetup(_ *cobra.Command, _ []string) error {
 	if setupJSON {
 		return runSetupJSON()
@@ -211,8 +220,10 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		printInstallResult(r)
 	}
 	// Menubar is installed by default on macOS, regardless of selection.
+	var menubarResult setup.InstallResult
 	if runtime.GOOS == "darwin" {
-		printInstallResult(setup.InstallMenubar())
+		menubarResult = setup.InstallMenubar()
+		printInstallResult(menubarResult)
 	}
 
 	// CTR — the universal wake primitive — is wired on every machine so `ctr`
@@ -412,7 +423,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 	}
 	if missingRequired == 0 && fdaOK {
 		output.Success("  Required dependencies and Full Disk Access are ready. Review the surface results above; try: sirsi scan")
-		return nil
+		return setupMenubarFailure(menubarResult)
 	}
 	output.Warn("  Setup incomplete:")
 	if missingRequired > 0 {
@@ -422,7 +433,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 		fmt.Println("    • Full Disk Access not yet granted")
 	}
 	fmt.Println("  Re-run 'sirsi setup' after addressing the above.")
-	return nil
+	return setupMenubarFailure(menubarResult)
 }
 
 func runSetupJSON() error {
