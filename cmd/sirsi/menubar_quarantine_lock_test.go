@@ -46,6 +46,11 @@ func TestMenubarCommandsRejectMismatchedHomeBeforeMutation(t *testing.T) {
 	if b, err := os.ReadFile(marker); err != nil || string(b) != "fixture" {
 		t.Fatalf("fixture marker changed: %q %v", b, err)
 	}
+	// The former entry point passed os.UserHomeDir straight to this primitive.
+	// Reproduce that ordering only in this temporary home with an inert stop.
+	if err := quarantineMenubar(context.Background(), home, func() error { stopped = true; return nil }); err != nil || !stopped {
+		t.Fatalf("old-order negative control: error=%v stop=%v", err, stopped)
+	}
 }
 
 func TestMenubarCommandWrappersOperateOnResolvedFixtureHome(t *testing.T) {
