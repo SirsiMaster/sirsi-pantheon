@@ -60,6 +60,16 @@ Source controls: `python3 scripts/maat/test_release_admission.py` and the
 existing `test_admitted_run.py` lifecycle/refusal/cleanup tests. The contract
 tests execute no signing, model, network or release payload.
 
+This checkout's selector, when given v0.24.164/v0.24.165, uses the immutable
+`release-snapshots/admitted-run-70503f210929.py` source snapshot and checks its
+hash against the same pin as the protected installed supervisor. Other release
+versions compare the maintained `admitted-run.py` with the installed runner.
+The snapshot predates the fresh-executor provider identity fix; it is retained
+only for the protected route and is not evidence of an installed host's bytes,
+release qualification, or inclusion of later fixes. Existing v164/v165 tags
+contain their own earlier selector and source; they are not changed by this
+snapshot. The signature, host, ownership and installed-hash checks remain separate.
+
 ## Registry snapshot continuity (Oct19)
 
 The CLI compares thread payloads at save time using its own decoded schema, not raw
@@ -230,6 +240,12 @@ or disable their managed mask merely to claim success.
 Classification: internal-tool. Users are Sirsi operators and registered execution lanes. The pain is orphan expensive work and repeated unsigned-observer prompts; the workflow is register → admit → supervise → prove cleanup. This reduces interruptions and operational support risk, not a separate priced product. SSA/Ma’at owns the launcher; Ra owns tool-hook integration; Claude Apollo M5 Rail approves Apollo enrollment and private telemetry. No credentials, permission-mode changes, global firewall changes, model downloads or benchmark claims are part of these tools.
 
 Install `admitted-run.py` as `~/.local/bin/sirsi-maat-run` (0700). A caller supplies its **own** registered `SIRSI_AGENT_ID` and `SIRSI_THREAD_ID`, not another lane’s IDs:
+
+With `--register-executor`, the spawned payload receives the fresh executor's
+agent and thread, but not the launching conversation's Claude or Codex session
+IDs. This prevents the parent's router marker or session lookup from replacing
+the executor binding. Payloads that need a provider conversation must establish
+their own session; ordinary runs without a fresh executor retain their environment.
 
 ```
 ~/.local/bin/sirsi-maat-run --work exact-work-label --timeout 300 -- /absolute/program argument

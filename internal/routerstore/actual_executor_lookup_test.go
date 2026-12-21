@@ -50,6 +50,14 @@ func TestLookupBindsChildToItsRegisteredSessionThread(t *testing.T) {
 	}
 }
 
+func TestInheritedProviderHintCanOverrideExecutorWithoutMarker(t *testing.T) {
+	_, c := lookupHarness(t, "sess-child")
+	lease, err := c.ClaimTask("lane", "t1", "worker", "thr-dispatcher", time.Minute)
+	if err == nil || lease != nil || c.threadID != "thr-child" {
+		t.Fatalf("expected inherited provider lookup to rebind and refuse original thread: bound=%q err=%v", c.threadID, err)
+	}
+}
+
 func TestLookupLeavesStandardWorkersOnDispatcherThread(t *testing.T) {
 	for name, sid := range map[string]string{"no session id": "", "session registered nothing": "sess-none"} {
 		t.Run(name, func(t *testing.T) {

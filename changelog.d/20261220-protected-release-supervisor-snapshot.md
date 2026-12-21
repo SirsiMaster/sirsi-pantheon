@@ -1,0 +1,1 @@
+- Bind this checkout's protected v164/v165 selector to its pinned supervisor source snapshot while ordinary releases continue to require the maintained source. Existing tags, host enrollment and signing checks remain unchanged. Refs: scripts/maat/release-supervisor.sh, PANTHEON_RULES.md A6.

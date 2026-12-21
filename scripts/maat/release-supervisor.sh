@@ -11,6 +11,7 @@ source_path=scripts/maat/admitted-run.py
 
 if [[ ${GITHUB_REF:-} == refs/tags/v0.24.164 || ${GITHUB_REF:-} == refs/tags/v0.24.165 || ${BUILD_VERSION:-} == 0.24.164 || ${BUILD_VERSION:-} == 0.24.165 ]]; then
     [[ ${GITHUB_REF:-} == "refs/tags/v${BUILD_VERSION:-}" && ( ${BUILD_VERSION:-} == 0.24.164 || ${BUILD_VERSION:-} == 0.24.165 ) ]] || fail 'protected native tag/version disagree'
+    source_path=scripts/maat/release-snapshots/admitted-run-70503f210929.py
     [[ ${PANTHEON_RUNNER_NAME:-} == m1-pantheon && ${PANTHEON_RUNNER_OS:-} == macOS && ${PANTHEON_RUNNER_ARCH:-} == ARM64 ]] || fail 'v164 qualified runner context required'
     [[ $(/usr/bin/uname -s) == Darwin && $(/usr/bin/uname -m) == arm64 && $(/usr/sbin/sysctl -n hw.model) == MacBookPro18,1 ]] || fail 'v164 native M1 required'
     [[ $HOME == /Users/sirsimasterdev && $(/usr/bin/id -u) == 501 && $(/usr/bin/id -ru) == 501 ]] || fail 'v164 enrolled runner account required'

@@ -50,6 +50,41 @@ func TestStandardWorkerStillClaimsWithDispatcherThread(t *testing.T) {
 	}
 }
 
+// A supervised executor carrying its parent's provider ID can resolve the
+// parent's marker even though its environment names the newly registered thread.
+func TestSupervisedExecutorParentMarkerConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker string
+		wantSuccess  bool
+	}{
+		{"inherited parent marker", "thr-parent", false},
+		{"provider identity removed", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prevID, prevSession := IdentityHook, SessionIDHook
+			t.Cleanup(func() { IdentityHook, SessionIDHook = prevID, prevSession })
+			IdentityHook = func() (string, string) { return "lane", tc.marker }
+			SessionIDHook = func() string { return "" }
+			var logs strings.Builder
+			store, clients := ruleHarness(t, "enforce", &logs)
+			backend := store.(*SQLiteStore)
+			if err := backend.AddTask(Task{Agent: "lane", TaskID: "fixture", Subject: "binding"}); err != nil {
+				t.Fatal(err)
+			}
+			c := clients("lane", "thr-executor")
+			register(t, backend, "thr-executor", "lane", c.host, "active", c.now())
+			register(t, backend, "thr-parent", "lane", c.host, "active", c.now())
+			lease, err := c.ClaimTask("lane", "fixture", "worker", "thr-executor", time.Minute)
+			if tc.wantSuccess && (err != nil || lease == nil) {
+				t.Fatalf("executor claim: %v", err)
+			}
+			if !tc.wantSuccess && (err == nil || lease != nil || !strings.Contains(err.Error(), `bound thread "thr-parent"`)) {
+				t.Fatalf("expected parent-bound refusal, got %v", err)
+			}
+		})
+	}
+}
+
 func TestChildCannotBindAnotherAgentsOrUnregisteredThread(t *testing.T) {
 	for name, hook := range map[string][2]string{
 		"marker agent differs from the lane": {"other-lane", "thr-foreign"},
