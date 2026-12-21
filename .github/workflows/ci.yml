@@ -151,6 +151,9 @@ jobs:
       - name: pre-push foreign Git environment isolation
         run: bash .githooks/git-environment.test.sh
 
+      - name: pre-push ref and diff fail-closed fixtures
+        run: python3 .githooks/pre-push-ref.test.py
+
       - name: release train script (syntax, dry-run, bad-version refusal)
         run: |
           bash -n scripts/release-train.sh
