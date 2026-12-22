@@ -1,0 +1,1 @@
+- **`sirsi maat should-defer`:** A build booking no longer hides a live quiet or loaded booking on the same machine. Any live quiet or loaded booking now defers, and the one ending last is reported (no end counts as latest), so CI jobs stay out of measurements. Refs: `internal/maat/schedule/plan.go`.

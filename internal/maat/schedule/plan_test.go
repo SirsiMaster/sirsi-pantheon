@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"testing"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/guard"
 )
@@ -51,5 +52,113 @@ func TestShouldDefer_NormalPressure_NoReservation_NoDefer(t *testing.T) {
 	}
 	if defer_ || cur != nil {
 		t.Fatalf("free machine, normal pressure — want no defer, got defer=%v cur=%+v", defer_, cur)
+	}
+}
+
+// A build booking must never hide a live quiet or loaded booking on the same
+// machine, whatever order they were booked in or who holds them.
+func TestShouldDefer_AnyLiveQuietOrLoadedBooking(t *testing.T) {
+	SetPressureFn(func() (guard.PressureLevel, string) { return guard.PressureNormal, "fixture" })
+	t.Cleanup(func() { SetPressureFn(nil) })
+
+	const from, to = "2026-09-24T09:00:00Z", "2026-09-24T11:00:00Z"
+	book := func(t *testing.T, l *Ledger, holder, start, end string, regime Regime) string {
+		t.Helper()
+		res, err := l.Reserve(mkReq("m5", holder, start, end, regime), false)
+		if err != nil || res.Reservation == nil || res.Reservation.Status != StatusActive {
+			t.Fatalf("booking %s %s: %+v %v", holder, regime, res, err)
+		}
+		return res.Reservation.ID
+	}
+	release := func(t *testing.T, l *Ledger, id string) {
+		t.Helper()
+		if _, err := l.Release(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, l *Ledger) (wantID string) // "" means do not defer
+	}{
+		{"build first then quiet", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			return book(t, l, "bench", from, to, RegimeQuiet)
+		}},
+		{"quiet first then build", func(t *testing.T, l *Ledger) string {
+			id := book(t, l, "bench", from, to, RegimeQuiet)
+			book(t, l, "ci", from, to, RegimeBuild)
+			return id
+		}},
+		{"same holder, build older than quiet", func(t *testing.T, l *Ledger) string {
+			// Booked beside another holder, so both rows carry the floor share
+			// and neither outranks the other once that holder releases.
+			other := book(t, l, "ci", from, to, RegimeBuild)
+			book(t, l, "bench", from, to, RegimeBuild)
+			id := book(t, l, "bench", from, to, RegimeQuiet)
+			release(t, l, other)
+			return id
+		}},
+		{"loaded", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			return book(t, l, "bench", from, to, RegimeLoaded)
+		}},
+		{"latest end wins", func(t *testing.T, l *Ledger) string {
+			book(t, l, "a", from, to, RegimeQuiet)
+			id := book(t, l, "b", from, "2026-09-24T12:00:00Z", RegimeQuiet)
+			book(t, l, "c", from, "2026-09-24T11:30:00Z", RegimeLoaded)
+			return id
+		}},
+		{"open end counts as latest", func(t *testing.T, l *Ledger) string {
+			book(t, l, "a", from, to, RegimeQuiet)
+			id := book(t, l, "b", from, "", RegimeQuiet)
+			book(t, l, "c", from, "2026-09-25T12:00:00Z", RegimeLoaded)
+			return id
+		}},
+		{"released quiet", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			release(t, l, book(t, l, "bench", from, to, RegimeQuiet))
+			return ""
+		}},
+		{"ended quiet", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			book(t, l, "bench", from, "2026-09-24T09:59:00Z", RegimeQuiet)
+			return ""
+		}},
+		{"expired lease on quiet", func(t *testing.T, l *Ledger) string {
+			build := mkReq("m5", "ci", from, to, RegimeBuild)
+			build.LeaseTTLSec = 3600
+			if _, err := l.Reserve(build, false); err != nil {
+				t.Fatal(err)
+			}
+			book(t, l, "bench", from, to, RegimeQuiet) // 120 s lease
+			later := at("2026-09-24T10:05:00Z")
+			l.WithClock(func() time.Time { return later })
+			return ""
+		}},
+		{"only build", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			return ""
+		}},
+		{"future quiet", func(t *testing.T, l *Ledger) string {
+			book(t, l, "ci", from, to, RegimeBuild)
+			book(t, l, "bench", "2026-09-24T12:00:00Z", "2026-09-24T13:00:00Z", RegimeQuiet)
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := fixedLedger("2026-09-24T10:00:00Z")
+			want := tc.setup(t, l)
+			got, cur, err := l.ShouldDefer("m5")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != (want != "") {
+				t.Fatalf("defer=%v, want %v (cur=%+v)", got, want != "", cur)
+			}
+			if want != "" && (cur == nil || cur.ID != want) {
+				t.Fatalf("cur=%+v, want id %s", cur, want)
+			}
+		})
 	}
 }

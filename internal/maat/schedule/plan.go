@@ -146,28 +146,45 @@ func mergedMinutes(intervals [][2]time.Time) int64 {
 }
 
 // ShouldDefer reports whether a self-hosted CI runner (or any low-priority
-// background job) on `machine` must defer right now, because a quiet or loaded
-// measurement reservation currently covers that machine, OR because this
-// host's own live memory pressure is at Warn/Critical. The pressure check runs
-// FIRST — it's the cheaper read (no ledger fetch) and must never be masked by
-// "no reservation covers this machine" (2026-09-26: the stall that motivated
-// this had no covering reservation at all). Build-regime reservations do not
-// force a deferral on the regime check (they are the runners themselves), but
-// pressure still applies regardless of regime. A runner calls this before
-// starting a job (P3).
+// background job) on `machine` must defer right now, because ANY live quiet or
+// loaded measurement reservation covers that machine, OR because this host's
+// own live memory pressure is at Warn/Critical. The pressure check runs FIRST —
+// it's the cheaper read (no ledger fetch) and must never be masked by "no
+// reservation covers this machine" (2026-09-26: the stall that motivated this
+// had no covering reservation at all). Build-regime reservations do not force a
+// deferral on the regime check (they are the runners themselves), and never
+// hide a quiet or loaded one booked beside them, but pressure still applies
+// regardless of regime. A runner calls this before starting a job (P3).
+//
+// The returned reservation is the quiet/loaded one ending last (an open end is
+// latest), or the primary live holder when nothing forces a deferral.
 func (l *Ledger) ShouldDefer(machine string) (bool, *Reservation, error) {
 	if level, _ := getPressureFn()(); level >= guard.PressureWarn {
 		return true, nil, nil
 	}
-	cur, err := l.WhoIsOn(machine)
-	if err != nil {
+	live, err := l.LiveHolders(machine)
+	if err != nil || len(live) == 0 {
 		return false, nil, err
 	}
-	if cur == nil {
-		return false, nil, nil
+	var hold *Reservation
+	for i, r := range live {
+		if (r.Regime == RegimeQuiet || r.Regime == RegimeLoaded) && (hold == nil || endsLater(r, *hold)) {
+			hold = &live[i]
+		}
 	}
-	if cur.Regime == RegimeQuiet || cur.Regime == RegimeLoaded {
-		return true, cur, nil
+	if hold != nil {
+		return true, hold, nil
 	}
-	return false, cur, nil
+	cur := primaryHolder(live)
+	return false, &cur, nil
+}
+
+// endsLater reports whether a's stated end is after b's; no end counts as latest.
+func endsLater(a, b Reservation) bool {
+	ae, aerr := time.Parse(time.RFC3339, a.EstEnd)
+	be, berr := time.Parse(time.RFC3339, b.EstEnd)
+	if berr != nil {
+		return false
+	}
+	return aerr != nil || ae.After(be)
 }
