@@ -178,6 +178,8 @@ type RemoteStore struct {
 	sessionEpoch uint64
 	session      Session // ID + Secret once minted
 	identityErr  error
+	// readSessionFile is construction-time test configuration. Nil uses os.ReadFile.
+	readSessionFile func(string) ([]byte, error)
 	// now is injectable for the freshness tests.
 	now func() time.Time
 }
@@ -410,9 +412,13 @@ func (rs *RemoteStore) ensureSession(ctx context.Context) (Session, error) {
 	epoch := rs.sessionEpoch
 	rs.mu.Unlock()
 	rs.adoptActualThread(ctx)
+	readSessionFile := os.ReadFile
+	if rs.readSessionFile != nil {
+		readSessionFile = rs.readSessionFile
+	}
 	if rs.sessionDir != "" {
 		for _, path := range rs.sessionPaths() {
-			if b, err := os.ReadFile(path); err == nil {
+			if b, err := readSessionFile(path); err == nil {
 				var cached Session
 				if json.Unmarshal(b, &cached) == nil && cached.ID != "" && cached.Secret != "" && cached.RuntimeHash == rs.runtime && cachedThreadFits(cached.ThreadID, rs.threadID) {
 					rs.mu.Lock()
