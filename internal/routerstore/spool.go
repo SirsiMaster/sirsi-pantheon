@@ -1642,8 +1642,11 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 	var wire queuedWireResponse
 	unconfirmed := false
 	if sr.Status >= 200 && sr.Status < 300 {
-		unconfirmed = sr.Status != http.StatusOK
-		if !unconfirmed && len(sr.Body) != 0 {
+		// The service writes a JSON envelope even for a zero-result call. An
+		// empty 200 may be a response lost after commit, so it is not proof of
+		// delivery even though the synchronous client accepts zero results.
+		unconfirmed = sr.Status != http.StatusOK || len(sr.Body) == 0
+		if !unconfirmed {
 			unconfirmed = json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil
 		}
 	}

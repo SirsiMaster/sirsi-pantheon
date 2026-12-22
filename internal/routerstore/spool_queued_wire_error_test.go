@@ -81,7 +81,7 @@ func TestQueuedWireErrorRetainsRequestAndStopsCurrentDrain(t *testing.T) {
 }
 
 func TestQueuedWireSuccessStillSettles(t *testing.T) {
-	for _, body := range []string{``, `{"result":[]}`, `{"error":null,"result":[]}`, `{"error":{"message":"x"},"error":null}`} {
+	for _, body := range []string{`{}`, `{"result":[]}`, `{"error":null,"result":[]}`, `{"error":{"message":"x"},"error":null}`} {
 		t.Run(body, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
 			defer upstream.Close()
@@ -112,6 +112,7 @@ func TestQueuedUnconfirmedResponseRetainsRequest(t *testing.T) {
 		status int
 		body   string
 	}{
+		{"empty-200", http.StatusOK, ""},
 		{"non-json-200", http.StatusOK, "upstream temporarily unavailable"},
 		{"invalid-error-shape", http.StatusOK, `{"error":"failed"}`},
 		{"invalid-result-shape", http.StatusOK, `{"result":{}}`},
@@ -145,5 +146,41 @@ func TestQueuedUnconfirmedResponseRetainsRequest(t *testing.T) {
 				t.Fatalf("request not retained: %v", err)
 			}
 		})
+	}
+}
+
+func TestQueuedEmptyResponseRetainsFirstAndStopsCurrentDrain(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	root, lane := t.TempDir(), "fixture"
+	for _, dir := range []string{"outbox", "inflight"} {
+		if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"001", "002"} {
+		if err := writeAtomic(filepath.Join(root, lane, "outbox", id+".json"), spoolRequest{Method: "ClaimTask", Body: []byte(`{"args":[]}`)}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, err := os.ReadFile(filepath.Join(root, lane, "outbox", "001.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl := &Relay{Spool: root, Base: upstream.URL, Client: upstream.Client(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	remaining, yielded := rl.drainOutboxPass(context.Background(), lane, 0)
+	if remaining != 2 || yielded || calls.Load() != 1 {
+		t.Fatalf("remaining=%d yielded=%v calls=%d, want unresolved first and one call", remaining, yielded, calls.Load())
+	}
+	retained, err := os.ReadFile(filepath.Join(root, lane, "failed", "001.json"))
+	if err != nil || string(retained) != string(original) {
+		t.Fatalf("first request not retained intact: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, lane, "outbox", "002.json")); err != nil {
+		t.Fatalf("second request not retained: %v", err)
 	}
 }
