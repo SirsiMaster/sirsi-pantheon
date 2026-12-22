@@ -152,17 +152,24 @@ echo "== 2. runner idle: RUNNER_BUSY=false"
 if [ "$RESUME" = 1 ]; then
   if [ -e "$OLDPLIST" ] || launchctl print "$DOM/$LABEL" >/dev/null 2>&1; then die "--resume: old runner is still installed; run without --resume"; fi
   sudo -n test -f "$NEW/config.sh" || die "--resume: $NEW has no copied runner"
+  if sudo -n test -e "$NEW.copying"; then die "--resume: copy into $NEW did not finish; remove it and $NEW.copying by hand"; fi
 fi
 if [ "$RESUME" = 0 ]; then
+# Never merge into an existing runner; check before anything stops. Admin can't stat inside 0700 /Users/sirsi-ci,
+# so this asks via sudo, and a sudo that fails must not read as "absent".
+if [ "$APPLY" = 1 ]; then sudo -n true || die "sudo -n failed; cannot check $NEW"; fi
+# ponytail: abort if NEW exists; Ra removes a half-copied dir by hand (no rm -rf here)
+if sudo -n test -e "$NEW" || sudo -n test -L "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi
 echo "== 3. stop old runner"
 run launchctl bootout "$DOM/$LABEL"
 run mv "$OLDPLIST" "$OLDPLIST.pre-ci-user"
 echo "== 4. copy runner software"
-# ponytail: abort if NEW exists; Ra removes a half-copied dir by hand (no rm -rf here)
-if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi # admin can't stat inside 0700 /Users/sirsi-ci
 # $HOMEDIR belongs to $CI, whose jobs may run right now: root never writes in it (a planted link would redirect root).
 run sudo -n -u "$CI" mkdir -p "$NEW"
-run sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | sudo -n -u "$3" tar -C "$2" -xf -' _ "$DIR" "$NEW" "$CI"
+run sudo -n -u "$CI" touch "$NEW.copying" # stays behind if the copy dies; --resume refuses it
+# bash for pipefail: a failure on the reading tar must stop the script.
+run bash -c 'set -o pipefail; tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | sudo -n -u "$3" tar -C "$2" -xf -' _ "$DIR" "$NEW" "$CI"
+run sudo -n -u "$CI" rm -f "$NEW.copying"
 fi
 run sudo -n -u "$CI" mkdir -p "$NEW/_diag"
 # A self-updated runner has absolute bin/externals links into the OLD home; keep them inside $NEW.
