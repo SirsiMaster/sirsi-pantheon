@@ -15,5 +15,6 @@ install -m 644 "$SRC" "$DST"
 W="$HOME/.local/bin/sirsi-mail"
 printf '#!/bin/sh\nSIRSI_MAIL_KEY='"'%s'"' exec "$HOME/.sirsi/mail-venv/bin/python" "$HOME/.sirsi/bin/sirsi_mail.py" "$@"\n' "$KEY" > "$W"
 chmod 755 "$W"
-cmp "$SRC" "$DST" && echo "installed copy matches source"
+cmp "$SRC" "$DST" || { echo "refused: installed copy differs from source" >&2; exit 1; }
+echo "installed copy matches source"
 shasum -a 256 "$SRC" "$DST"

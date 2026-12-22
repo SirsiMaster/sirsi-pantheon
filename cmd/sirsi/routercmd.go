@@ -92,7 +92,7 @@ const inlineBodyLimit = 280
 // bodyFileRootEnv, when set, confines every @file the router CLI reads to that
 // directory. A lane whose input is untrusted (claude-mail reads email) sets it in
 // its consumer env so a mail-injected `--result @~/.config/gcloud/...` cannot
-// copy a key into a router item. Unset = unchanged behaviour for every other lane.
+// copy a key into a router item. Unset = unchanged behavior for every other lane.
 const bodyFileRootEnv = "SIRSI_ROUTER_FILE_ROOT"
 
 // readBodyFile reads an @file body. Under SIRSI_ROUTER_FILE_ROOT the path must
