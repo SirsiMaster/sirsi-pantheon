@@ -167,7 +167,7 @@ func TestMaatHistoryMCPPartialContinuationAndPlatformSnapshotScope(t *testing.T)
 			break
 		}
 		if len(page.Cases) != 0 || page.History.NextCursor == "" || page.History.ScannedRecords <= 0 || seen[page.History.NextCursor] {
-			t.Fatalf("provisional or nonprogressing scan: %+v", page.History)
+			t.Fatalf("provisional or nonprogressing scan: input=%s output=%s history=%+v", historyCursorDiagnostic(args["cursor"].(string)), historyCursorDiagnostic(page.History.NextCursor), page.History)
 		}
 		seen[page.History.NextCursor] = true
 		args["cursor"] = page.History.NextCursor
@@ -214,6 +214,24 @@ func TestMaatHistoryMCPPartialContinuationAndPlatformSnapshotScope(t *testing.T)
 	if fresh.History.Snapshot == first.History.Snapshot || len(fresh.Cases) != 1 || fresh.Cases[0].Evidence != "appended:target" {
 		t.Fatalf("fresh MCP query did not see appended match: %+v", fresh)
 	}
+}
+
+func historyCursorDiagnostic(cursor string) string {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return "invalid cursor encoding"
+	}
+	var state struct {
+		Phase        string `json:"phase"`
+		Offset       int64  `json:"offset"`
+		Line         int64  `json:"line"`
+		ResumeOffset int64  `json:"resume_offset"`
+		BatchIndex   int    `json:"batch_index"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return "invalid cursor JSON"
+	}
+	return fmt.Sprintf("phase=%s offset=%d line=%d resume=%d batch-index=%d", state.Phase, state.Offset, state.Line, state.ResumeOffset, state.BatchIndex)
 }
 func TestMaatHistoryMCPRejectsMalformedBeforeRead(t *testing.T) {
 	old := openMaatCasebookJournal

@@ -6,6 +6,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.220] — 2026-12-22
+
+- **Ma’at history:** On Unix, a bounded history request now returns an error when it cannot advance its continuation instead of returning the same cursor indefinitely. Prefix-skip and captured-record reads preserve cancellation and deadline errors; the MCP history surface still reports history errors generically. Knowledge provenance query failures preserve an already-canceled context.
+
+- **thread:** `sirsi thread register --surface claude-code` from the Claude desktop app no longer fails with "no durable claude-code runtime found within 16 ancestors". The anchor resolver knew `claude` but sent `claude-code` to its default branch, which never matches; `claude-code` now resolves exactly like `claude`.
+
+  Refs: PANTHEON_RULES A27 (registration), A35 (check scoped to its claim)
+
+- **router:** `UpdateTask` now refuses any status change or `blocked_by` edit on a terminal task (done, canceled, withdrawn). Before, a lane could re-block a completed task with no lease; claim and complete then both refused it, and clearing `blocked_by` made it pending so a worker re-claimed it as a second attempt (seen 2026-12-22 on `publish-compasspoint-source-and-signature-285`). Outline, notes and link edits on terminal tasks still work. The check sits in the store, so the CLI, the HTTP service and every other caller get it.
+
+  Refs: PANTHEON_RULES A36 (completion evidence), ADR-057
+
+- Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
+
+- **maat:** On recognized hosts, local-scope runs warn when the existing `sirsi maat should-defer` reader reports a deferring current booking held by another agent. The notice is printed and recorded in `quiet_window_notice`; runs proceed by default, and reader failures fail open. `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` opts into refusal for a reported booking. Diagnostic text is no longer used to decide whether to refuse.
+
+- The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
+
+- In human-readable output, `sirsi router pull <agent>` and successful non-queued `sirsi maat reserve` calls may show other recently live threads or active reservations with the same ID. Lookups are best-effort; when the caller's thread cannot be identified, it may appear in the thread list. This is informational and does not change exit codes.
+
 ## [0.24.219] — 2026-12-21
 
 - On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.

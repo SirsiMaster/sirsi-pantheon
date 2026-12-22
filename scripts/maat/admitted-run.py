@@ -171,22 +171,23 @@ def quiet_window_notice(agent, reader=None):
     names = {'mac': 'm5', 'm5': 'm5', 'm1': 'm1', 'm5-studio': 'studio'}
     host = names.get(socket.gethostname().split('.')[0].lower())
     if host is None:
-        return None  # unenrolled host: no booking can name it
+        return None, False  # unenrolled host: no booking can name it
     try:
         held = (reader or quiet_reader)(host)
     except Exception as error:
-        return "Ma'at: could not check for a quiet window on %s (%s); proceeding (fail-open)." % (host, str(error)[:80])
+        return "Ma'at: could not check for a quiet window on %s (%s); proceeding (fail-open)." % (host, str(error)[:80]), False
     if not held or not held.get('holder') or held.get('holder') == agent:
-        return None
+        return None, False
     end = str(held.get('est_end') or 'unknown')
     try:
         end = dt.datetime.fromisoformat(end.replace('Z', '+00:00')).astimezone(dt.timezone.utc).strftime('%H:%MZ')
     except ValueError:
         pass
-    verdict = ('is REFUSED (%s=1)' % QUIET_ENFORCE_ENV if os.environ.get(QUIET_ENFORCE_ENV) == '1'
+    enforce = os.environ.get(QUIET_ENFORCE_ENV) == '1'
+    verdict = ('is REFUSED (%s=1)' % QUIET_ENFORCE_ENV if enforce
                else 'is NOT deferred (warn-first)')
-    return ("Ma'at: quiet window active on %s (held by %s until %s, booking %s); this local run %s. "
-            "It will compete with a hardware measurement." % (host, held['holder'], end, held.get('id', 'unknown'), verdict))
+    return (("Ma'at: quiet window active on %s (held by %s until %s, booking %s); this local run %s. "
+             "It will compete with a hardware measurement." % (host, held['holder'], end, held.get('id', 'unknown'), verdict)), enforce)
 
 
 def require_local_user():
@@ -862,11 +863,11 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
                 or (current_parent.st_dev, current_parent.st_ino) != (parent.st_dev, parent.st_ino)):
             raise Refused('Local CPU lock or evidence root changed before admission')
         os.fsync(parent_fd)
-        notice = quiet_window_notice(agent)  # after every refusal check: no probe for a run already refused
+        notice, enforce = quiet_window_notice(agent)  # after every refusal check: no probe for a run already refused
         if notice:
             print(notice, file=sys.stderr)
             record['quiet_window_notice'] = notice
-            if 'REFUSED' in notice:
+            if enforce:
                 raise Refused(notice)
         record.update(scope='local', authority='local-user-process-lock', uid=os.getuid(),
                       resource='local-user-cpu', cpu_cores=1, borrowed=False,

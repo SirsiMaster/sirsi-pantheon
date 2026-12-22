@@ -107,7 +107,6 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 	workCtx := context.WithValue(ctx, historyWorkClockKey{}, workClock)
 	workDeadline := overallDeadline
 	remainingBytes, remainingRows := query.ByteBudget, query.RowBudget
-	deadlineExpired := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return HistoryPage{}, err
@@ -116,11 +115,10 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 			if working.Phase == "anchor" {
 				return HistoryPage{}, context.DeadlineExceeded
 			}
-			deadlineExpired = true
 			break
 		}
 		if working.Phase != "anchor" && (workClock.expired() || remainingBytes <= 0 || remainingRows <= 0) {
-			page.Cursor, err = encodeHistoryCursor(working)
+			page.Cursor, err = historyCursorAfterBudget(working, initialCursor, workClock.expired())
 			if err != nil {
 				return HistoryPage{}, err
 			}
@@ -159,10 +157,10 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 			digest, passErr := historyPrefixPass(file, tentative.PrefixBytes, expected, workCtx, overallDeadline, func(reader *bufio.Reader) error {
 				if tentative.Offset > 0 {
 					workClock.pause()
-					_, skipErr := io.CopyN(io.Discard, reader, tentative.Offset)
+					skipErr := skipHistoryPrefix(reader, tentative.Offset)
 					workClock.resume()
 					if skipErr != nil {
-						return ErrHistorySnapshotChanged
+						return skipErr
 					}
 				}
 				switch phase {
@@ -181,7 +179,6 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 			})
 			if passErr != nil {
 				if errors.Is(passErr, context.DeadlineExceeded) && ctx.Err() == nil {
-					deadlineExpired = true
 					break
 				}
 				return HistoryPage{}, passErr
@@ -266,7 +263,6 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 					break
 				}
 				if errors.Is(captureErr, context.DeadlineExceeded) && ctx.Err() == nil {
-					deadlineExpired = true
 					break
 				}
 				return HistoryPage{}, captureErr
@@ -303,11 +299,7 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 			break
 		}
 	}
-	if deadlineExpired {
-		page.Cursor, err = historyCursorAfterDeadline(working, initialCursor)
-	} else {
-		page.Cursor, err = encodeHistoryCursor(working)
-	}
+	page.Cursor, err = historyCursorAfterBudget(working, initialCursor, workClock.expired() || !time.Now().Before(overallDeadline))
 	if err != nil {
 		return HistoryPage{}, err
 	}
@@ -315,13 +307,24 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 	return page, nil
 }
 
-func historyCursorAfterDeadline(state *historyCursor, previous string) (string, error) {
+func skipHistoryPrefix(reader io.Reader, offset int64) error {
+	_, err := io.CopyN(io.Discard, reader, offset)
+	if err == nil {
+		return nil
+	}
+	return historySnapshotReadError(err)
+}
+
+func historyCursorAfterBudget(state *historyCursor, previous string, timedOut bool) (string, error) {
 	cursor, err := encodeHistoryCursor(state)
 	if err != nil {
 		return "", err
 	}
 	if cursor == previous {
-		return "", context.DeadlineExceeded
+		if timedOut {
+			return "", context.DeadlineExceeded
+		}
+		return "", errHistoryWorkBudget
 	}
 	return cursor, nil
 }

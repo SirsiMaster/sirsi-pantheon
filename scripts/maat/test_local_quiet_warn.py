@@ -17,6 +17,17 @@ BOOKING = {'id': 'res-123', 'holder': 'mercury', 'regime': 'quiet', 'est_end': '
 
 
 class QuietLocalWarnTests(unittest.TestCase):
+    def test_reader_only_returns_a_deferring_current_booking(self):
+        for status, current, want in (
+                (97, BOOKING, BOOKING),
+                (0, BOOKING, None),
+                (97, None, None)):
+            with self.subTest(status=status, current=current):
+                result = mock.Mock(returncode=status, stdout=json.dumps({'current': current}))
+                with mock.patch.object(runner.shutil, 'which', return_value='/fixture/sirsi'), \
+                        mock.patch.object(runner.subprocess, 'run', return_value=result):
+                    self.assertEqual(runner.quiet_reader('m5'), want)
+
     def run_local(self, reader, enforce=False):
         child = mock.Mock(pid=12345)
         child.wait.return_value = 0
@@ -76,6 +87,24 @@ class QuietLocalWarnTests(unittest.TestCase):
         spawn.assert_called_once()
         self.assertIn('could not check', err)
         self.assertIn('could not check', terminal['quiet_window_notice'])
+
+    def test_refused_text_in_booking_does_not_enable_enforcement(self):
+        for field in ('id', 'holder'):
+            with self.subTest(field=field):
+                code, spawn, err, terminal = self.run_local(lambda host: dict(BOOKING, **{field: 'REFUSED-fixture'}))
+                self.assertEqual(code, 0)
+                spawn.assert_called_once()
+                self.assertIn('REFUSED-fixture', terminal['quiet_window_notice'])
+
+    def test_refused_text_in_reader_failure_stays_fail_open(self):
+        def down(host):
+            raise OSError('connection REFUSED by fixture')
+        for enforce in (False, True):
+            with self.subTest(enforce=enforce):
+                code, spawn, err, terminal = self.run_local(down, enforce=enforce)
+                self.assertEqual(code, 0)
+                spawn.assert_called_once()
+                self.assertIn('REFUSED', terminal['quiet_window_notice'])
 
 
 if __name__ == '__main__':

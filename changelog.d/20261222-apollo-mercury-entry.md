@@ -1,1 +1,0 @@
-- Make Apollo's plan check explicit and provide a direct path to chat; clarify Mercury's incomplete and historical readings while retaining the cable diagram.
