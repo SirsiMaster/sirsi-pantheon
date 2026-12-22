@@ -129,8 +129,10 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     func keepTrying() async {
         while !Task.isCancelled {
             if state != .ready {
-                overview = await readOverview()
-                if !Task.isCancelled, load == .idle || load == .failed { loadPage() }
+                if load == .idle || load == .failed { loadPage() }
+                let status = await readOverview()
+                guard !Task.isCancelled else { return }
+                overview = status
             } else { note = nil } // the reload note shows until the page is back and one tick has passed
             do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
         }

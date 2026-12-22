@@ -196,6 +196,43 @@ final class ApolloModuleTests: XCTestCase {
         observation.cancel()
     }
 
+    @MainActor func testApolloPageStartsBeforeSlowStatusProbeReturns() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "apollo-slow-status-fixture")
+        let listening = expectation(description: "local fixture listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { listening.fulfill() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let body = "<html><body>Apollo fixture</body></html>"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [listening], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() }, readOverview: {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            return "not_installed"
+        }, pageURL: url, allowsURL: { candidate in
+            candidate?.scheme == "http" && candidate?.host == "127.0.0.1" && candidate?.port == Int(port)
+        })
+        let loaded = expectation(description: "page loads while status is still pending")
+        let observation = controller.$load.dropFirst().sink { if $0 == .loaded { loaded.fulfill() } }
+        let retryTask = Task { await controller.keepTrying() }
+        await fulfillment(of: [loaded], timeout: 8)
+        retryTask.cancel()
+        await retryTask.value
+        observation.cancel()
+        XCTAssertNil(controller.overview, "cancelled status probe must not publish stale state")
+        XCTAssertEqual(controller.state, .ready)
+    }
+
     @MainActor func testWebKitRejectsRedirectToAnotherLocalOrigin() async throws {
         let sourceParameters = NWParameters.tcp
         sourceParameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
