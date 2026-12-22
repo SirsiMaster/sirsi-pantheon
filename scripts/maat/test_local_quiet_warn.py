@@ -77,6 +77,24 @@ class QuietLocalWarnTests(unittest.TestCase):
         self.assertIn('could not check', err)
         self.assertIn('could not check', terminal['quiet_window_notice'])
 
+    def test_refused_text_in_booking_does_not_enable_enforcement(self):
+        for field in ('id', 'holder'):
+            with self.subTest(field=field):
+                code, spawn, err, terminal = self.run_local(lambda host: dict(BOOKING, **{field: 'REFUSED-fixture'}))
+                self.assertEqual(code, 0)
+                spawn.assert_called_once()
+                self.assertIn('REFUSED-fixture', terminal['quiet_window_notice'])
+
+    def test_refused_text_in_reader_failure_stays_fail_open(self):
+        def down(host):
+            raise OSError('connection REFUSED by fixture')
+        for enforce in (False, True):
+            with self.subTest(enforce=enforce):
+                code, spawn, err, terminal = self.run_local(down, enforce=enforce)
+                self.assertEqual(code, 0)
+                spawn.assert_called_once()
+                self.assertIn('REFUSED', terminal['quiet_window_notice'])
+
 
 if __name__ == '__main__':
     unittest.main()

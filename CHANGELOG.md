@@ -18,7 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
 
-- **maat:** `admitted-run.py` local-scope runs now warn (stderr + `quiet_window_notice` in the run's terminal record) when another agent holds an active quiet/loaded booking on the host, read via the existing `sirsi maat should-defer <host> --json`. Warn-first per the 2026-12-19 owner rule: the run still proceeds, and an unreachable reader fails open with a "could not check" notice. `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` (default off; turning it on is an owner decision) refuses such runs with a non-zero exit.
+- **maat:** On recognized hosts, local-scope runs warn when the existing `sirsi maat should-defer` reader reports a current booking held by another agent. The notice is printed and recorded in `quiet_window_notice`; runs proceed by default, and reader failures fail open. `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` opts into refusal for a reported booking. Diagnostic text is no longer used to decide whether to refuse.
 
 - The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
 
