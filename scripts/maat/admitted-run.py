@@ -272,11 +272,11 @@ def local_group_snapshot(group):
     return ps_group_snapshot(group)
 
 
-def _native_group_pids(group, listpids):
+def _native_group_pids(group, listpids, kind=2):
     # proc_listpids returns BYTES; its wrapper returns zero on both syscall
     # failure and successful empty result. Clear/check errno on EACH call.
     ctypes.set_errno(0)
-    size = listpids(2, group, None, 0)  # PROC_PGRP_ONLY
+    size = listpids(kind, group, None, 0)  # 2 PROC_PGRP_ONLY, 6 PROC_PPID_ONLY
     error = ctypes.get_errno()
     unit = ctypes.sizeof(ctypes.c_int)
     if error or size <= 0 or size % unit or size > (1 << 20) - 64:
@@ -284,7 +284,7 @@ def _native_group_pids(group, listpids):
     capacity = size + 64
     buffer = (ctypes.c_int * (capacity // unit))()
     ctypes.set_errno(0)
-    read = listpids(2, group, buffer, capacity)
+    read = listpids(kind, group, buffer, capacity)
     error = ctypes.get_errno()
     if error or read < 0 or read >= capacity or read % unit:
         raise Refused('Native process-group enumeration denied, truncated or malformed; no absence inferred')
@@ -335,6 +335,168 @@ def native_group_snapshot(group):
         raise Refused('Native group membership changed during observation; no absence inferred')
     qualify()
     return rows
+
+
+class DescendantTracker:
+    """Processes proven to descend from this run's payload, for time limit/cancel.
+
+    A pid is recorded only when seen as a child of the still-unreaped leader, of
+    its new-session group, or of an already recorded process. Its kernel start
+    time is re-checked before every signal. Darwin only. A process whose parent
+    exits before any snapshot sees it, or that a system service starts on the
+    payload's behalf, is never recorded and therefore never signalled.
+    """
+    def __init__(self, child):
+        self.child = child
+        self.known = {}  # pid -> (start_sec, start_usec)
+        self.skipped = {}  # pid -> reason
+        self.next = 0
+        self.protected = {1, os.getpid()}
+        self.load_bearing = set()
+        if sys.platform != 'darwin':
+            return
+        pid = os.getpid()
+        while pid > 1:
+            try:
+                pid = native_process_info(pid).ppid
+            except Refused:
+                break
+            self.protected.add(pid)
+        for name in ('gemma-server.pid', 'gemma-worker.pid'):  # internal/guard/loadbearing.go
+            try:
+                self.load_bearing.add(int((Path.home()/'.sirsi'/name).read_text().strip()))
+            except (OSError, ValueError):
+                pass
+
+    @staticmethod
+    def _info(pid):
+        try:
+            return native_process_info(pid)
+        except Refused:  # exited, zombie or unreadable: never signalled
+            return None
+
+    def observe(self, force=False):
+        if sys.platform != 'darwin' or (not force and time.monotonic() < self.next):
+            return
+        self.next = time.monotonic() + 1
+        listpids = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True).proc_listpids
+        listpids.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+        listpids.restype = ctypes.c_int
+        queue = []
+        for pid, start in list(self.known.items()):
+            row = self._info(pid)
+            if row is None:
+                del self.known[pid]
+            elif (row.start_sec, row.start_usec) == start and pid not in self.protected | self.load_bearing:
+                queue.append(pid)
+
+        def record(pid, parent=None, group=None):
+            row = self._info(pid)
+            if (row is None or pid in self.protected or row.uid != os.getuid() or row.ruid != os.getuid()
+                    or (parent is not None and row.ppid != parent)
+                    or (group is not None and row.pgid != group)):
+                return
+            start = (row.start_sec, row.start_usec)
+            if self.known.get(pid) != start:
+                self.known[pid] = start
+                queue.append(pid)
+
+        leader = self.child.pid
+        if self.child.returncode is None:
+            row = self._info(leader)
+            if row is not None and row.ppid == os.getpid() and row.pgid == leader:
+                queue.append(leader)
+                try:
+                    for pid in _native_group_pids(leader, listpids):
+                        if pid != leader:
+                            record(pid, group=leader)
+                except Refused:
+                    pass
+        while queue:
+            parent = queue.pop()
+            before = self._info(parent)
+            if before is None:
+                continue
+            try:
+                children = _native_group_pids(parent, listpids, 6)
+            except Refused:
+                continue
+            after = self._info(parent)  # a parent recycled during the listing proves nothing
+            if after is None or (after.start_sec, after.start_usec) != (before.start_sec, before.start_usec):
+                continue
+            for pid in children:
+                record(pid, parent=parent)
+
+    def _refusal(self, pid, start, row):
+        if pid in self.protected or pid <= 1:
+            return 'wrapper, wrapper ancestor or pid 1'
+        if (row.start_sec, row.start_usec) != start:
+            return 'pid reused: start time differs'
+        if row.uid != os.getuid() or row.ruid != os.getuid():
+            return 'different user'
+        if pid in self.load_bearing:
+            return 'load-bearing service pidfile'
+        return None
+
+    def end(self, grace=2):
+        """TERM, then KILL after the grace period, every recorded process still alive."""
+        signalled = {}
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            sent = set()
+            deadline = time.monotonic() + grace
+            while True:
+                self.observe(force=True)
+                alive = False
+                for pid, start in list(self.known.items()):
+                    row = self._info(pid)
+                    if row is None:
+                        del self.known[pid]
+                        continue
+                    reason = self._refusal(pid, start, row)
+                    if reason is None and pid not in sent:
+                        try:
+                            os.kill(pid, sig)
+                            sent.add(pid)
+                            signalled[pid] = start
+                        except ProcessLookupError:
+                            del self.known[pid]
+                            continue
+                        except PermissionError:
+                            reason = 'signal not permitted'
+                    if reason is not None:
+                        self.skipped[pid] = reason
+                        del self.known[pid]
+                        continue
+                    alive = True
+                if not alive or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+        ended = []
+        for pid, start in sorted(signalled.items()):
+            row = self._info(pid)
+            if row is not None and (row.start_sec, row.start_usec) == start:
+                self.skipped[pid] = 'still alive after SIGKILL'
+            else:
+                ended.append(pid)
+        return dict(ended=ended, skipped=[dict(pid=pid, reason=reason)
+                                          for pid, reason in sorted(self.skipped.items())])
+
+
+def snapshot_before_stop(tracker):
+    try:  # a second cancel here must never skip the group stop that follows
+        tracker.observe(force=True)
+    except (Exception, KeyboardInterrupt):
+        pass
+
+
+def end_escaped_descendants(tracker, record):
+    """Never changes the run's outcome or its reservation handling; evidence only."""
+    try:
+        result = tracker.end()
+        if result['ended'] or result['skipped']:
+            record['escaped_descendants'] = result
+    except (Exception, KeyboardInterrupt) as error:
+        record['escaped_descendants'] = dict(error='Descendant cleanup unconfirmed: '+str(error))
 
 
 def ps_group_snapshot(group):
@@ -573,6 +735,8 @@ def local_anchor_matches(child, birth):
 def local_wait_terminal(child, timeout):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
+        tracker=getattr(child,'_sirsi_descendants',None)
+        if isinstance(tracker,DescendantTracker):tracker.observe()
         status=local_child_terminal(child)
         if status is not None:return status
         time.sleep(0.02)
@@ -834,6 +998,8 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
     parent_fd = lock_fd = None
     child = None
     birth = None
+    tracker = None
+    end_escaped = False
     fence_written = False
     gate_read = gate_write = None
     code = 78
@@ -919,18 +1085,23 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
         persist()
         release_local_child(gate_write)
         os.close(gate_write);gate_write=None
+        tracker = child._sirsi_descendants = DescendantTracker(child)
         code = local_wait_terminal(child,timeout)
         record['child_exit_code'] = code
         record['status'] = 'success' if code == 0 else 'child_failed'
     except subprocess.TimeoutExpired:
+        end_escaped = 'child_exit_code' not in record
         record.update(status='refused_or_stopped', reason='Local execution timeout; no remote lease or delivery was inferred')
         code = 78
     except (Exception, KeyboardInterrupt) as error:
+        end_escaped = isinstance(error,(InterruptedError,KeyboardInterrupt)) and 'child_exit_code' not in record
         record.update(status='refused_or_stopped', reason=str(error))
         if isinstance(error,LocalWaitRefused):record['local_wait_observation']=error.observation
         code = 78
     finally:
         if child is not None:
+            if end_escaped and tracker:
+                snapshot_before_stop(tracker)  # while the parent chain is still alive
             try:
                 local_stop_owned(child,birth)
             except Exception as error:
@@ -941,6 +1112,8 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
                 except Exception as debt_error:
                     record['cleanup_debt'] += '; durable fence unconfirmed: '+str(debt_error)
                 code = 78
+        if end_escaped and tracker:
+            end_escaped_descendants(tracker,record)
         if fence_written and not record.get('cleanup_debt'):
             try:
                 os.ftruncate(lock_fd,0)
@@ -1584,6 +1757,8 @@ def retry_completion_read(backend, resource, bound, record):
 def supervise(command, resource, agent, thread, work, timeout, backend, record):
     owned = None
     child = None
+    tracker = deadline = None
+    payload_exited = end_escaped = False
     gate_read = gate_write = None
     release_attempted = child_stopped = False
     release_outcome = 'not_attempted'
@@ -1700,6 +1875,7 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
         gate_read = None
         record.update(pid=child.pid, status='running')
         fabric_bind_child(child)
+        tracker = DescendantTracker(child)
         check_deadlines(deadline, lease, started_at, timeout, record)
         # A write can be delivered before an exception is observed. From this
         # point onward cleanup must assume the payload may have been released.
@@ -1714,6 +1890,7 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
         if isinstance(backend, Native):
             backend.deadline = min(deadline, lease.deadline)
         while True:
+            tracker.observe()
             check_deadlines(deadline, lease, started_at, timeout, record)
             if time.monotonic() >= control_at:
                 try:
@@ -1750,6 +1927,7 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
             try:
                 code = fabric_wait_terminal(
                     child, timeout=min(2, remaining, max(0.001, control_at - time.monotonic())))
+                payload_exited = True
                 finished = time.monotonic()
                 try:
                     after = backend.lookup(resource)
@@ -1769,6 +1947,10 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
             except subprocess.TimeoutExpired:
                 pass
     except (Exception, KeyboardInterrupt) as error:
+        # Only the run budget and cancel; a finished payload's detached work stays.
+        end_escaped = not payload_exited and (
+            isinstance(error, (InterruptedError, KeyboardInterrupt))
+            or (deadline is not None and time.monotonic() >= deadline))
         record.update(status='refused_or_stopped', reason=str(error))
         print('Ma\'at refused/stopped: '+str(error), file=sys.stderr)
     finally:
@@ -1788,6 +1970,8 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
                 else:
                     gate_write = None
         child_cleanup_confirmed = child is None
+        if end_escaped and tracker:
+            snapshot_before_stop(tracker)  # while the parent chain is still alive
         if child is not None:
             try:
                 if child_stopped:
@@ -1803,6 +1987,8 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
                 retain_fabric_cleanup_evidence(record, child, lease, owned, release_attempted,
                                                release_outcome, thread)
                 code = 78
+        if end_escaped and tracker:
+            end_escaped_descendants(tracker, record)
         if owned and not child_cleanup_confirmed:
             append_cleanup_debt(record, 'Owned reservation release deferred; lease may expire before child cleanup')
         elif owned:
