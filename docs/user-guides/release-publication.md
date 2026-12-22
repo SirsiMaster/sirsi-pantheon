@@ -6,6 +6,19 @@ The preflight entry remains available while Casebook history is loading or
 unavailable; a history error is still shown separately. An inspection is not a
 build, signature, notarization, or publication.
 
+The normal Pantheon tag workflow checks that its checked-out event commit is
+an ancestor of a freshly fetched `main`. The native, cask and npm jobs repeat
+the check after checkout on each attempt, including failed-job reruns. The
+manually dispatched TestFlight deployment runs the same check before
+deployment; its separate unsigned build is unchanged. A failed native check
+stops its ordinary signing and publishing steps before draft reservation;
+`always()` receipt uploads can still run. The npm job is non-fatal to the
+overall workflow, so inspect its result separately. Each check observes `main`
+at fetch time; later branch or tag movement is not fenced.
+Each workflow is loaded from its selected ref, so this check cannot enforce
+policy on a ref whose workflow removes it, or on a separate publisher. Those
+paths require their own trusted controls.
+
 The source preflight returns a versioned `review_digest` binding its resolved
 project root, observed file fingerprint, and verdict. To record the reviewed
 result with the CLI, pass that exact value with `--confirm` and

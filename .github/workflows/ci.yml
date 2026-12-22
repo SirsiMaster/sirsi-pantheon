@@ -153,6 +153,7 @@ jobs:
 
       - name: release train script (syntax, dry-run, bad-version refusal)
         run: |
+          python3 scripts/test_release_main_ancestry.py
           bash -n scripts/release-train.sh
           bash scripts/release-train.sh 9.9.9 --dry-run | grep -q "dry-run complete"
           python3 scripts/test_release_train_binding.py

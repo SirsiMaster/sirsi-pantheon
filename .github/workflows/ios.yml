@@ -73,6 +73,11 @@ jobs:
     environment: ios-release
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify TestFlight commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
 
       - uses: actions/setup-go@v5
         with:
