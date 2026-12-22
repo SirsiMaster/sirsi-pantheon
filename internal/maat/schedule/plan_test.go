@@ -209,3 +209,44 @@ func TestShouldDefer_PressureStillNamesQuietBooking(t *testing.T) {
 		}
 	}
 }
+
+// A full-share build booked first must not hide the floor-share quiet booking
+// beside it from conflict-check or from coverage.
+func TestConflictAndCoverage_QuietBesideBuild(t *testing.T) {
+	SetPressureFn(func() (guard.PressureLevel, string) { return guard.PressureNormal, "fixture" })
+	t.Cleanup(func() { SetPressureFn(nil) })
+	SetActivityProbe(func(string) ([]Actor, error) {
+		return []Actor{
+			{Kind: "bench", Detail: "stray"},
+			{Kind: "build", Detail: "compile", Owner: "ci"}, // admitted co-tenant, never an intruder
+		}, nil
+	})
+	t.Cleanup(func() { SetActivityProbe(probeProcesses) })
+
+	for _, order := range [][]Regime{{RegimeBuild, RegimeQuiet}, {RegimeQuiet, RegimeBuild}} {
+		l := fixedLedger("2026-09-24T10:00:00Z")
+		ids := map[Regime]string{}
+		for _, regime := range order {
+			holder := map[Regime]string{RegimeBuild: "ci", RegimeQuiet: "bench"}[regime]
+			res, err := l.Reserve(mkReq("m5", holder, "2026-09-24T09:00:00Z", "2026-09-24T11:00:00Z", regime), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[regime] = res.Reservation.ID
+		}
+		rep, err := l.CheckConflicts("m5", "m5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Clean || rep.Reservation != ids[RegimeQuiet] || len(rep.Intruders) != 1 || rep.Intruders[0].Detail != "stray" {
+			t.Errorf("%v: conflict-check = %+v", order, rep)
+		}
+		cov, err := l.Coverage("m5", 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cov.Current == nil || cov.Current.ID != ids[RegimeQuiet] {
+			t.Errorf("%v: coverage current = %+v", order, cov.Current)
+		}
+	}
+}

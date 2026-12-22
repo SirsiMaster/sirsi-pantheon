@@ -68,6 +68,7 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 	horizonEnd := now.Add(time.Duration(horizonHours) * time.Hour)
 	cov := Coverage{Resource: resource, HorizonHours: horizonHours, Now: now.Format(time.RFC3339)}
 
+	var live []Reservation
 	var reservedIntervals [][2]time.Time
 	for _, r := range reservations {
 		if !sameResource(r.Resource, resource) {
@@ -90,8 +91,7 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 		}
 		s, e := parseWindow(r)
 		if !now.Before(s) && now.Before(e) {
-			rr := r
-			cov.Current = &rr
+			live = append(live, r)
 		} else if s.After(now) {
 			cov.Upcoming = append(cov.Upcoming, r)
 		}
@@ -106,6 +106,13 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 		if ce.After(cs) {
 			reservedIntervals = append(reservedIntervals, [2]time.Time{cs, ce})
 		}
+	}
+
+	if hold := latestMeasurement(live); hold != nil {
+		cov.Current = hold
+	} else if len(live) != 0 {
+		cur := primaryHolder(live)
+		cov.Current = &cur
 	}
 
 	cov.ReservedMinutes = int(mergedMinutes(reservedIntervals))
@@ -195,12 +202,17 @@ func (l *Ledger) liveMeasurement(machine string) (live []Reservation, hold *Rese
 	if err != nil {
 		return nil, nil, err
 	}
+	return live, latestMeasurement(live), nil
+}
+
+// latestMeasurement returns the quiet or loaded booking in live ending last, or nil.
+func latestMeasurement(live []Reservation) (hold *Reservation) {
 	for i, r := range live {
 		if (r.Regime == RegimeQuiet || r.Regime == RegimeLoaded) && (hold == nil || endsLater(r, *hold)) {
 			hold = &live[i]
 		}
 	}
-	return live, hold, nil
+	return hold
 }
 
 // endsLater reports whether a's stated end is after b's; no end counts as latest.

@@ -141,7 +141,7 @@ type ConflictReport struct {
 // notify (the CLI does both). `machine` is the machine to probe; for a rail
 // resource, pass the machine that owns the rail's near end.
 func (l *Ledger) CheckConflicts(resource, machine string) (ConflictReport, error) {
-	holders, err := l.LiveHolders(resource)
+	holders, hold, err := l.liveMeasurement(resource)
 	if err != nil {
 		return ConflictReport{}, err
 	}
@@ -158,6 +158,11 @@ func (l *Ledger) CheckConflicts(resource, machine string) (ConflictReport, error
 		return rep, nil
 	}
 	cur := primaryHolder(holders)
+	// A build booking never decides a window that a live quiet or loaded booking
+	// also covers. Every live holder stays admitted: none becomes an intruder.
+	if cur.Regime == RegimeBuild && hold != nil {
+		cur = *hold
+	}
 	rep.Reservation = cur.ID
 	rep.Holder = cur.Holder
 	if cur.Regime == RegimeBuild {
