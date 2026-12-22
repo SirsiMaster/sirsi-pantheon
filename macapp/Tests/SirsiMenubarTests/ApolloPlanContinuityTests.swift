@@ -66,13 +66,26 @@ final class ApolloPlanContinuityTests: XCTestCase {
         nav.push(planner)
         let plannerFrame = nav.stack.last?.id
 
-        owner.openApollo(engine: engine)
+        openApolloFromLibrary({ owner.openApollo(engine: engine) }, navigation: nav, engine: engine)
 
         XCTAssertEqual(owner.section, .stackLab)
         XCTAssertEqual(nav.stack.count, 2)
         nav.pop()
         XCTAssertEqual(nav.stack.last?.id, plannerFrame)
         assertSelection(planner.draft)
+    }
+
+    func testLibraryApolloFallbackPushesJourneyWithoutSharedWorkspaceAction() {
+        let engine = SirsiEngine(), owner = window()
+        let nav = owner.navigation(for: .command)
+        nav.push(Text("Library"))
+        let library = nav.stack.last?.id
+
+        openApolloFromLibrary(nil, navigation: nav, engine: engine)
+
+        XCTAssertEqual(nav.stack.count, 2)
+        nav.pop()
+        XCTAssertEqual(nav.stack.last?.id, library)
     }
 
     private func acceptCatalog(_ planner: ApolloRunPlannerView, _ value: ApolloCatalog) {

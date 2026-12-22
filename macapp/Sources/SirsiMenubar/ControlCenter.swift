@@ -111,8 +111,8 @@ struct PantheonControlCenterView: View {
             Text("Four connected responsibilities. One local workspace.")
                 .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText).padding(.bottom, 6)
             VStack(spacing: 0) {
-                workspaceRow(.apollo, role: "Inference", action: "Choose model & machine",
-                             detail: "Select a resident model, set cores and memory, then follow the run into measured telemetry.")
+                workspaceRow(.apollo, role: "Inference", action: "Open Apollo",
+                             detail: "Chat with local models, or use Run planner to configure a machine and inspect telemetry.")
                 rule
                 workspaceRow(.mercury, role: "Connections", action: "Inspect transport",
                              detail: "See admitted machines and the published transport state behind their connections.")
@@ -235,7 +235,7 @@ struct PantheonControlCenterView: View {
     private func navigate(_ workspace: PantheonWorkspace) {
         if let openWorkspace { openWorkspace(workspace); return }
         switch workspace {
-        case .apollo: nav.push(ApolloRunPlannerView(engine: engine))
+        case .apollo: nav.push(ApolloJourneyView(controller: ApolloWebController(), engine: engine))
         case .mercury: nav.push(MercuryWorkspaceView(engine: engine))
         case .ra: nav.push(RaFabricView(engine: engine))
         case .maat: nav.push(MaatWorkspaceView(engine: engine))
@@ -249,15 +249,26 @@ struct PantheonControlCenterView: View {
     }
 }
 
+@MainActor func openApolloFromLibrary(_ action: (@MainActor () -> Void)?, navigation: Nav, engine: SirsiEngine) {
+    if let action { action() }
+    else { navigation.push(ApolloJourneyView(controller: ApolloWebController(), engine: engine)) }
+}
+
 struct PantheonLibraryView: View {
     @ObservedObject var engine: SirsiEngine
+    @Environment(\.openApollo) private var openApollo
+    @EnvironmentObject private var nav: Nav
     var body: some View {
         VStack(spacing: 0) {
             BackBar(title: "Pantheon tools")
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 18) {
                     librarySection("Intelligence & fabric") {
-                        libraryLink("Apollo", symbol: "cpu") { ApolloRunPlannerView(engine: engine) }
+                        Button {
+                            openApolloFromLibrary(openApollo, navigation: nav, engine: engine)
+                        } label: { libraryRow("Apollo", symbol: "cpu") }
+                        .buttonStyle(.plain)
+                        libraryLink("Apollo run planner", symbol: "slider.horizontal.3") { ApolloRunPlannerView(engine: engine) }
                         libraryLink("Mercury", symbol: "cable.connector.horizontal") { MercuryWorkspaceView(engine: engine) }
                         libraryLink("Ra Fabric", symbol: "point.3.connected.trianglepath.dotted") { RaFabricView(engine: engine) }
                         libraryLink("Ma’at", symbol: "scalemass") { MaatWorkspaceView(engine: engine) }
@@ -293,14 +304,18 @@ struct PantheonLibraryView: View {
     }
     private func libraryLink<Destination: View>(_ title: String, symbol: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
         NavLink(destination: destination) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 20).foregroundStyle(gold)
-                Text(title).sirsiFont(14, weight: .medium)
-                Spacer()
-                Image(systemName: "chevron.right").sirsiFont(10).foregroundStyle(PantheonTheme.mutedText)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
+            libraryRow(title, symbol: symbol)
         }
         .buttonStyle(.plain)
+    }
+
+    private func libraryRow(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 20).foregroundStyle(gold)
+            Text(title).sirsiFont(14, weight: .medium)
+            Spacer()
+            Image(systemName: "chevron.right").sirsiFont(10).foregroundStyle(PantheonTheme.mutedText)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12).contentShape(Rectangle())
     }
 }
