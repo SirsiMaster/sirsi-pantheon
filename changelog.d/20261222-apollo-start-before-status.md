@@ -1,1 +1,0 @@
-- **Apollo:** Open the embedded Apollo page while its status check runs, avoiding an unnecessary wait when the status probe is slow. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.

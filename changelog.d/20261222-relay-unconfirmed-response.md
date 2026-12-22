@@ -1,1 +1,0 @@
-- **router:** Keep a queued mutation in unknown-outcome custody on a non-200 2xx response or an invalid HTTP 200 wire envelope, rather than treating it as delivered. Refs: ADR-069, `internal/routerstore/spool.go`.

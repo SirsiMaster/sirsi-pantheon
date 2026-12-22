@@ -1,1 +1,0 @@
-- **Apollo:** Keep the embedded page accessible while its committed content is still loading, and offer a reload instead of automatically replacing a page that may already be in use. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.

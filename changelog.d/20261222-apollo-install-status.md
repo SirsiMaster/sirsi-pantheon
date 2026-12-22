@@ -1,1 +1,0 @@
-- **Apollo:** When its service and Fleet Care status are unavailable, avoid calling a possible local Apollo app uninstalled and offer a clear recovery path. Refs: `internal/apollo/overview.go`, `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
