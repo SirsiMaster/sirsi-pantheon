@@ -105,6 +105,50 @@ func TestRouterItemReceiptViaConvertLink(t *testing.T) {
 	}
 }
 
+// A lane that ADDED the task by hand (task id == the request id) after it had
+// already answered: tied by the answered request, which must be addressed to the lane.
+func TestRouterItemReceiptViaAnsweredRequestManualTask(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reqTo    string
+		respBody func(req string) string
+		noReq    bool
+		wantErr  bool
+	}{
+		{"request addressed to the lane", "lane", func(r string) string { return "RESPONSE (your item " + r + ", closed)" }, false, false},
+		{"request addressed to another agent", "other", func(r string) string { return "RESPONSE (your item " + r + ", closed)" }, false, true},
+		{"response names a different item", "lane", func(string) string { return "RESPONSE (your item some-other-item, closed)" }, false, true},
+		{"request does not exist", "lane", func(r string) string { return "RESPONSE (your item " + r + ", closed)" }, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			req := "20261222-020612-req-lane-x"
+			if !tc.noReq {
+				req = send(t, s, "req", tc.reqTo, "review please", "proposal", "read only")
+			}
+			// manual task: id == request id, commissioned by the lane itself, no convert link
+			if err := s.AddTask(Task{Agent: "lane", TaskID: req, Subject: "review", CommissionedBy: "lane"}); err != nil {
+				t.Fatal(err)
+			}
+			tok, err := s.ClaimTask("lane", req, "w", "thr-m", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := send(t, s, "lane", "stranger", "RESPONSE: review", "decision", tc.respBody(req))
+			err = s.CompleteTaskLease("lane", req, tok.Token, "router:"+resp)
+			if tc.wantErr {
+				if !errors.Is(err, ErrReceiptInvalid) || !strings.Contains(err.Error(), "not tied to task") {
+					t.Fatalf("err=%v, want ErrReceiptInvalid not tied", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRecheckReopensWhenRouterItemReceiptIsFalse(t *testing.T) {
 	s := openTestStore(t)
 	tok := itemTask(t, s, "t")

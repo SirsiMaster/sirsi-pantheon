@@ -223,7 +223,10 @@ func (s *SQLiteStore) verifyMaatReceipt(agent, id string) error {
 //  1. strongest: the response names the request it answers ("your item R") and
 //     the router's own item-convert link records R → this agent/task;
 //  2. the response is addressed to the task's requester (commissioned_by),
-//     when that is someone other than the agent itself.
+//     when that is someone other than the agent itself;
+//  3. the response names a request ("your item R") that exists, was addressed
+//     to this agent, and R is the task's id (a task added by hand after the
+//     request was answered).
 //
 // Like maat:, this proves the router holds that message, not that its verdict
 // is right: the agent authored it.
@@ -249,7 +252,8 @@ func (s *SQLiteStore) verifyRouterItemReceipt(agent, taskID, id string) error {
 	if err != nil {
 		return fmt.Errorf("%w: read task %s/%s: %v", ErrReceiptUnverifiable, agent, taskID, err)
 	}
-	if m := reRespondedItem.FindStringSubmatch(it.Instructions); m != nil {
+	m := reRespondedItem.FindStringSubmatch(it.Instructions)
+	if m != nil {
 		var raw string
 		if s.db.QueryRow(`SELECT value FROM state WHERE key=?;`, convertLinkPrefix+m[1]).Scan(&raw) == nil {
 			var l convertLink
@@ -261,7 +265,15 @@ func (s *SQLiteStore) verifyRouterItemReceipt(agent, taskID, id string) error {
 	if t.CommissionedBy != "" && t.CommissionedBy != agent && it.To == t.CommissionedBy {
 		return nil
 	}
-	return fmt.Errorf("%w: router item %s is not tied to task %s/%s (it must answer the request converted into this task, or be addressed to its requester %q)", ErrReceiptInvalid, id, agent, taskID, t.CommissionedBy)
+	// 3. a manually added task (no convert link) whose id IS the request id: the
+	// response names that request and the request was addressed to this lane.
+	// ponytail: only task_id == request id; task links carry no router-item form.
+	if m != nil && m[1] == taskID {
+		if req, err := s.Get(m[1]); err == nil && req.To == agent {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: router item %s is not tied to task %s/%s (it must answer the request converted into this task, answer a request addressed to %s whose id is this task's id, or be addressed to its requester %q)", ErrReceiptInvalid, id, agent, taskID, agent, t.CommissionedBy)
 }
 
 // githubVerifier checks receipts against the GitHub REST API with a read-only token.
