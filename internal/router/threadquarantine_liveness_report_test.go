@@ -1,0 +1,199 @@
+package router
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
+)
+
+// A retry derives from fresh state each time. No attempt may advertise release
+// before its save succeeds, and exhaustion must not advertise a release at all.
+func TestLivenessReleaseMessageFollowsSave(t *testing.T) {
+	for _, op := range []string{"heartbeat", "register"} {
+		for _, exhausted := range []bool{false, true} {
+			t.Run(op+"/exhausted="+map[bool]string{false: "false", true: "true"}[exhausted], func(t *testing.T) {
+				t.Setenv(routercfg.StoreWakeEnv, "0")
+				thread := &Thread{ThreadID: "own", AgentID: "ra", Host: "host", MachineID: "machine", Surface: "codex", SessionID: "session", PID: 9000, StartTime: "start", Status: ThreadStatusQuarantined, StartedAt: time.Now().UTC(), Quarantine: &ThreadQuarantine{PriorStatus: ThreadStatusActive}}
+				state := &ThreadRegistry{Threads: map[string]*Thread{"own": thread}}
+				path := filepath.Join(t.TempDir(), "stderr")
+				w, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := os.Stderr
+				os.Stderr = w
+				t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
+				calls := 0
+				early := false
+				load := func() *ThreadRegistry {
+					b, _ := json.Marshal(state)
+					var copy ThreadRegistry
+					_ = json.Unmarshal(b, &copy)
+					return &copy
+				}
+				save := func(_ string, reg *ThreadRegistry) error {
+					calls++
+					b, readErr := os.ReadFile(path)
+					if readErr != nil {
+						t.Fatal(readErr)
+					}
+					early = early || strings.Contains(string(b), "released from quarantine")
+					if calls < 3 || exhausted {
+						return ErrLostLifecycleFence
+					}
+					state = reg
+					return nil
+				}
+				var result *Thread
+				if op == "heartbeat" {
+					result, err = heartbeatWithRegistry("", "own", HeartbeatUpdate{}, func(string, string) (*ThreadRegistry, error) { return load(), nil }, save)
+				} else {
+					input := *thread
+					input.ThreadID = ""
+					result, err = registerThreadRetry("", &input, func(string) (*ThreadRegistry, error) { return load(), nil }, save)
+				}
+				_ = w.Close()
+				os.Stderr = old
+				out, readErr := os.ReadFile(path)
+				if readErr != nil || calls != 3 || early {
+					t.Fatalf("read=%v saves=%d early=%v output=%q", readErr, calls, early, out)
+				}
+				if exhausted {
+					if !errors.Is(err, ErrLostLifecycleFence) || strings.Contains(string(out), "released from quarantine") || state.Threads["own"].Status != ThreadStatusQuarantined {
+						t.Fatalf("exhausted: result=%+v err=%v output=%q", result, err, out)
+					}
+				} else if err != nil || result == nil || strings.Count(string(out), "released from quarantine") != 1 || state.Threads["own"].Status != ThreadStatusActive {
+					t.Fatalf("recovered: result=%+v err=%v output=%q", result, err, out)
+				}
+			})
+		}
+	}
+}
+
+func TestHeartbeatDoesNotReportForeignSkippedRelease(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	th := quarThread("foreign-hb", "quarantined", time.Hour)
+	th.Host = "some-other-host-zz"
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+	path := filepath.Join(t.TempDir(), "stderr")
+	w, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
+	root := t.TempDir()
+	_, heartbeatErr := Heartbeat(root, th.ThreadID, HeartbeatUpdate{})
+	_ = w.Close()
+	os.Stderr = old
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heartbeatErr == nil || strings.Contains(string(out), "released from quarantine") {
+		t.Fatalf("foreign heartbeat: err=%v output=%q", heartbeatErr, out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+		t.Fatalf("stored status = %s, want quarantined", got)
+	}
+}
+
+func TestHeartbeatReportsOwnedStoredRelease(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	host, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := quarThread("owned-hb", "quarantined", time.Hour)
+	th.Host = host
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+	path := filepath.Join(t.TempDir(), "stderr")
+	w, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
+	root := t.TempDir()
+	_, heartbeatErr := Heartbeat(root, th.ThreadID, HeartbeatUpdate{})
+	_ = w.Close()
+	os.Stderr = old
+	out, err := os.ReadFile(path)
+	if err != nil || heartbeatErr != nil || strings.Count(string(out), "released from quarantine") != 1 {
+		t.Fatalf("owned heartbeat: read=%v err=%v output=%q", err, heartbeatErr, out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusActive {
+		t.Fatalf("stored status = %s, want active", got)
+	}
+}
+
+func TestForeignQuarantinedRegistrationDoesNotReportRelease(t *testing.T) {
+	for _, mode := range []string{"compatible", "session", "pid", "pinned"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv(routercfg.StoreWakeEnv, "1")
+			t.Setenv(routerstore.EnvCloudHost, "")
+			thread := &Thread{ThreadID: "own", AgentID: "ra", Host: "some-other-host-zz", MachineID: "machine", Surface: "codex", SessionID: "session", PID: 9000, StartTime: "start", Status: ThreadStatusQuarantined, StartedAt: time.Now().UTC(), Quarantine: &ThreadQuarantine{PriorStatus: ThreadStatusActive}}
+			input := *thread
+			if mode == "session" || mode == "pid" {
+				input.ThreadID = ""
+			}
+			if mode == "pid" {
+				thread.SessionID, input.SessionID = "", ""
+			}
+			input.EnsureCompatible = mode == "compatible"
+			state := &ThreadRegistry{Threads: map[string]*Thread{"own": thread}}
+			loads := func(string) (*ThreadRegistry, error) {
+				b, _ := json.Marshal(state)
+				var copy ThreadRegistry
+				_ = json.Unmarshal(b, &copy)
+				return &copy, nil
+			}
+			writes := 0
+			_, err := registerThreadRetry("", &input, loads, func(string, *ThreadRegistry) error { writes++; return nil })
+			if err == nil || !strings.Contains(err.Error(), "some-other-host-zz") || writes != 0 {
+				t.Fatalf("mode=%s err=%v saves=%d", mode, err, writes)
+			}
+		})
+	}
+}

@@ -53,15 +53,25 @@ type QuarantineChange struct {
 	Detail      string       `json:"detail,omitempty"`      // why the service refused, when Action is refused-by-service
 }
 
-// releaseQuarantine restores a quarantined record to its prior (live) status
-// and drops the note. It reports whether anything changed. The caller owns the
-// save; last_seen_at is the caller's to refresh when the release is a proof of life.
-func releaseQuarantine(t *Thread, why string) bool {
-	if !releaseQuarantineState(t) {
-		return false
-	}
+// reportQuarantineRelease is called only after the relevant save succeeds.
+func reportQuarantineRelease(t *Thread, why string) {
 	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: %s\n", t.ThreadID, t.AgentID, why)
-	return true
+}
+
+// Store-backed registry saves skip foreign records. Reject such a candidate
+// before reporting its release; a nil save result alone does not prove a write.
+func requireQuarantineWriteOwner(t *Thread) error {
+	if !routercfg.StoreWake() {
+		return nil
+	}
+	host, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		return fmt.Errorf("resolve thread write owner: %w", err)
+	}
+	if !ownsRecordHost(t.Host, host) {
+		return fmt.Errorf("thread %s is owned by host %s; release on that host", t.ThreadID, t.Host)
+	}
+	return nil
 }
 
 // releaseQuarantineState changes only the candidate record. Callers which
@@ -267,6 +277,6 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: released by operator\n", out.ThreadID, out.AgentID)
+	reportQuarantineRelease(out, "released by operator")
 	return out, nil
 }

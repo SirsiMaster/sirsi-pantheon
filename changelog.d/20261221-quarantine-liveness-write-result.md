@@ -1,0 +1,1 @@
+- Heartbeat and registration report quarantine release only after a successful owned-record save; they reject foreign-host release attempts that the store would silently skip. Refs: ADR-067, `internal/router/threads.go`.
