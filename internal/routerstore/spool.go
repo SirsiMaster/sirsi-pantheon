@@ -2194,6 +2194,11 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
 	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
+	// An HTTP server error can be generated after a mutation has committed.
+	// Treat it as unknown, not as a rejection or a never-reached attempt.
+	if !isPureRead(req.Method) && resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+		return unknown(fmt.Sprintf("service returned HTTP %d after receiving the request", resp.StatusCode))
+	}
 	unknownOutcome := resp.StatusCode == http.StatusBadGateway
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome, gzipOK: req.Gzip}
 }
