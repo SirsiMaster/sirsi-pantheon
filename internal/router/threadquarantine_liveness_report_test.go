@@ -669,3 +669,67 @@ func TestRegistrationReleaseUsesBoundStore(t *testing.T) {
 		})
 	}
 }
+
+type committedReleaseLostReplyStore struct {
+	routerstore.Store
+	writes int
+}
+
+func (s *committedReleaseLostReplyStore) UpsertThreadCAS(record routerstore.ThreadRecord) (bool, error) {
+	ok, err := s.Store.UpsertThreadCAS(record)
+	if record.ReleaseExpected != nil && ok && err == nil {
+		s.writes++
+		return false, errors.New("synthetic transport response lost after commit")
+	}
+	return ok, err
+}
+
+func TestManualReleaseLostReplyDoesNotReportSuccessOrRetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	host, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := quarThread("lost-reply", "quarantined", time.Hour)
+	th.Host = host
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if ok, err := store.UpsertThreadCAS(recs[0]); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	path := filepath.Join(t.TempDir(), "stderr")
+	w, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
+	bound := &committedReleaseLostReplyStore{Store: store}
+	_, releaseErr := unquarantineWithStore(t.TempDir(), th.ThreadID, bound)
+	_ = w.Close()
+	os.Stderr = old
+	output, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "response lost after commit") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
+		t.Fatalf("err=%v writes=%d output=%q", releaseErr, bound.writes, output)
+	}
+	got, err := store.GetThreadRecord(th.ThreadID)
+	if err != nil || got.Status != string(ThreadStatusActive) {
+		t.Fatalf("committed row: %+v %v", got, err)
+	}
+}
