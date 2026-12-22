@@ -109,25 +109,52 @@ func TestCommittedMutationRedirectDoesNotRepeatAtDestination(t *testing.T) {
 }
 
 type legacyCancellationFixture struct {
-	once sync.Once
-	done chan struct{}
+	once     sync.Once
+	done     chan struct{}
+	started  chan *http.Request
+	canceled chan *http.Request
 }
 
-func (t *legacyCancellationFixture) RoundTrip(*http.Request) (*http.Response, error) {
+func (t *legacyCancellationFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.started <- req
 	<-t.done // Deliberately ignores context and Request.Cancel.
 	return nil, context.Canceled
 }
 
-func (t *legacyCancellationFixture) CancelRequest(*http.Request) { t.once.Do(func() { close(t.done) }) }
+func (t *legacyCancellationFixture) CancelRequest(req *http.Request) {
+	select {
+	case t.canceled <- req:
+	default:
+	}
+	t.once.Do(func() { close(t.done) })
+}
 
 func TestMutationRedirectWrapperPreservesLegacyCancellation(t *testing.T) {
-	transport := &legacyCancellationFixture{done: make(chan struct{})}
+	transport := &legacyCancellationFixture{done: make(chan struct{}), started: make(chan *http.Request, 1), canceled: make(chan *http.Request, 1)}
 	t.Cleanup(func() { transport.once.Do(func() { close(transport.done) }) })
 	rs := &RemoteStore{base: "http://fixture.invalid", client: &http.Client{Transport: transport, Timeout: 100 * time.Millisecond}}
-	started := time.Now()
-	err := rs.do(context.Background(), "AckItem", nil, nil)
-	if err == nil || time.Since(started) > 2*time.Second {
-		t.Fatalf("legacy cancellation did not return promptly: %v", err)
+	done := make(chan error, 1)
+	go func() { done <- rs.do(context.Background(), "AckItem", nil, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("legacy cancellation returned no error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("legacy cancellation did not return promptly")
+	}
+	select {
+	case req := <-transport.started:
+		select {
+		case canceled := <-transport.canceled:
+			if canceled != req {
+				t.Fatal("cancellation received a different request")
+			}
+		default:
+			t.Fatal("legacy cancellation was not forwarded")
+		}
+	default:
+		t.Fatal("legacy transport did not start")
 	}
 }
 
@@ -136,10 +163,17 @@ func TestMutationRedirectWrapperPreservesSpoolDeadline(t *testing.T) {
 	transport := newSpoolTransport(root, "fixture")
 	transport.wait = 3 * time.Second
 	rs := &RemoteStore{base: "http://spool", client: &http.Client{Transport: transport, Timeout: 100 * time.Millisecond}}
-	started := time.Now()
-	err := rs.do(context.Background(), "AckItem", nil, nil)
-	if err == nil || time.Since(started) > 2*time.Second {
-		t.Fatalf("spool cancellation did not return promptly: %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rs.do(ctx, "AckItem", nil, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("spool cancellation returned no error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("spool cancellation did not return promptly")
 	}
 	files, globErr := filepath.Glob(filepath.Join(root, "fixture", "req", "*.json"))
 	if globErr != nil || len(files) != 0 {
@@ -163,10 +197,17 @@ func TestMutationRedirectWrapperPreservesHTTPDeadline(t *testing.T) {
 	client := server.Client()
 	client.Timeout = 100 * time.Millisecond
 	rs := &RemoteStore{base: server.URL, client: client}
-	started := time.Now()
-	err := rs.do(context.Background(), "AckItem", nil, nil)
-	if err == nil || time.Since(started) > 2*time.Second {
-		t.Fatalf("HTTP cancellation did not return promptly: %v", err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rs.do(ctx, "AckItem", nil, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("HTTP cancellation returned no error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP cancellation did not return promptly")
 	}
 	select {
 	case <-canceled:
