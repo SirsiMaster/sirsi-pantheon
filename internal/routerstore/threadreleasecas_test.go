@@ -14,6 +14,7 @@ import (
 type orphanAdoptionInterposer struct {
 	Store
 	target   string
+	machine  string
 	armed    atomic.Bool
 	once     sync.Once
 	adoptErr error
@@ -30,47 +31,51 @@ func (i *orphanAdoptionInterposer) HostIdentity(id string) (string, error) {
 func (i *orphanAdoptionInterposer) GetThreadRecord(id string) (ThreadRecord, error) {
 	record, err := i.Store.GetThreadRecord(id)
 	if err == nil && record.Host == i.target && i.armed.Load() {
-		i.once.Do(func() { i.adoptErr = i.Store.AdoptTokenMachineID(i.target, "fixture-adopted-machine") })
+		i.once.Do(func() { i.adoptErr = i.Store.AdoptTokenMachineID(i.target, i.machine) })
 	}
 	return record, err
 }
 
 func TestObservedOrphanReleaseRejectsAdoptionAfterAuthorityCheck(t *testing.T) {
-	backend := newDst(t)
-	if _, _, err := backend.MintHostToken("cloud-orphan-race", "synthetic"); err != nil {
-		t.Fatal(err)
-	}
-	ip := &orphanAdoptionInterposer{Store: backend, target: "cloud-orphan-race"}
-	var logs strings.Builder
-	_, client := ruleHarnessOn(t, "enforce", &logs, ip)
-	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
-	prior := quarantineRecord(t, "orphan-race", "router-board", ip.target, "active", seen, nil)
-	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	actual, err := backend.GetThreadRecord(prior.ThreadID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: prior.Host, Status: "active", LastSeenAt: prior.LastSeenAt,
-		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, prior.Host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(actual)}
-	ok, releaseErr := client("ra", "").UpsertThreadCAS(candidate)
-	if ip.adoptErr != nil {
-		t.Fatal(ip.adoptErr)
-	}
-	if !ip.armed.Load() {
-		t.Fatal("orphan authority check was not reached")
-	}
-	identity, err := backend.HostIdentity(ip.target)
-	if err != nil || identity != "fixture-adopted-machine" {
-		t.Fatalf("fixture did not commit adoption: %q %v", identity, err)
-	}
-	if releaseErr == nil && ok {
-		t.Fatal("release succeeded after host adoption")
-	}
-	got, err := backend.GetThreadRecord(prior.ThreadID)
-	if err != nil || got.Status != "quarantined" {
-		t.Fatalf("stored row: %+v %v", got, err)
+	for _, machine := range []string{"fixture-adopted-machine", "cloud-orphan-race"} {
+		t.Run(machine, func(t *testing.T) {
+			backend := newDst(t)
+			if _, _, err := backend.MintHostToken("cloud-orphan-race", "synthetic"); err != nil {
+				t.Fatal(err)
+			}
+			ip := &orphanAdoptionInterposer{Store: backend, target: "cloud-orphan-race", machine: machine}
+			var logs strings.Builder
+			_, client := ruleHarnessOn(t, "enforce", &logs, ip)
+			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+			prior := quarantineRecord(t, "orphan-race", "router-board", ip.target, "active", seen, nil)
+			if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			actual, err := backend.GetThreadRecord(prior.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: prior.Host, Status: "active", LastSeenAt: prior.LastSeenAt,
+				Payload: orphanPayload(t, prior.ThreadID, prior.Agent, prior.Host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(actual)}
+			ok, releaseErr := client("ra", "").UpsertThreadCAS(candidate)
+			if ip.adoptErr != nil {
+				t.Fatal(ip.adoptErr)
+			}
+			if !ip.armed.Load() {
+				t.Fatal("orphan authority check was not reached")
+			}
+			identity, err := backend.HostIdentity(ip.target)
+			if err != nil || identity != machine {
+				t.Fatalf("fixture did not commit adoption: %q %v", identity, err)
+			}
+			if releaseErr == nil && ok {
+				t.Fatal("release succeeded after host adoption")
+			}
+			got, err := backend.GetThreadRecord(prior.ThreadID)
+			if err != nil || got.Status != "quarantined" {
+				t.Fatalf("stored row: %+v %v", got, err)
+			}
+		})
 	}
 }
 

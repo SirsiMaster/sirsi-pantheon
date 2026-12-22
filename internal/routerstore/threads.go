@@ -277,11 +277,11 @@ WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND pay
 		canonicalTime = expected.LastSeenAt
 		// SQLite evaluates this predicate with the row update under its writer
 		// lock. Other backends must establish equivalent serialization first.
-		query += ` AND NOT EXISTS (SELECT 1 FROM host_tokens WHERE revoked='' AND machine_id!='' AND (host=? OR machine_id=?) AND machine_id!=?)`
+		query += ` AND NOT EXISTS (SELECT 1 FROM host_tokens WHERE revoked='' AND machine_id!='' AND (host=? OR machine_id=?))`
 	}
 	args := []any{r.Agent, r.Status, canonicalTime, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
 	if r.requireOrphanHost {
-		args = append(args, expected.Host, expected.Host, expected.Host)
+		args = append(args, expected.Host, expected.Host)
 	}
 	if scope != nil {
 		ph, scopeArgs := scopeInClause(scope)
