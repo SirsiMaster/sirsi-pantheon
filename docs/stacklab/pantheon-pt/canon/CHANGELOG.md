@@ -5,7 +5,7 @@
 - Accept `claude-code` as a Claude runtime surface for thread registration.
 - Refuse status or blocker changes on terminal router tasks while allowing notes and metadata edits.
 - Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
-- On recognized hosts, warn when the local booking reader reports another lane's current booking; enforcement remains opt-in and reader failures fail open.
+- On recognized hosts, warn when the local reader reports another lane's deferring current booking; enforcement remains opt-in and reader failures fail open.
 - The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
 
 ## 2026-12-21 — v0.24.219 release candidate
