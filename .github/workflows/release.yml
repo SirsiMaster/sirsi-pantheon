@@ -66,8 +66,10 @@ jobs:
     needs: release
     # Fail fast instead of burning the 6h GitHub-Actions ceiling: if the signing
     # path wedges (for example, a signer or notarization wait), this caps the
-    # job at 30m. A 5h20m hung DMG job (run 27873488895) is what motivated this.
-    timeout-minutes: 30
+    # job. A 5h20m hung DMG job (run 27873488895) is what motivated this.
+    # 75m = 30m for the build plus the up to 45 minutes the M1 runner may first
+    # wait for a measurement window to close.
+    timeout-minutes: 75
     steps:
       - name: Bind native release to qualified M1 runner
         id: m1_binding
