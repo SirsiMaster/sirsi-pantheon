@@ -22,6 +22,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
 
+- `sirsi router pull <agent>` prints one `Also live as <agent>: ...` line when other active threads share the agent id, and `sirsi maat reserve` prints one `Also holding as <holder>: ...` line when the holder has other active reservations. Inform only: lookups fail silently and never change output otherwise or the exit code.
+
 ## [0.24.219] — 2026-12-21
 
 - On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.
