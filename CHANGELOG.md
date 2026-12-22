@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+- Split wake-loop startup from the lane-bound controller so scoped store calls can be tested with two lanes in one process.
+
 ## [0.24.220] — 2026-12-22
 
 - **Ma’at history:** On Unix, a bounded history request now returns an error when it cannot advance its continuation instead of returning the same cursor indefinitely. Prefix-skip and captured-record reads preserve cancellation and deadline errors; the MCP history surface still reports history errors generically. Knowledge provenance query failures preserve an already-canceled context.

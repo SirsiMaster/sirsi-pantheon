@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TestWakeLoopReadsThroughCutoverEntryPoint pins that RunWakeLoop's inbox read
+// TestWakeLoopReadsThroughCutoverEntryPoint pins that runWakeController's inbox read
 // goes through the cutover-aware entry point rather than internal/work directly.
 //
 // This is a source-level assertion on purpose. The defect it guards is not a
@@ -28,9 +28,9 @@ func TestWakeLoopReadsThroughCutoverEntryPoint(t *testing.T) {
 	}
 	body := string(src)
 
-	start := strings.Index(body, "func RunWakeLoop(")
+	start := strings.Index(body, "func runWakeController(")
 	if start < 0 {
-		t.Fatal("RunWakeLoop not found in wake.go")
+		t.Fatal("runWakeController not found in wake.go")
 	}
 	// Bound the scan to this function: the guarded pre-cutover fallback elsewhere
 	// in this file legitimately calls work.ListInbox and must NOT trip this.
@@ -54,12 +54,12 @@ func TestWakeLoopReadsThroughCutoverEntryPoint(t *testing.T) {
 	fn = strings.Join(code, "\n")
 
 	if strings.Contains(fn, "work.ListInbox") {
-		t.Error("RunWakeLoop calls work.ListInbox directly — post-cutover the legacy " +
+		t.Error("runWakeController calls work.ListInbox directly — post-cutover the legacy " +
 			"files are frozen, so the heartbeat status would be derived from stale data. " +
 			"Use OpenItems (the cutover-aware entry point).")
 	}
 	if !strings.Contains(fn, "OpenItems(") {
-		t.Error("RunWakeLoop no longer reads the inbox through OpenItems")
+		t.Error("runWakeController no longer reads the inbox through OpenItems")
 	}
 }
 

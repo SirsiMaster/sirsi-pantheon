@@ -1,0 +1,130 @@
+package router
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
+)
+
+// wakeLaneBinding carries the persisted identity into the controller. A nil
+// store is reserved for the existing single-lane adapter. An injected store
+// must already be authenticated as this lane and is owned by its launcher.
+type wakeLaneBinding struct {
+	root          string
+	thread        Thread
+	store         routerstore.Store
+	childStoreEnv []string
+}
+
+func (b wakeLaneBinding) OpenItems() ([]work.Item, error) {
+	if b.store == nil {
+		return OpenItems(b.root, b.thread.AgentID)
+	}
+	return dispatch.New(b.root, b.store).Inbox(b.thread.AgentID)
+}
+
+func (b wakeLaneBinding) taskLoad(legacy func(string, string) (TaskLoad, error)) (TaskLoad, error) {
+	if b.store == nil {
+		return legacy(b.root, b.thread.AgentID)
+	}
+	return taskLoadFromStore(b.store, b.thread.AgentID)
+}
+
+func (b wakeLaneBinding) attendedLive() bool {
+	if b.store == nil {
+		return getAttendedLiveFn()(b.root, b.thread.AgentID)
+	}
+	reg, err := loadThreadRegistryStoreContextWithImport(context.Background(), b.root, b.store, false)
+	return err == nil && attendedThreadLive(reg, b.thread.AgentID)
+}
+
+func (b wakeLaneBinding) loadOne(_ string, id string) (*ThreadRegistry, error) {
+	return loadThreadRegistryOneStore(b.store, id)
+}
+
+func (b wakeLaneBinding) save(_ string, reg *ThreadRegistry) error {
+	return saveThreadRegistryStore(reg, b.store)
+}
+
+func (b wakeLaneBinding) heartbeat(update HeartbeatUpdate) (*Thread, error) {
+	if b.store == nil {
+		return Heartbeat(b.root, b.thread.ThreadID, update)
+	}
+	return heartbeatWithRegistry(b.root, b.thread.ThreadID, update, b.loadOne, b.save)
+}
+
+func (b wakeLaneBinding) closeThread() (*Thread, error) {
+	if b.store == nil {
+		return CloseThread(b.root, b.thread.ThreadID)
+	}
+	return closeThreadWithRegistry(b.root, b.thread.ThreadID, b.loadOne, b.save)
+}
+
+func (b wakeLaneBinding) setAnswerRole(granted bool) error {
+	return b.setThreadFields(func(t *Thread) { t.AnswerRole = granted })
+}
+
+func (b wakeLaneBinding) setConsumerCapable(capable bool) error {
+	return b.setThreadFields(func(t *Thread) { t.ConsumerCapable = capable })
+}
+
+func (b wakeLaneBinding) setThreadFields(set func(*Thread)) error {
+	if b.store == nil {
+		return setThreadFields(b.root, b.thread.ThreadID, set)
+	}
+	return setThreadFieldsWithRegistry(b.root, b.thread.ThreadID, set, b.loadOne, b.save)
+}
+
+func (b wakeLaneBinding) readLedger(since time.Time) (*laneLedger, error) {
+	if b.store == nil {
+		return readLaneLedger(b.root, b.thread.AgentID, since)
+	}
+	return readLaneLedgerFromStore(b.store, b.thread.AgentID, since)
+}
+
+func (b wakeLaneBinding) convertItem(root, agent, item string) error {
+	if b.store == nil {
+		return getAckedConvertFn()(root, agent, item)
+	}
+	_, err := dispatch.New(b.root, b.store).ConvertItemToTask(b.thread.AgentID, item, b.thread.AgentID, "")
+	return err
+}
+
+func (b wakeLaneBinding) startEvents(ctx context.Context, interval time.Duration, enabled bool) (*wakeEvents, func()) {
+	if b.store == nil || !enabled {
+		return startLoopWakeEvents(ctx, b.root, b.thread.AgentID, interval, enabled)
+	}
+	pumpCtx, cancel := context.WithCancel(ctx)
+	events := startWakeEvents(pumpCtx, b.thread.AgentID, b.store.Wait, interval, realSleep)
+	return events, func() { cancel(); <-events.done }
+}
+
+// An injected controller's child receives only the launcher's lane-scoped
+// router credentials. A binding without child authority can observe the lane.
+func (b wakeLaneBinding) loadConsumer() (*ResolvedConsumer, bool, error) {
+	consumer, answerRole, err := loadWakeConsumer(b.root, b.thread.AgentID, b.thread.ThreadID)
+	if err != nil || b.store == nil {
+		return consumer, answerRole, err
+	}
+	if len(b.childStoreEnv) == 0 && !consumer.Resident {
+		return nil, answerRole, fmt.Errorf("lane has no scoped consumer store configuration")
+	}
+	env := consumer.Env[:0]
+	for _, entry := range consumer.Env {
+		if !strings.HasPrefix(entry, "SIRSI_ROUTER_") && !strings.HasPrefix(entry, "SIRSI_RELAY_TRUST_GROUP=") {
+			env = append(env, entry)
+		}
+	}
+	consumer.scopedStore = true
+	consumer.Env = append(env, b.childStoreEnv...)
+	consumer.Env = setEnv(consumer.Env, "SIRSI_AGENT_ID", b.thread.AgentID)
+	consumer.Env = setEnv(consumer.Env, EnvConsumerAgent, b.thread.AgentID)
+	consumer.Env = setEnv(consumer.Env, EnvConsumerRoot, b.root)
+	consumer.Env = setEnv(consumer.Env, "SIRSI_THREAD_ID", b.thread.ThreadID)
+	return consumer, answerRole, nil
+}

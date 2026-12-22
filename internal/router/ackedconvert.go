@@ -62,6 +62,7 @@ func convertOwnItem(routerRoot, agent, itemID string) error {
 // already have a task (never retried). Both reset on a loop restart, which is safe:
 // convert is idempotent and ErrTaskExists re-marks the item.
 type ackedConverter struct {
+	convert     func(string, string, string) error
 	next        time.Time
 	represented map[string]bool
 }
@@ -93,7 +94,10 @@ func (c *ackedConverter) pass(routerRoot, agent string, now time.Time, items []w
 		cand = cand[:ackedConvertMax]
 	}
 	c.next = now.Add(ackedConvertEvery)
-	convert := getAckedConvertFn()
+	convert := c.convert
+	if convert == nil {
+		convert = getAckedConvertFn()
+	}
 	var done []string
 	for _, it := range cand {
 		err := convert(routerRoot, agent, it.ID)

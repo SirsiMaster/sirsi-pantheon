@@ -273,8 +273,16 @@ final class Nav: ObservableObject {
     struct Frame: Identifiable { let id = UUID(); let view: AnyView }
     @Published var stack: [Frame] = []
     private var forwardFrames: [Frame] = []
+    private var fallbackApollo: ApolloWebController?
     var canGoBack: Bool { !stack.isEmpty }
     var canGoForward: Bool { !forwardFrames.isEmpty }
+
+    @MainActor func fallbackApolloController(make: @MainActor () -> ApolloWebController = { ApolloWebController() }) -> ApolloWebController {
+        if let fallbackApollo { return fallbackApollo }
+        let controller = make()
+        fallbackApollo = controller
+        return controller
+    }
 
     func push<V: View>(_ v: V) {
         forwardFrames.removeAll()
