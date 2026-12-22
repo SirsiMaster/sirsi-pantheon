@@ -841,3 +841,89 @@ func TestObservedOrphanReleaseScopedHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestObservedOrphanReleasePostgresRevocationWaitsForBlockedRelease(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	_, token, err := backend.MintHostToken("cloud-unrelated-revoke", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := "cloud-pg-revoke-control"
+	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+	prior := quarantineRecord(t, "pg-revoke-control", "router-board", host, "active", seen, nil)
+	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+	blocker, err := backend.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	var id string
+	if err := blocker.QueryRow(`SELECT thread_id FROM threads WHERE thread_id=? FOR UPDATE`, prior.ThreadID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	releaseDone := make(chan outcome, 1)
+	go func() { ok, err := backend.UpsertThreadCAS(candidate); releaseDone <- outcome{ok, err} }()
+	deadline := time.Now().Add(800 * time.Millisecond)
+	waiting := false
+	for time.Now().Before(deadline) {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		t.Fatal("release was not observed waiting while holding the token lock")
+	}
+	revokeDone := make(chan error, 1)
+	go func() { revokeDone <- backend.RevokeHostToken(token.ID) }()
+	waiting = false
+	for time.Now().Before(deadline) {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE host_tokens SET revoked=%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		t.Fatal("unrelated revocation was not observed waiting on the release lock")
+	}
+	select {
+	case got := <-releaseDone:
+		if got.ok || got.err == nil || !strings.Contains(got.err.Error(), "lock timeout") {
+			t.Fatalf("blocked release: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("release did not time out")
+	}
+	select {
+	case err := <-revokeDone:
+		if err != nil {
+			t.Fatalf("revocation after release timeout: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("revocation remained blocked")
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "quarantined" {
+		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
