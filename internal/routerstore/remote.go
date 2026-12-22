@@ -86,6 +86,10 @@ var sentinelErrors = map[string]error{
 // the caller should back off and retry; nothing about its credentials changed.
 var ErrServiceUnavailable = errors.New("routerstore: router service unavailable (retry)")
 
+// ErrRemoteOutcomeUnknown means a request may have taken effect and must be
+// reconciled before it is retried.
+var ErrRemoteOutcomeUnknown = errors.New("routerstore: OUTCOME UNKNOWN")
+
 func sentinelName(err error) string {
 	for name, s := range sentinelErrors {
 		if errors.Is(err, s) {
@@ -716,11 +720,22 @@ func (rs *RemoteStore) do(ctx context.Context, method string, args []any, sess *
 		httpReq.Header.Set("X-Sirsi-Runtime", rs.runtime)
 		httpReq.Header.Set("X-Sirsi-Signature", Sign(sess.Secret, method, n, body))
 	}
-	resp, err := rs.client.Do(httpReq)
+	client := rs.client
+	if !isPureRead(method) {
+		// A redirect can replay a POST after its first destination has acted.
+		// Use a copy so concurrent calls and pure-read redirect behavior are unchanged.
+		copy := *rs.client
+		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &copy
+	}
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return fmt.Errorf("routerstore: remote %s: %w", method, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if !isPureRead(method) && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("%w: remote %s returned HTTP %d; check its state before retrying", ErrRemoteOutcomeUnknown, method, resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return fmt.Errorf("routerstore: remote %s: read: %w", method, err)
