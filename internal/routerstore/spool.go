@@ -1534,6 +1534,25 @@ func validSpoolAgentName(agent string) bool {
 // outboxOutcome is the disposition of one retryOutboxOne attempt.
 type outboxOutcome int
 
+// queuedResultShape validates the common result field without retaining a
+// potentially large slice of individual result values. encoding/json has
+// already checked the complete value's syntax before calling UnmarshalJSON.
+type queuedResultShape struct{}
+
+func (*queuedResultShape) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) || (len(raw) > 0 && raw[0] == '[') {
+		return nil
+	}
+	return errors.New("relay: wire result must be an array or null")
+}
+
+type queuedWireResponse struct {
+	Result           queuedResultShape   `json:"result,omitempty"`
+	Error            *wireError          `json:"error,omitempty"`
+	LanePin          *LanePinAttestation `json:"lane_pin,omitempty"`
+	MachineIDAdopted *bool               `json:"machine_id_adopted,omitempty"`
+}
+
 const (
 	// outboxDelivered: the service positively answered (a real HTTP status was
 	// read). The held record is removed — the ONLY case that may remove it.
@@ -1617,13 +1636,17 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		return outboxHeld
 	}
 	sr := rl.forwardQueued(agent, id, inflight)
-	// The service encodes some typed errors in an HTTP 200 response. Such a
-	// response is not proof that a queued mutation succeeded (nor, generally,
-	// proof that it had no side effects). Retain it as an unknown outcome.
-	var wire struct {
-		Error json.RawMessage `json:"error"`
+	// Apply the remote client's HTTP-status and wire-envelope decoding checks.
+	// These checks do not validate method-specific result counts or values.
+	// A 2xx that fails them does not establish a queued mutation's outcome.
+	var wire queuedWireResponse
+	unconfirmed := false
+	if sr.Status >= 200 && sr.Status < 300 {
+		unconfirmed = sr.Status != http.StatusOK
+		if !unconfirmed && len(sr.Body) != 0 {
+			unconfirmed = json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil
+		}
 	}
-	wireError := sr.Status >= 200 && sr.Status < 300 && json.Unmarshal(sr.Body, &wire) == nil && len(wire.Error) != 0 && string(wire.Error) != "null"
 	switch {
 	case sr.Status == statusHoldForRetry:
 		if err := os.Rename(inflight, f); err != nil { // provably never reached
@@ -1631,7 +1654,7 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.Log.Error("relay: could not restore never-reached request to ordered outbox; retained inflight", "agent", agent, "id", id, "err", err)
 		}
 		return outboxHeld
-	case sr.Status == http.StatusBadGateway || wireError:
+	case sr.Status == http.StatusBadGateway || unconfirmed:
 		// A post-send failure, service 502, or wire error does not establish the
 		// mutation outcome. Retain it for reconciliation, never replay or delete.
 		_, parkErr := rl.parkInflightInFailed(agent, id)

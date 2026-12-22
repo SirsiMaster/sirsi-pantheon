@@ -2,6 +2,7 @@ package routerstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,9 +10,40 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func TestQueuedWireEnvelopeMatchesRemoteDecoding(t *testing.T) {
+	for _, body := range []string{
+		`{}`, `null`, `{"result":null}`, `{"result":[]}`, `{"result":[1,{"x":true},null]}`,
+		`{"result":{}}`, `{"result":1}`, `{"result":"x"}`, `{"result":true}`,
+		`{"error":null}`, `{"error":"bad"}`, `{"machine_id_adopted":"yes"}`,
+		`{"lane_pin":{"enforced":"yes"}}`, `{"result":[],"result":{}}`, `{"result":[}`,
+	} {
+		var remote wireResponse
+		var queued queuedWireResponse
+		remoteErr := json.Unmarshal([]byte(body), &remote)
+		queuedErr := json.Unmarshal([]byte(body), &queued)
+		if (remoteErr == nil) != (queuedErr == nil) {
+			t.Errorf("%s: remote=%v queued=%v", body, remoteErr, queuedErr)
+		}
+	}
+}
+
+func TestQueuedWireLargeResultDoesNotAllocatePerElement(t *testing.T) {
+	body := []byte(`{"result":[` + strings.Repeat(`0,`, 19999) + `0]}`)
+	allocations := testing.AllocsPerRun(3, func() {
+		var response queuedWireResponse
+		if err := json.Unmarshal(body, &response); err != nil {
+			panic(err)
+		}
+	})
+	if allocations > 100 {
+		t.Fatalf("%.0f allocations for 20,000 elements", allocations)
+	}
+}
 
 func TestQueuedWireErrorRetainsRequestAndStopsCurrentDrain(t *testing.T) {
 	var calls atomic.Int32
@@ -49,9 +81,51 @@ func TestQueuedWireErrorRetainsRequestAndStopsCurrentDrain(t *testing.T) {
 }
 
 func TestQueuedWireSuccessStillSettles(t *testing.T) {
-	for _, body := range []string{`{"result":[]}`, `{"error":null,"result":[]}`} {
+	for _, body := range []string{``, `{"result":[]}`, `{"error":null,"result":[]}`, `{"error":{"message":"x"},"error":null}`} {
 		t.Run(body, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+			defer upstream.Close()
+			root, lane, id := t.TempDir(), "fixture", "001"
+			for _, dir := range []string{"outbox", "inflight"} {
+				if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(root, lane, "outbox", id+".json")
+			if err := writeAtomic(path, spoolRequest{Method: "AckItem", Body: []byte(`{"args":[]}`)}, 0600); err != nil {
+				t.Fatal(err)
+			}
+			rl := &Relay{Spool: root, Base: upstream.URL, Client: upstream.Client(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			if got := rl.retryOutboxOne(context.Background(), lane, path); got != outboxDelivered {
+				t.Fatalf("outcome=%v, want delivered", got)
+			}
+			if _, err := os.Stat(filepath.Join(root, lane, "inflight", id+".json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("settled request remains inflight: %v", err)
+			}
+		})
+	}
+}
+
+func TestQueuedUnconfirmedResponseRetainsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"non-json-200", http.StatusOK, "upstream temporarily unavailable"},
+		{"invalid-error-shape", http.StatusOK, `{"error":"failed"}`},
+		{"invalid-result-shape", http.StatusOK, `{"result":{}}`},
+		{"invalid-known-field", http.StatusOK, `{"machine_id_adopted":"yes"}`},
+		{"duplicate-error-last-non-null", http.StatusOK, `{"error":null,"error":{"message":"refused"}}`},
+		{"mixed-case-error", http.StatusOK, `{"ERROR":{"message":"refused"}}`},
+		{"accepted", http.StatusAccepted, `{"result":[]}`},
+		{"no-content", http.StatusNoContent, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
 			defer upstream.Close()
 			root, lane, id := t.TempDir(), "fixture", "001"
 			for _, dir := range []string{"outbox", "inflight"} {
@@ -64,11 +138,11 @@ func TestQueuedWireSuccessStillSettles(t *testing.T) {
 				t.Fatal(err)
 			}
 			rl := &Relay{Spool: root, Base: upstream.URL, Client: upstream.Client(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-			if got := rl.retryOutboxOne(context.Background(), lane, path); got != outboxDelivered {
-				t.Fatalf("outcome=%v, want delivered", got)
+			if got := rl.retryOutboxOne(context.Background(), lane, path); got != outboxUnknown {
+				t.Fatalf("outcome=%v, want unknown", got)
 			}
-			if _, err := os.Stat(filepath.Join(root, lane, "inflight", id+".json")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("settled request remains inflight: %v", err)
+			if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); err != nil {
+				t.Fatalf("request not retained: %v", err)
 			}
 		})
 	}
