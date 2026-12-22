@@ -259,3 +259,37 @@ func TestQueuedPrimitiveShapeMatchesRemoteDecode(t *testing.T) {
 		}
 	}
 }
+
+func FuzzQueuedResultShapeMatchesRemote(f *testing.F) {
+	for _, seed := range []string{
+		`null`, `[]`, `["id",true]`, `[null,null]`, `[1,true]`, `["id",{}]`,
+		`[[1,2],{"x":["a,b",null]},"quoted\\\"text"]`,
+	} {
+		f.Add([]byte(seed))
+	}
+	contract, _, ok := queuedResultContract("SendGuarded")
+	if !ok {
+		f.Fatal("missing SendGuarded contract")
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		var reference []json.RawMessage
+		if json.Unmarshal(raw, &reference) != nil {
+			return
+		}
+		got := queuedResultShape{method: contract}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("reference accepted but scanner rejected: %v", err)
+		}
+		if got.count != len(reference) {
+			t.Fatalf("count=%d want=%d", got.count, len(reference))
+		}
+		if len(reference) == 2 {
+			var id string
+			var sent bool
+			wantInvalid := errors.Join(json.Unmarshal(reference[0], &id), json.Unmarshal(reference[1], &sent)) != nil
+			if got.invalidPrimitive != wantInvalid {
+				t.Fatalf("invalid=%v want=%v", got.invalidPrimitive, wantInvalid)
+			}
+		}
+	})
+}
