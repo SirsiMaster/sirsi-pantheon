@@ -121,7 +121,7 @@ func TestServerErrorStopsCurrentOutboxDrain(t *testing.T) {
 }
 
 func TestMutationRedirectRetainsUnknownAndDoesNotFollow(t *testing.T) {
-	for _, status := range []int{http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+	for _, status := range []int{http.StatusMultipleChoices, http.StatusFound, http.StatusSeeOther, http.StatusNotModified, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		for _, held := range []bool{false, true} {
 			t.Run(fmt.Sprintf("status-%d-held-%t", status, held), func(t *testing.T) {
 				var applied, targetCalls atomic.Int32
@@ -168,6 +168,9 @@ func TestMutationRedirectRetainsUnknownAndDoesNotFollow(t *testing.T) {
 				}
 				if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); err != nil {
 					t.Errorf("missing unknown custody: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(root, lane, "outbox", id+".json")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unknown remained retryable: %v", err)
 				}
 			})
 		}

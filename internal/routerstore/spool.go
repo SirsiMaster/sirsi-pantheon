@@ -2194,7 +2194,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
 	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
-	// A redirect or server error can be generated after a mutation has
+	// A 3xx response or server error can be generated after a mutation has
 	// committed. Neither establishes rejection or a never-reached attempt.
 	if !isPureRead(req.Method) && ((resp.StatusCode >= 300 && resp.StatusCode < 400) || (resp.StatusCode >= 500 && resp.StatusCode <= 599)) {
 		return unknown(fmt.Sprintf("received HTTP %d; the service may have applied the mutation", resp.StatusCode))
