@@ -200,7 +200,7 @@ func TestForeignQuarantinedRegistrationDoesNotReportRelease(t *testing.T) {
 }
 
 func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
-	for _, mode := range []string{"owner-changed", "store-mode-changed", "store-changed", "row-deleted"} {
+	for _, mode := range []string{"owner-changed", "store-mode-changed", "store-changed", "store-changed-same-row", "row-deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv(routercfg.StoreWakeEnv, "1")
@@ -227,6 +227,23 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = store.Close()
+			otherDB := filepath.Join(t.TempDir(), "other.db")
+			if mode == "store-changed-same-row" {
+				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+					t.Fatal(err)
+				}
+				other, err := openThreadStore()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.UpsertThreadCAS(recs[0]); err != nil {
+					t.Fatal(err)
+				}
+				_ = other.Close()
+				if err := os.Setenv("SIRSI_ROUTER_DB", dbPath); err != nil {
+					t.Fatal(err)
+				}
+			}
 			path := filepath.Join(t.TempDir(), "stderr")
 			w, err := os.Create(path)
 			if err != nil {
@@ -243,8 +260,8 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 				} else if mode == "store-mode-changed" {
 					_ = os.Setenv(routercfg.StoreWakeEnv, "0")
 					defer os.Setenv(routercfg.StoreWakeEnv, "1")
-				} else if mode == "store-changed" {
-					_ = os.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "other.db"))
+				} else if mode == "store-changed" || mode == "store-changed-same-row" {
+					_ = os.Setenv("SIRSI_ROUTER_DB", otherDB)
 					defer os.Setenv("SIRSI_ROUTER_DB", dbPath)
 				} else {
 					db, err := sql.Open("sqlite", dbPath)
@@ -274,6 +291,14 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 			}
 			if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
 				t.Fatalf("stored status = %s, want quarantined", got)
+			}
+			if mode == "store-changed-same-row" {
+				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+					t.Fatal(err)
+				}
+				if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+					t.Fatalf("replacement-store status = %s, want quarantined", got)
+				}
 			}
 		})
 	}

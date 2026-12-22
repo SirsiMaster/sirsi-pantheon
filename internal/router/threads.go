@@ -717,6 +717,15 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		}
 		old, exists := reg.baseline[record.ThreadID]
 		if !exists || payloadChanged(record.ThreadID, old.Payload, record.Payload) {
+			if record.ThreadID == reg.requiredWrite {
+				if !exists || old.Status != string(ThreadStatusQuarantined) {
+					return fmt.Errorf("thread %q required release has no observed quarantined row", reg.requiredWrite)
+				}
+				record.ReleaseExpected = &routerstore.ThreadReleaseExpected{
+					Agent: old.Agent, Status: old.Status, LastSeenAt: old.LastSeenAt,
+					Host: old.Host, Payload: append([]byte(nil), old.Payload...),
+				}
+			}
 			dirty = append(dirty, record)
 			if record.ThreadID == reg.requiredWrite {
 				requiredDirty = true
