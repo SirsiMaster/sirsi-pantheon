@@ -1617,6 +1617,13 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		return outboxHeld
 	}
 	sr := rl.forwardQueued(agent, id, inflight)
+	// The service encodes some typed errors in an HTTP 200 response. Such a
+	// response is not proof that a queued mutation succeeded (nor, generally,
+	// proof that it had no side effects). Retain it as an unknown outcome.
+	var wire struct {
+		Error json.RawMessage `json:"error"`
+	}
+	wireError := sr.Status >= 200 && sr.Status < 300 && json.Unmarshal(sr.Body, &wire) == nil && len(wire.Error) != 0 && string(wire.Error) != "null"
 	switch {
 	case sr.Status == statusHoldForRetry:
 		if err := os.Rename(inflight, f); err != nil { // provably never reached
@@ -1624,11 +1631,9 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.Log.Error("relay: could not restore never-reached request to ordered outbox; retained inflight", "agent", agent, "id", id, "err", err)
 		}
 		return outboxHeld
-	case sr.Status == http.StatusBadGateway:
-		// forward's OUTCOME-UNKNOWN sentinel (post-send failure). The request may
-		// have crossed the service boundary and committed. Park for audit; do NOT
-		// re-forward and do NOT delete. A genuine service 502 is equally uncertain,
-		// so parking it too is the safe (conservative) direction — no data loss.
+	case sr.Status == http.StatusBadGateway || wireError:
+		// A post-send failure, service 502, or wire error does not establish the
+		// mutation outcome. Retain it for reconciliation, never replay or delete.
 		_, parkErr := rl.parkInflightInFailed(agent, id)
 		if parkErr == nil {
 			rl.Log.Error("relay: held request OUTCOME UNKNOWN on retry — parked for audit, not re-forwarded", "agent", agent, "id", id)
