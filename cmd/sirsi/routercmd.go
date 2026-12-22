@@ -1309,6 +1309,14 @@ reviving a dead launchd label or spawning a new inbox consumer.
   sirsi router quarantine
   sirsi router unquarantine
 
+With --agent, holds one lane on this Mac only (an owner-approved action):
+
+  sirsi router quarantine --agent <id> --reason "<why>"
+  sirsi router unquarantine --agent <id>
+
+The lane's wake loop keeps running and starts nothing; messages stay in its
+inbox.
+
 Does not stop anything already running — pair with quarantine-worker for that.
 This is the durable OFF switch: it holds across a supervisor restart, unlike
 launchctl bootout/disable.`,
@@ -1316,6 +1324,23 @@ launchctl bootout/disable.`,
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return fmt.Errorf("router quarantine: %w", err)
+		}
+		agentID, _ := cmd.Flags().GetString("agent")
+		reason, _ := cmd.Flags().GetString("reason")
+		// Changed, not non-empty: `--agent ""` must never fall through to the fabric.
+		if cmd.Flags().Changed("agent") {
+			root, err := workRoot()
+			if err != nil {
+				return err
+			}
+			if err := router.QuarantineLane(root, home, agentID, reason); err != nil {
+				return fmt.Errorf("router quarantine: %w", err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Lane %s quarantined on this Mac until `sirsi router unquarantine --agent %s`.\n", agentID, agentID)
+			return nil
+		}
+		if cmd.Flags().Changed("reason") {
+			return errors.New("router quarantine: --reason needs --agent")
 		}
 		path := router.FabricQuarantineMarkerPath(home)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -1332,10 +1357,20 @@ launchctl bootout/disable.`,
 var routerUnquarantineCmd = &cobra.Command{
 	Use:   "unquarantine",
 	Short: "Clear the fabric quarantine marker so dispatch resumes",
+	Long: `Clears the fabric quarantine marker. With --agent, clears only that lane's
+marker on this Mac (an owner-approved action).`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return fmt.Errorf("router unquarantine: %w", err)
+		}
+		if cmd.Flags().Changed("agent") {
+			agentID, _ := cmd.Flags().GetString("agent")
+			if err := router.UnquarantineLane(home, agentID); err != nil {
+				return fmt.Errorf("router unquarantine: %w", err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Lane %s released on this Mac. Dispatch resumes on the next tick.\n", agentID)
+			return nil
 		}
 		path := router.FabricQuarantineMarkerPath(home)
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -1803,6 +1838,9 @@ func init() {
 	routerQuarantineWorkerCmd.Flags().BoolVar(&quarantineWorkerDryRun, "dry-run", false, "report the full plan without booting out or renaming anything (Rule A1)")
 	routerWakeInstallCmd.Flags().Bool("force", false, "arm even if the agent already has an armed watcher (bypasses the duplicate-spawn leak guard)")
 	routerCutoverEnableCmd.Flags().Bool("rearm", false, "reinstall headless wake LaunchAgents into store-wake mode now")
+	routerQuarantineCmd.Flags().String("agent", "", "hold only this registered lane on this Mac (owner-approved action)")
+	routerQuarantineCmd.Flags().String("reason", "", "why the lane is held (required with --agent)")
+	routerUnquarantineCmd.Flags().String("agent", "", "release only this lane (owner-approved action)")
 	routerCutoverCmd.AddCommand(routerCutoverStatusCmd, routerCutoverEnableCmd, routerCutoverDisableCmd)
 	routerPruneCmd.Flags().IntVar(&pruneDays, "days", router.DefaultRetentionDays, "retention window in days (older artifacts are removed)")
 	routerPruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "report the bytes that would be reclaimed without deleting anything (Rule A1)")

@@ -199,7 +199,7 @@ func previewManagedLaunchd(agentsDir string, deps launchdDeps) (ManagedLaunchdPr
 		if !managedLaunchdLabel(label) {
 			return ManagedLaunchdPreview{}, fmt.Errorf("managed launchd preview refused: malformed disabled managed label")
 		}
-		if !(quarantined && quarantinedLabels[label]) {
+		if !(quarantined && quarantinedLabels[label]) && !wakeLabelHeld(label) {
 			labels = append(labels, label)
 		}
 	}
@@ -407,6 +407,12 @@ func managedPlist(name string) bool {
 	return strings.HasPrefix(name, "ai.sirsi.") || strings.HasPrefix(name, "actions.runner.")
 }
 
+// wakeLabelHeld reports whether label is the wake loop of a quarantined lane.
+func wakeLabelHeld(label string) bool {
+	agentID, ok := strings.CutPrefix(label, wakeLaunchAgentPrefix)
+	return ok && IsLaneQuarantined(agentID)
+}
+
 // labelForPlist derives the launchd label from the plist filename. Sirsi and
 // actions-runner plists are named exactly <label>.plist by convention.
 func labelForPlist(name string) string {
@@ -522,6 +528,9 @@ func recoverManagedLaunchd(agentsDir string, deps launchdDeps, targets map[strin
 		}
 		if quarantined && quarantinedLabels[label] {
 			continue // deliberate operator stop — never silently revive
+		}
+		if wakeLabelHeld(label) {
+			continue // per-lane quarantine
 		}
 		if targets == nil && disabled[label] {
 			continue // OS-disabled intent is preserved by passive supervision

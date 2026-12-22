@@ -77,6 +77,7 @@ type dispatchGateInput struct {
 // dispatchGateLatch holds the once-per-episode log latches that used to be
 // locals of RunWakeLoop; the caller owns one per lane.
 type dispatchGateLatch struct {
+	laneHeld         bool
 	quarantineLogged bool
 	ceilingLogged    bool
 }
@@ -107,6 +108,17 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 	prefix := in.LogPrefix
 	if prefix == "" {
 		prefix = "wake-loop " + agentID
+	}
+
+	// Read ahead of every gate so hold and release are each logged once, even
+	// while an earlier gate (an empty inbox) is the one closing.
+	if held := IsLaneQuarantined(agentID); held != latch.laneHeld {
+		latch.laneHeld = held
+		if held {
+			log.Printf("%s: lane HELD by operator quarantine; starting nothing", prefix)
+		} else {
+			log.Printf("%s: lane quarantine RELEASED", prefix)
+		}
 	}
 
 	// A lane that cannot make progress is a bug to REPORT, not a spawn to retry.
@@ -160,6 +172,9 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 	eval(gateFabricQuarantine)
 	if fabricDispatchQuarantined(prefix, depth) {
 		return closed(gateFabricQuarantine, "fabric quarantined")
+	}
+	if latch.laneHeld {
+		return closed(gateFabricQuarantine, "lane quarantined")
 	}
 	eval(gateOverload)
 	if fabricDispatchOverloaded(prefix, depth) {
