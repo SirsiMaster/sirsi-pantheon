@@ -19,23 +19,24 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	defer SetLoadAvgFn(nil)
 	hermeticDispatchDir(t)
 	oldStall := wakeLoopConsumerStall
-	wakeLoopConsumerStall = 150 * time.Millisecond
+	wakeLoopConsumerStall = time.Second
 	t.Cleanup(func() { wakeLoopConsumerStall = oldStall })
 	dir := t.TempDir()
 	pidPath := filepath.Join(dir, "consumer.pid")
 	script := filepath.Join(dir, "consumer.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s' \"$$\" > \""+pidPath+"\"\nexec sleep 2\n"), 0700); err != nil {
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s' \"$$\" > \""+pidPath+"\"\nexec sleep 10\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	root := wakeTestRoot(t, AgentConfig{ID: "unknown-running", Type: "worker", Consumer: ConsumerConfig{
 		Command: []string{script, "--agent", consumerAgentPlaceholder}, Prompt: "work " + consumerAgentPlaceholder,
 	}})
 	sendItem(t, root, "unknown-running", "work")
-	var available atomic.Bool
-	available.Store(true)
 	failedRead := make(chan struct{}, 1)
 	loader := func(string, string) (TaskLoad, error) {
-		if !available.Load() {
+		// Once the child is running, the next loop must see the failed read
+		// before evaluating the stall timer. Do not rely on the test goroutine
+		// being scheduled promptly after the child writes its PID.
+		if raw, _ := os.ReadFile(pidPath); len(raw) > 0 {
 			select {
 			case failedRead <- struct{}{}:
 			default:
@@ -61,13 +62,12 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture consumer did not start: %q", raw)
 	}
-	available.Store(false)
 	select {
 	case <-failedRead:
 	case <-time.After(3 * time.Second):
 		t.Fatal("task read did not fail")
 	}
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("consumer stopped while task state was unknown: %v", err)
 	}
