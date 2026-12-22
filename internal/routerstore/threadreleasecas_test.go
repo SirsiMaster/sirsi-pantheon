@@ -541,7 +541,7 @@ func TestObservedOrphanReleasePostgresCancellationReleasesTokenLock(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := backend.lockOrphanIdentity(tx); err != nil {
+	if err := backend.lockOrphanIdentity(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -562,5 +562,64 @@ func TestObservedOrphanReleasePostgresCancellationReleasesTokenLock(t *testing.T
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("token writer remained blocked after release cancellation")
+	}
+}
+
+func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	host := "cloud-pg-row-blocked"
+	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+	prior := quarantineRecord(t, "pg-row-blocked", "router-board", host, "active", seen, nil)
+	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+	blocker, err := backend.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	var id string
+	if err := blocker.QueryRow(`SELECT thread_id FROM threads WHERE thread_id=? FOR UPDATE`, prior.ThreadID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() { ok, err := backend.UpsertThreadCAS(candidate); done <- outcome{ok, err} }()
+	deadline := time.Now().Add(800 * time.Millisecond)
+	waiting := false
+	for time.Now().Before(deadline) {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE threads SET agent=%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !waiting {
+		t.Fatal("release update was not observed waiting for the row lock")
+	}
+	select {
+	case result := <-done:
+		if result.ok || result.err == nil || !strings.Contains(result.err.Error(), "lock timeout") {
+			t.Fatalf("blocked update outcome: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked update did not terminate")
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "quarantined" {
+		t.Fatalf("stored row: %+v %v", got, err)
 	}
 }
