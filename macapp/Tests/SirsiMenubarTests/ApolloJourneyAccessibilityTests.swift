@@ -1,0 +1,58 @@
+import AppKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import SirsiMenubar
+
+@MainActor
+final class ApolloJourneyAccessibilityTests: XCTestCase {
+    func testVisibleBackReturnsToPriorFrame() throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.main else { throw XCTSkip("A display is needed for native accessibility") }
+        let engine = SirsiEngine()
+        engine.workspaceVisible = false // The fixture must not contact Apollo.
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() })
+        let nav = Nav()
+        nav.push(Text("Planner fixture"))
+        let prior = nav.stack.last?.id
+        nav.push(Text("Journey fixture"))
+        let view = VStack {
+            Button("Fixture accessibility control") {}
+            ApolloJourneyView(controller: controller, engine: engine).environmentObject(nav)
+        }
+        let host = NSHostingView(rootView: view)
+        let panel = NSPanel(contentRect: NSRect(x: screen.visibleFrame.minX, y: screen.visibleFrame.minY,
+                                                width: 600, height: 400),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.contentView = host
+        panel.orderFront(nil)
+        defer { panel.close() }
+        guard panel.isVisible, !panel.isKeyWindow else { throw XCTSkip("Nonactivating fixture unavailable") }
+
+        var button: (any NSAccessibilityProtocol)?
+        var oracleFound = false
+        var observed: [String] = []
+        for _ in 0..<30 {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            var pending: [Any] = [panel]
+            var seen = Set<ObjectIdentifier>()
+            while let next = pending.popLast() {
+                guard let object = next as? NSObject, seen.insert(ObjectIdentifier(object)).inserted,
+                      let element = object as? any NSAccessibilityProtocol else { continue }
+                let label = element.accessibilityTitle() ?? element.accessibilityLabel()
+                if let label { observed.append(label) }
+                if element.accessibilityRole() == .button, label == "Back" { button = element }
+                if element.accessibilityRole() == .button, label == "Fixture accessibility control" { oracleFound = true }
+                pending.append(contentsOf: element.accessibilityChildren() ?? [])
+            }
+            if button != nil && oracleFound { break }
+        }
+        guard oracleFound else { throw XCTSkip("Native SwiftUI accessibility fixture unavailable") }
+        let back = try XCTUnwrap(button, "Apollo journey must expose a visible Back button; labels: \(observed.prefix(40))")
+        XCTAssertTrue(back.accessibilityPerformPress())
+        XCTAssertEqual(nav.stack.last?.id, prior)
+    }
+}

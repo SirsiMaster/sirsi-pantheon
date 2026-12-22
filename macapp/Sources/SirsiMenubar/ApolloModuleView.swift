@@ -257,6 +257,20 @@ private struct ApolloWebHost: NSViewRepresentable {
     func updateNSView(_ box: NSView, context: Context) { controller.apply(dark: dark, zoom: zoom) }
 }
 
+// A planner can be opened from several workspaces. Keep its navigation stack
+// in place so the visible Back control returns to that exact journey.
+struct ApolloJourneyView: View {
+    @ObservedObject var controller: ApolloWebController
+    @ObservedObject var engine: SirsiEngine
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BackBar(title: "Apollo")
+            ApolloModuleView(controller: controller, engine: engine)
+        }
+    }
+}
+
 struct ApolloModuleView: View {
     @ObservedObject var controller: ApolloWebController
     @ObservedObject var engine: SirsiEngine

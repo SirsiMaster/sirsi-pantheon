@@ -108,7 +108,7 @@ struct ApolloRunPlannerView: View {
     @ObservedObject var engine: SirsiEngine
     @EnvironmentObject private var nav: Nav
     @Environment(\.snapshotMode) private var snapshotMode
-    @Environment(\.openApolloChat) private var openApolloChat
+    @Environment(\.openApollo) private var openApollo
     @ObservedObject var draft: ApolloPlannerDraft
     @State private var customRunExpanded = false
 
@@ -154,6 +154,13 @@ struct ApolloRunPlannerView: View {
     var body: some View {
         VStack(spacing: 0) {
             BackBar(title: "Apollo")
+            if let openApollo {
+                HStack {
+                    Button("Open Apollo", action: openApollo).buttonStyle(.borderedProminent)
+                    Spacer()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
             Group {
                 if loading {
                     ProgressView("Reading this Mac’s CPU, memory and models…")
@@ -188,10 +195,6 @@ struct ApolloRunPlannerView: View {
                 Text(message)
                     .sirsiFont(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let openApolloChat {
-                    Button("Open Apollo chat", action: openApolloChat)
-                        .buttonStyle(.borderedProminent)
-                }
                 Button("Try again") { Task { await load() } }
                     .buttonStyle(.borderedProminent)
                 Button("Choose a new plan") { nav.push(ApolloRunPlannerView(engine: engine)) }
@@ -210,10 +213,6 @@ struct ApolloRunPlannerView: View {
     private func planner(_ catalog: ApolloCatalog) -> some View {
         MaybeScroll {
             VStack(alignment: .leading, spacing: 16) {
-                if let openApolloChat {
-                    Button("Open Apollo chat", action: openApolloChat)
-                        .buttonStyle(.borderedProminent)
-                }
                 ApolloOverviewView(engine: engine)
                 DisclosureGroup(isExpanded: Binding(get: { customRunExpanded || referencePlan != nil || snapshotMode },
                                                     set: { customRunExpanded = $0 })) {
@@ -518,14 +517,10 @@ struct ApolloRunPlannerView: View {
             } label: {
                 Label(draft.planning ? "Checking plan…" : "Check plan", systemImage: "checkmark.circle")
             }
-            Text("Checks these choices and opens live telemetry. It does not save a plan or start a model. To chat, open Apollo and choose a model there.")
+            Text("Checks these choices and opens live telemetry. It does not save a plan or start a model. To chat, open Apollo and choose New chat or continue an existing chat.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let openApolloChat {
-                Button("Open Apollo chat", action: openApolloChat)
-                    .buttonStyle(.bordered)
-            }
             if let blocker = planBlocker(catalog) {
                 Text(blocker)
                     .sirsiFont(.caption, weight: .semibold).foregroundStyle(.orange)
@@ -578,7 +573,7 @@ struct ApolloRunPlannerView: View {
                 .sirsiFont(.headline).foregroundStyle(.green)
             Text(planSummary(plan))
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
-            Text("This check does not start a model. Open Apollo chat to choose a model and send a message.")
+            Text("This check does not start a model. Open Apollo and choose New chat or continue an existing chat.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !plan.unqualifiedEstates.isEmpty {
@@ -870,7 +865,7 @@ struct ApolloRunPlannerView: View {
 struct ApolloTelemetryView: View {
     @ObservedObject var engine: SirsiEngine
     @EnvironmentObject private var nav: Nav
-    @Environment(\.openApolloChat) private var openApolloChat
+    @Environment(\.openApollo) private var openApollo
     let plan: ApolloPlan
     let plannerDraft: ApolloPlannerDraft?
     @State private var session: ApolloTelemetryRead?
@@ -938,8 +933,8 @@ struct ApolloTelemetryView: View {
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let openApolloChat {
-                Button("Open Apollo chat", action: openApolloChat)
+            if let openApollo {
+                Button("Open Apollo", action: openApollo)
                     .buttonStyle(.bordered)
             }
             SnapshotBorderedButton(disabled: isRefreshing) {
@@ -1166,7 +1161,7 @@ struct ApolloTelemetryView: View {
             return "Apollo is answering with a different setup (\(observed.engineID) on \(observedMachine)) than your plan (\(plan.engineID) on \(plan.machineID)). Change your plan to match, or wait."
         }
         if engine.localLLM?.healthy == true { return "Apollo is ready. Speed appears here as soon as it answers a question." }
-        return "This plan was checked, but it did not start a model. Open Apollo chat to ask a question."
+        return "This plan was checked, but it did not start a model. Open Apollo to start or continue a chat."
     }
 }
 
