@@ -337,36 +337,87 @@ def native_group_snapshot(group):
     return rows
 
 
+# Lane sessions and fabric processes are never ended (owner rule), whatever
+# started them. Names are what internal/router/wake.go and the registry start:
+# claude, codex, sirsi and the sirsi worker scripts, possibly under node or a
+# shell. Skipping too much is safe; signalling a lane is not.
+_LANE_NAME = re.compile(r'claude|codex|sirsi|(claude|codex)[-_].*|sirsi-(.*-)?(worker|router)\b.*', re.I)
+_LANE_DIRS = frozenset(('claude', 'claude-code', 'codex', 'claude.app', 'codex.app'))
+_SHELLS = re.compile(r'(ba|z|da|k)?sh|env', re.I)
+_INTERPRETERS = re.compile(r'node|bun|deno|python[0-9.]*', re.I)
+
+
+def lane_identity(executable, argv):
+    """True when the executable or the launched script names a lane or fabric process."""
+    def names(value):
+        parts = value.lower().split('/')
+        return bool(_LANE_NAME.fullmatch(parts[-1])) or not _LANE_DIRS.isdisjoint(parts)
+
+    if not executable or not argv:
+        return True  # unreadable identity: skip rather than signal
+    if names(executable) or names(argv[0]):
+        return True
+    programs = {executable.rsplit('/', 1)[-1], argv[0].rsplit('/', 1)[-1].lstrip('-')}
+    if any(_SHELLS.fullmatch(p) for p in programs):  # includes a login shell about to exec a lane
+        return any(names(value) for value in argv[1:])
+    if any(_INTERPRETERS.fullmatch(p) for p in programs):
+        script = next((value for value in argv[1:] if not value.startswith('-')), None)
+        return script is not None and names(script)
+    return False
+
+
+def native_command(pid):
+    """Executable path and argv (never the environment); (None, None) if unreadable."""
+    library = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    buffer = ctypes.create_string_buffer(4096)
+    length = library.proc_pidpath(ctypes.c_int(pid), buffer, ctypes.c_uint32(4096))
+    if length <= 0:
+        return None, None
+    executable = os.fsdecode(buffer.raw[:length])
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(1 << 20)
+    data = ctypes.create_string_buffer(size.value)
+    if ctypes.CDLL(None).sysctl(mib, 3, data, ctypes.byref(size), None, ctypes.c_size_t(0)) or size.value < 4:
+        return None, None
+    raw = data.raw[:size.value]
+    count = int.from_bytes(raw[:4], sys.byteorder)
+    rest = raw[4:].partition(b'\0')[2].lstrip(b'\0')  # past the exec path and its padding
+    argv = rest.split(b'\0', count)[:count]
+    return executable, [os.fsdecode(value) for value in argv]
+
+
+def load_bearing_pids():
+    """internal/guard/loadbearing.go pidfiles, read when needed: a run may write them."""
+    pids = set()
+    for name in ('gemma-server.pid', 'gemma-worker.pid', 'router-informer.pid'):
+        try:
+            pids.add(int((Path.home()/'.sirsi'/name).read_text().strip()))
+        except InterruptedError:
+            raise
+        except (OSError, ValueError):
+            pass
+    return pids
+
+
 class DescendantTracker:
     """Processes proven to descend from this run's payload, for time limit/cancel.
 
     A pid is recorded only when seen as a child of the still-unreaped leader, of
     its new-session group, or of an already recorded process. Its kernel start
-    time is re-checked before every signal. Darwin only. A process whose parent
-    exits before any snapshot sees it, or that a system service starts on the
-    payload's behalf, is never recorded and therefore never signalled.
+    time is re-checked before every signal. Lane, fabric and load-bearing
+    processes, and everything recorded below them, are never signalled. Darwin
+    only. A process whose parent exits before any snapshot sees it, or that a
+    system service starts on the payload's behalf, is never recorded.
     """
     def __init__(self, child):
         self.child = child
         self.known = {}  # pid -> (start_sec, start_usec)
+        self.parents = {}  # pid -> ppid when first recorded
+        self.exempt = {}  # pid -> (start, reason); kept after the process exits
         self.skipped = {}  # pid -> reason
         self.next = 0
+        self.failed = None
         self.protected = {1, os.getpid()}
-        self.load_bearing = set()
-        if sys.platform != 'darwin':
-            return
-        pid = os.getpid()
-        while pid > 1:
-            try:
-                pid = native_process_info(pid).ppid
-            except Refused:
-                break
-            self.protected.add(pid)
-        for name in ('gemma-server.pid', 'gemma-worker.pid'):  # internal/guard/loadbearing.go
-            try:
-                self.load_bearing.add(int((Path.home()/'.sirsi'/name).read_text().strip()))
-            except (OSError, ValueError):
-                pass
 
     @staticmethod
     def _info(pid):
@@ -375,19 +426,43 @@ class DescendantTracker:
         except Refused:  # exited, zombie or unreadable: never signalled
             return None
 
+    def _exempt(self, pid, start, load_bearing):
+        found = self.exempt.get(pid)
+        if found and found[0] == start:
+            return found[1]
+        if pid in load_bearing:
+            reason = 'load-bearing service pidfile'
+        else:
+            executable, argv = native_command(pid)
+            if not lane_identity(executable, argv):
+                return None
+            reason = 'lane or fabric process' if executable and argv else 'identity unreadable'
+        self.exempt[pid] = (start, reason)
+        return reason
+
     def observe(self, force=False):
-        if sys.platform != 'darwin' or (not force and time.monotonic() < self.next):
+        """Never stops the payload: an unexpected error ends tracking and all signalling."""
+        if self.failed or sys.platform != 'darwin' or (not force and time.monotonic() < self.next):
             return
         self.next = time.monotonic() + 1
+        try:
+            self._snapshot()
+        except InterruptedError:  # the wrapper's own cancel
+            raise
+        except Exception as error:
+            self.failed = str(error) or type(error).__name__
+
+    def _snapshot(self):
         listpids = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True).proc_listpids
         listpids.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
         listpids.restype = ctypes.c_int
+        load_bearing = load_bearing_pids()
         queue = []
         for pid, start in list(self.known.items()):
             row = self._info(pid)
             if row is None:
                 del self.known[pid]
-            elif (row.start_sec, row.start_usec) == start and pid not in self.protected | self.load_bearing:
+            elif (row.start_sec, row.start_usec) == start:
                 queue.append(pid)
 
         def record(pid, parent=None, group=None):
@@ -399,6 +474,7 @@ class DescendantTracker:
             start = (row.start_sec, row.start_usec)
             if self.known.get(pid) != start:
                 self.known[pid] = start
+                self.parents[pid] = row.ppid
                 queue.append(pid)
 
         leader = self.child.pid
@@ -417,26 +493,40 @@ class DescendantTracker:
             before = self._info(parent)
             if before is None:
                 continue
+            start = (before.start_sec, before.start_usec)
+            if parent != leader and (self.known.get(parent) != start
+                                     or self._exempt(parent, start, load_bearing)):
+                continue  # recycled, or below a process that is never ended
             try:
                 children = _native_group_pids(parent, listpids, 6)
             except Refused:
                 continue
             after = self._info(parent)  # a parent recycled during the listing proves nothing
-            if after is None or (after.start_sec, after.start_usec) != (before.start_sec, before.start_usec):
+            if after is None or (after.start_sec, after.start_usec) != start:
                 continue
             for pid in children:
                 record(pid, parent=parent)
 
-    def _refusal(self, pid, start, row):
-        if pid in self.protected or pid <= 1:
-            return 'wrapper, wrapper ancestor or pid 1'
+    def _refusal(self, pid, start, row, load_bearing):
+        if pid in self.protected:
+            return 'wrapper or pid 1'
         if (row.start_sec, row.start_usec) != start:
             return 'pid reused: start time differs'
         if row.uid != os.getuid() or row.ruid != os.getuid():
             return 'different user'
-        if pid in self.load_bearing:
-            return 'load-bearing service pidfile'
-        return None
+        reason = self._exempt(pid, start, load_bearing)
+        above, seen = self.parents.get(pid), {pid}
+        while reason is None and above is not None and above not in seen:
+            seen.add(above)
+            found, current = self.exempt.get(above), self._info(above)
+            if current is not None and (current.start_sec, current.start_usec) == self.known.get(above):
+                below = self._exempt(above, self.known[above], load_bearing)
+            else:
+                below = found and found[1]
+            if below:
+                reason = 'below pid %d: %s' % (above, below)
+            above = self.parents.get(above)
+        return reason
 
     def end(self, grace=2):
         """TERM, then KILL after the grace period, every recorded process still alive."""
@@ -444,29 +534,37 @@ class DescendantTracker:
         for sig in (signal.SIGTERM, signal.SIGKILL):
             sent = set()
             deadline = time.monotonic() + grace
-            while True:
+            while not self.failed:
                 self.observe(force=True)
+                if self.failed:
+                    break
+                load_bearing = load_bearing_pids()
                 alive = False
+                # Decide for every process before signalling any, so no lineage is lost.
+                targets = []
                 for pid, start in list(self.known.items()):
                     row = self._info(pid)
                     if row is None:
                         del self.known[pid]
                         continue
-                    reason = self._refusal(pid, start, row)
-                    if reason is None and pid not in sent:
+                    reason = self._refusal(pid, start, row, load_bearing)
+                    if reason is None:
+                        targets.append((pid, start))
+                    else:
+                        self.skipped[pid] = reason
+                for pid in self.skipped:
+                    self.known.pop(pid, None)
+                for pid, start in targets:
+                    if pid not in sent:
                         try:
                             os.kill(pid, sig)
                             sent.add(pid)
                             signalled[pid] = start
                         except ProcessLookupError:
-                            del self.known[pid]
                             continue
                         except PermissionError:
-                            reason = 'signal not permitted'
-                    if reason is not None:
-                        self.skipped[pid] = reason
-                        del self.known[pid]
-                        continue
+                            self.skipped[pid] = 'signal not permitted'
+                            continue
                     alive = True
                 if not alive or time.monotonic() >= deadline:
                     break
@@ -487,6 +585,11 @@ def snapshot_before_stop(tracker):
         tracker.observe(force=True)
     except (Exception, KeyboardInterrupt):
         pass
+
+
+def note_tracking_error(tracker, record):
+    if tracker and tracker.failed:
+        record['descendant_tracking_error'] = tracker.failed
 
 
 def end_escaped_descendants(tracker, record):
@@ -1112,8 +1215,6 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
                 except Exception as debt_error:
                     record['cleanup_debt'] += '; durable fence unconfirmed: '+str(debt_error)
                 code = 78
-        if end_escaped and tracker:
-            end_escaped_descendants(tracker,record)
         if fence_written and not record.get('cleanup_debt'):
             try:
                 os.ftruncate(lock_fd,0)
@@ -1121,6 +1222,9 @@ def supervise_local(command, timeout, record, folder, persist, agent=None):
             except OSError as error:
                 record['cleanup_debt']='Local completion fence persistence unconfirmed: '+str(error)
                 code=78
+        if end_escaped and tracker:
+            end_escaped_descendants(tracker,record)
+        note_tracking_error(tracker,record)
         for fd in (gate_read, gate_write, lock_fd, parent_fd):
             if fd is not None:
                 try:
@@ -1989,6 +2093,7 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
                 code = 78
         if end_escaped and tracker:
             end_escaped_descendants(tracker, record)
+        note_tracking_error(tracker, record)
         if owned and not child_cleanup_confirmed:
             append_cleanup_debt(record, 'Owned reservation release deferred; lease may expire before child cleanup')
         elif owned:
