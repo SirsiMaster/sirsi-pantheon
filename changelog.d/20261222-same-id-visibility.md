@@ -1,0 +1,1 @@
+- `sirsi router pull <agent>` prints one `Also live as <agent>: ...` line when other active threads share the agent id, and `sirsi maat reserve` prints one `Also holding as <holder>: ...` line when the holder has other active reservations. Inform only: lookups fail silently and never change output otherwise or the exit code.
