@@ -21,6 +21,8 @@ func TestQueuedWireEnvelopeMatchesRemoteDecoding(t *testing.T) {
 		`{"result":{}}`, `{"result":1}`, `{"result":"x"}`, `{"result":true}`,
 		`{"error":null}`, `{"error":"bad"}`, `{"machine_id_adopted":"yes"}`,
 		`{"lane_pin":{"enforced":"yes"}}`, `{"result":[],"result":{}}`, `{"result":[}`,
+		`{"result":[[1,2],{"a":[3,4]},"a,b\\\"c",null]}`,
+		`{"result":[1],"result":null}`, `{"result":null,"result":[1,2]}`,
 	} {
 		var remote wireResponse
 		var queued queuedWireResponse
@@ -28,6 +30,9 @@ func TestQueuedWireEnvelopeMatchesRemoteDecoding(t *testing.T) {
 		queuedErr := json.Unmarshal([]byte(body), &queued)
 		if (remoteErr == nil) != (queuedErr == nil) {
 			t.Errorf("%s: remote=%v queued=%v", body, remoteErr, queuedErr)
+		}
+		if remoteErr == nil && queuedErr == nil && len(remote.Result) != queued.Result.count {
+			t.Errorf("%s: remote count=%d queued count=%d", body, len(remote.Result), queued.Result.count)
 		}
 	}
 }
@@ -182,5 +187,44 @@ func TestQueuedEmptyResponseRetainsFirstAndStopsCurrentDrain(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, lane, "outbox", "002.json")); err != nil {
 		t.Fatalf("second request not retained: %v", err)
+	}
+}
+
+func TestQueuedResultCountMatchesMethod(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, body string
+		want               outboxOutcome
+	}{
+		{"missing-result", "ClaimTask", `{}`, outboxUnknown},
+		{"extra-result", "AckItem", `{"result":[true]}`, outboxUnknown},
+		{"expected-result", "ClaimTask", `{"result":[null]}`, outboxDelivered},
+		{"two-results", "SendGuarded", `{"result":["id",true]}`, outboxDelivered},
+		{"missing-one-result", "SendGuarded", `{"result":["id"]}`, outboxUnknown},
+		{"zero-result", "AckItem", `{}`, outboxDelivered},
+		{"unknown-method", "FutureMethod", `{}`, outboxUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, tc.body) }))
+			defer upstream.Close()
+			root, lane, id := t.TempDir(), "fixture", "001"
+			for _, dir := range []string{"outbox", "inflight"} {
+				if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(root, lane, "outbox", id+".json")
+			if err := writeAtomic(path, spoolRequest{Method: tc.method, Body: []byte(`{"args":[]}`)}, 0600); err != nil {
+				t.Fatal(err)
+			}
+			rl := &Relay{Spool: root, Base: upstream.URL, Client: upstream.Client(), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			if got := rl.retryOutboxOne(context.Background(), lane, path); got != tc.want {
+				t.Fatalf("outcome=%v, want %v", got, tc.want)
+			}
+			if tc.want == outboxUnknown {
+				if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); err != nil {
+					t.Fatalf("request not retained: %v", err)
+				}
+			}
+		})
 	}
 }

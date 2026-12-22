@@ -35,7 +35,7 @@ func (t *flakyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	b, _ := io.ReadAll(req.Body)
 	t.forwarded = append(t.forwarded, string(b))
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":[]}`)), Header: make(http.Header)}, nil
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":["fixture",true]}`)), Header: make(http.Header)}, nil
 }
 
 func (t *flakyTransport) order() []string {
@@ -136,7 +136,7 @@ func (t *scriptedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, &net.OpError{Op: "write", Net: "tcp", Err: errors.New("broken pipe")}
 	}
 	t.forwarded = append(t.forwarded, id)
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":[]}`)), Header: make(http.Header)}, nil
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":["fixture",true]}`)), Header: make(http.Header)}, nil
 }
 
 func (t *scriptedTransport) order() []string {

@@ -1,0 +1,1 @@
+- Ra retains a queued mutation for reconciliation if a successful-looking response has the wrong number of result values for the known store method, or if this relay does not know the method's result contract. This check does not verify result values or fence later traffic. Refs: ADR-069, PANTHEON_RULES.md.

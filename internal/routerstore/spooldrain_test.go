@@ -479,7 +479,7 @@ func newHeldDrainRelay(t *testing.T, outbox bool) (*Relay, string, <-chan struct
 			enteredOnce.Do(func() { close(entered) })
 			<-release
 		}
-		_, _ = w.Write([]byte(`{"result":[]}`))
+		_, _ = w.Write([]byte(`{"result":["fixture",true]}`))
 	}))
 	t.Cleanup(svc.Close)
 	t.Cleanup(free) // release handlers before closing the fixture server

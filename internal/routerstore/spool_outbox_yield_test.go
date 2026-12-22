@@ -25,7 +25,7 @@ func TestLaneWorkerOutboxPassYieldsToFreshRequest(t *testing.T) {
 	gates := map[string]chan struct{}{}
 	for _, id := range []string{"001", "002", "003"} {
 		gates[id] = make(chan struct{})
-		env := spoolRequest{Method: "SendMessage", Body: []byte(`{"id":"` + id + `"}`)}
+		env := spoolRequest{Method: "SendGuarded", Body: []byte(`{"id":"` + id + `"}`)}
 		if err := writeAtomic(filepath.Join(spool, lane, "outbox", id+".json"), env, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -53,11 +53,11 @@ func TestLaneWorkerOutboxPassYieldsToFreshRequest(t *testing.T) {
 			if strings.Contains(body, `"`+id+`"`) {
 				entered <- id
 				<-g
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":["fixture",true]}`)), Header: http.Header{}}, nil
 			}
 		}
 		fresh <- struct{}{}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: http.Header{}}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":["fixture",true]}`)), Header: http.Header{}}, nil
 	})
 	rl := &Relay{Spool: spool, Base: "http://relay.invalid", Token: "t", Client: &http.Client{Transport: rt}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -83,7 +83,7 @@ func TestLaneWorkerOutboxPassYieldsToFreshRequest(t *testing.T) {
 	}
 	wake <- struct{}{}
 	wait("001") // worker is inside the outbox pass; req/ was already scanned empty
-	if err := writeAtomic(filepath.Join(spool, lane, "req", "fresh.json"), spoolRequest{Method: "SendMessage", Body: []byte(`{"x":1}`)}, 0o600); err != nil {
+	if err := writeAtomic(filepath.Join(spool, lane, "req", "fresh.json"), spoolRequest{Method: "SendGuarded", Body: []byte(`{"x":1}`)}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	release("001")

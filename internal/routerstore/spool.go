@@ -1537,13 +1537,60 @@ type outboxOutcome int
 // queuedResultShape validates the common result field without retaining a
 // potentially large slice of individual result values. encoding/json has
 // already checked the complete value's syntax before calling UnmarshalJSON.
-type queuedResultShape struct{}
+type queuedResultShape struct{ count int }
 
-func (*queuedResultShape) UnmarshalJSON(raw []byte) error {
-	if bytes.Equal(raw, []byte("null")) || (len(raw) > 0 && raw[0] == '[') {
+func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
+	r.count = 0 // encoding/json may call this twice for duplicate keys
+	if bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
-	return errors.New("relay: wire result must be an array or null")
+	if len(raw) < 2 || raw[0] != '[' {
+		return errors.New("relay: wire result must be an array or null")
+	}
+	if len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+		return nil
+	}
+	r.count = 1
+	depth, quoted, escaped := 0, false, false
+	for _, c := range raw[1 : len(raw)-1] {
+		if quoted {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			quoted = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				r.count++
+			}
+		}
+	}
+	return nil
+}
+
+// The server encodes every non-error result in Store's method order. Unknown
+// methods cannot be confirmed against this version of the contract.
+func queuedResultCount(method string) (int, bool) {
+	m, ok := storeType.MethodByName(method)
+	if !ok {
+		return 0, false
+	}
+	n := m.Type.NumOut()
+	if n > 0 && m.Type.Out(n-1) == errType {
+		n--
+	}
+	return n, true
 }
 
 type queuedWireResponse struct {
@@ -1647,7 +1694,8 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		// delivery even though the synchronous client accepts zero results.
 		unconfirmed = sr.Status != http.StatusOK || len(sr.Body) == 0
 		if !unconfirmed {
-			unconfirmed = json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil
+			want, known := queuedResultCount(method)
+			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want
 		}
 	}
 	switch {
