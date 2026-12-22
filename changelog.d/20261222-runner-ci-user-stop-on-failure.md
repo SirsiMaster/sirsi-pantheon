@@ -1,0 +1,1 @@
+- **CI runner move stops on a failed copy:** `runner-to-ci-user.sh` now fails when the reading side of the copy pipe fails, checks that the target runner folder is absent before it stops the old runner, and refuses `--resume` over an unfinished copy. Refs: `scripts/ci/runner-to-ci-user.sh`, `scripts/ci/runner-to-ci-user.test.sh`.
