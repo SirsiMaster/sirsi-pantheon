@@ -620,6 +620,16 @@ func newRouterShowCmd(show func(string) (string, error), get func(string) (work.
 		Short: "Print the full text of a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getenv(bodyFileRootEnv) != "" {
+				me := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID"))
+				item, err := get(args[0])
+				if err != nil {
+					return err
+				}
+				if me == "" || (item.To != me && item.From != me) {
+					return fmt.Errorf("refused: confined lane %q may only show its own items", me)
+				}
+			}
 			if JsonOutput {
 				item, err := get(args[0])
 				if err != nil {
