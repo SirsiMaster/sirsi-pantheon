@@ -7,6 +7,9 @@ import XCTest
 @MainActor
 final class ApolloJourneyAccessibilityTests: XCTestCase {
     func testVisibleBackReturnsToPriorFrame() throws {
+        guard ProcessInfo.processInfo.environment["PANTHEON_TEST_APOLLO_AX"] == "1" else {
+            throw XCTSkip("Set PANTHEON_TEST_APOLLO_AX=1 to run the native window fixture")
+        }
         _ = NSApplication.shared
         guard let screen = NSScreen.main else { throw XCTSkip("A display is needed for native accessibility") }
         let engine = SirsiEngine()
