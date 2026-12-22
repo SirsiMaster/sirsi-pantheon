@@ -267,13 +267,15 @@ func (s *SQLiteStore) verifyRouterItemReceipt(agent, taskID, id string) error {
 	}
 	// 3. a manually added task (no convert link) whose id IS the request id: the
 	// response names that request and the request was addressed to this lane.
-	// ponytail: only task_id == request id; task links carry no router-item form.
-	if m != nil && m[1] == taskID {
+	// The task id may also be a SHORT id: the tail of the request id after a "-"
+	// (guarded: >=12 chars with a dash, so a tiny id cannot match by accident).
+	// ponytail: task links carry no router-item form.
+	if m != nil && (m[1] == taskID || (len(taskID) >= 12 && strings.Contains(taskID, "-") && strings.HasSuffix(m[1], "-"+taskID))) {
 		if req, err := s.Get(m[1]); err == nil && req.To == agent {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: router item %s is not tied to task %s/%s (it must answer the request converted into this task, answer a request addressed to %s whose id is this task's id, or be addressed to its requester %q)", ErrReceiptInvalid, id, agent, taskID, agent, t.CommissionedBy)
+	return fmt.Errorf("%w: router item %s is not tied to task %s/%s (it must answer the request converted into this task, answer a request addressed to %s whose id is this task's id or ends in \"-\"+this task's id, or be addressed to its requester %q)", ErrReceiptInvalid, id, agent, taskID, agent, t.CommissionedBy)
 }
 
 // githubVerifier checks receipts against the GitHub REST API with a read-only token.
