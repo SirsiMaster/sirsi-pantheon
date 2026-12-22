@@ -148,35 +148,59 @@ func mergedMinutes(intervals [][2]time.Time) int64 {
 // ShouldDefer reports whether a self-hosted CI runner (or any low-priority
 // background job) on `machine` must defer right now, because ANY live quiet or
 // loaded measurement reservation covers that machine, OR because this host's
-// own live memory pressure is at Warn/Critical. The pressure check runs FIRST —
-// it's the cheaper read (no ledger fetch) and must never be masked by "no
-// reservation covers this machine" (2026-09-26: the stall that motivated this
-// had no covering reservation at all). Build-regime reservations do not force a
-// deferral on the regime check (they are the runners themselves), and never
-// hide a quiet or loaded one booked beside them, but pressure still applies
-// regardless of regime. A runner calls this before starting a job (P3).
+// own live memory pressure is at Warn/Critical. Build-regime reservations do
+// not force a deferral on the regime check (they are the runners themselves),
+// and never hide a quiet or loaded one booked beside them, but pressure still
+// applies regardless of regime. A runner calls this before starting a job (P3).
+//
+// Under pressure the answer is always defer, never an error: the ledger is read
+// only to name a quiet or loaded booking, so that a runner keeps waiting for a
+// measurement that is itself causing the pressure. An unreadable or missing
+// ledger must not mask pressure (2026-09-26: the stall that motivated this had
+// no covering reservation at all); the reservation is then nil, and a runner
+// does not wait on pressure alone.
 //
 // The returned reservation is the quiet/loaded one ending last (an open end is
-// latest), or the primary live holder when nothing forces a deferral.
+// latest), or, with no pressure and nothing forcing a deferral, the primary
+// live holder.
 func (l *Ledger) ShouldDefer(machine string) (bool, *Reservation, error) {
-	if level, _ := getPressureFn()(); level >= guard.PressureWarn {
-		return true, nil, nil
+	if UnderPressure() {
+		var hold *Reservation
+		if l.store != nil {
+			_, hold, _ = l.liveMeasurement(machine) // hold is nil on error
+		}
+		return true, hold, nil
 	}
-	live, err := l.LiveHolders(machine)
+	live, hold, err := l.liveMeasurement(machine)
 	if err != nil || len(live) == 0 {
 		return false, nil, err
-	}
-	var hold *Reservation
-	for i, r := range live {
-		if (r.Regime == RegimeQuiet || r.Regime == RegimeLoaded) && (hold == nil || endsLater(r, *hold)) {
-			hold = &live[i]
-		}
 	}
 	if hold != nil {
 		return true, hold, nil
 	}
 	cur := primaryHolder(live)
 	return false, &cur, nil
+}
+
+// UnderPressure reports whether this host's memory pressure is Warn or worse.
+func UnderPressure() bool {
+	level, _ := getPressureFn()()
+	return level >= guard.PressureWarn
+}
+
+// liveMeasurement returns the live holders of machine and, among them, the
+// quiet or loaded booking ending last (nil when there is none).
+func (l *Ledger) liveMeasurement(machine string) (live []Reservation, hold *Reservation, err error) {
+	live, err = l.LiveHolders(machine)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, r := range live {
+		if (r.Regime == RegimeQuiet || r.Regime == RegimeLoaded) && (hold == nil || endsLater(r, *hold)) {
+			hold = &live[i]
+		}
+	}
+	return live, hold, nil
 }
 
 // endsLater reports whether a's stated end is after b's; no end counts as latest.

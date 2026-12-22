@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -160,5 +161,51 @@ func TestShouldDefer_AnyLiveQuietOrLoadedBooking(t *testing.T) {
 				t.Fatalf("cur=%+v, want id %s", cur, want)
 			}
 		})
+	}
+}
+
+// Memory pressure always defers, and still names a live quiet or loaded booking
+// so a runner waits for it (a measurement can be what causes the pressure).
+func TestShouldDefer_PressureStillNamesQuietBooking(t *testing.T) {
+	SetPressureFn(func() (guard.PressureLevel, string) { return guard.PressureWarn, "fixture" })
+	t.Cleanup(func() { SetPressureFn(nil) })
+
+	for _, tc := range []struct {
+		name    string
+		regimes []Regime
+		want    string // holder of the returned reservation, "" for nil
+	}{
+		{"quiet", []Regime{RegimeBuild, RegimeQuiet}, "h1"},
+		{"loaded", []Regime{RegimeLoaded}, "h0"},
+		{"build only", []Regime{RegimeBuild}, ""},
+		{"no booking", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := fixedLedger("2026-09-24T10:00:00Z")
+			for i, regime := range tc.regimes {
+				if _, err := l.Reserve(mkReq("m5", fmt.Sprintf("h%d", i), "2026-09-24T09:00:00Z", "2026-09-24T11:00:00Z", regime), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, cur, err := l.ShouldDefer("m5")
+			holder := ""
+			if cur != nil {
+				holder = cur.Holder
+			}
+			if err != nil || !got || holder != tc.want {
+				t.Fatalf("defer=%v holder=%q err=%v, want defer=true holder=%q", got, holder, err, tc.want)
+			}
+		})
+	}
+
+	broken := newFakeStore()
+	l := NewLedger(broken)
+	if err := broken.SetState(stateKey, "not json"); err != nil {
+		t.Fatal(err)
+	}
+	for name, l := range map[string]*Ledger{"ledger error": l, "nil store": NewLedger(nil)} {
+		if got, cur, err := l.ShouldDefer("m5"); err != nil || !got || cur != nil {
+			t.Fatalf("%s: defer=%v cur=%+v err=%v, want true, nil, nil", name, got, cur, err)
+		}
 	}
 }
