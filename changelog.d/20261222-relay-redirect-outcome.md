@@ -1,0 +1,1 @@
+- **router:** Preserve an unknown mutation outcome when the relay receives an HTTP 3xx, while continuing to refuse forwarding credentials or requests to a redirect target. Refs: ADR-069, `internal/routerstore/spool.go`.

@@ -76,8 +76,8 @@ func TestForwardDoesNotReplayOriginalPOSTAfterRedirect(t *testing.T) {
 
 			result := relay.forward("x", "redirect-x", path)
 
-			if result.Status != status || result.Status == statusHoldForRetry {
-				t.Errorf("received original redirect must not become a never-reached hold: got %d, want %d", result.Status, status)
+			if result.Status != http.StatusBadGateway || !result.outcomeUnknown {
+				t.Errorf("received original redirect must be unknown: status=%d unknown=%v", result.Status, result.outcomeUnknown)
 			}
 			if got := originals.Load(); got != 1 {
 				t.Errorf("original service received %d requests, want exactly one", got)
@@ -111,8 +111,8 @@ func TestForwardRedirectFencePreservesSharedClient(t *testing.T) {
 	path := seedInflight(t, filepath.Join(spool, "x"), "client-x")
 	relay := &Relay{Spool: spool, Base: service.URL, Token: "fixture-only", Log: discardLog(), Client: client, now: time.Now}
 	result := relay.forward("x", "client-x", path)
-	if result.Status != http.StatusTemporaryRedirect || policyCalls.Load() != 0 {
-		t.Fatalf("forward must use its own no-redirect policy, got status%d/shared calls%d", result.Status, policyCalls.Load())
+	if result.Status != http.StatusBadGateway || !result.outcomeUnknown || policyCalls.Load() != 0 {
+		t.Fatalf("forward must refuse redirects and retain unknown outcome, got status%d/unknown%v/shared calls%d", result.Status, result.outcomeUnknown, policyCalls.Load())
 	}
 	if client.Timeout != 3*time.Second || client.Transport != transport {
 		t.Fatal("forward changed shared timeout or transport/TLS policy")
