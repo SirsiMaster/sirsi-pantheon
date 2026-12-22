@@ -314,6 +314,7 @@ type spoolResponse struct {
 	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
 	outcomeUnknown bool
 	unsentRead     string // method name of a pure read that provably never reached the service
+	unsentRelease  bool   // observed release provably never reached the service
 	gzipOK         bool   // the request carried the Gzip mark (set by forward only; never guessed)
 }
 
@@ -1404,6 +1405,12 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: what + " unavailable; service not reached and read not queued"}})
 		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
 	}
+	if sr.Status == statusHoldForRetry && sr.unsentRelease {
+		// An observed release is tied to a caller's current observation. A
+		// deferred write could arrive after that caller has inspected the row.
+		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: "relay: observed release unavailable; service not reached and release not queued"}})
+		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
+	}
 	if sr.Status == statusHoldForRetry {
 		// ADR-069: the service was unreachable — HOLD the request in the
 		// relay-owned outbox/ (which the client never touches, so no ownership
@@ -2037,6 +2044,24 @@ func (rl *Relay) forwardQueued(agent, id, path string) spoolResponse {
 	return rl.forwardWithQueuePolicy(agent, id, path, true)
 }
 
+// isObservedRelease recognizes only the versioned release envelope. It changes
+// handling of an unsent request, never authorization or service-side validation.
+func isObservedRelease(req spoolRequest) bool {
+	if req.Method != "UpsertThreadCAS" {
+		return false
+	}
+	var wire wireRequest
+	if json.Unmarshal(req.Body, &wire) != nil || len(wire.Args) != 1 {
+		return false
+	}
+	var envelope []json.RawMessage
+	if json.Unmarshal(wire.Args[0], &envelope) != nil || len(envelope) != 2 {
+		return false
+	}
+	var version string
+	return json.Unmarshal(envelope[0], &version) == nil && version == "thread-release-observed.v1"
+}
+
 func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spoolResponse {
 	fail := func(status int, msg string) spoolResponse {
 		b, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: msg}})
@@ -2162,7 +2187,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	// (response lost mid-flight) is NEVER retried here; it falls through to the
 	// OUTCOME-UNKNOWN branch below, the exact discipline the durable outbox uses.
 	neverReached := neverReachedService
-	if req.Method == "MaatRead" && !queued {
+	if !queued && (req.Method == "MaatRead" || isObservedRelease(req)) {
 		neverReached = maatReadNeverReached
 	}
 	if err != nil && neverReached(err) {
@@ -2180,6 +2205,9 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 			sr := spoolResponse{Status: statusHoldForRetry}
 			if !queued && isPureRead(req.Method) {
 				sr.unsentRead = req.Method
+			}
+			if !queued && isObservedRelease(req) {
+				sr.unsentRelease = true
 			}
 			return sr
 		}
