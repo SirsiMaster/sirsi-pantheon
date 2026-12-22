@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -188,8 +189,16 @@ func (l *Ledger) CheckConflicts(resource, machine string) (ConflictReport, error
 	completedAt := l.now().UTC()
 	rep.MeasurementObservation.Coverage = ObservationCoveragePointSample
 	rep.MeasurementObservation.ObservedAt = &completedAt
+	// Every exempt PID on the holder's own live rows counts: a run wrapper's
+	// build row carries it, the quiet row booked inside that run does not.
+	var exempt []int
+	for _, h := range holders {
+		if h.Holder == cur.Holder && h.ExemptPID != 0 {
+			exempt = append(exempt, h.ExemptPID)
+		}
+	}
 	var ancestry map[int]int
-	if cur.ExemptPID != 0 {
+	if len(exempt) != 0 {
 		// Only walk the process tree when a reservation actually named an
 		// exempt PID (ponytail: no extra `ps` call on the common path). A
 		// lookup failure here just means the exemption doesn't apply this
@@ -226,8 +235,9 @@ func (l *Ledger) CheckConflicts(resource, machine string) (ConflictReport, error
 		if a.Kind == "other" {
 			continue // benign background, not a measurement contaminant
 		}
-		if ancestry != nil && a.PID != 0 &&
-			(isDescendant(a.PID, cur.ExemptPID, ancestry) || isDescendant(cur.ExemptPID, a.PID, ancestry)) {
+		if ancestry != nil && a.PID != 0 && slices.ContainsFunc(exempt, func(pid int) bool {
+			return isDescendant(a.PID, pid, ancestry) || isDescendant(pid, a.PID, ancestry)
+		}) {
 			continue // the reservation's own run: a descendant (e.g. its ssh launcher)
 			// or an ancestor (e.g. the parent shell that exec'd the run-guard
 			// script) — not foreign load

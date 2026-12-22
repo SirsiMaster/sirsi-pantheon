@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -249,4 +250,60 @@ func TestConflictAndCoverage_QuietBesideBuild(t *testing.T) {
 			t.Errorf("%v: coverage current = %+v", order, cov.Current)
 		}
 	}
+}
+
+// A run wrapper's build row carries the exempt PID; the quiet row booked inside
+// that run has none. The holder's own processes must not invalidate its
+// measurement, and another holder's exempt PID must exempt nothing.
+func TestCheckConflicts_ExemptPIDFromSameHoldersOtherRow(t *testing.T) {
+	SetPressureFn(func() (guard.PressureLevel, string) { return guard.PressureNormal, "fixture" })
+	t.Cleanup(func() { SetPressureFn(nil) })
+	SetProcessAncestryFn(func() (map[int]int, error) {
+		return map[int]int{200: 100, 600: 500, 100: 1, 500: 1, 999: 1}, nil
+	})
+	t.Cleanup(func() { SetProcessAncestryFn(nil) })
+	SetActivityProbe(func(string) ([]Actor, error) {
+		return []Actor{
+			{Kind: "bench", Detail: "own", PID: 200},
+			{Kind: "bench", Detail: "other", PID: 600},
+			{Kind: "bench", Detail: "stray", PID: 999},
+		}, nil
+	})
+	t.Cleanup(func() { SetActivityProbe(probeProcesses) })
+
+	l := fixedLedger("2026-09-24T10:00:00Z")
+	var ids []string
+	for _, b := range []struct {
+		holder string
+		regime Regime
+		pid    int
+	}{{"other", RegimeBuild, 500}, {"bench", RegimeBuild, 100}, {"bench", RegimeQuiet, 0}} {
+		req := mkReq("m5", b.holder, "2026-09-24T09:00:00Z", "2026-09-24T11:00:00Z", b.regime)
+		req.ExemptPID = b.pid
+		res, err := l.Reserve(req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.Reservation.ID)
+	}
+
+	check := func(primary string) {
+		t.Helper()
+		rep, err := l.CheckConflicts("m5", "m5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, a := range rep.Intruders {
+			got = append(got, a.PID)
+		}
+		if rep.Reservation != ids[2] || !slices.Equal(got, []int{600, 999}) {
+			t.Errorf("%s primary: reservation %s intruders %v, want %s [600 999]", primary, rep.Reservation, got, ids[2])
+		}
+	}
+	check("other holder's build")
+	if _, err := l.Release(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	check("own build")
 }
