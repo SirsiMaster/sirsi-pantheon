@@ -73,6 +73,12 @@ import Combine
         defaults.set(workspace.rawValue, forKey: Self.selectionKey)
     }
 
+    func openApolloChat() {
+        select(.apollo)
+        apolloPage = .apollo
+        navigation(for: .apollo).popToRoot()
+    }
+
     func open<Detail: View>(_ workspace: PantheonWorkspace, detail: Detail) {
         select(workspace)
         navigation(for: workspace).push(detail)

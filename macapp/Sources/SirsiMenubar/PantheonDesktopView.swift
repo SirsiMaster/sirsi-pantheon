@@ -51,6 +51,7 @@ struct PantheonDesktopView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .environmentObject(nav)
                 .environment(\.openPantheonWorkspace, openWorkspace)
+                .environment(\.openApolloChat, { session.openApolloChat() })
                 .environment(\.openPantheonOwnerActions, {
                     session.open(.maat, detail: OwnerActionsListView(engine: engine))
                 })
@@ -383,6 +384,7 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
 
 typealias OpenPantheonWorkspaceAction = @MainActor @Sendable (PantheonWorkspace) -> Void
 typealias OpenPantheonOwnerActionsAction = @MainActor @Sendable () -> Void
+typealias OpenApolloChatAction = @MainActor @Sendable () -> Void
 
 private struct OpenPantheonWorkspaceKey: EnvironmentKey {
     static let defaultValue: OpenPantheonWorkspaceAction? = nil
@@ -391,7 +393,14 @@ private struct OpenPantheonWorkspaceKey: EnvironmentKey {
 private struct OpenPantheonOwnerActionsKey: EnvironmentKey {
     static let defaultValue: OpenPantheonOwnerActionsAction? = nil
 }
+private struct OpenApolloChatKey: EnvironmentKey {
+    static let defaultValue: OpenApolloChatAction? = nil
+}
 extension EnvironmentValues {
+    var openApolloChat: OpenApolloChatAction? {
+        get { self[OpenApolloChatKey.self] }
+        set { self[OpenApolloChatKey.self] = newValue }
+    }
     var openPantheonOwnerActions: OpenPantheonOwnerActionsAction? {
         get { self[OpenPantheonOwnerActionsKey.self] }
         set { self[OpenPantheonOwnerActionsKey.self] = newValue }

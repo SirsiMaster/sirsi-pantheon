@@ -33,6 +33,26 @@ final class ApolloPlanContinuityTests: XCTestCase {
         draft.selectedEstates = Set(["cpu", "gpu", "neural-engine"])
     }
 
+    func testOpenApolloChatLeavesPlannerAndKeepsItsDraft() {
+        let engine = SirsiEngine(), owner = window()
+        owner.select(.apollo)
+        owner.apolloPage = .planner
+        let planner = owner.apolloPlanner(engine: engine)
+        acceptCatalog(planner, catalog())
+        edit(planner.draft)
+        owner.navigation(for: .apollo).push(Text("Telemetry"))
+        owner.navigation(for: .maat).push(Text("Other workspace"))
+
+        owner.openApolloChat()
+
+        XCTAssertEqual(owner.section, .apollo)
+        XCTAssertEqual(owner.apolloPage, .apollo)
+        XCTAssertTrue(owner.navigation(for: .apollo).atRoot)
+        XCTAssertFalse(owner.navigation(for: .maat).atRoot)
+        XCTAssertTrue(owner.apolloPlanner(engine: engine).draft === planner.draft)
+        assertSelection(planner.draft)
+    }
+
     private func acceptCatalog(_ planner: ApolloRunPlannerView, _ value: ApolloCatalog) {
         let token = planner.beginCapacityRefresh()
         planner.receiveCatalog(value, generation: token)
