@@ -149,6 +149,46 @@ func TestRouterItemReceiptViaAnsweredRequestManualTask(t *testing.T) {
 	}
 }
 
+// A manual task named by the SHORT tail of the request id is tied only at a "-"
+// boundary, only when the request is addressed to the lane, and never for a tiny id.
+func TestRouterItemReceiptViaAnsweredRequestShortSuffixTask(t *testing.T) {
+	for _, tc := range []struct {
+		name, reqID, reqTo, task string
+		wantErr                  bool
+	}{
+		{"short suffix id", "20261221-100000-sirsi-hardware-admin-rpa-links-81c89808", "lane", "rpa-links-81c89808", false},
+		{"suffix but request to another agent", "20261221-100000-sirsi-hardware-admin-rpa-links-81c89808", "other", "rpa-links-81c89808", true},
+		{"suffix not at a dash boundary", "20261221-100000-xrpa-links-81c89808", "lane", "rpa-links-81c89808", true},
+		{"too short task id", "20261221-100000-x-a-b", "lane", "x-a-b", true},
+		{"long id without a dash", "20261221-100000-abcdefghijklmnop", "lane", "abcdefghijklmnop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t)
+			if err := s.Put(Item{ID: tc.reqID, From: "req", To: tc.reqTo, Title: "review please", Type: "proposal", Status: "open", Opened: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AddTask(Task{Agent: "lane", TaskID: tc.task, Subject: "review", CommissionedBy: "lane"}); err != nil {
+				t.Fatal(err)
+			}
+			tok, err := s.ClaimTask("lane", tc.task, "w", "thr-s", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := send(t, s, "lane", "stranger", "RESPONSE: review", "decision", "RESPONSE (your item "+tc.reqID+", closed)")
+			err = s.CompleteTaskLease("lane", tc.task, tok.Token, "router:"+resp)
+			if tc.wantErr {
+				if !errors.Is(err, ErrReceiptInvalid) || !strings.Contains(err.Error(), "not tied to task") {
+					t.Fatalf("err=%v, want ErrReceiptInvalid not tied", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRecheckReopensWhenRouterItemReceiptIsFalse(t *testing.T) {
 	s := openTestStore(t)
 	tok := itemTask(t, s, "t")
