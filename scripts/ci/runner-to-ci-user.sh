@@ -6,14 +6,16 @@
 # ACTIONS_RUNNER_INPUT_TOKEN only (env, never argv, never echoed).
 #
 # Usage: RUNNER_BUSY=false ACTIONS_RUNNER_INPUT_TOKEN=... \
-#   runner-to-ci-user.sh --runner-dir DIR --name NAME --labels L [--apply]
+#   runner-to-ci-user.sh --runner-dir DIR --name NAME --labels L [--env-file F] [--resume] [--apply]
+#   --env-file F  lines appended to the new runner .env before it starts (e.g. the quiet-window hooks)
+#   --resume      continue after step 4 (old runner stopped, software copied)
 #        runner-to-ci-user.sh --self-test
 set -eu
 
 CI=sirsi-ci
 HOMEDIR=/Users/$CI
 URL=https://github.com/SirsiMaster/sirsi-pantheon
-DIR= NAME= LABELS= APPLY=0 SELFTEST=0
+DIR= NAME= LABELS= ENVFILE= RESUME=0 APPLY=0 SELFTEST=0
 die() { echo "ERROR: $*" >&2; exit 1; }
 run() { if [ "$APPLY" = 1 ]; then "$@"; else printf 'DRY: %s\n' "$*"; fi; }
 
@@ -22,6 +24,8 @@ while [ $# -gt 0 ]; do
     --runner-dir) [ $# -ge 2 ] || die "$1 needs a value"; DIR=$2; shift 2 ;;
     --name) [ $# -ge 2 ] || die "$1 needs a value"; NAME=$2; shift 2 ;;
     --labels) [ $# -ge 2 ] || die "$1 needs a value"; LABELS=$2; shift 2 ;;
+    --env-file) [ $# -ge 2 ] || die "$1 needs a value"; ENVFILE=$2; shift 2 ;;
+    --resume) RESUME=1; shift ;; # old runner already stopped and software copied
     --apply) APPLY=1; shift ;;
     --self-test) SELFTEST=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -136,6 +140,7 @@ EOF
 
 echo "== 1. user"; ensure_user
 echo "== 2. runner idle: RUNNER_BUSY=false"
+if [ "$RESUME" = 0 ]; then
 echo "== 3. stop old runner"
 run launchctl bootout "$DOM/$LABEL"
 run mv "$OLDPLIST" "$OLDPLIST.pre-ci-user"
@@ -144,11 +149,18 @@ echo "== 4. copy runner software"
 if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi # admin can't stat inside 0700 /Users/sirsi-ci
 run sudo -n mkdir -p "$NEW"
 run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
+fi
 run sudo -n mkdir -p "$NEW/_diag"
+# A self-updated runner has absolute bin/externals links into the OLD home; keep them inside $NEW.
+for l in bin externals; do
+  if t=$(readlink "$DIR/$l"); then run sudo -n ln -sfn "$(basename "$t")" "$NEW/$l"; fi
+done
+run sudo -n chown "$CI:$CI" "$HOMEDIR/actions-runner"
 run sudo -n chown -R "$CI:$CI" "$NEW"
 echo "== 5. register as $CI (token via env only)"
 set +x
 run sudo -n --preserve-env=ACTIONS_RUNNER_INPUT_TOKEN -H -u "$CI" sh -c 'cd "$1" && PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./config.sh --unattended --url "$2" --name "$3" --labels "$4" --replace --work _work' _ "$NEW" "$URL" "$NAME" "$LABELS"
+if [ -n "$ENVFILE" ]; then run sudo -n sh -c "cat \"\$1\" >> \"\$2/.env\"" _ "$ENVFILE" "$NEW"; run sudo -n chown "$CI:$CI" "$NEW/.env"; fi
 echo "== 6. LaunchDaemon $DPLIST"
 if [ "$APPLY" = 1 ]; then
   tmp=$(mktemp); plist_xml > "$tmp"; plutil -lint "$tmp" >/dev/null
