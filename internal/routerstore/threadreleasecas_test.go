@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -709,5 +710,59 @@ func TestObservedOrphanReleasePostgresInterruptedConnectionReleasesLock(t *testi
 	got, err := backend.GetThreadRecord(prior.ThreadID)
 	if err != nil || got.Status != "quarantined" {
 		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
+
+func TestObservedOrphanReleasePostgresServiceRole(t *testing.T) {
+	dsn := pgTestDSN()
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	admin := newDst(t)
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.User("router_service")
+	service, err := OpenPostgres(u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = service.Close() }()
+	for _, adopted := range []bool{false, true} {
+		name := "unadopted"
+		if adopted {
+			name = "adopted"
+		}
+		t.Run(name, func(t *testing.T) {
+			host := "cloud-service-" + name
+			if _, _, err := admin.MintHostToken(host, "synthetic"); err != nil {
+				t.Fatal(err)
+			}
+			if adopted {
+				if err := admin.AdoptTokenMachineID(host, host); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+			prior := quarantineRecord(t, "service-"+name, "router-board", host, "active", seen, nil)
+			if ok, err := admin.UpsertThreadCAS(prior); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+				Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+			ok, err := service.UpsertThreadCASScoped(candidate, []string{"router-board"})
+			if err != nil || ok == adopted {
+				t.Fatalf("adopted=%v: ok=%v err=%v", adopted, ok, err)
+			}
+			got, err := admin.GetThreadRecord(prior.ThreadID)
+			want := "active"
+			if adopted {
+				want = "quarantined"
+			}
+			if err != nil || got.Status != want {
+				t.Fatalf("stored row: %+v %v; want %s", got, err, want)
+			}
+		})
 	}
 }
