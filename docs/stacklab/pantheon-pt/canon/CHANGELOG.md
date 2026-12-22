@@ -1,5 +1,38 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-22 — v0.24.222 release candidate
+
+- Moving to Trash no longer overwrites a same-named item
+- `sirsi maat should-defer`:
+- CI runner hook:
+- CI runner move stops on a failed copy:
+- CI runner isolation:
+- Router: fail a lease claim that demonstrably could not reach the service instead of queuing it after its caller has left. Existing queued requests are unchanged. Refs: ADR-069.
+- Router: preserve a newer session when a delayed rejection arrives for an older request. Refs: ADR-062, ADR-069.
+- Ra retains a queued mutation for reconciliation if a successful-looking response has the wrong number of results, an invalid built-in string or boolean result, an invalid outer shape for an ordinary pointer-to-struct result, or uses a method whose result contract this relay does not know. Custom decoders, nested fields, other result types and later traffic remain unverified by this check. Refs: ADR-069, PANTHEON_RULES.md.
+- Router: stop following HTTP redirects for non-read requests and report their outcome as unknown, preventing automatic replay at a second endpoint. Refs: ADR-069.
+  Invalid redirect locations are also kept out of error text.
+  Cancellation remains available to standard, spool and legacy transports.
+  Cancellation fixtures are bounded and check legacy request identity.
+- `sirsi router quarantine --agent <id> --reason "<why>"` holds one lane on one Mac, and `sirsi router unquarantine --agent <id>` releases it. The lane's wake loop keeps running and starts nothing, its messages stay in the inbox, and its wake label is not revived. This is an owner-approved action. Without `--agent` both commands behave as before. Running wake loops honor the hold once they run a build that includes it. A lane with a resident consumer is refused. Both commands now reject positional arguments.
+- Ra retains a queued mutation for reconciliation when the service replies with HTTP 200 and an empty body. The relay no longer treats the missing response as proof of delivery; it stops that drain pass and keeps later queued requests. This does not add a durable fence for later passes or fresh requests. Refs: ADR-069, PANTHEON_RULES.md.
+- When the relay retried a queued request and could not tell whether the service
+  had applied it (502 or an unconfirmed 2xx), it parked the envelope and said
+  nothing. The sender's next router command now prints that the message may or may
+  not have arrived, and to check before sending again. Nothing is re-sent.
+- Refs: ADR-069
+- The Pantheon tag release and TestFlight deployment workflows check their event commits against freshly fetched main before publication. This check does not cover other publishers or a workflow altered in an untrusted ref.
+- Ma’at's release source preflight checks for the tag workflow’s ancestry step and helper; this source inspection does not prove execution or a release.
+- Native, cask and npm publication jobs repeat that ancestry observation on each attempt, including job reruns; the npm job remains non-fatal to the overall workflow.
+- Refuse pre-push checks that cannot safely qualify multiple content refs, a range that reaches a shallow-history boundary, or an unresolved comparison, and always run deep checks when VERSION changes.
+- The `claude-mail` lane now reaches cylton@sirsi.ai through `sirsi-mail` (scripts/sirsi_mail.py), which can read, label and draft but has no send, reply, forward, delete, trash, spam or settings verb, and refuses labels that would trash or spam. Draft bodies are read only by bare name from `~/.sirsi/handoff/claude-mail/` (symlinks, FIFOs, dotfiles and paths refused before any read). `draft-update` edits only drafts `sirsi-mail` itself created (recorded in `~/.sirsi/state/sirsi-mail-drafts.json`, outside the lane's writable directory); message, draft, thread and label ids are validated before any API call, search is capped at 100 results, and the audit log holds verbs and ids only, never query text. The lane runs `claude --print --restricted --strict-mcp-config --tools Bash,Read,Edit,Write` under `dontAsk` with an allow list limited to `sirsi-mail`, the inbox-loop router verbs (acknowledge, close and respond pinned to `--agent claude-mail`), and Read/Edit of that one directory; user and project settings and MCP servers are not loaded. `scripts/install_sirsi_mail.sh KEYFILE` installs the reviewed script and wrapper and prints the sha256 of source and installed copy.
+- New `SIRSI_ROUTER_FILE_ROOT`: when set, every router `@file` (`--result`, `--instructions`, task files) must resolve inside that directory (via `os.Root`: absolute paths, `..` and escaping symlinks refused; regular files of at most 1 MiB). The `claude-mail` lane sets it; unset leaves every other lane unchanged.
+- Route `sirsi gemma status` to a read-only local status check instead of treating `status` as an inference prompt. Status output distinguishes marker and endpoint observations without claiming model readiness; `serve --status --json` now emits structured JSON.
+- Hardened local gate fixtures for bounded host-pressure uncertainty, delayed native child scheduling, and ordering of a simulated ledger-read failure, preserving dispatch and process-safety behavior. Refs: `internal/router/backpressure.go`, `internal/setup/launchdgemma_darwin.go`, `internal/router/wake.go`.
+- `sirsi clean` reports partial failures and estimated target size without presenting a move to Trash as measured reclaimed disk space.
+- Git maintenance rules refuse Trash-mode requests instead of performing non-reversible Git operations under a Trash-only confirmation.
+- Direct Git-rule cleanup also requires confirmation for non-dry-run operations.
+
 ## 2026-12-22 — v0.24.221 release candidate
 
 - Router: a `router:` completion receipt also ties to a manual task whose short id is the tail of the answered request id (after a "-", at least 12 characters), still only when the request was addressed to the completing lane. Refs: PANTHEON_RULES.md A35, #1839.

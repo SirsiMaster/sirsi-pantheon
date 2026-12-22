@@ -1,1 +1,0 @@
-- Router: fail a lease claim that demonstrably could not reach the service instead of queuing it after its caller has left. Existing queued requests are unchanged. Refs: ADR-069.
