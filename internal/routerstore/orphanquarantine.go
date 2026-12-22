@@ -81,6 +81,9 @@ func (s *server) orphanQuarantineWrite(sess Session, r ThreadRecord) (bool, erro
 			}
 		}
 	case cur.Status == "quarantined" && liveThreadState(r.Status):
+		if r.ReleaseExpected == nil {
+			return refuse("orphan release requires an observed-row fence; update the client")
+		}
 		want, _ := curQ["prior_status"].(string)
 		if !liveThreadState(want) {
 			want = "active"
