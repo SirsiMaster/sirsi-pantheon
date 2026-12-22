@@ -18,13 +18,14 @@ type ThreadRecord struct {
 	CreateOnly bool `json:",omitempty"`
 	// ReleaseExpected restricts this operation to updating the exact observed
 	// quarantined row. It is transient and never part of the stored payload.
-	ReleaseExpected *ThreadReleaseExpected `json:",omitempty"`
-	ThreadID        string
-	Agent           string
-	Status          string
-	LastSeenAt      string
-	Payload         []byte
-	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+	ReleaseExpected   *ThreadReleaseExpected `json:",omitempty"`
+	requireOrphanHost bool                   // service-only authority condition; never accepted from the wire
+	ThreadID          string
+	Agent             string
+	Status            string
+	LastSeenAt        string
+	Payload           []byte
+	Host              string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
 }
 
 type ThreadReleaseExpected struct {
@@ -199,6 +200,9 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 		return false, err
 	}
 	if r.ReleaseExpected != nil {
+		if r.requireOrphanHost && !s.dialect().hasPragmas {
+			return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+		}
 		result, err := updateObservedRelease(s.db, r, nil)
 		if err != nil {
 			return false, err
@@ -266,7 +270,19 @@ WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND pay
 	// Other lifecycle writes use lexical ordering, so persist the canonical
 	// fixed-width UTC representation rather than the caller's RFC3339 spelling.
 	canonicalTime := newTime.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if r.requireOrphanHost {
+		if !newTime.Equal(previousTime) {
+			return nil, fmt.Errorf("%w: orphan release must retain heartbeat time", ErrInvalidInput)
+		}
+		canonicalTime = expected.LastSeenAt
+		// SQLite evaluates this predicate with the row update under its writer
+		// lock. Other backends must establish equivalent serialization first.
+		query += ` AND NOT EXISTS (SELECT 1 FROM host_tokens WHERE revoked='' AND machine_id!='' AND (host=? OR machine_id=?) AND machine_id!=?)`
+	}
 	args := []any{r.Agent, r.Status, canonicalTime, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
+	if r.requireOrphanHost {
+		args = append(args, expected.Host, expected.Host, expected.Host)
+	}
 	if scope != nil {
 		ph, scopeArgs := scopeInClause(scope)
 		query += ` AND agent IN (` + ph + `)`
@@ -405,6 +421,9 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (bool, error) {
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
+	}
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
 	}
 	if len(scope) == 0 {
 		return false, fmt.Errorf("%w: scoped write with an empty scope", ErrLaneScope)

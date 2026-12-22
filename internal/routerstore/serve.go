@@ -269,6 +269,10 @@ func (s *server) threadAuthority(sess Session, name string, in []reflect.Value) 
 				return oerr
 			}
 			if ok {
+				if r.ReleaseExpected != nil {
+					r.requireOrphanHost = true
+					in[0] = reflect.ValueOf(r)
+				}
 				return nil // r.Host already equals the row's host, so the store fence accepts it
 			}
 		}
