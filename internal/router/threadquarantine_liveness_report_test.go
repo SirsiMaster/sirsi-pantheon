@@ -21,12 +21,44 @@ type afterThreadReadStore struct {
 	after func()
 }
 
+func TestLegacyRegistryIORejectsModeChangeBeforeReadAndWrite(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("legacy-bound", "quarantined", time.Hour)
+	root := writeThreads(t, th)
+	before, err := os.ReadFile(threadsPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load, save := legacyThreadRegistryIO()
+	if err := os.Setenv(routercfg.StoreWakeEnv, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(root, th.ThreadID); err == nil {
+		t.Fatal("legacy read accepted changed mode")
+	}
+	if err := save(root, &ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}}); err == nil {
+		t.Fatal("legacy write accepted changed mode")
+	}
+	after, err := os.ReadFile(threadsPath(root))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("legacy file changed: %v", err)
+	}
+}
+
 func (s *afterThreadReadStore) GetThreadRecord(id string) (routerstore.ThreadRecord, error) {
 	record, err := s.Store.GetThreadRecord(id)
 	if err == nil {
 		s.once.Do(s.after)
 	}
 	return record, err
+}
+
+func (s *afterThreadReadStore) ListNonTerminalThreads() ([]routerstore.ThreadRecord, error) {
+	records, err := s.Store.ListNonTerminalThreads()
+	if err == nil && len(records) > 0 {
+		s.once.Do(s.after)
+	}
+	return records, err
 }
 
 // A retry derives from fresh state each time. No attempt may advertise release
@@ -473,6 +505,71 @@ func TestManualReleaseUsesBoundStore(t *testing.T) {
 				if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
 					t.Fatalf("replacement status=%s", got)
 				}
+			}
+		})
+	}
+}
+
+func TestRegistrationReleaseUsesBoundStore(t *testing.T) {
+	for _, mode := range []string{"session", "pinned"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(routercfg.StoreWakeEnv, "1")
+			t.Setenv("SIRSI_ROUTER_URL", "")
+			t.Setenv(routerstore.EnvCloudHost, "")
+			dbPath, otherDB := filepath.Join(t.TempDir(), "original.db"), filepath.Join(t.TempDir(), "other.db")
+			t.Setenv("SIRSI_ROUTER_DB", dbPath)
+			host, err := routerstore.ThreadOwnerHost()
+			if err != nil {
+				t.Fatal(err)
+			}
+			th := &Thread{ThreadID: "register-bound", AgentID: "ra", Host: host, MachineID: "machine", Surface: "codex", SessionID: "session", PID: 9000, StartTime: "start", Status: ThreadStatusQuarantined, StartedAt: time.Now().UTC(), Quarantine: &ThreadQuarantine{PriorStatus: ThreadStatusActive}}
+			recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := openThreadStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+				t.Fatal(err)
+			}
+			other, err := openThreadStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.UpsertThreadCAS(recs[0]); err != nil {
+				t.Fatal(err)
+			}
+			_ = other.Close()
+			if err := os.Setenv("SIRSI_ROUTER_DB", dbPath); err != nil {
+				t.Fatal(err)
+			}
+			input := *th
+			input.Status, input.Quarantine = ThreadStatusActive, nil
+			if mode == "session" {
+				input.ThreadID = ""
+			}
+			bound := &afterThreadReadStore{Store: store, after: func() { _ = os.Setenv("SIRSI_ROUTER_DB", otherDB) }}
+			root := t.TempDir()
+			result, err := registerThreadWithStore(root, &input, bound)
+			_ = os.Setenv("SIRSI_ROUTER_DB", dbPath)
+			if err != nil || result == nil || result.Status != ThreadStatusActive {
+				t.Fatalf("registration: %+v %v", result, err)
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusActive {
+				t.Fatalf("original status=%s", got)
+			}
+			if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+				t.Fatal(err)
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+				t.Fatalf("replacement status=%s", got)
 			}
 		})
 	}

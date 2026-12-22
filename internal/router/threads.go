@@ -684,6 +684,24 @@ func SaveThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	return saveLegacyThreadRegistry(routerRoot, reg)
 }
 
+// Legacy operations retain their selected file backend even if process-wide
+// configuration changes while the operation is in flight.
+func legacyThreadRegistryIO() (func(string, string) (*ThreadRegistry, error), func(string, *ThreadRegistry) error) {
+	load := func(root, _ string) (*ThreadRegistry, error) {
+		if routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before legacy read")
+		}
+		return loadLegacyThreadRegistry(root)
+	}
+	save := func(root string, reg *ThreadRegistry) error {
+		if routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before legacy write")
+		}
+		return saveLegacyThreadRegistry(root, reg)
+	}
+	return load, save
+}
+
 func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error {
 	records, err := threadRecords(reg)
 	if err != nil {
@@ -878,7 +896,34 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t.StartTime == "" && t.PID >= minAgentPID {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
-	return registerThreadRetry(routerRoot, t, registerLoader(t), SaveThreadRegistry)
+	if routercfg.StoreWake() {
+		store, err := openThreadStore()
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return registerThreadWithStore(routerRoot, t, store)
+	}
+	loadOne, save := legacyThreadRegistryIO()
+	load := func(root string) (*ThreadRegistry, error) { return loadOne(root, t.ThreadID) }
+	return registerThreadRetryWithOne(routerRoot, t, load, save, loadOne, false)
+}
+
+func registerThreadWithStore(root string, t *Thread, store routerstore.Store) (*Thread, error) {
+	loadOne := func(_ string, id string) (*ThreadRegistry, error) { return loadThreadRegistryOneStore(store, id) }
+	load := func(root string) (*ThreadRegistry, error) {
+		if t.ThreadID != "" {
+			return loadOne(root, t.ThreadID)
+		}
+		return loadRegistrationRegistryStore(root, store)
+	}
+	save := func(_ string, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before registration write")
+		}
+		return saveThreadRegistryStore(reg, store)
+	}
+	return registerThreadRetryWithOne(root, t, load, save, loadOne, true)
 }
 
 // registerLoader is the read a registration needs. A pinned ThreadID touches only its own row (the
@@ -906,6 +951,10 @@ func loadRegistrationRegistry(routerRoot string) (*ThreadRegistry, error) {
 		return nil, err
 	}
 	defer store.Close()
+	return loadRegistrationRegistryStore(routerRoot, store)
+}
+
+func loadRegistrationRegistryStore(routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
 	reg, err := loadLiveThreadRegistryStoreContext(context.Background(), store)
 	if err != nil {
 		return nil, err
@@ -958,6 +1007,10 @@ func RegisterOwnThread(routerRoot string, t *Thread) (*Thread, error) {
 
 // Retry only re-derived CAS mutations; never replay a previously saved delta.
 func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error) (*Thread, error) {
+	return registerThreadRetryWithOne(root, input, load, save, loadThreadRegistryOne, routercfg.StoreWake())
+}
+
+func registerThreadRetryWithOne(root string, input *Thread, load func(string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error, loadOne func(string, string) (*ThreadRegistry, error), storeMode bool) (*Thread, error) {
 	intent := *input
 	intent.Watches = append([]string(nil), input.Watches...)
 	mintID := NewThreadID()
@@ -996,10 +1049,10 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 			}
 			reg.createOnly = map[string]bool{intent.ThreadID: true}
 		}
-		if selected != nil && reg.Threads[selected.ThreadID] == nil && routercfg.StoreWake() {
+		if selected != nil && reg.Threads[selected.ThreadID] == nil && storeMode {
 			// A live-only load omits a row that went terminal mid-contention: read that one row so the
 			// retired/disappeared checks below see exactly what a full load showed.
-			one, oneErr := loadThreadRegistryOne(root, selected.ThreadID)
+			one, oneErr := loadOne(root, selected.ThreadID)
 			if oneErr != nil {
 				return oneErr
 			}
@@ -1407,7 +1460,8 @@ func Heartbeat(routerRoot, threadID string, upd HeartbeatUpdate) (*Thread, error
 		defer store.Close()
 		return heartbeatWithStore(routerRoot, threadID, upd, store)
 	}
-	return heartbeatWithRegistry(routerRoot, threadID, upd, loadThreadRegistryOne, SaveThreadRegistry)
+	load, save := legacyThreadRegistryIO()
+	return heartbeatWithRegistry(routerRoot, threadID, upd, load, save)
 }
 
 func heartbeatWithStore(routerRoot, threadID string, upd HeartbeatUpdate, store routerstore.Store) (*Thread, error) {

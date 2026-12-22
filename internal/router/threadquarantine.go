@@ -258,9 +258,8 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		defer store.Close()
 		return unquarantineWithStore(routerRoot, threadID, store)
 	}
-	return unquarantineWithRegistry(routerRoot, threadID, false, loadThreadRegistryOne, func(root string, reg *ThreadRegistry) error {
-		return getSaveThreadRegistryFn()(root, reg)
-	}, nil)
+	load, save := legacyThreadRegistryIO()
+	return unquarantineWithRegistry(routerRoot, threadID, false, load, save, nil)
 }
 
 func unquarantineWithStore(routerRoot, threadID string, store routerstore.Store) (*Thread, error) {

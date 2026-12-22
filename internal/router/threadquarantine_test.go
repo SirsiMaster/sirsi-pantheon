@@ -359,20 +359,20 @@ func TestUnquarantineReleaseMessageFollowsFenceRetry(t *testing.T) {
 				earlyOutput = earlyOutput || strings.Contains(string(b), "released from quarantine")
 			}
 			calls := 0
-			setSaveThreadRegistryFn(func(root string, reg *ThreadRegistry) error {
+			load, realSave := legacyThreadRegistryIO()
+			save := func(root string, reg *ThreadRegistry) error {
 				calls++
 				checkBeforeSaveReturns()
 				if calls <= tc.failCount {
 					return ErrLostLifecycleFence
 				}
-				err := SaveThreadRegistry(root, reg)
+				err := realSave(root, reg)
 				checkBeforeSaveReturns()
 				return err
-			})
-			t.Cleanup(func() { setSaveThreadRegistryFn(nil) })
+			}
 			old := os.Stderr
 			os.Stderr = w
-			_, releaseErr := UnquarantineThread(root, th.ThreadID)
+			_, releaseErr := unquarantineWithRegistry(root, th.ThreadID, false, load, save, nil)
 			_ = w.Close()
 			os.Stderr = old
 			out, readErr := os.ReadFile(outputPath)
