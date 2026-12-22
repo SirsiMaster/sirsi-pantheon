@@ -385,16 +385,16 @@ func TestStallPolicyIsShared(t *testing.T) {
 			pass = fd
 		}
 	}
-	wake := funcDecl(parseRouterFile(t, "wake.go"), "RunWakeLoop")
+	wake := funcDecl(parseRouterFile(t, "wake.go"), "runWakeController")
 	if pass == nil || wake == nil {
-		t.Fatal("informerLane.pass or RunWakeLoop not found")
+		t.Fatal("informerLane.pass or runWakeController not found")
 	}
 
 	for _, c := range []struct {
 		name   string
 		fn     *ast.FuncDecl
 		caller string
-	}{{"informerLane.pass", pass, "informerStallFn"}, {"RunWakeLoop", wake, "applyConsumerStall"}} {
+	}{{"informerLane.pass", pass, "informerStallFn"}, {"runWakeController", wake, "applyConsumerStall"}} {
 		var call *ast.CallExpr
 		ast.Inspect(c.fn, func(n ast.Node) bool {
 			if ce, ok := n.(*ast.CallExpr); ok {

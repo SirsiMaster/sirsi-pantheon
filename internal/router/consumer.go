@@ -211,6 +211,7 @@ type ResolvedConsumer struct {
 	Cwd         string
 	Resident    bool
 	HealthCheck []string
+	scopedStore bool // skip shell startup that could replace the scoped store credentials
 	OnePass     bool // ConsumerConfig.OnePass: ledger tasks do not start this worker
 }
 

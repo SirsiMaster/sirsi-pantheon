@@ -688,8 +688,12 @@ func setThreadAnswerRole(routerRoot, threadID string, granted bool) error {
 
 // setThreadFields applies set to one thread record with the fence-safe write described above.
 func setThreadFields(routerRoot, threadID string, set func(*Thread)) error {
+	return setThreadFieldsWithRegistry(routerRoot, threadID, set, loadThreadRegistryOne, SaveThreadRegistry)
+}
+
+func setThreadFieldsWithRegistry(routerRoot, threadID string, set func(*Thread), load func(string, string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error) error {
 	return retryOnLostFenceErr(func() error {
-		reg, err := loadThreadRegistryOne(routerRoot, threadID)
+		reg, err := load(routerRoot, threadID)
 		if err != nil {
 			return err
 		}
@@ -712,7 +716,7 @@ func setThreadFields(routerRoot, threadID string, set func(*Thread)) error {
 				// removing only this line (retry still wired) reproduces the
 				// same 3/3 failure — this is the fix, not the retry alone.
 				t.LastSeenAt = time.Now().UTC()
-				return SaveThreadRegistry(routerRoot, reg)
+				return save(routerRoot, reg)
 			}
 		}
 		return fmt.Errorf("thread %s not found", threadID)
@@ -779,13 +783,13 @@ type consumerRun struct {
 
 type adoptedExitHeartbeatKey struct{}
 
-func publishWakeHeartbeat(ctx context.Context, root, thread string, update HeartbeatUpdate) error {
+func publishWakeHeartbeat(ctx context.Context, binding wakeLaneBinding, update HeartbeatUpdate) error {
 	if hook, ok := ctx.Value(adoptedExitHeartbeatKey{}).(func(HeartbeatUpdate) error); ok {
 		if err := hook(update); err != nil {
 			return err
 		}
 	}
-	_, err := Heartbeat(root, thread, update)
+	_, err := binding.heartbeat(update)
 	return err
 }
 
@@ -999,11 +1003,17 @@ func declaredAttendedLane(routerRoot, agentID string) bool {
 // PR #893 while the owner's interactive session never saw it. The attended
 // session wins; the worker resumes as soon as it is gone.
 func attendedSessionOwnsInbox(routerRoot, agentID, prefix string, depth int) bool {
+	return attendedSessionOwnsInboxWith(routerRoot, agentID, prefix, depth, func() bool {
+		return getAttendedLiveFn()(routerRoot, agentID)
+	})
+}
+
+func attendedSessionOwnsInboxWith(routerRoot, agentID, prefix string, depth int, attendedLive func() bool) bool {
 	if declaredAttendedLane(routerRoot, agentID) {
 		log.Printf("%s: dispatch held — lane is declared attended; a secondary consumer never overrides it (inbox depth %d)", prefix, depth)
 		return true
 	}
-	if !getAttendedLiveFn()(routerRoot, agentID) {
+	if !attendedLive() {
 		return false
 	}
 	log.Printf("%s: dispatch held — an attended session is live on this lane (inbox depth %d)", prefix, depth)
@@ -1121,7 +1131,10 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 	if rc.Resident {
 		return nil, fmt.Errorf("resident consumer is external and must not be spawned")
 	}
-	spawn := loginShellArgv(rc.Argv)
+	spawn := rc.Argv
+	if !rc.scopedStore {
+		spawn = loginShellArgv(spawn)
+	}
 	cmd := exec.Command(spawn[0], spawn[1:]...)
 	cmd.Dir = rc.Cwd
 	cmd.Env = rc.Env
@@ -1264,7 +1277,6 @@ func ApplyWakeLoopMemoryDiscipline() {
 }
 
 func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.Duration) error {
-	loadTasks := laneTaskLoader(ctx)
 	if interval <= 0 {
 		interval = DefaultWakeLoopInterval
 	}
@@ -1313,17 +1325,26 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	}
 	thr = bound
 	_ = os.Setenv("SIRSI_THREAD_ID", thr.ThreadID)
-	defer func() { _, _ = CloseThread(routerRoot, thr.ThreadID) }()
+	// Keep the single-lane adapter's bootstrap and store behavior. A shared
+	// launcher must supply a separately scoped store for each bound controller.
+	return runWakeController(ctx, wakeLaneBinding{root: routerRoot, thread: *thr}, interval)
+}
+
+func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interval time.Duration) error {
+	routerRoot, agentID := laneBinding.root, laneBinding.thread.AgentID
+	thr := &laneBinding.thread
+	loadTasks := laneTaskLoader(ctx)
+	defer func() { _, _ = laneBinding.closeThread() }()
 
 	// Resolve again only at a joined/scored idle boundary below. Never mutate
 	// a running child's argv, environment, thread binding, or answer grant.
-	consumer, answerRole, configErr := loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
+	consumer, answerRole, configErr := laneBinding.loadConsumer()
 	if configErr != nil {
 		log.Printf("wake-loop %s: WATCH-ONLY: %v", agentID, configErr)
 	}
 	if thr.AnswerRole != answerRole {
 		thr.AnswerRole = answerRole
-		if err := setThreadAnswerRole(routerRoot, thr.ThreadID, answerRole); err != nil {
+		if err := laneBinding.setAnswerRole(answerRole); err != nil {
 			log.Printf("wake-loop %s: could not record answer role: %v", agentID, err)
 		}
 	}
@@ -1348,7 +1369,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	capable := wakeLoopConsumerCapable(consumer, declaredAttendedLane(routerRoot, agentID))
 	if thr.ConsumerCapable != capable {
 		thr.ConsumerCapable = capable
-		if err := setThreadConsumerCapable(routerRoot, thr.ThreadID, capable); err != nil {
+		if err := laneBinding.setConsumerCapable(capable); err != nil {
 			log.Printf("wake-loop %s: could not record consumer capability: %v", agentID, err)
 		}
 	}
@@ -1380,7 +1401,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	defer tick.Stop()
 	// Default-OFF event-driven early wake (A27): nil unless SIRSI_WAKE_EVENT_TICK=1.
 	// It only shortens the final wait below; the ticker stays as the fallback.
-	events, stopEvents := startLoopWakeEvents(ctx, routerRoot, agentID, interval, os.Getenv(WakeEventTickEnv) == "1")
+	events, stopEvents := laneBinding.startEvents(ctx, interval, os.Getenv(WakeEventTickEnv) == "1")
 	defer stopEvents()
 	byEvent := false
 	log.Printf("wake-loop %s: started (thread=%s pid=%d interval=%s consumer=%v events=%v)",
@@ -1389,9 +1410,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 	lastTasks := 0
 	lastParked := 0
 	taskReadLogged := false
-	var acked ackedConverter
+	acked := ackedConverter{convert: laneBinding.convertItem}
 	lastBeat := time.Now()
-	holdAttended := cachedAttendedLive(attendedHoldTTL) // published hold label only; dispatch gates read live
+	holdAttended := cachedAttendedLiveWith(attendedHoldTTL, func(_, _ string) bool { return laneBinding.attendedLive() })
 	// The in-flight consumer, or nil. Completion — not elapsed time — is what
 	// authorizes the next dispatch.
 	//
@@ -1434,9 +1455,9 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// stale data — a surface reporting on a source nothing writes any more.
 		// This was a call site #315 missed while claiming every observer had been
 		// routed through the cutover-aware entry point.
-		items, lerr := OpenItems(routerRoot, agentID)
+		items, lerr := laneBinding.OpenItems()
 		// A dispatch and its progress accounting require a complete queue read.
-		tload, terr := loadTasks(routerRoot, agentID)
+		tload, terr := laneBinding.taskLoad(loadTasks)
 		var queueErr error
 		if lerr != nil {
 			queueErr = fmt.Errorf("inbox read failed: %w", lerr)
@@ -1493,7 +1514,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			lane.LastDetail = ""
 		}
 		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
-		if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{
+		if herr := publishWakeHeartbeat(ctx, laneBinding, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,
 		}); herr != nil {
@@ -1585,7 +1606,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			// An unreadable ledger is unknown, not no-progress: hold scoring (and so
 			// dispatch) exactly as an incomplete inbox read does, and retry next tick.
 			var lgErr error
-			if ledgerCur, lgErr = readLaneLedger(routerRoot, agentID, run.ledgerBase.since); lgErr != nil {
+			if ledgerCur, lgErr = laneBinding.readLedger(run.ledgerBase.since); lgErr != nil {
 				log.Printf("wake-loop %s: ledger read FAILED; exit not scored: %v", agentID, lgErr)
 				queueErr = lgErr
 			}
@@ -1611,7 +1632,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 			if providerErr != nil {
 				lane.LastOutcome, lane.LastOutcomeAt, lane.LastDetail = OutcomeProviderQuota, time.Now().UTC(), "provider refused work; durable quota hold write failed: "+providerErr.Error()
-				_, _ = Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{Status: ThreadStatusBlocked, Lane: &lane})
+				_, _ = laneBinding.heartbeat(HeartbeatUpdate{Status: ThreadStatusBlocked, Lane: &lane})
 				return fmt.Errorf("persist provider quota hold: %w", providerErr)
 			}
 			quotaBlocked = quotaBlocked || providerBlocked
@@ -1695,7 +1716,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				// Publish before retirement or replacement; on failure the next tick's
 				// ordinary heartbeat retries before either action is permitted.
 				lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
-				if herr := publishWakeHeartbeat(ctx, routerRoot, thr.ThreadID, HeartbeatUpdate{Status: status, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime}); herr != nil {
+				if herr := publishWakeHeartbeat(ctx, laneBinding, HeartbeatUpdate{Status: status, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime}); herr != nil {
 					log.Printf("wake-loop %s: adopted exit heartbeat FAILED; dispatch held: %v", agentID, herr)
 					if errors.Is(herr, ErrHeartbeatThreadUnavailable) {
 						return fmt.Errorf("wake-loop %s lost its observer registration: %w", agentID, herr)
@@ -1727,7 +1748,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// changed since it was quarantined: it gets exactly ONE trial dispatch
 		// (the gates below still apply; a no-progress trial re-quarantines it).
 		if !run.running() && scored && queueErr == nil {
-			consumer, answerRole, configErr = loadWakeConsumer(routerRoot, agentID, thr.ThreadID)
+			consumer, answerRole, configErr = laneBinding.loadConsumer()
 			// The drain rule watches DISPATCHABLE work (depth), not the shown depth:
 			// a lane quarantined on a stuck item that is now parked must be able to
 			// observe zero and earn a trial for new work. The parked count comes from
@@ -1750,20 +1771,20 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 			}
 			var publicationErr error
 			if thr.AnswerRole != answerRole {
-				publicationErr = setThreadAnswerRole(routerRoot, thr.ThreadID, answerRole)
+				publicationErr = laneBinding.setAnswerRole(answerRole)
 				if publicationErr == nil {
 					thr.AnswerRole = answerRole
 				}
 			}
 			if publicationErr == nil && thr.ConsumerCapable != capable {
-				publicationErr = setThreadConsumerCapable(routerRoot, thr.ThreadID, capable)
+				publicationErr = laneBinding.setConsumerCapable(capable)
 				if publicationErr == nil {
 					thr.ConsumerCapable = capable
 				}
 			}
 			lane.ConsumerDeclared = capable
 			if publicationErr == nil && configErr != nil {
-				_, publicationErr = Heartbeat(routerRoot, thr.ThreadID, HeartbeatUpdate{Status: ThreadStatusBlocked, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime})
+				_, publicationErr = laneBinding.heartbeat(HeartbeatUpdate{Status: ThreadStatusBlocked, LastError: &lastError, Lane: &lane, ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime})
 			}
 			if publicationErr != nil {
 				// A temporary registry write barrier holds dispatch just like the
@@ -1786,7 +1807,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 		// Every gate lives in dispatchGatesOpen (admission.go) — add new gates
 		// THERE, never inline here, so the informer shares them.
 		if gate := dispatchGatesOpen(dispatchGateInput{
-			RouterRoot: routerRoot, AgentID: agentID, ThreadID: thr.ThreadID,
+			RouterRoot: routerRoot, AgentID: agentID, ThreadID: thr.ThreadID, AttendedLive: laneBinding.attendedLive,
 			Depth: depth, InboxErr: queueErr, QuotaBlocked: quotaBlocked,
 			Consumer: consumer, Run: run, Scored: scored,
 			Fruitless: fruitless, NextDispatchAllowed: nextDispatchAllowed,
@@ -1797,7 +1818,7 @@ func RunWakeLoop(ctx context.Context, routerRoot, agentID string, interval time.
 				log.Printf("wake-loop %s: previous consumer (pid %d) exited with error: %v — last output: %s",
 					agentID, run.pid, run.err, run.tail)
 			}
-			baseLedger, baseErr := readLaneLedger(routerRoot, agentID, time.Now().Add(-laneLedgerWindow))
+			baseLedger, baseErr := laneBinding.readLedger(time.Now().Add(-laneLedgerWindow))
 			// Spawn through admission (adopt-or-spawn + marker publish under the
 			// per-agent flock) so a live informer consumer is adopted, never
 			// duplicated. A lock or marker-publish failure takes the

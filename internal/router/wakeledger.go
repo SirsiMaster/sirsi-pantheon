@@ -36,11 +36,16 @@ func readLaneLedger(routerRoot, agent string, since time.Time) (*laneLedger, err
 		return nil, fmt.Errorf("router: lane ledger: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	tasks, err := f.Store().ListTasks(agent)
+	return readLaneLedgerFromStore(f.Store(), agent, since)
+}
+
+func readLaneLedgerFromStore(store routerstore.Store, agent string, since time.Time) (*laneLedger, error) {
+	l := &laneLedger{since: since, tasks: map[string]routerstore.Task{}}
+	tasks, err := store.ListTasks(agent)
 	if err != nil {
 		return nil, fmt.Errorf("router: lane ledger tasks for %s: %w", agent, err)
 	}
-	events, err := f.Store().TaskLeaseEventsSince(agent, "", since.UTC().Format(time.RFC3339))
+	events, err := store.TaskLeaseEventsSince(agent, "", since.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("router: lane ledger yields for %s: %w", agent, err)
 	}

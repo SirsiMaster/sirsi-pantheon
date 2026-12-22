@@ -143,7 +143,7 @@ func TestWakeLoopDispatchGateChecksProgressAndCeiling(t *testing.T) {
 		t.Fatalf("read wake.go: %v", err)
 	}
 	body := string(src)
-	start := strings.Index(body, "func RunWakeLoop(")
+	start := strings.Index(body, "func runWakeController(")
 	if start < 0 {
 		t.Fatal("RunWakeLoop not found")
 	}
@@ -159,7 +159,7 @@ func TestWakeLoopDispatchGateChecksProgressAndCeiling(t *testing.T) {
 		}
 		return rest
 	}
-	fn := funcText("func RunWakeLoop(")
+	fn := funcText("func runWakeController(")
 
 	// rs-37 PR 1 moved the dispatch gates out of RunWakeLoop into
 	// dispatchGatesOpen (admission.go), so the gate clauses are scanned in both.

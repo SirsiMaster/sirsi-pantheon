@@ -111,3 +111,9 @@ It is registered in the thread census (A33) and recognised by pidfile as load-be
 - Ledger: `rs-34-router-body-loss-empty-guard`, `rs-35-a2a-contract-assessment`, `rs-36-ssa-sandbox-sync-never-operated`, `rs-37-adr065-router-owned-informer`
 - Router: `20260913-043215` (SHA's originating item), `20260913-063953` (assessment), `20260913-070742` (bundle notice)
 - Code: `internal/router/wake.go:912` (`RunWakeLoop`), `internal/routerstore/dispatch.go` (`notifyWaiters`/`ListenNotify`/`Wait`), `internal/routerstore/remote.go:412` (`RemoteStore.Wait`), `internal/router/registry.go:16` (`AgentConfig`)
+
+### Wake controller identity
+
+The resident wake controller accepts one persisted lane thread and its store at the controller boundary. It uses that store for inbox and task reads, thread publication, attended detection, progress sampling, acknowledged-item conversion, and event waits. The existing single-lane command still owns registration and bootstrap.
+
+Shared residency requires a separate scoped store and consumer authority for each lane. Qualify fault isolation before cutover, then run a 24-hour pilot on one low-traffic lane. Retire the incumbent only after dispatch by the successor is visible in an authoritative readback. Every lane retains its existing gates. The owner hold on #639 applies.
