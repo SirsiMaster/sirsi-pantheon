@@ -527,7 +527,7 @@ func readTaskFile(value string) (string, error) {
 	if !strings.HasPrefix(value, "@") || len(value) == 1 {
 		return "", fmt.Errorf("value must use @file syntax")
 	}
-	body, err := os.ReadFile(strings.TrimPrefix(value, "@"))
+	body, err := readBodyFile(strings.TrimPrefix(value, "@"))
 	if err != nil {
 		return "", err
 	}
