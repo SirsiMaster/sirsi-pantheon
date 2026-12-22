@@ -55,16 +55,10 @@ func (d *Darwin) MoveToTrash(path string) error {
 	if home, herr := os.UserHomeDir(); herr == nil {
 		trashDir := filepath.Join(home, ".Trash")
 		if mkErr := os.MkdirAll(trashDir, 0o700); mkErr == nil {
-			dest := filepath.Join(trashDir, filepath.Base(absPath))
-			if _, statErr := os.Lstat(dest); statErr == nil {
-				// Avoid clobbering an existing item of the same name in the Trash.
-				dest = filepath.Join(trashDir, filepath.Base(absPath)+" "+time.Now().Format("2006-01-02 15.04.05"))
-			}
-			if renErr := os.Rename(absPath, dest); renErr == nil {
-				return nil
-			} else {
+			if renErr := moveIntoTrash(absPath, trashDir); renErr != nil {
 				return fmt.Errorf("move %q to trash: %w", absPath, renErr)
 			}
+			return nil
 		}
 	}
 	return fmt.Errorf("trash unavailable for %q", absPath)
