@@ -44,6 +44,7 @@ ZERO_SHA="0000000000000000000000000000000000000000"
 NO_CONTENT_PUSH=true
 CONTENT_REFS=0
 PUSH_LOCAL_SHA=""
+PUSH_LOCAL_REF=""
 PUSH_REMOTE_SHA=""
 while read -r local_ref local_sha remote_ref remote_sha extra || [ -n "$local_ref$local_sha$remote_ref$remote_sha$extra" ]; do
     if [ -z "$local_ref" ] || [ -z "$local_sha" ] || [ -z "$remote_ref" ] || [ -z "$remote_sha" ] || [ -n "$extra" ] ||
@@ -65,6 +66,7 @@ while read -r local_ref local_sha remote_ref remote_sha extra || [ -n "$local_re
                 fi
                 NO_CONTENT_PUSH=false
                 PUSH_LOCAL_SHA="$local_sha"
+                PUSH_LOCAL_REF="$local_ref"
                 PUSH_REMOTE_SHA="$remote_sha"
             fi
             ;;
@@ -79,18 +81,6 @@ if [ "$NO_CONTENT_PUSH" = "true" ]; then
     exit 0
 fi
 
-# A shallow boundary can hide VERSION commits from an otherwise successful
-# history walk. Refuse content pushes until the repository is complete.
-if ! SHALLOW=$(git rev-parse --is-shallow-repository 2>/dev/null); then
-    echo "  ❌ Ma'at: cannot determine whether Git history is shallow; refusing push." >&2
-    exit 1
-fi
-case "$SHALLOW" in
-    false) ;;
-    true) echo "  ❌ Ma'at: shallow Git history cannot qualify a content push; unshallow the repository and retry." >&2; exit 1 ;;
-    *) echo "  ❌ Ma'at: invalid Git history completeness result; refusing push." >&2; exit 1 ;;
-esac
-
 if ! git cat-file -e "${PUSH_LOCAL_SHA}^{commit}" 2>/dev/null; then
     echo "  ❌ Ma'at: pushed commit is missing or invalid; fetch the required objects and retry." >&2
     exit 1
@@ -98,7 +88,7 @@ fi
 PUSH_COMMIT=$(git rev-parse --verify "${PUSH_LOCAL_SHA}^{commit}")
 CHECKOUT_COMMIT=$(git rev-parse --verify 'HEAD^{commit}')
 if [ "$PUSH_COMMIT" != "$CHECKOUT_COMMIT" ]; then
-    echo "  ❌ Ma'at: pushed commit is not checked out; check out that commit and push it separately." >&2
+    echo "  ❌ Ma'at: $PUSH_LOCAL_REF ($PUSH_LOCAL_SHA) is not checked out; run 'git worktree add --detach <dir> $PUSH_LOCAL_SHA' and push from there." >&2
     exit 1
 fi
 if [ "$PUSH_REMOTE_SHA" != "$ZERO_SHA" ] && ! [[ "$PUSH_REMOTE_SHA" =~ ^0+$ ]] &&
@@ -132,9 +122,28 @@ else
 fi
 
 if [ -z "$DIFF_BASE" ]; then
-    echo "  ❌ Ma'at: cannot determine a comparison base; fetch origin/main and retry." >&2
+    echo "  ❌ Ma'at: cannot determine a comparison base (no commit shared with origin/main); fetch origin/main, or recreate an orphan branch on top of it." >&2
     exit 1
 fi
+# A shallow boundary can hide VERSION commits from an otherwise successful
+# history walk. Refuse only when the pushed range reaches one; a shallow clone
+# whose boundaries all lie behind the base is complete for this push.
+if ! SHALLOW=$(git rev-parse --is-shallow-repository 2>/dev/null); then
+    echo "  ❌ Ma'at: cannot determine whether Git history is shallow; refusing push." >&2
+    exit 1
+fi
+case "$SHALLOW" in
+    false) ;;
+    true)
+        SHALLOW_FILE=$(git rev-parse --git-path shallow)
+        if [ ! -s "$SHALLOW_FILE" ] || ! RANGE=$(git rev-list "$DIFF_BASE..$PUSH_LOCAL_SHA") ||
+           grep -qFxf "$SHALLOW_FILE" <<<"$RANGE"; then
+            echo "  ❌ Ma'at: shallow Git history cannot qualify this push; run 'git fetch --unshallow' and retry." >&2
+            exit 1
+        fi
+        ;;
+    *) echo "  ❌ Ma'at: invalid Git history completeness result; refusing push." >&2; exit 1 ;;
+esac
 if ! CHANGED_GO_FILES=$(git diff --name-only "$DIFF_BASE" "$PUSH_LOCAL_SHA" -- '*.go'); then
     echo "  ❌ Ma'at: Go change detection failed; refusing push." >&2
     exit 1

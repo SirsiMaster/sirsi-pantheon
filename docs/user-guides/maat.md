@@ -162,8 +162,9 @@ Three depth tiers:
 
 The hook qualifies one content ref per push, using the checked-out commit. Push
 multiple branches separately and check out each commit before pushing it. Tag
-and deletion-only pushes keep their fast pass. Content pushes require complete
-Git history; unshallow the repository before retrying if the hook refuses it.
+and deletion-only pushes keep their fast pass. A shallow clone can push when the
+pushed range stops short of its shallow boundary; otherwise run
+`git fetch --unshallow` and retry.
 A VERSION change in the pushed history requires deep checks, even if a
 shallower `MAAT_DEPTH` was requested.
 

@@ -49,6 +49,7 @@ if [ "$1" = diff ] && [ "${FAIL_DIFF:-}" = 1 ]; then echo "injected diff failure
 if [ "$1" = diff ] && [ "${FAIL_DIFF:-}" = all ] && [ "$#" = 4 ]; then echo "injected all-files diff failure" >&2; exit 72; fi
 if [ "$1" = log ] && [ "${FAIL_HISTORY:-}" = 1 ]; then echo "injected history failure" >&2; exit 73; fi
 if [ "$1" = rev-parse ] && [ "${2:-}" = --is-shallow-repository ] && [ "${FAIL_SHALLOW:-}" = 1 ]; then exit 74; fi
+if [ "$1" = rev-parse ] && [ "${2:-}" = --is-shallow-repository ] && [ "${CLAIM_SHALLOW:-}" = 1 ]; then echo true; exit 0; fi
 exec "$TEST_GIT" "$@"
 ''')
         self.script('go', '#!/bin/sh\nprintf "go %s\\n" "$*" >> "$TEST_LOG"\nexit 0\n')
@@ -152,6 +153,43 @@ exec "$TEST_GIT" "$@"
         result = self.hook(self.line(self.version, self.base))
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('not checked out', result.stderr)
+
+    def shallow_clone(self, depth):
+        for n in range(3):
+            (self.repo / 'README').write_text(f'more {n}\n')
+            self.commit(f'more {n}')
+        shallow = self.root / 'shallow'
+        subprocess.run([REAL_GIT, 'clone', '-q', f'--depth={depth}', self.repo.as_uri(), str(shallow)],
+                       env=self.env, text=True, capture_output=True, check=True)
+        self.repo = shallow
+        (shallow / '.githooks').mkdir(exist_ok=True)
+        for name in ('pre-push', 'gate-lock.sh', 'gate-advise.sh'):
+            shutil.copy(ROOT / '.githooks' / name, shallow / '.githooks' / name)
+        self.assertEqual(self.git('rev-parse', '--is-shallow-repository').stdout.strip(), 'true')
+        return self.git('rev-parse', 'HEAD').stdout.strip()
+
+    def test_shallow_clone_with_complete_range_allowed(self):
+        head = self.shallow_clone(3)
+        base = self.git('rev-parse', 'HEAD~1').stdout.strip()
+        result = self.hook(self.line(head, base))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_shallow_clone_range_reaching_boundary_refused(self):
+        head = self.shallow_clone(2)
+        self.git('-c', 'protocol.file.allow=always', 'fetch', '-q', '--depth=1', 'origin', self.base)
+        result = self.hook(self.line(head, self.base))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('shallow Git history', result.stderr)
+
+    def test_shallow_without_a_boundary_list_refused(self):
+        data = self.line(self.head, self.version)
+        result = self.hook(data, CLAIM_SHALLOW='1')  # shallow file missing
+        self.assertIn('shallow Git history', result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        (self.repo / '.git' / 'shallow').write_text('')
+        result = self.hook(data, CLAIM_SHALLOW='1')  # shallow file empty
+        self.assertIn('shallow Git history', result.stderr)
+        self.assertNotEqual(result.returncode, 0)
 
     def test_unknown_history_completeness_refuses(self):
         result = self.hook(self.line(self.head, self.base), FAIL_SHALLOW='1')
