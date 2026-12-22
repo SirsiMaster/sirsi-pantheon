@@ -1854,33 +1854,23 @@ func (rl *Relay) recoverInflight() int {
 	return len(files)
 }
 
-// neverReachedService reports whether a forward error means the request
-// PROVABLY never reached the service — a connection could not be established
-// (dial refused, no route, DNS failure, dial/TLS-handshake timeout). Such a
-// request is NOT committed, so it is safe to HOLD in the outbox and re-forward
-// in order once the cloud is reachable (ADR-069: a message that cannot reach
-// the cloud is stored for future release, never dropped). A failure AFTER the
-// request was sent (response lost mid-flight) is deliberately NOT this: the
-// service may have committed, so that path stays OUTCOME UNKNOWN and is never
-// auto-retried. This is the safety hinge of the durable-outbox design — it is
-// method-agnostic because "never sent" means "never committed" for any verb.
+// neverReachedService is a legacy low-level matcher for dial, DNS and TLS
+// handshake causes. It can match a cause nested inside an ambiguous read/write
+// or joined error; by itself it is NOT proof that a mutation was unsent. Use
+// conservativeNeverReached for retry and outbox decisions. The separate
+// pooled pure-read path retains its existing use of this matcher.
 func neverReachedService(err error) bool {
 	if err == nil {
 		return false
 	}
-	// DNS resolution failed → never connected (no socket was ever opened).
+	// This matches DNS causes, including nested ones. The conservative wrapper
+	// first excludes outer read/write phases and competing joined causes.
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
 		return true
 	}
-	// A network op error is "never reached" ONLY when it occurred during the
-	// dial/connection-establishment phase (SSA #794, 2026-09-27). The phase is
-	// the safety hinge: a read/write-phase op error — EVEN one carrying
-	// ECONNREFUSED/ECONNRESET (a reset arriving mid-write after the socket was
-	// established) — happened after the request may already have crossed the
-	// service boundary, so it must stay OUTCOME UNKNOWN and is never auto-retried.
-	// The Go dialer wraps connect-time refusals as a dial-phase *net.OpError, so
-	// a genuine "connection refused before we sent anything" is caught here.
+	// Match a dial operation. The conservative wrapper rejects enclosing
+	// read/write operations before this legacy matcher sees nested causes.
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
 		return opErr.Op == "dial"
@@ -2149,7 +2139,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		resp, err = forwardClient.Do(httpReq)
 	}
 	// rs-30 SAFE re-dial (ADR-062 relay trust boundary): if the first attempt
-	// PROVABLY never reached the service (neverReachedService — a dial/DNS-phase
+	// PROVABLY never reached the service (conservativeNeverReached — a dial/DNS-phase
 	// failure, the shape a dropped half-open connection surfaces once it is
 	// re-dialed), the request was not committed, so ONE retry on a fresh
 	// connection cannot double-commit. Drop any idle pooled connection first
@@ -2157,7 +2147,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	// then re-send once. This turns a transient dial blip (Cloud Run instance
 	// rotation, a momentarily half-open peer) into an immediate success instead
 	// of a 30s+ outbox round-trip that would strand a network-less codex sandbox.
-	// CRITICAL: the retry is gated on neverReachedService — a post-send failure
+	// CRITICAL: the retry is gated on conservativeNeverReached — a post-send failure
 	// (response lost mid-flight) is NEVER retried here; it falls through to the
 	// OUTCOME-UNKNOWN branch below, the exact discipline the durable outbox uses.
 	neverReached := conservativeNeverReached
