@@ -577,6 +577,31 @@ func pruneSessionCache(dir string, maxAge time.Duration) {
 // (used when the service reports it unknown or revoked).
 func (rs *RemoteStore) dropSession() {
 	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.dropSessionLocked()
+}
+
+// dropSessionIfCurrent ignores a delayed rejection for a session another call
+// has already replaced. Only the session used for this request may be dropped.
+func (rs *RemoteStore) dropSessionIfCurrent(id string) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if id == "" {
+		return
+	}
+	if rs.session.ID == "" {
+		// A cache load or mint may be in flight. Preserve the existing epoch
+		// fence without deleting a cache that another process could own.
+		rs.sessionEpoch++
+		return
+	}
+	if rs.session.ID != id {
+		return
+	}
+	rs.dropSessionLocked()
+}
+
+func (rs *RemoteStore) dropSessionLocked() {
 	rs.session = Session{}
 	rs.sessionEpoch++
 	if rs.sessionDir != "" {
@@ -584,7 +609,6 @@ func (rs *RemoteStore) dropSession() {
 			_ = os.Remove(path)
 		}
 	}
-	rs.mu.Unlock()
 }
 
 func (rs *RemoteStore) nonce() string {
@@ -640,7 +664,7 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 	err = rs.do(ctx, method, args, &sess, outs...)
 	if errors.Is(err, ErrSessionUnknown) || errors.Is(err, ErrSessionRevoked) {
 		// One re-mint, then surface the error: a revoked runtime keeps failing.
-		rs.dropSession()
+		rs.dropSessionIfCurrent(sess.ID)
 		if sess2, e := rs.ensureSession(ctx); e == nil {
 			return rs.do(ctx, method, args, &sess2, outs...)
 		}
