@@ -37,6 +37,9 @@ func (r *gitRepoRule) Category() jackal.Category { return jackal.CategoryDev }
 func (r *gitRepoRule) Description() string       { return r.description }
 func (r *gitRepoRule) Platforms() []string       { return r.platforms }
 
+// TrashCompatible identifies Git rules whose cleanup is a normal file move.
+func (r *gitRepoRule) TrashCompatible() bool { return r.cleanFn == nil }
+
 func (r *gitRepoRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]jackal.Finding, error) {
 	var findings []jackal.Finding
 	homeDir := opts.HomeDir
@@ -58,9 +61,19 @@ func (r *gitRepoRule) Scan(ctx context.Context, opts jackal.ScanOptions) ([]jack
 }
 
 func (r *gitRepoRule) Clean(ctx context.Context, findings []jackal.Finding, opts jackal.CleanOptions) (*jackal.CleanResult, error) {
+	if !opts.DryRun && !opts.Confirm {
+		return nil, fmt.Errorf("clean requires either --dry-run or --confirm flag")
+	}
 	result := &jackal.CleanResult{}
 	for _, f := range findings {
 		if r.cleanFn != nil {
+			// Git maintenance and ref updates are not Trash operations. Never
+			// run them under an option that promises reversible file removal.
+			if opts.UseTrash {
+				result.Skipped++
+				result.Errors = append(result.Errors, fmt.Errorf("git maintenance cannot use Trash"))
+				continue
+			}
 			freed, err := r.cleanFn(ctx, f, opts.DryRun)
 			if err != nil {
 				result.Skipped++
