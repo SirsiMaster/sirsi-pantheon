@@ -38,6 +38,11 @@ var repoRoot string
 var testStoreDB string
 
 func TestMain(m *testing.M) {
+	// This exact subprocess exercises root Cobra dispatch with an isolated HOME.
+	// It needs neither the integration binary nor the normal test-store setup.
+	if os.Getenv("PANTHEON_GEMMA_STATUS_FIXTURE") == "1" && len(os.Args) == 2 && os.Args[1] == "-test.run=^TestGemmaStatusActualRootJSON$" {
+		os.Exit(m.Run())
+	}
 	// TestSubmitCommandExitCode (maatsubmit_test.go) re-executes this same
 	// compiled test binary as a subprocess to observe a real os.Exit, via
 	// MAAT_SUBMIT_HELPER=1 — it calls maatSubmitCmd.RunE in-process and never

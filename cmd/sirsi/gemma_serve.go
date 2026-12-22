@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -62,6 +64,24 @@ func init() {
 	gemmaServeCmd.Flags().IntVar(&gemmaServePort, "port", gemmaServerDefaultPort, "Local SNE port")
 	gemmaServeCmd.Flags().IntVar(&gemmaServeConcurrency, "concurrency", 0, "Deprecated: SNE profile owns concurrency")
 	gemmaCmd.AddCommand(gemmaServeCmd)
+	gemmaCmd.AddCommand(newGemmaStatusCmd(func(cmd *cobra.Command) error {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return fmt.Errorf("gemma status: home directory unavailable")
+		}
+		return gemmaServeStatus(cmd.OutOrStdout(), home, JsonOutput, false)
+	}))
+}
+
+// A distinct subcommand prevents the documented status request from being sent
+// as a prompt to the selected inference backend.
+func newGemmaStatusCmd(status func(*cobra.Command) error) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Inspect the native SNE service status",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return status(cmd) },
+	}
 }
 
 func gemmaPidPath(home string) string       { return filepath.Join(home, ".sirsi/gemma-server.pid") }
@@ -87,17 +107,7 @@ func runGemmaServe(cmd *cobra.Command, args []string) error {
 	case gemmaServeStop:
 		return gemmaServerStop(home)
 	case gemmaServeStatusFlag:
-		if setup.GemmaBrokerQuarantined() {
-			fmt.Printf("SNE local inference: QUARANTINED at %s. Restore only an accepted candidate with `sirsi gemma serve --restore`.\n", setup.GemmaBrokerQuarantinePath())
-			return nil
-		}
-		if base := gemmaServerBase(home); base != "" {
-			fmt.Printf("SNE local inference: WARM at %s.\n", base)
-			liveness.SyncGemmaPidFile(home)
-		} else {
-			fmt.Println("SNE local inference: unavailable. Start it: sirsi gemma serve")
-		}
-		return nil
+		return gemmaServeStatus(cmd.OutOrStdout(), home, JsonOutput, true)
 	default:
 		if setup.GemmaBrokerQuarantined() {
 			return fmt.Errorf("SNE is intentionally quarantined — use `sirsi gemma serve --restore` only after candidate acceptance")
@@ -113,6 +123,96 @@ func runGemmaServe(cmd *cobra.Command, args []string) error {
 		}
 		return gemmaAwaitWarm(home)
 	}
+}
+
+type gemmaServiceStatus struct {
+	State          string `json:"state"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	QuarantinePath string `json:"quarantine_path,omitempty"`
+	PIDSync        string `json:"pid_sync,omitempty"`
+	CandidateScope string `json:"candidate_scope,omitempty"`
+}
+
+func gemmaServeStatus(w io.Writer, home string, asJSON, syncPID bool) error {
+	present, path, err := gemmaStatusMarker(home)
+	return gemmaServeStatusWith(w, home, asJSON, syncPID, present, path, err, gemmaStatusServerBase, liveness.SyncGemmaPidFile)
+}
+
+func gemmaStatusMarker(home string) (bool, string, error) {
+	path := filepath.Join(home, "Library", "LaunchAgents", setup.GemmaBrokerLabel+".plist.quarantined")
+	st, err := os.Lstat(path)
+	present := err == nil
+	if err == nil && !st.Mode().IsRegular() {
+		err = errors.New("quarantine marker is not a regular file")
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return present, path, err
+}
+
+func gemmaServeStatusWith(w io.Writer, home string, asJSON, syncPID, quarantined bool, quarantinePath string, markerErr error, findBase func(string) string, sync func(string)) error {
+	status := gemmaServiceStatus{State: "no_http_200", CandidateScope: "saved_broker_port_if_valid_then_default_v1_models"}
+	if markerErr != nil {
+		status.State, status.QuarantinePath, status.CandidateScope = "quarantine_marker_unknown", quarantinePath, ""
+	} else if quarantined {
+		status.State, status.QuarantinePath = "quarantine_marker_present", quarantinePath
+		status.CandidateScope = ""
+	} else if base := findBase(home); base != "" {
+		status.State, status.Endpoint = "endpoint_responding", base
+		if syncPID {
+			sync(home)
+			status.PIDSync = "attempted_best_effort"
+		}
+	}
+	if asJSON {
+		return json.NewEncoder(w).Encode(status)
+	}
+	switch status.State {
+	case "quarantine_marker_unknown":
+		_, err := fmt.Fprintf(w, "Could not inspect the SNE quarantine marker at %s; endpoint was not checked.\n", status.QuarantinePath)
+		return err
+	case "quarantine_marker_present":
+		_, err := fmt.Fprintf(w, "SNE quarantine marker present at %s; process state was not checked. Restore only an accepted candidate with `sirsi gemma serve --restore`.\n", status.QuarantinePath)
+		return err
+	case "endpoint_responding":
+		_, err := fmt.Fprintf(w, "Local endpoint %s returned HTTP 200 from /v1/models; process identity, model and inference readiness were not verified.\n", status.Endpoint)
+		return err
+	default:
+		_, err := fmt.Fprintln(w, "No HTTP 200 from /v1/models on the checked local broker candidates (saved port if valid, then default).")
+		return err
+	}
+}
+
+// Status probes only loopback and never follows redirects, so a response from a
+// different host or path cannot be attributed to the selected local endpoint.
+func gemmaStatusServerBase(home string) string {
+	return gemmaStatusServerBaseWith(home, gemmaStatusPing)
+}
+
+func gemmaStatusPing(base string) bool {
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(base + "/v1/models")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func gemmaStatusServerBaseWith(home string, ping func(string) bool) string {
+	if b, err := os.ReadFile(gemmaPortPath(home)); err == nil {
+		if port, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && port > 0 && port <= 65535 {
+			if base := fmt.Sprintf("http://127.0.0.1:%d", port); ping(base) {
+				return base
+			}
+		}
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", gemmaServerDefaultPort)
+	if ping(base) {
+		return base
+	}
+	return ""
 }
 
 var gemmaLaunchctl = func(args ...string) error {
