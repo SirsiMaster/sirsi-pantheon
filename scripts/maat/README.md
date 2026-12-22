@@ -70,6 +70,17 @@ release qualification, or inclusion of later fixes. Existing v164/v165 tags
 contain their own earlier selector and source; they are not changed by this
 snapshot. The signature, host, ownership and installed-hash checks remain separate.
 
+## Local scope and another agent's quiet window (warn-first)
+
+Local scope never consults the scheduler, so it cannot defer for a booking. Before
+admission it reads `sirsi maat should-defer <host> --json`; if another agent holds an
+active quiet/loaded booking it prints one `Ma'at: quiet window active on <host> (held by
+<agent> until <HH:MMZ>, booking <id>) ...` line to stderr, records it as
+`quiet_window_notice` in the run's `terminal.json`, and runs anyway. An unreadable
+reader fails open ("could not check"). `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` (default off;
+enabling it is an owner decision, owner rule 2026-12-19: new build rules warn first)
+refuses such runs with exit 78. The frozen `release-snapshots/` copy is not edited.
+
 ## Registry snapshot continuity (Oct19)
 
 The CLI compares thread payloads at save time using its own decoded schema, not raw
