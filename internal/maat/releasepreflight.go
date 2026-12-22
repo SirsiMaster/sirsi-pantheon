@@ -109,8 +109,17 @@ var releaseContractRequirements = []releaseContractRequirement{
 	{
 		// Presence checks do not establish workflow ordering or execution.
 		ID: "tag-workflow-main-ancestry", Path: ".github/workflows/release.yml",
-		Needles: []string{`      - name: Verify release commit is on main`, `bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`},
-		Hint:    "Restore the tag workflow's source ancestry check; this preflight does not establish execution or protect an altered workflow.",
+		Needles: []string{
+			`      - name: Verify release commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+			`      - name: Verify native attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+			`      - name: Verify cask attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+			`      - name: Verify npm attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+		},
+		Hint: "Restore the tag workflow's source ancestry check; this preflight does not establish execution or protect an altered workflow.",
 	},
 	{
 		ID: "tag-main-ancestry-helper", Path: "scripts/check-release-main-ancestry.sh",

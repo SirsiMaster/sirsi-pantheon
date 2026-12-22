@@ -211,7 +211,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		// provenance review while the negative contract controls remain in force.
 		// The ancestry candidate adds a prerequisite workflow check and helper;
 		// pins attest reviewed source bytes, not execution or publication.
-		".github/workflows/release.yml":          "9500a91013494fe68735a02ade9b9ca5bb0c637d9fc19f20a05026bb22111b1f",
+		".github/workflows/release.yml":          "a0a73ec075df22b93cdf48a14d28514a608c99192c4d2408b4a6032151579c6d",
 		"scripts/check-release-main-ancestry.sh": "01a2d82200fe53eaca3b3a75d08f0360473c6b9add55c718f2776441e4780663",
 		"scripts/prepare-cask-cli.py":            "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
 		"scripts/release-custody.py":             "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
@@ -268,7 +268,14 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"publication-app-ticket", "scripts/publish-release-assets.py", `["/usr/bin/xcrun", "stapler", "validate", str(app)]`, "publication-app-ticket"},
 		{"remote-return-identity", "tools/signing/sirsi-sign", `[ $vok = 1 ] ||`, "delegated-signing-return-verification"},
 		{"delegated-client", ".github/workflows/release.yml", `      - name: Select delegated signing client`, "delegated-workflow-signing"},
-		{"main-ancestry-workflow", ".github/workflows/release.yml", `bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
+		{"main-ancestry-workflow", ".github/workflows/release.yml", `      - name: Verify release commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
+		{"native-attempt-ancestry", ".github/workflows/release.yml", `      - name: Verify native attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
+		{"cask-attempt-ancestry", ".github/workflows/release.yml", `      - name: Verify cask attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
+		{"npm-attempt-ancestry", ".github/workflows/release.yml", `      - name: Verify npm attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`, "tag-workflow-main-ancestry"},
 		{"main-ancestry-helper", "scripts/check-release-main-ancestry.sh", `git merge-base --is-ancestor "$event" "$main"`, "tag-main-ancestry-helper"},
 		{"delegated-enforced", ".github/workflows/release.yml", `[[ "${PANTHEON_SIGNING_EXECUTION:-}" == remote-service ]] ||`, "delegated-workflow-signing"},
 		{"modcache-env", ".github/workflows/release.yml", `      - name: Use release-only module cache`, "delegated-workflow-signing"},
@@ -300,7 +307,9 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 			replacement := "REMOVED_CONTROL"
 			// Keep the older generic command-presence check intact while
 			// independently removing the verified-CLI binding.
-			if tc.name == "cask-render" {
+			if strings.HasSuffix(tc.name, "-ancestry") || tc.name == "main-ancestry-workflow" {
+				replacement = strings.Replace(tc.control, "bash scripts/check-release-main-ancestry.sh", "echo REMOVED", 1)
+			} else if tc.name == "cask-render" {
 				replacement = "REMOVED_CONTROL cask-release render"
 			} else if tc.name == "cask-verify" {
 				replacement = "REMOVED_CONTROL cask-release verify"

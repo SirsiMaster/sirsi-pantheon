@@ -91,6 +91,11 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify native attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
 
       - name: Verify native menubar release contract
         run: bash scripts/verify-menubar-release-contract.sh
@@ -348,6 +353,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Verify cask attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
 
       - name: Download same-run release custody
         uses: actions/download-artifact@v4
@@ -438,6 +447,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify npm attempt commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

@@ -1,5 +1,6 @@
 """Exercise the real ancestry check using local disposable Git repositories."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -116,6 +117,74 @@ class ReleaseAncestry(unittest.TestCase):
         self.assertIn('    needs: release\n', workflow)
         self.assertLess(workflow.index('bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"'),
                         workflow.index('scripts/reserve-release-draft.py'))
+
+    def assert_attempt_guard(self, workflow, job, following_job, side_effect, label, checkout, needs, effect_conditions):
+        start = workflow.index('  ' + job + ':\n')
+        end = workflow.index('  ' + following_job + ':\n', start) if following_job else len(workflow)
+        section = workflow[start:end]
+        def step(marker):
+            self.assertIn(marker, section, job)
+            at = section.index(marker)
+            following = section.find('\n      - ', at + len(marker))
+            return section[at:following if following >= 0 else len(section)].rstrip()
+        guard = '      - name: ' + label + '\n        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"'
+        self.assertEqual(step('      - name: ' + label + '\n'), guard, job)
+        self.assertEqual(step(checkout.split('\n', 1)[0] + '\n'), checkout, job)
+        self.assertEqual(len(re.findall(r'(?m)^[ \t]*(?:-[ \t]*)?uses:[ \t]*actions/checkout@', section)), 1, job)
+        if needs:
+            self.assertIn('    needs: ' + needs + '\n', section[:section.index('    steps:')], job)
+        self.assertLess(section.index(checkout), section.index(guard))
+        self.assertLess(section.index(guard), section.index(side_effect))
+        for step_name, expected in effect_conditions:
+            body = step('      - name: ' + step_name + '\n')
+            conditions = re.findall(r'(?m)^        if:\s*(.*)$', body)
+            self.assertEqual(conditions, expected, step_name)
+
+    def test_each_publication_job_checks_its_own_attempt(self):
+        workflow = (SCRIPT.parent.parent / '.github/workflows/release.yml').read_text()
+        named_checkout = '      - name: Checkout\n        uses: actions/checkout@v4\n        with:\n          fetch-depth: 0'
+        cask_checkout = '      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.ref }}\n          fetch-depth: 0'
+        for job, following, effect, label, checkout, needs, effects in [
+            ('release', 'menubar', 'bash scripts/ci-private-sdk.sh go build ./cmd/sirsi', 'Verify release commit is on main', named_checkout, None, [('Verify portable engine sources compile', [])]),
+            ('menubar', 'bump-cask', 'scripts/reserve-release-draft.py', 'Verify native attempt commit is on main', named_checkout, 'release', [('Reserve exact source-bound release draft', ['github.run_attempt == 1']), ('Build + sign + notarize DMG and PKG (arm64 — Apple silicon)', ['github.run_attempt == 1']), ('Stage draft and verify exact signed release assets before publication', [])]),
+            ('bump-cask', 'publish-npm', '-X PUT', 'Verify cask attempt commit is on main', cask_checkout, 'menubar', [('Publish and read back Casks/sirsi-pantheon.rb in homebrew-tools', [])]),
+            ('publish-npm', None, 'npm publish --provenance', 'Verify npm attempt commit is on main', named_checkout, 'release', [('Publish thoth-init (skip if this version is already on npm)', [])]),
+        ]:
+            with self.subTest(job=job):
+                args = (job, following, effect, label, checkout, needs, effects)
+                self.assert_attempt_guard(workflow, *args)
+                guard = '      - name: ' + label + '\n        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"'
+                for changed in [
+                    guard.replace('run: bash', 'run: echo removed # bash'),
+                    guard + '\n        if: ${{ false }}',
+                    guard + '\n        continue-on-error: true',
+                    guard.replace('        run:', '        # run:'),
+                    guard + '\n      - uses: actions/checkout@v4',
+                ]:
+                    with self.assertRaises(AssertionError):
+                        self.assert_attempt_guard(workflow.replace(guard, changed, 1), *args)
+                start = workflow.index('  ' + job + ':\n')
+                end = workflow.index('  ' + following + ':\n', start) if following else len(workflow)
+                section = workflow[start:end]
+                for changed in [checkout.replace('          fetch-depth: 0', '          fetch-depth: 1'),
+                                checkout + '\n          ref: refs/heads/main']:
+                    mutant = workflow[:start] + section.replace(checkout, changed, 1) + workflow[end:]
+                    with self.assertRaises(AssertionError):
+                        self.assert_attempt_guard(mutant, *args)
+                if job == 'bump-cask':
+                    changed = checkout.replace('ref: ${{ github.ref }}', 'ref: refs/heads/main')
+                    mutant = workflow[:start] + section.replace(checkout, changed, 1) + workflow[end:]
+                    with self.assertRaises(AssertionError):
+                        self.assert_attempt_guard(mutant, *args)
+                if needs:
+                    mutant = workflow[:start] + section.replace('    needs: ' + needs, '    needs: wrong', 1) + workflow[end:]
+                    with self.assertRaises(AssertionError):
+                        self.assert_attempt_guard(mutant, *args)
+                for step_name, _ in effects:
+                    marker = '      - name: ' + step_name + '\n'
+                    mutant = workflow.replace(marker, marker + '        if: always()\n', 1)
+                    with self.assertRaises(AssertionError):
+                        self.assert_attempt_guard(mutant, *args)
 
     def test_gate_precedes_testflight_deployment(self):
         workflow = (SCRIPT.parent.parent / '.github/workflows/ios.yml').read_text()
