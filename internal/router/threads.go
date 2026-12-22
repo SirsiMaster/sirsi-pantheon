@@ -830,7 +830,7 @@ type ReleaseOutcomeError struct {
 var ErrReleaseOutcomeUnknown = errors.New("thread release outcome unknown")
 
 func (e *ReleaseOutcomeError) Error() string {
-	return fmt.Sprintf("thread %q release failed; the write may have applied or may be delivered later; reconcile the original request's custody and terminal outcome before relying on a record read or retrying: %v", e.threadID, e.err)
+	return fmt.Sprintf("thread %q release failed; the write may have applied or may be delivered later; do not retry or rely on a record read until the original request can no longer be delivered and its outcome is reconciled; if that cannot be established, retain the unknown outcome: %v", e.threadID, e.err)
 }
 
 func (e *ReleaseOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
