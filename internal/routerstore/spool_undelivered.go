@@ -20,7 +20,8 @@ const (
 	noticeTextMax  = 120            // recipient/title are printed by the lane CLI
 )
 
-// UndeliveredNotice describes one held request the service refused on retry.
+// UndeliveredNotice describes one held request the service refused on retry,
+// or (Unknown, Status 0) one whose outcome on retry could not be established.
 type UndeliveredNotice struct {
 	ID     string    `json:"id"`
 	Method string    `json:"method"`
@@ -28,6 +29,9 @@ type UndeliveredNotice struct {
 	Status int       `json:"status"`
 	To     string    `json:"to,omitempty"`    // SendGuarded only
 	Title  string    `json:"title,omitempty"` // SendGuarded only
+	// Unknown notices are published as "unconfirmed", never "undelivered": an
+	// older lane CLI would print them as NOT delivered.
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 // cleanNoticeText strips control and format characters (a terminal could act on
@@ -52,12 +56,13 @@ func (rl *Relay) clock() time.Time {
 	return time.Now()
 }
 
-// recordUndelivered remembers that a held request was refused. Callers run it
-// only AFTER the envelope is parked in failed/ (crash order: a crash between the
-// two loses the notice, never invents one). The lane's live notices are then
+// recordUndelivered remembers that a held request was refused, or with status 0
+// that its outcome is unknown. Callers run it only AFTER trying to park the
+// envelope in failed/ (crash order: a crash between the two loses the notice,
+// never invents one). The lane's live notices are then
 // saved to disk (spool_undelivered_store.go); a failed save is logged only.
 func (rl *Relay) recordUndelivered(agent, id string, req spoolRequest, status int) {
-	n := UndeliveredNotice{ID: cleanNoticeText(id), Method: cleanNoticeText(req.Method), At: rl.clock().UTC(), Status: status}
+	n := UndeliveredNotice{ID: cleanNoticeText(id), Method: cleanNoticeText(req.Method), At: rl.clock().UTC(), Status: status, Unknown: status == 0}
 	if req.Method == "SendGuarded" {
 		var w wireRequest
 		var a struct{ To, Title string }
@@ -143,19 +148,36 @@ func TakeUndeliveredNotices() []UndeliveredNotice {
 
 // FormatUndelivered renders the warning the lane CLI prints to stderr.
 func FormatUndelivered(ns []UndeliveredNotice) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "⚠ %d message(s) from this lane were NOT delivered (the router was unreachable and the request expired):\n", len(ns))
+	var refused, unknown []UndeliveredNotice
 	for _, n := range ns {
-		fmt.Fprintf(&b, "  %s %s", n.At.Local().Format("2006-01-02 15:04"), n.Method)
-		if n.To != "" || n.Title != "" {
-			fmt.Fprintf(&b, " to %s %q", n.To, n.Title)
+		if n.Unknown {
+			unknown = append(unknown, n)
+		} else {
+			refused = append(refused, n)
 		}
-		fmt.Fprintf(&b, " (id %s)", n.ID)
-		if n.Status != 0 {
-			fmt.Fprintf(&b, " refused with HTTP %d", n.Status)
-		}
-		b.WriteString("\n")
 	}
-	b.WriteString("Check, then send again.\n")
+	var b strings.Builder
+	section := func(head, tail string, list []UndeliveredNotice) {
+		if len(list) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, head, len(list))
+		for _, n := range list {
+			fmt.Fprintf(&b, "  %s %s", n.At.Local().Format("2006-01-02 15:04"), n.Method)
+			if n.To != "" || n.Title != "" {
+				fmt.Fprintf(&b, " to %s %q", n.To, n.Title)
+			}
+			fmt.Fprintf(&b, " (id %s)", n.ID)
+			if n.Status != 0 {
+				fmt.Fprintf(&b, " refused with HTTP %d", n.Status)
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString(tail)
+	}
+	section("⚠ %d message(s) from this lane were NOT delivered (the router was unreachable and the request expired):\n",
+		"Check, then send again.\n", refused)
+	section("⚠ %d message(s) from this lane have an UNKNOWN outcome: each may or may not have arrived.\n",
+		"Check before sending again.\n", unknown)
 	return b.String()
 }

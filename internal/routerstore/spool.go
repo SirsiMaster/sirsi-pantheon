@@ -313,6 +313,7 @@ type spoolResponse struct {
 	// Undelivered carries THIS lane's own refused-held-write notices (optional;
 	// old clients ignore it, old relays never set it).
 	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
+	Unconfirmed    []UndeliveredNotice `json:"unconfirmed,omitempty"` // outcome unknown
 	outcomeUnknown bool
 	unsentRead     string // method name of a pure read that provably never reached the service
 	unsentClaim    string // lease claim that provably never reached the service
@@ -546,6 +547,7 @@ func (t *spoolTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 			rootTransferred = true
 			NoteUndelivered(sr.Undelivered)
+			NoteUndelivered(sr.Unconfirmed)
 			return &http.Response{StatusCode: sr.Status, Status: http.StatusText(sr.Status), Header: http.Header{"Content-Type": {"application/json"}},
 				Body: &spoolResponseBody{root: root, path: resPath, reader: bytes.NewReader(sr.Body)}, ContentLength: int64(len(sr.Body)), Request: r}, nil
 		}
@@ -1753,6 +1755,9 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.settlementFailed.Store(true)
 			rl.Log.Error("relay: could not park unknown outbox outcome; retained inflight and refused retry", "agent", agent, "id", id, "err", parkErr)
 		}
+		// The sender was told QUEUED_FOR_RETRY and nothing else will reach it.
+		// Recorded even if parking failed: recoverInflight adds no second notice.
+		rl.recordUndelivered(agent, id, held, 0)
 		return outboxUnknown
 	case sr.Status >= 200 && sr.Status < 300:
 		if !rl.removeSettledInflight(inflight) {
@@ -1880,9 +1885,15 @@ func (rl *Relay) publish(agent, id string, sr spoolResponse) error {
 	resPath := filepath.Join(rl.Spool, agent, "res", id+".json")
 	// Only this lane's notices, and never on a response near the size ceiling.
 	if len(sr.Body) < spoolMaxResponse/2 {
-		sr.Undelivered = rl.noticesFor(agent)
+		for _, n := range rl.noticesFor(agent) {
+			if n.Unknown {
+				sr.Unconfirmed = append(sr.Unconfirmed, n)
+			} else {
+				sr.Undelivered = append(sr.Undelivered, n)
+			}
+		}
 	}
-	if len(sr.Undelivered) > 0 {
+	if len(sr.Undelivered)+len(sr.Unconfirmed) > 0 {
 		sr.Read = false // notices ride this file: reading it is custody, not a no-op
 	}
 	if sr.gzipOK && len(sr.Body) > spoolGzipMin && os.Getenv(EnvRelayGzip) != "0" {
