@@ -7,7 +7,7 @@
 - Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
 - On recognized hosts, warn when the local reader reports another lane's deferring current booking; enforcement remains opt-in and reader failures fail open.
 - The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
-- `sirsi router pull <agent>` prints one `Also live as <agent>: ...` line when other active threads share the agent id, and `sirsi maat reserve` prints one `Also holding as <holder>: ...` line when the holder has other active reservations. Inform only: lookups fail silently and never change output otherwise or the exit code.
+- In human-readable output, `sirsi router pull <agent>` and successful non-queued `sirsi maat reserve` calls may show other recently live threads or active reservations with the same ID. Lookups are best-effort; when the caller's thread cannot be identified, it may appear in the thread list. This is informational and does not change exit codes.
 
 ## 2026-12-21 — v0.24.219 release candidate
 
