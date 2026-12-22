@@ -1,1 +1,0 @@
-- Router: a `router:` completion receipt also ties to a manual task whose short id is the tail of the answered request id (after a "-", at least 12 characters), still only when the request was addressed to the completing lane. Refs: PANTHEON_RULES.md A35, #1839.
