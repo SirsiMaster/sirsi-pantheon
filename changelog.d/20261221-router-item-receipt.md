@@ -1,0 +1,4 @@
+### Added — `router:<item-id>` completion receipt for delivered read-only reviews
+`sirsi router task complete --receipt` takes a fifth kind, `router:<item-id>`, for reviews whose request forbids any admission or execution, so nothing exists to point at except the verdict delivered as a router response. The router refuses unless the item exists, is from the completing agent, is delivered (a `RESPONSE:` decision, or a closed item; not a dead letter or a plain open request) and is tied to the task: it names the request converted into that task, or is addressed to the task's `commissioned_by` requester. `recheck-receipts` re-verifies these too. It proves delivery, not that the verdict is right. A router service redeploy is needed for the cloud path.
+
+Refs: ADR-057, owner decision 2026-11-02 "Router-checked receipt"
