@@ -75,3 +75,14 @@ var notPureReads = map[string]bool{
 
 // isPureRead reports whether the relay may refuse to queue method.
 func isPureRead(method string) bool { return pureReads[method] }
+
+// leaseClaims produce a time-limited capability that must reach the waiting
+// caller. A provably unsent claim is not safe to replay after that caller has
+// been told the operation is merely queued.
+var leaseClaims = map[string]bool{
+	"ClaimItem": true, "ClaimNext": true,
+	"ClaimTask": true, "ClaimNextTask": true, "ResumeTaskClaim": true,
+	"ClaimWakeEvent": true, "ClaimWakeEventFor": true,
+}
+
+func isLeaseClaim(method string) bool { return leaseClaims[method] }

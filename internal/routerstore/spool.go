@@ -314,6 +314,7 @@ type spoolResponse struct {
 	Undelivered    []UndeliveredNotice `json:"undelivered,omitempty"`
 	outcomeUnknown bool
 	unsentRead     string // method name of a pure read that provably never reached the service
+	unsentClaim    string // lease claim that provably never reached the service
 	gzipOK         bool   // the request carried the Gzip mark (set by forward only; never guessed)
 }
 
@@ -1393,6 +1394,10 @@ func (rl *Relay) handleOne(ctx context.Context, agent, f string) bool {
 	}
 	rl.handled.Add(1)
 	sr := rl.forward(agent, id, inflight)
+	if sr.Status == statusHoldForRetry && sr.unsentClaim != "" {
+		body, _ := json.Marshal(wireResponse{Error: &wireError{Name: "relay", Message: "relay: " + sr.unsentClaim + " unavailable; service not reached, claim not sent and not queued; retry when available"}})
+		sr = spoolResponse{Status: http.StatusServiceUnavailable, Body: body}
+	}
 	if sr.Status == statusHoldForRetry && sr.unsentRead != "" {
 		// Only initial, provably unsent pure reads fail without queueing: a read
 		// held for minutes is useless (the caller is gone, its signature expired).
@@ -2208,6 +2213,9 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 			sr := spoolResponse{Status: statusHoldForRetry}
 			if !queued && isPureRead(req.Method) {
 				sr.unsentRead = req.Method
+			}
+			if !queued && isLeaseClaim(req.Method) {
+				sr.unsentClaim = req.Method
 			}
 			return sr
 		}
