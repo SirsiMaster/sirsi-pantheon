@@ -32,11 +32,26 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	}})
 	sendItem(t, root, "unknown-running", "work")
 	failedRead := make(chan struct{}, 1)
+	postDeadlinePass := make(chan struct{}, 1)
+	var firstFailure time.Time // loader runs only on the wake-loop goroutine
+	var deadlinePassStarted bool
 	loader := func(string, string) (TaskLoad, error) {
 		// Once the child is running, the next loop must see the failed read
 		// before evaluating the stall timer. Do not rely on the test goroutine
 		// being scheduled promptly after the child writes its PID.
 		if raw, _ := os.ReadFile(pidPath); len(raw) > 0 {
+			if firstFailure.IsZero() {
+				firstFailure = time.Now()
+			} else if deadlinePassStarted {
+				// A subsequent load proves the loop continued after the
+				// deadline; an early continue can still skip the policy.
+				select {
+				case postDeadlinePass <- struct{}{}:
+				default:
+				}
+			} else if time.Since(firstFailure) > wakeLoopConsumerStall {
+				deadlinePassStarted = true
+			}
 			select {
 			case failedRead <- struct{}{}:
 			default:
@@ -67,9 +82,42 @@ func TestWakeLoopDoesNotStopConsumerDuringTaskReadFailure(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("task read did not fail")
 	}
-	time.Sleep(1200 * time.Millisecond)
+	select {
+	case <-postDeadlinePass:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wake loop did not continue failed reads after the stall deadline")
+	}
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Fatalf("consumer stopped while task state was unknown: %v", err)
+	}
+}
+
+func TestIncompleteReadStallPolicyAndUnsafeControl(t *testing.T) {
+	t0 := time.Unix(1800000000, 0)
+	threshold := time.Second
+	oldTerminate := stallTerminateFn
+	t.Cleanup(func() { stallTerminateFn = oldTerminate })
+	kills := 0
+	stallTerminateFn = func(int, string, bool) error { kills++; return nil }
+	newRun := func() *consumerRun { return &consumerRun{pid: 42, done: make(chan struct{})} }
+
+	// Establish the same complete-read baseline for each simulated consumer.
+	safe, unsafe := newRun(), newRun()
+	for _, run := range []*consumerRun{safe, unsafe} {
+		applyConsumerStall("fixture", run, nil, TaskLoad{}, nil, 0, t0, threshold)
+	}
+	readErr := errors.New("ledger unavailable")
+	noteIncompleteQueueRead(safe, readErr)
+	applyConsumerStall("fixture", safe, nil, TaskLoad{}, readErr, 0, t0.Add(2*threshold), threshold)
+	if kills != 0 || !safe.progressAt.IsZero() {
+		t.Fatal("incomplete read must reset the stall clock without terminating the consumer")
+	}
+
+	// Negative control: omit the reset and falsely present the failed read as
+	// complete. The already-expired baseline must trigger termination.
+	applyConsumerStall("fixture", unsafe, nil, TaskLoad{}, nil, 0, t0.Add(2*threshold), threshold)
+	if kills != 1 || !unsafe.stalled {
+		t.Fatalf("unsafe control did not detect expired stall: kills=%d stalled=%v", kills, unsafe.stalled)
 	}
 }
 
