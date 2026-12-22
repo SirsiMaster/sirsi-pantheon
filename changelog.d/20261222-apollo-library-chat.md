@@ -1,1 +1,0 @@
-- Pantheon: open Apollo chat from the tools library and keep the run planner as a separate entry. Refs: Sirsi Portfolio Manifesto §4, ADR-015.

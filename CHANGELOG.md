@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.221] — 2026-12-22
+
+- Router: a `router:` completion receipt also ties to a manual task whose short id is the tail of the answered request id (after a "-", at least 12 characters), still only when the request was addressed to the completing lane. Refs: PANTHEON_RULES.md A35, #1839.
+
+- Pantheon: open Apollo chat from the tools library and keep the run planner as a separate entry. Refs: Sirsi Portfolio Manifesto §4, ADR-015.
+
+- **Apollo:** Keep the fallback Apollo web view owned by its navigation context when moving between tools and reopening Apollo. Refs: `macapp/Sources/SirsiMenubar/ControlCenter.swift`, `macapp/Sources/SirsiMenubar/Views.swift`.
+
 - Split wake-loop startup from the lane-bound controller so scoped store calls can be tested with two lanes in one process.
 
 ## [0.24.220] — 2026-12-22
