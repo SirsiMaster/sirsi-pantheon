@@ -6,6 +6,76 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.220] — 2026-12-22
+
+- **Ma’at history:** On Unix, a bounded history request now returns an error when it cannot advance its continuation instead of returning the same cursor indefinitely. Prefix-skip and captured-record reads preserve cancellation and deadline errors; the MCP history surface still reports history errors generically. Knowledge provenance query failures preserve an already-canceled context.
+
+- **thread:** `sirsi thread register --surface claude-code` from the Claude desktop app no longer fails with "no durable claude-code runtime found within 16 ancestors". The anchor resolver knew `claude` but sent `claude-code` to its default branch, which never matches; `claude-code` now resolves exactly like `claude`.
+
+  Refs: PANTHEON_RULES A27 (registration), A35 (check scoped to its claim)
+
+- **router:** `UpdateTask` now refuses any status change or `blocked_by` edit on a terminal task (done, canceled, withdrawn). Before, a lane could re-block a completed task with no lease; claim and complete then both refused it, and clearing `blocked_by` made it pending so a worker re-claimed it as a second attempt (seen 2026-12-22 on `publish-compasspoint-source-and-signature-285`). Outline, notes and link edits on terminal tasks still work. The check sits in the store, so the CLI, the HTTP service and every other caller get it.
+
+  Refs: PANTHEON_RULES A36 (completion evidence), ADR-057
+
+- Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
+
+- **maat:** On recognized hosts, local-scope runs warn when the existing `sirsi maat should-defer` reader reports a deferring current booking held by another agent. The notice is printed and recorded in `quiet_window_notice`; runs proceed by default, and reader failures fail open. `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` opts into refusal for a reported booking. Diagnostic text is no longer used to decide whether to refuse.
+
+- The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
+
+- In human-readable output, `sirsi router pull <agent>` and successful non-queued `sirsi maat reserve` calls may show other recently live threads or active reservations with the same ID. Lookups are best-effort; when the caller's thread cannot be identified, it may appear in the thread list. This is informational and does not change exit codes.
+
+- `verifyRouterItemReceipt` now accepts a third link: the response names a request ("your item R") that exists, was addressed to the completing agent, and whose id equals the task id. Lanes that `task add`ed a task after already answering and closing the request (SHA/SSA review tasks) could not complete it. Every other check (from-agent, dead letter, response/closed) is unchanged.
+  Refs: PANTHEON_RULES.md A35
+
+- **router:** Keep a queued mutation in unknown-outcome custody on a non-200 2xx response or an invalid HTTP 200 wire envelope, rather than treating it as delivered. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Keep a mutation in unknown-outcome custody when the relay receives a server error; the service may have applied the mutation. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Preserve an unknown mutation outcome when the relay receives an HTTP 3xx, while continuing to refuse forwarding credentials or requests to a redirect target. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Preserve queued mutations when a successful HTTP response carries a service error, rather than reporting delivery and deleting the request. The outcome requires reconciliation. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+  These changes retain the affected request; they do not guarantee that later requests in the same lane wait for an unknown outcome to be reconciled.
+
+- **Apollo:** Open the embedded Apollo page while its status check runs, avoiding an unnecessary wait when the status probe is slow. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
+- **Apollo:** Keep the embedded page accessible while its committed content is still loading, and offer a reload instead of automatically replacing a page that may already be in use. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
+- **Apollo:** When its service and Fleet Care status are unavailable, avoid calling a possible local Apollo app uninstalled and offer a clear recovery path. Refs: `internal/apollo/overview.go`, `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
+## [0.24.219] — 2026-12-21
+
+- On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.
+
+- Refs: A35 (scope the check to the claim), ADR-067 (host authority)
+
+- `sirsi router task complete --receipt` takes a fifth kind, `router:<item-id>`, for reviews whose request forbids any admission or execution, so nothing exists to point at except the verdict delivered as a router response. The router refuses unless the item exists, is from the completing agent, is delivered (a `RESPONSE:` decision, or a closed item; not a dead letter or a plain open request) and is tied to the task: it names the request converted into that task, or is addressed to the task's `commissioned_by` requester. `recheck-receipts` re-verifies these too. It proves delivery, not that the verdict is right. A router service redeploy is needed for the cloud path.
+
+- Refs: ADR-057, owner decision 2026-11-02 "Router-checked receipt"
+
+## [0.24.218] — 2026-12-21
+
+- The advisory recent-write scan tolerates unrelated ancestor timestamp changes while retaining checks for observed replacement and changes within the scanned tree; it is not an atomic snapshot.
+
+- Git stale-branch scanning no longer fetches or prunes remote-tracking refs; missing locally recorded upstreams are warnings rather than proof of remote deletion.
+
+- Stale-branch advisories no longer recommend force deletion, and the stale-branch cleaner refuses unverified findings, including older saved findings.
+
+- When Trash is requested, the standard DeleteFile helper refuses permanent fallback if the platform does not support Trash. Rule-specific cleaners are outside this change.
+
+## [0.24.217] — 2026-12-21
+
+- The relay's pooled HTTP/2 read client now waits 15 s (was 2 s) for a health-ping ack, so a slow or bufferbloated link no longer kills healthy connections mid-response ("http2: client connection lost"). Dead-connection detection after sleep is now about 17 s instead of 4 s.
+
+- Correct the local Gemma commands shown by `sirsi ops` to use the supported `--task` flag for analysis and summaries.
+
+- Corrected the Ma'at exact-evidence history fixture to resume bounded partial queries and verify counts after completion, including a forced continuation. Product history behavior is unchanged. Refs: `docs/stacklab/pantheon-pt/canon/COMPONENT_CATALOG.md` (PT-P33).
+
+- **Fleet logins and tailnet addresses move out of the public source.** The peer-heal ssh route table is no longer compiled in: it is read from `~/.sirsi/fleet-peers.json` (mode 0600, owned by the user, not a symlink; strict character validation because the values reach ssh argv). A missing or invalid file turns the peer-heal duty OFF with one log line. The Gemma native-worker lifecycle derives the home folder from the environment instead of one account's path. Test fixtures use made-up tailnet addresses, and a new `internal/repohygiene` test fails when a tracked file carries a tailnet address or a real fleet login (the logins are held as hashes), with an explicit, reasoned exemption list.
+  Refs: PANTHEON_RULES.md A11 (scan data privacy), A35 (scope the check to the claim).
+
 ## [0.24.216] — 2026-12-21
 
 - Tests: desktopcustody sleep fixture uses synthetic platform/boot IDs.

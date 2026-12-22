@@ -169,52 +169,48 @@ var nowUnix = func() int64 { return defaultNowUnix() }
 
 // ── Stale Branches Rule ──────────────────────────────────────────────
 
-// NewStaleBranchesRule finds local branches tracking deleted remote branches.
+// NewStaleBranchesRule finds branches whose local upstream tracking ref is absent.
 func NewStaleBranchesRule() jackal.ScanRule {
 	return &gitRepoRule{
 		name:        "git_stale_branches",
 		displayName: "Git Stale Branches",
-		description: "Local branches tracking deleted remote branches ([gone])",
+		description: "Local branches with missing upstream tracking refs (remote not checked)",
 		platforms:   []string{"darwin", "linux"},
 		searchPaths: defaultDevPaths(),
 		maxDepth:    3,
 		analyzeRepo: analyzeStaleBranches,
-		cleanFn:     cleanGitBranch,
+		cleanFn:     refuseUnverifiedStaleBranch,
 	}
 }
 
-func analyzeStaleBranches(ctx context.Context, repo string) []jackal.Finding {
-	// Fetch prune to update remote tracking state
-	_ = exec.Command("git", "-C", repo, "fetch", "--prune").Run()
-
-	out, err := gitCmd(repo, "branch", "-vv")
+func analyzeStaleBranches(_ context.Context, repo string) []jackal.Finding {
+	out, err := gitCmd(repo, "for-each-ref", "--format=%(HEAD)%00%(refname:strip=2)%00%(upstream:track)", "refs/heads/")
 	if err != nil {
 		return nil
 	}
 
 	var findings []jackal.Finding
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "* ") {
-			continue // skip current branch
-		}
-		if strings.Contains(line, ": gone]") {
-			parts := strings.Fields(line)
-			if len(parts) < 1 {
-				continue
-			}
-			branchName := parts[0]
+		parts := strings.SplitN(line, "\x00", 3)
+		if len(parts) == 3 && parts[0] != "*" && parts[1] != "" && parts[2] == "[gone]" {
+			branchName := parts[1]
 			findings = append(findings, jackal.Finding{
 				RuleName:    "git_stale_branches",
 				Category:    jackal.CategoryDev,
-				Description: fmt.Sprintf("Stale branch: %s", branchName),
+				Description: fmt.Sprintf("Locally missing upstream: %s (remote not checked)", branchName),
 				Path:        filepath.Join(repo, ".git", "refs", "heads", branchName),
 				SizeBytes:   0, // Branches are refs, negligible size
-				Severity:    jackal.SeveritySafe,
+				Severity:    jackal.SeverityWarning,
 			})
 		}
 	}
 	return findings
+}
+
+// A missing local tracking ref is insufficient authority to delete a branch,
+// including when an older persisted scan labeled the finding as safe.
+func refuseUnverifiedStaleBranch(_ context.Context, _ jackal.Finding, _ bool) (int64, error) {
+	return 0, fmt.Errorf("stale branch requires independent remote and work review")
 }
 
 // ── Large Pack Files Rule ────────────────────────────────────────────

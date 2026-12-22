@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import socket
 import stat
@@ -148,6 +149,45 @@ def local_scope_options(args, regime):
         raise Refused('Local scope supports one cooperative CPU core only; quiet, loaded and shared-resource bookings require fabric admission')
     if args.register_executor or args.iterations != 1 or args.job_timeout is not None:
         raise Refused('Local scope is one foreground job, without fabric executor registration or recurring reservations')
+
+
+QUIET_ENFORCE_ENV = 'SIRSI_MAAT_QUIET_ENFORCE_LOCAL'
+
+
+def quiet_reader(host):
+    """The existing reader: `sirsi maat should-defer <host> --json` (exit 97 = defer).
+    Returns the active reservation dict, or None when clear. Raises on any failure."""
+    sirsi = shutil.which('sirsi') or str(Path.home()/'.local/bin/sirsi')
+    done = subprocess.run([sirsi, 'maat', 'should-defer', host, '--json'], capture_output=True, text=True, timeout=8)
+    if done.returncode not in (0, 97):
+        raise RuntimeError('should-defer exit %d' % done.returncode)
+    current = json.loads(done.stdout or '{}').get('current')
+    return current if done.returncode == 97 and isinstance(current, dict) else None
+
+
+def quiet_window_notice(agent, reader=None):
+    """Warn-first (owner 2026-12-19): local scope never consults the scheduler, so it
+    would silently run through another agent's quiet/loaded booking. Fails OPEN."""
+    names = {'mac': 'm5', 'm5': 'm5', 'm1': 'm1', 'm5-studio': 'studio'}
+    host = names.get(socket.gethostname().split('.')[0].lower())
+    if host is None:
+        return None, False  # unenrolled host: no booking can name it
+    try:
+        held = (reader or quiet_reader)(host)
+    except Exception as error:
+        return "Ma'at: could not check for a quiet window on %s (%s); proceeding (fail-open)." % (host, str(error)[:80]), False
+    if not held or not held.get('holder') or held.get('holder') == agent:
+        return None, False
+    end = str(held.get('est_end') or 'unknown')
+    try:
+        end = dt.datetime.fromisoformat(end.replace('Z', '+00:00')).astimezone(dt.timezone.utc).strftime('%H:%MZ')
+    except ValueError:
+        pass
+    enforce = os.environ.get(QUIET_ENFORCE_ENV) == '1'
+    verdict = ('is REFUSED (%s=1)' % QUIET_ENFORCE_ENV if enforce
+               else 'is NOT deferred (warn-first)')
+    return (("Ma'at: quiet window active on %s (held by %s until %s, booking %s); this local run %s. "
+             "It will compete with a hardware measurement." % (host, held['holder'], end, held.get('id', 'unknown'), verdict)), enforce)
 
 
 def require_local_user():
@@ -783,7 +823,7 @@ def reconcile_local_debt(execution, step=None, resolution_write=None):
     finally:os.close(lock)
 
 
-def supervise_local(command, timeout, record, folder, persist):
+def supervise_local(command, timeout, record, folder, persist, agent=None):
     """Existing foreground lifecycle with an explicit per-user local CPU lock.
 
     No reservation ledger, Ra thread, pod grant, lease cache or transport fallback.
@@ -823,6 +863,12 @@ def supervise_local(command, timeout, record, folder, persist):
                 or (current_parent.st_dev, current_parent.st_ino) != (parent.st_dev, parent.st_ino)):
             raise Refused('Local CPU lock or evidence root changed before admission')
         os.fsync(parent_fd)
+        notice, enforce = quiet_window_notice(agent)  # after every refusal check: no probe for a run already refused
+        if notice:
+            print(notice, file=sys.stderr)
+            record['quiet_window_notice'] = notice
+            if enforce:
+                raise Refused(notice)
         record.update(scope='local', authority='local-user-process-lock', uid=os.getuid(),
                       resource='local-user-cpu', cpu_cores=1, borrowed=False,
                       local_lock=dict(device=lock.st_dev, inode=lock.st_ino),
@@ -1921,7 +1967,7 @@ def main():
         record.update(scope='local', authority='local-user-process-lock', uid=os.getuid(),
                       fabric_delivery='not_requested')
         try:
-            return supervise_local(command, args.timeout, record, folder, persist)
+            return supervise_local(command, args.timeout, record, folder, persist, agent=args.agent)
         finally:
             print('Ma\'at local execution evidence: '+str(folder), file=sys.stderr)
     backend = Native(protected_cli=True) if args.protected_cli else Native()

@@ -739,7 +739,16 @@ const (
 // still answers pings, so a slow read keeps the fresh client's 20 s header wait.
 const (
 	pooledMaxIdleGap = 5 * time.Second
-	pooledPingWait   = 2 * time.Second // SendPingTimeout and PingTimeout: a dead conn is found in ~4 s
+	// pooledPingIdle is the silence after which the transport pings (SendPingTimeout).
+	// Short, so a connection killed by sleep is probed within seconds.
+	pooledPingIdle = 2 * time.Second
+	// pooledPingAck is how long the ack may take (PingTimeout). It must tolerate a
+	// congested or bufferbloated link: on 2026-12-21 the M1 link needed seconds per
+	// round trip, and a 2 s deadline tore down HEALTHY connections mid-response
+	// ("http2: client connection lost"), failing large reads 3 times in 4. A dead
+	// connection is now found in about pooledPingIdle + pooledPingAck = 17 s, fine
+	// for a background relay whose reads retry on a fresh dial.
+	pooledPingAck = 15 * time.Second
 )
 
 // reusesConn reports whether method may use the pooled read client: pure reads
@@ -762,7 +771,7 @@ func relayReadClient(base string, baseTLS *tls.Config) (*http.Client, error) {
 	tr.IdleConnTimeout = pooledMaxIdleGap
 	tr.MaxIdleConnsPerHost = 4
 	// ResponseHeaderTimeout stays at the fresh client's relayHeaderTimeout (from the shared constructor).
-	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingWait, PingTimeout: pooledPingWait}
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: pooledPingIdle, PingTimeout: pooledPingAck}
 	return c, nil
 }
 
@@ -1525,6 +1534,25 @@ func validSpoolAgentName(agent string) bool {
 // outboxOutcome is the disposition of one retryOutboxOne attempt.
 type outboxOutcome int
 
+// queuedResultShape validates the common result field without retaining a
+// potentially large slice of individual result values. encoding/json has
+// already checked the complete value's syntax before calling UnmarshalJSON.
+type queuedResultShape struct{}
+
+func (*queuedResultShape) UnmarshalJSON(raw []byte) error {
+	if bytes.Equal(raw, []byte("null")) || (len(raw) > 0 && raw[0] == '[') {
+		return nil
+	}
+	return errors.New("relay: wire result must be an array or null")
+}
+
+type queuedWireResponse struct {
+	Result           queuedResultShape   `json:"result,omitempty"`
+	Error            *wireError          `json:"error,omitempty"`
+	LanePin          *LanePinAttestation `json:"lane_pin,omitempty"`
+	MachineIDAdopted *bool               `json:"machine_id_adopted,omitempty"`
+}
+
 const (
 	// outboxDelivered: the service positively answered (a real HTTP status was
 	// read). The held record is removed — the ONLY case that may remove it.
@@ -1608,6 +1636,17 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		return outboxHeld
 	}
 	sr := rl.forwardQueued(agent, id, inflight)
+	// Apply the remote client's HTTP-status and wire-envelope decoding checks.
+	// These checks do not validate method-specific result counts or values.
+	// A 2xx that fails them does not establish a queued mutation's outcome.
+	var wire queuedWireResponse
+	unconfirmed := false
+	if sr.Status >= 200 && sr.Status < 300 {
+		unconfirmed = sr.Status != http.StatusOK
+		if !unconfirmed && len(sr.Body) != 0 {
+			unconfirmed = json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil
+		}
+	}
 	switch {
 	case sr.Status == statusHoldForRetry:
 		if err := os.Rename(inflight, f); err != nil { // provably never reached
@@ -1615,11 +1654,9 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 			rl.Log.Error("relay: could not restore never-reached request to ordered outbox; retained inflight", "agent", agent, "id", id, "err", err)
 		}
 		return outboxHeld
-	case sr.Status == http.StatusBadGateway:
-		// forward's OUTCOME-UNKNOWN sentinel (post-send failure). The request may
-		// have crossed the service boundary and committed. Park for audit; do NOT
-		// re-forward and do NOT delete. A genuine service 502 is equally uncertain,
-		// so parking it too is the safe (conservative) direction — no data loss.
+	case sr.Status == http.StatusBadGateway || unconfirmed:
+		// A post-send failure, service 502, or wire error does not establish the
+		// mutation outcome. Retain it for reconciliation, never replay or delete.
 		_, parkErr := rl.parkInflightInFailed(agent, id)
 		if parkErr == nil {
 			rl.Log.Error("relay: held request OUTCOME UNKNOWN on retry — parked for audit, not re-forwarded", "agent", agent, "id", id)
@@ -2185,6 +2222,11 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 		return unknown(fmt.Sprintf("service response over %d bytes", spoolMaxResponse))
 	}
 	rl.logForward(agent, req.Method, id, resp.StatusCode, time.Since(t0))
+	// A 3xx response or server error can be generated after a mutation has
+	// committed. Neither establishes rejection or a never-reached attempt.
+	if !isPureRead(req.Method) && ((resp.StatusCode >= 300 && resp.StatusCode < 400) || (resp.StatusCode >= 500 && resp.StatusCode <= 599)) {
+		return unknown(fmt.Sprintf("received HTTP %d; the service may have applied the mutation", resp.StatusCode))
+	}
 	unknownOutcome := resp.StatusCode == http.StatusBadGateway
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome, gzipOK: req.Gzip}
 }

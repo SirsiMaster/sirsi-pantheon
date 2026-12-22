@@ -35,6 +35,9 @@ struct MercuryHardwareScene: View {
     let readSucceeded: Bool
     let readCompletedAt: Double?
     let elapsed: Double?
+    private var currentEnvelope: Bool {
+        readSucceeded && projection.envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed)
+    }
     private func flowIsCurrent(_ cable: MercurySceneGeometry.Cable, _ flow: MercurySceneGeometry.Flow) -> Bool {
         guard let raw = projection.scene?.cables.first(where: { $0.id == cable.id }),
               let direction = raw.directions.first(where: { $0.from == flow.from && $0.to == flow.to }) else { return false }
@@ -85,7 +88,7 @@ struct MercuryHardwareScene: View {
             Canvas { context, _ in
                 context.scaleBy(x: scale, y: scale)
                 for cable in scene.cables {
-                    let path = track(cable), down = cable.state != "up"
+                    let path = track(cable), down = cable.state != "up" || !currentEnvelope
                     context.stroke(path, with: .color(emerald.opacity(down ? 0.12 : 0.2)), style: StrokeStyle(lineWidth: 10, lineCap: .round, dash: down ? [5, 6] : []))
                     context.stroke(path, with: .color(down ? Color.secondary : emerald.opacity(0.6)), style: StrokeStyle(lineWidth: 1.5, dash: down ? [5, 6] : []))
                     if !reduceMotion && !snapshotMode {
@@ -108,7 +111,7 @@ struct MercuryHardwareScene: View {
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(gold.opacity(0.8)))
         let x = (cable.x1 + cable.x2) / 2 * scale
         let y = cable.lane * scale
-        let accessibility = "Cable " + cable.letter + ", " + cable.state + (cable.state == "missing" ? ", " + cable.iface : "")
+        let accessibility = "Cable " + cable.letter + ", " + mercuryCableStateLabel(cable.state, current: currentEnvelope) + (cable.state == "missing" ? ", " + cable.iface : "")
         return label
             .overlay(alignment: .bottom) {
                 if cable.state == "missing" { Text(cable.iface).sirsiFont(10).foregroundStyle(.secondary).offset(y: 16) }

@@ -25,6 +25,7 @@ func useMadeUpBuiltinIDs(t *testing.T) {
 
 func TestRunPeerHealDutyWorksWithoutACheckoutRegistry(t *testing.T) {
 	useMadeUpBuiltinIDs(t)
+	useFleetPeers(t)
 	root := newTestRouterRoot(t) // no machines.json here
 	oldHW, oldHost := hwModelFn, hostnameFn
 	oldID := getMachineIDFn()

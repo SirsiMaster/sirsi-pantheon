@@ -390,8 +390,13 @@ func newRouterPullCmd(readInbox func(string) ([]work.Item, error)) *cobra.Comman
 		Use:   "pull <agent>",
 		Short: "Pull open work items addressed to an agent",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (rerr error) {
 			defer warnUndelivered(cmd)
+			defer func() {
+				if rerr == nil && !JsonOutput {
+					printSameIDThreads(cmd.OutOrStdout(), args[0])
+				}
+			}()
 			items, err := readInbox(args[0])
 			if err != nil {
 				return err

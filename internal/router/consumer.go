@@ -449,7 +449,7 @@ var foreignHomeRE = regexp.MustCompile(`/Users/[^/\s"']+`)
 
 // rebaseForeignHome rewrites another machine's home prefix to this machine's.
 // The registry is one file shared by every host, and its paths are absolute
-// (/Users/thekryptodragon/... on the M5); without this each lane needed a
+// (/Users/<login>/... on another Mac); without this each lane needed a
 // per-host hand edit that the origin-pinned registry would then revert, and a
 // lane read WATCH_ONLY with "cwd is not usable". A prefix is rewritten only
 // when that home does not exist here, so a real second user is never touched.

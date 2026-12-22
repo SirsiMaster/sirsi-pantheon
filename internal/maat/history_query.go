@@ -736,11 +736,11 @@ func captureHistoryDecisions(ctx context.Context, deadline time.Time, reader *bu
 		}
 		position += skipped
 		if err != nil {
-			return nil, bytesRead, rowsRead, ErrHistorySnapshotChanged
+			return nil, bytesRead, rowsRead, historySnapshotReadError(err)
 		}
 		raw := make([]byte, target.size)
 		if _, err := io.ReadFull(reader, raw); err != nil {
-			return nil, bytesRead, rowsRead, ErrHistorySnapshotChanged
+			return nil, bytesRead, rowsRead, historySnapshotReadError(err)
 		}
 		position += target.size
 		bytesRead += target.size
@@ -752,6 +752,13 @@ func captureHistoryDecisions(ctx context.Context, deadline time.Time, reader *bu
 		selected[target.offset] = decision
 	}
 	return selected, bytesRead, rowsRead, nil
+}
+
+func historySnapshotReadError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return ErrHistorySnapshotChanged
 }
 
 func readHistoryLine(reader *bufio.Reader) ([]byte, int64, bool, bool, string, error) {

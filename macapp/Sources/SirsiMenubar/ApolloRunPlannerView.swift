@@ -108,6 +108,7 @@ struct ApolloRunPlannerView: View {
     @ObservedObject var engine: SirsiEngine
     @EnvironmentObject private var nav: Nav
     @Environment(\.snapshotMode) private var snapshotMode
+    @Environment(\.openApollo) private var openApollo
     @ObservedObject var draft: ApolloPlannerDraft
     @State private var customRunExpanded = false
 
@@ -153,6 +154,13 @@ struct ApolloRunPlannerView: View {
     var body: some View {
         VStack(spacing: 0) {
             BackBar(title: "Apollo")
+            if let openApollo {
+                HStack {
+                    Button("Open Apollo", action: openApollo).buttonStyle(.borderedProminent)
+                    Spacer()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
             Group {
                 if loading {
                     ProgressView("Reading this Mac’s CPU, memory and models…")
@@ -257,7 +265,7 @@ struct ApolloRunPlannerView: View {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
             .keyboardShortcut("r", modifiers: .command)
-            Text("Pick a Mac, a model, and how much CPU and memory Apollo may use. Nothing changes on your Mac until Apollo accepts the plan.")
+            Text("Pick a Mac, a model, and a resource envelope to check. This does not change resources or start a model.")
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 7) {
@@ -271,9 +279,7 @@ struct ApolloRunPlannerView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.05)))
     }
 
-    // Keep the transition from a Stack Lab declaration to a live Apollo
-    // instrument explicit. A plan requests capacity; it is never presented as
-    // a started model session before SNE publishes an authenticated sample.
+    // Planning validates a declaration; chat starts separately in Apollo.
     private var runPath: some View {
         HStack(alignment: .top, spacing: 10) {
             runStep("1", title: "Choose", detail: "a Mac and a model")
@@ -281,15 +287,15 @@ struct ApolloRunPlannerView: View {
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(gold)
                 .padding(.top, 5)
-            runStep("2", title: "Save", detail: "the plan")
+            runStep("2", title: "Check", detail: "the plan")
             Image(systemName: "arrow.right")
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(gold)
                 .padding(.top, 5)
-            runStep("3", title: "Watch", detail: "live speed once Apollo starts")
+            runStep("3", title: "Chat", detail: "open Apollo to run a model")
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Steps: choose a Mac and a model, save the plan, then watch Apollo’s live speed.")
+        .accessibilityLabel("Steps: choose a Mac and a model, check the plan, then open Apollo chat to run a model.")
         .padding(.horizontal, 4)
     }
 
@@ -481,7 +487,7 @@ struct ApolloRunPlannerView: View {
         return VStack(alignment: .leading, spacing: 9) {
             Label("Parts of the chip", systemImage: "square.grid.2x2")
                 .sirsiFont(.headline)
-            Text("Choose which parts of the chip Apollo may use. A part that is not ready yet can still be picked; Apollo waits for it.")
+            Text("Choose chip parts to include in the plan. Checking a plan does not schedule or start a model.")
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
             if !snapshotMode && !estates.isEmpty {
                 HStack(spacing: 8) {
@@ -509,9 +515,9 @@ struct ApolloRunPlannerView: View {
             SnapshotActionButton(disabled: draft.planning || planBlocker(catalog) != nil) {
                 draft.planningTask = Task { await createPlan(catalog) }
             } label: {
-                Label(draft.planning ? "Saving plan…" : "Save plan and watch Apollo", systemImage: "play.circle")
+                Label(draft.planning ? "Checking plan…" : "Check plan", systemImage: "checkmark.circle")
             }
-            Text("Saves this plan and opens Apollo’s live view. Apollo decides when to start, based on how busy the Mac is.")
+            Text("Checks these choices and opens live telemetry. It does not save a plan or start a model. To chat, open Apollo and choose New chat or continue an existing chat.")
                 .sirsiFont(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -563,19 +569,19 @@ struct ApolloRunPlannerView: View {
 
     private func planReady(_ plan: ApolloPlan) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Label("Plan saved", systemImage: "checkmark.seal.fill")
+            Label("Plan checked", systemImage: "checkmark.seal.fill")
                 .sirsiFont(.headline).foregroundStyle(.green)
             Text(planSummary(plan))
                 .sirsiFont(.subheadline).foregroundStyle(.secondary)
-            Text("Apollo starts when the Mac has room. The live view shows its speed once it is answering.")
+            Text("This check does not start a model. Open Apollo and choose New chat or continue an existing chat.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !plan.unqualifiedEstates.isEmpty {
-                Label("Waiting for these chip parts to be ready: \(plan.unqualifiedEstates.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
+                Label("Not yet qualified: \(plan.unqualifiedEstates.joined(separator: ", "))", systemImage: "exclamationmark.triangle.fill")
                     .sirsiFont(.caption, weight: .semibold)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Your choice is kept. Apollo will not use those parts until they are ready.")
+                Text("These choices are shown in this plan; the check does not start or schedule them.")
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -859,6 +865,7 @@ struct ApolloRunPlannerView: View {
 struct ApolloTelemetryView: View {
     @ObservedObject var engine: SirsiEngine
     @EnvironmentObject private var nav: Nav
+    @Environment(\.openApollo) private var openApollo
     let plan: ApolloPlan
     let plannerDraft: ApolloPlannerDraft?
     @State private var session: ApolloTelemetryRead?
@@ -926,6 +933,10 @@ struct ApolloTelemetryView: View {
                 .sirsiFont(.caption, weight: .semibold)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let openApollo {
+                Button("Open Apollo", action: openApollo)
+                    .buttonStyle(.bordered)
+            }
             SnapshotBorderedButton(disabled: isRefreshing) {
                 Task { await refresh() }
             } label: {
@@ -1150,7 +1161,7 @@ struct ApolloTelemetryView: View {
             return "Apollo is answering with a different setup (\(observed.engineID) on \(observedMachine)) than your plan (\(plan.engineID) on \(plan.machineID)). Change your plan to match, or wait."
         }
         if engine.localLLM?.healthy == true { return "Apollo is ready. Speed appears here as soon as it answers a question." }
-        return "Your plan is saved. Apollo has not answered a question on this Mac yet."
+        return "This plan was checked, but it did not start a model. Open Apollo to start or continue a chat."
     }
 }
 

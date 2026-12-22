@@ -104,7 +104,7 @@ func TestTailnetEntranceRefusesUnstampedProvenance(t *testing.T) {
 		remote string
 		logins []string
 	}{
-		{"peer that is not the local proxy", "100.88.242.95:5000", []string{"owner@sirsi.ai"}},
+		{"peer that is not the local proxy", "100.64.0.2:5000", []string{"owner@sirsi.ai"}},
 		{"two identity headers", "127.0.0.1:40000", []string{"owner@sirsi.ai", "other@sirsi.ai"}},
 		{"blank identity header", "127.0.0.1:40000", []string{"   "}},
 	} {

@@ -35,6 +35,8 @@ class LocalScopeTests(unittest.TestCase):
         self.addCleanup(identity.stop); self.addCleanup(wait.stop)
         binding=mock.patch.object(runner,'local_bind_owned_child',side_effect=bind_child)
         binding.start();self.addCleanup(binding.stop)
+        quiet=mock.patch.object(runner,'quiet_window_notice',return_value=(None, False))  # no real sirsi call; see test_local_quiet_warn.py
+        quiet.start();self.addCleanup(quiet.stop)
         release=mock.patch.object(runner,'release_local_child')
         self.release=release.start();self.addCleanup(release.stop)
 

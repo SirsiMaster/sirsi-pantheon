@@ -45,7 +45,7 @@ enum ApolloHTTPResponse {
 enum ApolloModuleState: Equatable {
     case checking, notInstalled, notRunning, starting, unreachable, ready
 
-    // overview is `sirsi apollo overview --json` state (running | not_running | not_installed), nil when unread.
+    // overview is `sirsi apollo overview --json` state, nil when unread.
     static func resolve(overview: String?, page: ApolloPageLoad) -> Self {
         if page == .loaded { return .ready }
         switch overview {
@@ -66,9 +66,12 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     @Published private(set) var load: ApolloPageLoad = .idle
     @Published private(set) var overview: String?
     @Published private(set) var note: String?
+    @Published private(set) var pageCommitted = false
+    @Published private(set) var hasExposedPage = false
     var state: ApolloModuleState { .resolve(overview: overview, page: load) }
+    var canInteractWhileLoading: Bool { load == .loading && hasExposedPage }
     private var activeNavigation: WKNavigation?
-    private var rejectedMainResponse = false
+    private let supersededNavigations = NSHashTable<WKNavigation>.weakObjects()
 
     private let makeDataStore: @MainActor () -> WKWebsiteDataStore
     private let openExternal: (URL) -> Void
@@ -129,16 +132,24 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     func keepTrying() async {
         while !Task.isCancelled {
             if state != .ready {
-                overview = await readOverview()
-                if !Task.isCancelled, load == .idle || load == .failed { loadPage() }
+                // A committed page may already be serving a reply. A failure
+                // after that point needs a person's explicit reload.
+                if load == .idle || (load == .failed && !hasExposedPage) { loadPage() }
+                let status = await readOverview()
+                guard !Task.isCancelled else { return }
+                overview = status
             } else { note = nil } // the reload note shows until the page is back and one tick has passed
             do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
         }
     }
 
     func loadPage() {
+        pageCommitted = false
+        if let activeNavigation { supersededNavigations.add(activeNavigation) }
+        activeNavigation = nil
         load = .loading
-        webView.load(URLRequest(url: pageURL))
+        activeNavigation = webView.load(URLRequest(url: pageURL))
+        if activeNavigation == nil { load = .failed }
     }
 
     // MARK: navigation (only the exact loopback origin)
@@ -155,8 +166,9 @@ enum ApolloPage: String, CaseIterable, Identifiable {
         guard allowsURL(response.response.url) else { return decisionHandler(.cancel) }
         if let http = response.response as? HTTPURLResponse,
            ApolloHTTPResponse.failed(status: http.statusCode, isMainFrame: response.isForMainFrame) {
-            rejectedMainResponse = true
-            load = .failed
+            // The policy callback has no navigation identity. Cancel this
+            // response and let the navigation-specific failure callback update
+            // state only if it still belongs to the active navigation.
             return decisionHandler(.cancel)
         }
         let attachment = (response.response as? HTTPURLResponse)?
@@ -165,22 +177,30 @@ enum ApolloPage: String, CaseIterable, Identifiable {
     }
 
     func webView(_ w: WKWebView, didStartProvisionalNavigation n: WKNavigation!) {
+        guard let n, !supersededNavigations.contains(n) else { return }
+        if let activeNavigation, activeNavigation !== n { supersededNavigations.add(activeNavigation) }
         activeNavigation = n
-        rejectedMainResponse = false
+        pageCommitted = false
         load = .loading
     }
+    func webView(_ w: WKWebView, didCommit n: WKNavigation!) {
+        guard let n, n === activeNavigation else { return }
+        pageCommitted = true
+        hasExposedPage = true
+    }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
-        guard n === activeNavigation else { return }
-        load = rejectedMainResponse ? .failed : .loaded
+        guard let n, n === activeNavigation else { return }
+        load = .loaded
     }
     func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) {
-        guard n === activeNavigation else { return }; failed(e)
+        guard let n, n === activeNavigation else { return }; failed(e)
     }
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
-        guard n === activeNavigation else { return }; failed(e)
+        guard let n, n === activeNavigation else { return }; failed(e)
     }
     private func failed(_ e: Error) {
-        if (e as NSError).code == NSURLErrorCancelled { return } // our own policy cancel, not a failure
+        // Stale callbacks were rejected by navigation identity above; a
+        // cancellation of the current navigation still needs a terminal state.
         load = .failed
     }
 
@@ -257,6 +277,20 @@ private struct ApolloWebHost: NSViewRepresentable {
     func updateNSView(_ box: NSView, context: Context) { controller.apply(dark: dark, zoom: zoom) }
 }
 
+// A planner can be opened from several workspaces. Keep its navigation stack
+// in place so the visible Back control returns to that exact journey.
+struct ApolloJourneyView: View {
+    @ObservedObject var controller: ApolloWebController
+    @ObservedObject var engine: SirsiEngine
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BackBar(title: "Apollo")
+            ApolloModuleView(controller: controller, engine: engine)
+        }
+    }
+}
+
 struct ApolloModuleView: View {
     @ObservedObject var controller: ApolloWebController
     @ObservedObject var engine: SirsiEngine
@@ -267,7 +301,21 @@ struct ApolloModuleView: View {
     var body: some View {
         ZStack(alignment: .top) {
             ApolloWebHost(controller: controller, dark: colorScheme == .dark, zoom: typeScale)
-            if controller.state != .ready { status }
+            if controller.state != .ready {
+                if controller.load == .failed && controller.hasExposedPage {
+                    HStack {
+                        Text("Apollo’s page stopped loading.")
+                        Button("Reload") { controller.loadPage() }
+                    }
+                    .sirsiFont(.caption).padding(8)
+                    .background(PantheonTheme.canvas, in: RoundedRectangle(cornerRadius: 8)).padding(8)
+                } else if controller.canInteractWhileLoading {
+                    ProgressView("Loading Apollo…")
+                        .sirsiFont(.caption).padding(8)
+                        .background(PantheonTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(8).allowsHitTesting(false)
+                } else { status }
+            }
             else if let note = controller.note {
                 Text(note).sirsiFont(.caption).padding(8).background(.orange.opacity(0.2), in: RoundedRectangle(cornerRadius: 8)).padding(8)
             }
@@ -282,7 +330,7 @@ struct ApolloModuleView: View {
         VStack(spacing: 12) {
             switch controller.state {
             case .notInstalled:
-                Text("Apollo is not installed on this Mac.").sirsiFont(.title3, weight: .bold)
+                Text("Apollo was not found in its usual locations.").sirsiFont(.title3, weight: .bold)
                 Text("Install it from Stack Lab, then come back here.").foregroundStyle(.secondary)
                 Button("Open Stack Lab") { openWorkspace?(.stackLab) }
             case .notRunning:
@@ -292,8 +340,8 @@ struct ApolloModuleView: View {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.sirsi.apollo") { NSWorkspace.shared.open(url) }
                 }
             case .unreachable:
-                Text("Apollo is running, but its pages are not answering.").sirsiFont(.title3, weight: .bold)
-                Text("Pantheon keeps trying every few seconds.").foregroundStyle(.secondary)
+                Text("Apollo’s page is not responding.").sirsiFont(.title3, weight: .bold)
+                Text("If Apollo is installed, open it to start its service. Pantheon keeps trying every few seconds.").foregroundStyle(.secondary)
                 Button("Try now") { controller.loadPage() }
             case .starting:
                 ProgressView("Apollo is starting…")

@@ -332,6 +332,12 @@ func (s *SQLiteStore) updateTaskOnce(agent, taskID string, u TaskUpdate) (Task, 
 	if u.BlockedBySet && strings.TrimSpace(u.BlockedBy) == "" && u.Status == "" && t.Status == "blocked" {
 		u.Status = "pending"
 	}
+	// A terminal task (done/canceled/withdrawn) cannot be moved out of terminal by
+	// status or blocked_by: with the lease cleared there is no lease-free way back,
+	// and clearing blocked_by would make it claimable as a second attempt.
+	if terminalTaskStatus(t.Status) && ((u.Status != "" && u.Status != t.Status) || u.BlockedBySet) {
+		return Task{}, fmt.Errorf("%w: routerstore: task is %s (receipt %s); terminal tasks cannot be re-blocked. Use 'router task recheck-receipts' if the receipt is wrong, or add a new task.", ErrInvalidInput, t.Status, t.ResultRef)
+	}
 	if u.Status != "" && u.Status != t.Status {
 		// Claiming (->in-progress) or completing (->done) real work must always
 		// go through ClaimTask/CompleteTaskLease, never this generic path.

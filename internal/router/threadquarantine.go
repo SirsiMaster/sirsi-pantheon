@@ -239,9 +239,19 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		if t.Status != ThreadStatusQuarantined {
 			return fmt.Errorf("thread %q is %s, not quarantined", threadID, t.Status)
 		}
+		// Decide ownership BEFORE releasing: releaseQuarantine prints, and
+		// SaveThreadRegistry silently skips another host's record, so a foreign
+		// release would report success and persist nothing.
+		foreignCloud := false
+		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) {
+			if !routerstore.IsCloudExecutorHost(t.Host) {
+				return fmt.Errorf("thread %s is owned by host %s; run unquarantine on that host", threadID, t.Host)
+			}
+			foreignCloud = true
+		}
 		releaseQuarantine(t, "released by operator")
 		out = t
-		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) && routerstore.IsCloudExecutorHost(t.Host) {
+		if foreignCloud {
 			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
 		}
 		return SaveThreadRegistry(routerRoot, reg)

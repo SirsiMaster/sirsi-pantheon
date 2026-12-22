@@ -35,7 +35,7 @@ separately authenticated Pantheon authority and never belongs in this file.
   "nodes": [
     {
       "id": "m1",
-      "address": "100.88.242.95:5900",
+      "address": "<tailnet-ip>:5900",
       "origins": ["https://m5.example.ts.net"]
     }
   ],

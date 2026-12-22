@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -275,14 +276,96 @@ func TestHistoryVerificationDeadlineRefusesZeroProgressCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cursor, err := historyCursorAfterDeadline(state, previous); cursor != "" || !errors.Is(err, context.DeadlineExceeded) {
+	if cursor, err := historyCursorAfterBudget(state, previous, true); cursor != "" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("zero-progress deadline returned cursor=%q err=%v", cursor, err)
 	}
 	progressed := *state
 	progressed.Offset = 1
-	cursor, err := historyCursorAfterDeadline(&progressed, previous)
+	cursor, err := historyCursorAfterBudget(&progressed, previous, false)
 	if err != nil || cursor == "" {
 		t.Fatalf("verified progress was not resumable after deadline: cursor=%q err=%v", cursor, err)
+	}
+	if cursor, err := historyCursorAfterBudget(state, previous, false); cursor != "" || !errors.Is(err, errHistoryWorkBudget) {
+		t.Fatalf("zero-progress work budget returned cursor=%q err=%v", cursor, err)
+	}
+}
+
+func TestHistoryWorkBudgetRefusesUnchangedContinuation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := &FileDecisionJournal{Path: filepath.Join(root, "decisions.jsonl")}
+	appendPrefixFixture(t, journal.Path, historyFixtureScreen(t, "2026-10-27T12:00:00Z", "fixture"))
+	state := historyPrefixCursorFixture(t, journal.Path, "tiny-budget", 5)
+	cursor, err := encodeHistoryCursor(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := journal.QueryHistory(HistoryQuery{QueryKey: "tiny-budget", Limit: 5, Cursor: cursor, TimeBudget: time.Nanosecond})
+	if !errors.Is(err, context.DeadlineExceeded) || page.Cursor != "" {
+		t.Fatalf("unchanged continuation must fail boundedly: cursor=%q err=%v", page.Cursor, err)
+	}
+}
+
+type historyFailingReader struct{ err error }
+
+func (r historyFailingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestSkipHistoryPrefixPreservesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"canceled", context.Canceled, context.Canceled},
+		{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"truncated", io.EOF, ErrHistorySnapshotChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := skipHistoryPrefix(historyFailingReader{tc.err}, 1); !errors.Is(err, tc.want) {
+				t.Fatalf("skip error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCaptureHistoryDecisionsPreservesReadCancellation(t *testing.T) {
+	for _, offset := range []int64{0, 1} {
+		for _, tc := range []struct {
+			name string
+			err  error
+			want error
+		}{
+			{"canceled", context.Canceled, context.Canceled},
+			{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+			{"truncated", io.EOF, ErrHistorySnapshotChanged},
+		} {
+			t.Run(fmt.Sprintf("offset-%d/%s", offset, tc.name), func(t *testing.T) {
+				ref := &historyOrder{Offset: offset, Size: 1}
+				_, _, _, err := captureHistoryDecisions(context.Background(), time.Now().Add(time.Second), bufio.NewReader(historyFailingReader{tc.err}), []*historyOrder{ref})
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("capture error = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"canceled-after-data", context.Canceled, context.Canceled},
+		{"truncated-after-data", io.EOF, ErrHistorySnapshotChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := &historyOrder{Size: 2}
+			reader := io.MultiReader(strings.NewReader("x"), historyFailingReader{tc.err})
+			_, _, _, err := captureHistoryDecisions(context.Background(), time.Now().Add(time.Second), bufio.NewReader(reader), []*historyOrder{ref})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("partial capture error = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
