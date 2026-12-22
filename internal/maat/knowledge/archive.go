@@ -1071,6 +1071,9 @@ func (a *Archive) originsForVersionWith(ctx context.Context, db archiveQueryer, 
 	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
 		return nil, nil, errors.New("Ma'at knowledge provenance is unavailable")
 	}
 	defer rows.Close()

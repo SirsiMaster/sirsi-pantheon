@@ -275,14 +275,35 @@ func TestHistoryVerificationDeadlineRefusesZeroProgressCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cursor, err := historyCursorAfterDeadline(state, previous); cursor != "" || !errors.Is(err, context.DeadlineExceeded) {
+	if cursor, err := historyCursorAfterBudget(state, previous, true); cursor != "" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("zero-progress deadline returned cursor=%q err=%v", cursor, err)
 	}
 	progressed := *state
 	progressed.Offset = 1
-	cursor, err := historyCursorAfterDeadline(&progressed, previous)
+	cursor, err := historyCursorAfterBudget(&progressed, previous, false)
 	if err != nil || cursor == "" {
 		t.Fatalf("verified progress was not resumable after deadline: cursor=%q err=%v", cursor, err)
+	}
+	if cursor, err := historyCursorAfterBudget(state, previous, false); cursor != "" || !errors.Is(err, errHistoryWorkBudget) {
+		t.Fatalf("zero-progress work budget returned cursor=%q err=%v", cursor, err)
+	}
+}
+
+func TestHistoryWorkBudgetRefusesUnchangedContinuation(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := &FileDecisionJournal{Path: filepath.Join(root, "decisions.jsonl")}
+	appendPrefixFixture(t, journal.Path, historyFixtureScreen(t, "2026-10-27T12:00:00Z", "fixture"))
+	state := historyPrefixCursorFixture(t, journal.Path, "tiny-budget", 5)
+	cursor, err := encodeHistoryCursor(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := journal.QueryHistory(HistoryQuery{QueryKey: "tiny-budget", Limit: 5, Cursor: cursor, TimeBudget: time.Nanosecond})
+	if !errors.Is(err, context.DeadlineExceeded) || page.Cursor != "" {
+		t.Fatalf("unchanged continuation must fail boundedly: cursor=%q err=%v", page.Cursor, err)
 	}
 }
 
