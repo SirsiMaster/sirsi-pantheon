@@ -1,1 +1,0 @@
-- Ra retains a queued mutation for reconciliation when the service replies with HTTP 200 and an empty body. The relay no longer treats the missing response as proof of delivery; it stops that drain pass and keeps later queued requests. This does not add a durable fence for later passes or fresh requests. Refs: ADR-069, PANTHEON_RULES.md.

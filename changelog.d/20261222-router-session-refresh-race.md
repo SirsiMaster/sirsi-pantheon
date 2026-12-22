@@ -1,1 +1,0 @@
-- Router: preserve a newer session when a delayed rejection arrives for an older request. Refs: ADR-062, ADR-069.

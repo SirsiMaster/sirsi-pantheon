@@ -1,1 +1,0 @@
-- **CI runner hook:** Credential-free file mode (`MAAT_HOOK_DEFER_FILE`) so CI users that run PR code can respect Ma'at quiet windows without a router login; `maat-defer-publish.sh` publishes the defer state for them. Refs: `scripts/ci/runner-quiet-window.sh`, `scripts/ci/maat-defer-publish.sh`.
