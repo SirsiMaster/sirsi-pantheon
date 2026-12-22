@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/completionproof/entryfixture"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
@@ -111,4 +116,68 @@ func TestConfinedProofPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runRouterCmd parses args into cmd's real flags and runs it, restoring every flag afterwards.
+func runRouterCmd(t *testing.T, cmd *cobra.Command, args ...string) error {
+	t.Helper()
+	type saved struct {
+		value   string
+		changed bool
+	}
+	prior := map[string]saved{}
+	cmd.Flags().VisitAll(func(f *pflag.Flag) { prior[f.Name] = saved{f.Value.String(), f.Changed} })
+	t.Cleanup(func() {
+		cmd.Flags().VisitAll(func(f *pflag.Flag) {
+			_ = f.Value.Set(prior[f.Name].value)
+			f.Changed = prior[f.Name].changed
+		})
+	})
+	if err := cmd.ParseFlags(args); err != nil {
+		t.Fatal(err)
+	}
+	return cmd.RunE(cmd, cmd.Flags().Args())
+}
+
+// respond must refuse a non-recipient BEFORE sending: the store gains no response item.
+func TestRespondNonRecipientSendsNothing(t *testing.T) {
+	f := entryfixture.New(t, entryfixture.Cases()[0])
+	reg := filepath.Join(os.Getenv("SIRSI_ROUTER_REPO"), ".agents", "idea-router", "agents.json")
+	if err := os.WriteFile(reg, []byte(`{"agents":{`+
+		`"completion-entry-fixture":{"id":"completion-entry-fixture","type":"codex","repo":"/owned-fixture","workstream":"fixture","wake":{"mechanism":"none"}},`+
+		`"bystander":{"id":"bystander","type":"codex","repo":"/owned-fixture","workstream":"fixture","wake":{"mechanism":"none"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SIRSI_AGENT_ID", "bystander")
+	before, err := f.Store.ListAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runRouterCmd(t, routerRespondCmd, "--agent", "bystander", "--result", "not mine", f.ID)
+	if err == nil || !strings.Contains(err.Error(), "nothing sent") {
+		t.Fatalf("want pre-send refusal, got %v", err)
+	}
+	after, err := f.Store.ListAll(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("refused respond still sent: %d items before, %d after", len(before), len(after))
+	}
+}
+
+// In a confined lane, close --proof outside the lane root is refused and the item stays open,
+// even though the proof itself is valid (the "completed" fixture case closes when unconfined).
+func TestCloseConfinedProofOutsideRootRefused(t *testing.T) {
+	f := entryfixture.New(t, entryfixture.Cases()[0])
+	t.Setenv(bodyFileRootEnv, t.TempDir())
+	before, err := f.Store.Get(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runRouterCmd(t, routerCloseCmd, "--agent", entryfixture.Agent, "--proof", f.Proof, "--result", "done", f.ID)
+	if err == nil || !strings.Contains(err.Error(), "--proof must be a file inside") {
+		t.Fatalf("want confined --proof refusal, got %v", err)
+	}
+	f.AssertUnchanged(t, before)
 }
