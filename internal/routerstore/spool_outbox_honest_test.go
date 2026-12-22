@@ -35,7 +35,7 @@ func (t *statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if st == 0 {
 		st = 200
 	}
-	return &http.Response{StatusCode: st, Body: io.NopCloser(strings.NewReader(`{"result":[]}`)), Header: make(http.Header)}, nil
+	return &http.Response{StatusCode: st, Body: io.NopCloser(strings.NewReader(`{"result":["fixture",true]}`)), Header: make(http.Header)}, nil
 }
 
 func honestRelay(t *testing.T, rt http.RoundTripper) (*Relay, string, *bytes.Buffer) {

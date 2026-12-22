@@ -22,6 +22,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1542,13 +1543,91 @@ type outboxOutcome int
 // queuedResultShape validates the common result field without retaining a
 // potentially large slice of individual result values. encoding/json has
 // already checked the complete value's syntax before calling UnmarshalJSON.
-type queuedResultShape struct{}
+type queuedResultShape struct {
+	count              int
+	method             reflect.Type
+	invalidResultShape bool
+}
 
-func (*queuedResultShape) UnmarshalJSON(raw []byte) error {
-	if bytes.Equal(raw, []byte("null")) || (len(raw) > 0 && raw[0] == '[') {
+func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
+	r.count = 0 // encoding/json may call this twice for duplicate keys
+	r.invalidResultShape = false
+	if bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
-	return errors.New("relay: wire result must be an array or null")
+	if len(raw) < 2 || raw[0] != '[' {
+		return errors.New("relay: wire result must be an array or null")
+	}
+	if len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+		return nil
+	}
+	r.count = 1
+	depth, quoted, escaped, atStart := 0, false, false, true
+	for _, c := range raw[1 : len(raw)-1] {
+		if atStart && !quoted && depth == 0 {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+				continue
+			}
+			atStart = false
+			// Built-in string and bool have no custom decoder. JSON null is
+			// accepted by encoding/json for both, leaving the zero value.
+			if r.method != nil && r.count <= r.method.NumOut() {
+				t := r.method.Out(r.count - 1)
+				if t == reflect.TypeOf("") && c != '"' && c != 'n' {
+					r.invalidResultShape = true
+				}
+				if t == reflect.TypeOf(false) && c != 't' && c != 'f' && c != 'n' {
+					r.invalidResultShape = true
+				}
+				// A pointer to an ordinary struct accepts an object or null.
+				// Custom JSON/text decoders may accept other shapes; leave those
+				// to their own contract instead of guessing here.
+				if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct &&
+					!t.Implements(reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()) &&
+					!t.Implements(reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()) && c != '{' && c != 'n' {
+					r.invalidResultShape = true
+				}
+			}
+		}
+		if quoted {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			quoted = true
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				r.count++
+				atStart = true
+			}
+		}
+	}
+	return nil
+}
+
+// The server encodes every non-error result in Store's method order. Unknown
+// methods cannot be confirmed against this version of the contract.
+func queuedResultContract(method string) (reflect.Type, int, bool) {
+	m, ok := storeType.MethodByName(method)
+	if !ok {
+		return nil, 0, false
+	}
+	n := m.Type.NumOut()
+	if n > 0 && m.Type.Out(n-1) == errType {
+		n--
+	}
+	return m.Type, n, true
 }
 
 type queuedWireResponse struct {
@@ -1647,9 +1726,14 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 	var wire queuedWireResponse
 	unconfirmed := false
 	if sr.Status >= 200 && sr.Status < 300 {
-		unconfirmed = sr.Status != http.StatusOK
-		if !unconfirmed && len(sr.Body) != 0 {
-			unconfirmed = json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil
+		// The service writes a JSON envelope even for a zero-result call. An
+		// empty 200 may be a response lost after commit, so it is not proof of
+		// delivery even though the synchronous client accepts zero results.
+		unconfirmed = sr.Status != http.StatusOK || len(sr.Body) == 0
+		if !unconfirmed {
+			contract, want, known := queuedResultContract(method)
+			wire.Result.method = contract
+			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want || wire.Result.invalidResultShape
 		}
 	}
 	switch {
