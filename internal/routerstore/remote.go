@@ -90,6 +90,21 @@ var ErrServiceUnavailable = errors.New("routerstore: router service unavailable 
 // reconciled before it is retried.
 var ErrRemoteOutcomeUnknown = errors.New("routerstore: OUTCOME UNKNOWN")
 
+// hideMutationRedirect prevents net/http from parsing or following a Location
+// before the caller has classified the first response's outcome.
+type hideMutationRedirect struct{ next http.RoundTripper }
+
+func (t hideMutationRedirect) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.next.RoundTrip(req)
+	if response != nil && response.StatusCode >= 300 && response.StatusCode < 400 {
+		copy := *response
+		copy.Header = response.Header.Clone()
+		copy.Header.Del("Location")
+		return &copy, err
+	}
+	return response, err
+}
+
 func sentinelName(err error) string {
 	for name, s := range sentinelErrors {
 		if errors.Is(err, s) {
@@ -725,6 +740,11 @@ func (rs *RemoteStore) do(ctx context.Context, method string, args []any, sess *
 		// A redirect can replay a POST after its first destination has acted.
 		// Use a copy so concurrent calls and pure-read redirect behavior are unchanged.
 		copy := *rs.client
+		next := copy.Transport
+		if next == nil {
+			next = http.DefaultTransport
+		}
+		copy.Transport = hideMutationRedirect{next: next}
 		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &copy
 	}
