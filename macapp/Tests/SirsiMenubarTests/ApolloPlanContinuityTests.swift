@@ -88,6 +88,35 @@ final class ApolloPlanContinuityTests: XCTestCase {
         XCTAssertEqual(nav.stack.last?.id, library)
     }
 
+    func testFallbackApolloControllerSurvivesNewNavigationAndIsScopedToNav() {
+        let engine = SirsiEngine()
+        var nav: Nav? = Nav()
+        var created = 0
+        weak var original: ApolloWebController?
+        let makeController = {
+            created += 1
+            let controller = ApolloWebController(makeDataStore: { .nonPersistent() })
+            original = controller
+            return controller
+        }
+        nav!.push(Text("Library"))
+        openApolloFromLibrary(nil, navigation: nav!, engine: engine, makeController: makeController)
+        nav!.pop()
+        nav!.push(Text("Another destination")) // clears the popped journey's forward frame
+        XCTAssertNotNil(original, "the navigation context must retain the existing Apollo session")
+        weak var first: ApolloWebController?
+        first = original
+        nav!.pop()
+        openApolloFromLibrary(nil, navigation: nav!, engine: engine, makeController: makeController)
+        XCTAssertEqual(created, 1, "reopening must reuse the same controller")
+        let other = Nav()
+        openApolloFromLibrary(nil, navigation: other, engine: engine, makeController: makeController)
+        XCTAssertEqual(created, 2, "independent navigation contexts need independent controllers")
+        nav = nil
+        XCTAssertNil(first, "the first controller must not outlive its navigation context")
+        XCTAssertNotNil(original, "the other context still owns its controller")
+    }
+
     private func acceptCatalog(_ planner: ApolloRunPlannerView, _ value: ApolloCatalog) {
         let token = planner.beginCapacityRefresh()
         planner.receiveCatalog(value, generation: token)
