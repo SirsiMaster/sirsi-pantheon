@@ -9,7 +9,7 @@ trap 'find "$T" -delete' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/empty"
 export HOME=$T/home PATH="$T/bin:/usr/bin:/bin" TMPDIR=$T
 export MAAT_HOOK_MACHINE=m1 MAAT_HOOK_STATE_DIR=$T/state MAAT_HOOK_POLL_SEC=1 MAAT_HOOK_CALL_SEC=1
-unset MAAT_HOOK_SIRSI MAAT_HOOK_WAIT_SEC MAAT_HOOK_ASSUMED_TIMEOUT_MIN MAAT_HOOK_RESERVE_MIN
+unset MAAT_HOOK_DEFER_FILE MAAT_HOOK_DEFER_MAX_AGE_SEC MAAT_HOOK_SIRSI MAAT_HOOK_WAIT_SEC MAAT_HOOK_ASSUMED_TIMEOUT_MIN MAAT_HOOK_RESERVE_MIN
 export GITHUB_REPOSITORY=SirsiMaster/sirsi-pantheon GITHUB_WORKFLOW='CI — Sirsi Pantheon' GITHUB_JOB=test-go
 export GITHUB_RUN_ID=111 GITHUB_RUN_ATTEMPT=1 RUNNER_NAME=r1
 n=0
@@ -33,7 +33,7 @@ case $1 in
     [ -z "${FAKE_DEFER_RC:-}" ] || exit "$FAKE_DEFER_RC"
     if [ "$c" -lt "${FAKE_DEFER_N:-0}" ]; then
       if [ -n "${FAKE_NOHOLDER:-}" ]; then echo '{"current": null, "defer": true}'
-      else echo '{"current": {"id": "other-1", "holder": "claude-inference", "regime": "quiet", "est_end": "2026-12-20T05:00:00Z"}, "defer": true}'; fi
+      else echo '{"current": {"id": "other-1", "thread": "thr-secret", "work": "private", "holder": "claude-inference", "regime": "quiet", "est_end": "2026-12-20T05:00:00Z"}, "defer": true}'; fi
       exit 97
     fi
     echo '{"current": null, "defer": false}' ;;
@@ -211,6 +211,58 @@ run started PATH="$T/empty:/usr/bin:/bin"
 run started MAAT_HOOK_MACHINE= PATH="$T/bin:/usr/bin:/bin" # hostname here may be a real Mac; only rc matters
 run bogus
 pass "missing sirsi, odd host or bad mode: exit 0"
+
+# --- file mode: no credential, no sirsi call, wait only on a fresh defer=true file ---
+D=$T/defer.json
+held='{"defer": true, "holder": "claude-inference", "regime": "quiet", "est_end": "2026-12-20T05:00:00Z"}'
+file_run() { # CONTENT ('-' = leave the file alone) [VAR=value ...]
+  reset
+  [ "$1" = - ] || printf '%s\n' "$1" >"$D"
+  shift
+  run started "MAAT_HOOK_DEFER_FILE=$D" MAAT_HOOK_WAIT_SEC=2 "$@"
+  run completed "MAAT_HOOK_DEFER_FILE=$D"
+  [ ! -s "$T/calls" ] || fail "file mode called sirsi: $(cat "$T/calls")"
+  grep -q 'no build reservation is taken' "$T/out" && fail "completed logged the started line"
+  return 0
+}
+waited() { grep -q 'waiting up to' "$T/out"; }
+# run started alone to read its output (completed overwrites $T/out)
+reset
+printf '%s\n' "$held" >"$D"
+run started "MAAT_HOOK_DEFER_FILE=$D" MAAT_HOOK_WAIT_SEC=2 PATH="$T/empty:/usr/bin:/bin"
+grep -q 'waiting up to.*m1.*quiet.*claude-inference.*2026-12-20T05' "$T/out" || fail "file mode did not wait on a fresh file: $(cat "$T/out")"
+grep -q 'starting the job anyway' "$T/out" || fail "file mode did not keep the wait bound"
+grep -q 'no build reservation is taken' "$T/out" || fail "file mode did not say it takes no reservation"
+file_run "$held"
+file_run '{"defer": false, "holder": "", "regime": "", "est_end": ""}'
+reset; run started "MAAT_HOOK_DEFER_FILE=$D"; waited && fail "waited on defer=false"
+for bad in 'not json' '"defer": true, "holder": "x"' ''; do
+  reset; printf '%s\n' "$bad" >"$D"; run started "MAAT_HOOK_DEFER_FILE=$D"; waited && fail "waited on garbage: $bad"
+done
+printf '%s\n' "$held" >"$D"; touch -t 202001010000 "$D"
+reset; run started "MAAT_HOOK_DEFER_FILE=$D"; waited && fail "waited on a stale file"
+reset; run started "MAAT_HOOK_DEFER_FILE=$T/nope.json"; waited && fail "waited on a missing file"
+[ ! -s "$T/calls" ] || fail "file mode called sirsi"
+file_run -
+pass "file mode: waits only on a fresh defer=true file, never calls sirsi"
+
+# --- publisher: only the allowed fields, 0644, nothing written when Ma'at fails ---
+P=$here/maat-defer-publish.sh
+reset
+rm -f "$D"
+echo 0 >"$T/count"
+FAKE_DEFER_N=1 sh "$P" m1 "$D" || fail "publisher failed"
+got=$(sed 's/"checked_at": "20[0-9-]*T[0-9:]*Z"/"checked_at": T/' "$D")
+[ "$got" = "${held%\}}, \"checked_at\": T}" ] || fail "publisher wrote: $got"
+[ "$(stat -c %a "$D" 2>/dev/null || stat -f %Lp "$D")" = 644 ] || fail "published file is not 0644"
+run started "MAAT_HOOK_DEFER_FILE=$D" MAAT_HOOK_WAIT_SEC=1
+waited || fail "hook did not wait on the publisher's own output"
+sh "$P" m1 "$D" || fail "publisher failed on a clear Mac"
+grep -q '^{"defer": false, "holder": "", "regime": "", "est_end": "", ' "$D" || fail "clear state wrong: $(cat "$D")"
+rm -f "$D"
+if FAKE_DEFER_RC=1 sh "$P" m1 "$D"; then fail "publisher reported success on a failed call"; fi
+[ ! -e "$D" ] && [ -z "$(ls "$D".* 2>/dev/null)" ] || fail "failed call wrote a file"
+pass "publisher writes only the allowed fields, and nothing when the call fails"
 
 # --- negative controls: a broken copy of the script must make the checks above fail ---
 mutant() { # NAME sed-expr: a changed copy that must differ from the original
