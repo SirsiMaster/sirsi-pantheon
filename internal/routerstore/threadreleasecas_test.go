@@ -3,7 +3,9 @@ package routerstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -630,6 +632,76 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("token writer remained blocked after release timeout")
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "quarantined" {
+		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
+
+func TestObservedOrphanReleasePostgresInterruptedConnectionReleasesLock(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	host := "cloud-pg-interrupted"
+	if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+	prior := quarantineRecord(t, "pg-interrupted", "router-board", host, "active", seen, nil)
+	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+	blocker, err := backend.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	var id string
+	if err := blocker.QueryRow(`SELECT thread_id FROM threads WHERE thread_id=? FOR UPDATE`, prior.ThreadID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() { ok, err := backend.UpsertThreadCAS(candidate); done <- outcome{ok, err} }()
+	deadline := time.Now().Add(800 * time.Millisecond)
+	var pid int
+	for time.Now().Before(deadline) {
+		err = backend.db.QueryRow(`SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted LIMIT 1`).Scan(&pid)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("release backend was not observed holding token lock while waiting")
+	}
+	var terminated bool
+	if err := backend.db.QueryRow(`SELECT pg_terminate_backend(?)`, pid).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate synthetic release backend: %v %v", terminated, err)
+	}
+	select {
+	case result := <-done:
+		if result.ok || result.err == nil {
+			t.Fatalf("interrupted release: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("interrupted release did not return")
+	}
+	if _, err := backend.db.Exec(`UPDATE host_tokens SET label=? WHERE host=?`, "after-interruption", host); err != nil {
+		t.Fatalf("token writer after interruption: %v", err)
 	}
 	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
