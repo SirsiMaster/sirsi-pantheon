@@ -1,5 +1,18 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-22 — v0.24.223 release candidate
+
+- `router respond` now checks that the acting agent may close the item before sending the response, so a refused close no longer leaves a delivered reply.
+- Releases no longer wait for a `macos-15` hosted runner.
+- Ma'at run: the time limit and cancel now also end payload processes that left the payload's process group
+  (for example with `setsid`), when they were seen descending from the run. TERM, then KILL after 2 s, with the
+  kernel start time and user re-checked before each signal; lane, fabric and load-bearing processes are skipped.
+  Ended and skipped pids are in the terminal evidence.
+  A normal exit still leaves deliberately detached processes running. macOS only.
+- Tests:
+- In a confined lane (`SIRSI_ROUTER_FILE_ROOT` set), `--agent` must equal `SIRSI_AGENT_ID` and `router show` returns only items the lane sent or received. Elsewhere, a `--agent` that differs from `SIRSI_AGENT_ID` prints a warning and proceeds.
+- In a confined lane, `router close --proof` is refused unless the file is inside `SIRSI_ROUTER_FILE_ROOT`. The completion gate separately requires the proof inside the caller's git worktree, so in claude-mail (root `~/.sirsi/handoff/claude-mail`, outside any worktree) `close --proof` cannot succeed today.
+
 ## 2026-12-22 — v0.24.222 release candidate
 
 - Moving to Trash no longer overwrites a same-named item
