@@ -116,8 +116,15 @@ func readBodyFile(path string) ([]byte, error) {
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return nil, fmt.Errorf("refused: @%s is not a regular file", path)
 	}
-	return io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, bodyFileRootMax+1))
+	if err == nil && len(data) > bodyFileRootMax {
+		return nil, fmt.Errorf("refused: @%s exceeds %d bytes", path, bodyFileRootMax)
+	}
+	return data, err
 }
+
+// bodyFileRootMax caps a confined @file read, matching sirsi-mail's draft-body cap.
+const bodyFileRootMax = 1 << 20
 
 func loadOrLiteral(v string) (string, error) {
 	if strings.HasPrefix(v, "@") {

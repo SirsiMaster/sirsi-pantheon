@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,18 +146,27 @@ func TestFileRootConfinesBodyFiles(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "big.md"), bytes.Repeat([]byte("x"), bodyFileRootMax+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cap.md"), bytes.Repeat([]byte("x"), bodyFileRootMax), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(bodyFileRootEnv, root)
 
-	for _, bad := range []string{secret, "../secret.json", "link.md", "pipe", "missing.md"} {
+	for _, bad := range []string{secret, "../secret.json", "link.md", "pipe", "missing.md", "big.md"} {
 		if got, err := loadOrLiteral("@" + bad); err == nil {
-			t.Errorf("loadOrLiteral(@%s) read %q; want refusal", bad, got)
+			t.Errorf("loadOrLiteral(@%s) read %.40q; want refusal", bad, got)
 		}
 		if got, err := readTaskFile("@" + bad); err == nil {
-			t.Errorf("readTaskFile(@%s) read %q; want refusal", bad, got)
+			t.Errorf("readTaskFile(@%s) read %.40q; want refusal", bad, got)
 		}
 	}
 	if got, err := loadOrLiteral("@ok.md"); err != nil || got != "staged reply" {
 		t.Errorf("staged file refused: %q %v", got, err)
+	}
+	if got, err := readTaskFile("@cap.md"); err != nil || len(got) != bodyFileRootMax {
+		t.Errorf("file at the cap refused: len %d %v", len(got), err)
 	}
 }
 
