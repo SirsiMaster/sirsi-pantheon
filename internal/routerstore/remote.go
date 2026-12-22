@@ -626,8 +626,22 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 			return fmt.Errorf("%w: remote import requires BackfillWithBatch and a retained batch ID", ErrInvalidInput)
 		}
 	}
+	if method == "UpsertThreads" && len(args) == 1 {
+		if records, ok := args[0].([]ThreadRecord); ok {
+			for _, record := range records {
+				if record.ReleaseExpected != nil {
+					return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+				}
+			}
+		}
+	}
 	if method == "UpsertThreadCAS" && len(args) == 1 {
-		if record, ok := args[0].(ThreadRecord); ok && record.CreateOnly {
+		if record, ok := args[0].(ThreadRecord); ok && record.CreateOnly && record.ReleaseExpected != nil {
+			return fmt.Errorf("%w: conflicting thread write restrictions", ErrInvalidInput)
+		} else if ok && record.ReleaseExpected != nil {
+			// Older servers cannot decode this envelope and must fail before writing.
+			args = []any{[]any{"thread-release-observed.v1", record}}
+		} else if ok && record.CreateOnly {
 			// An old server cannot decode this array as a ThreadRecord, so it
 			// refuses before writing instead of ignoring a new restriction.
 			args = []any{[]any{"thread-insert-only.v1", record}}

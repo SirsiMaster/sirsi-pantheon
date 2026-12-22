@@ -16,12 +16,20 @@ type ThreadRecord struct {
 	// CreateOnly narrows this one CAS to INSERT ... ON CONFLICT DO NOTHING.
 	// It is transient intent, never a persisted grant or payload field.
 	CreateOnly bool `json:",omitempty"`
-	ThreadID   string
-	Agent      string
-	Status     string
-	LastSeenAt string
-	Payload    []byte
-	Host       string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+	// ReleaseExpected restricts this operation to updating the exact observed
+	// quarantined row. It is transient and never part of the stored payload.
+	ReleaseExpected *ThreadReleaseExpected `json:",omitempty"`
+	ThreadID        string
+	Agent           string
+	Status          string
+	LastSeenAt      string
+	Payload         []byte
+	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+}
+
+type ThreadReleaseExpected struct {
+	Agent, Status, LastSeenAt, Host string
+	Payload                         []byte
 }
 
 // Keep the existing RPC and authority checks. Only the restrictive insert-only
@@ -37,22 +45,31 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid insert-only thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || version != "thread-insert-only.v1" {
+		if err := json.Unmarshal(parts[0], &version); err != nil {
 			return fmt.Errorf("%w: unsupported insert-only thread version", ErrInvalidInput)
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if !record.CreateOnly {
-			return fmt.Errorf("%w: insert-only thread restriction missing", ErrInvalidInput)
+		switch version {
+		case "thread-insert-only.v1":
+			if !record.CreateOnly || record.ReleaseExpected != nil {
+				return fmt.Errorf("%w: insert-only thread restriction missing", ErrInvalidInput)
+			}
+		case "thread-release-observed.v1":
+			if record.CreateOnly || record.ReleaseExpected == nil {
+				return fmt.Errorf("%w: observed release restriction missing", ErrInvalidInput)
+			}
+		default:
+			return fmt.Errorf("%w: unsupported restrictive thread version", ErrInvalidInput)
 		}
 		return nil
 	}
 	if err := json.Unmarshal(raw, record); err != nil {
 		return err
 	}
-	if record.CreateOnly {
-		return fmt.Errorf("%w: insert-only thread requires versioned argument", ErrInvalidInput)
+	if record.CreateOnly || record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: restrictive thread write requires versioned argument", ErrInvalidInput)
 	}
 	return nil
 }
@@ -134,6 +151,11 @@ func (s *SQLiteStore) ImportThreadsIfEmpty(records []ThreadRecord) error {
 // stale active/idle/blocked heartbeat, preventing late liveness from reviving
 // an explicitly closed, reaped, or parked session.
 func (s *SQLiteStore) UpsertThreads(records []ThreadRecord) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -171,6 +193,14 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
+	if r.ReleaseExpected != nil {
+		result, err := updateObservedRelease(s.db, r, nil)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		return n == 1, err
+	}
 	if r.CreateOnly {
 		result, err := s.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?) ON CONFLICT(thread_id) DO NOTHING`, r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host)
 		if err != nil {
@@ -199,6 +229,35 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 		return false, fmt.Errorf("routerstore: count upsert thread %q: %w", r.ThreadID, err)
 	}
 	return affected == 1, nil
+}
+
+type threadSQLExecer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+// updateObservedRelease never inserts. Its full observed-envelope predicate
+// is evaluated atomically with the update, including the lane scope if set.
+func updateObservedRelease(db threadSQLExecer, r ThreadRecord, scope []string) (sql.Result, error) {
+	expected := r.ReleaseExpected
+	if expected == nil || r.CreateOnly || expected.Status != "quarantined" || len(expected.Payload) == 0 ||
+		r.Agent != expected.Agent || (r.Host != "" && r.Host != expected.Host) ||
+		r.Status == "quarantined" || r.Status == "closed" || r.Status == "reaped" || r.Status == "suspended" ||
+		r.LastSeenAt < expected.LastSeenAt {
+		return nil, fmt.Errorf("%w: invalid observed quarantine release", ErrInvalidInput)
+	}
+	query := `UPDATE threads SET agent=?,status=?,last_seen_at=?,payload=?,host=CASE WHEN ?='' THEN host ELSE ? END
+WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND payload=?`
+	args := []any{r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
+	if scope != nil {
+		ph, scopeArgs := scopeInClause(scope)
+		query += ` AND agent IN (` + ph + `)`
+		args = append(args, scopeArgs...)
+	}
+	result, err := db.Exec(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: update observed release %q: %w", r.ThreadID, err)
+	}
+	return result, nil
 }
 
 // ResumeThreadCAS is the sole suspended-to-active transition. Requiring the
@@ -270,6 +329,11 @@ func scopeViolation(q interface {
 
 // UpsertThreadsScoped is UpsertThreads with the scope check folded into the write's own predicate (see above).
 func (s *SQLiteStore) UpsertThreadsScoped(records []ThreadRecord, scope []string) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -335,7 +399,12 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	ph, scopeArgs := scopeInClause(scope)
 	args := append([]any{r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host}, scopeArgs...)
 	var result sql.Result
-	if r.CreateOnly {
+	if r.ReleaseExpected != nil {
+		if !scopeSet[r.Agent] {
+			return false, ErrLaneScope
+		}
+		result, err = updateObservedRelease(tx, r, scope)
+	} else if r.CreateOnly {
 		if !scopeSet[r.Agent] {
 			return false, ErrLaneScope
 		}
