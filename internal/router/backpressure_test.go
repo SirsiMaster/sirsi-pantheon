@@ -1,7 +1,6 @@
 package router
 
 import (
-	"math"
 	"runtime"
 	"testing"
 )
@@ -75,11 +74,14 @@ func TestShouldDeferDispatchThreshold(t *testing.T) {
 	}
 }
 
-// A real probe may be unavailable or the shared cache lock may be contended.
-// Unknown must remain distinguishable from a successful pressure measurement.
+// The probe is stubbed: unknown must fail here, or host backpressure could be
+// turned off silently.
 func TestDefaultLoadReaderReads(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if v, ok := defaultLoadAvg1m(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || (!ok && v != 0) {
-		t.Fatalf("default reader gave %v, %v", v, ok)
+	old := loadProbeFn
+	loadProbeFn = func() (float64, bool) { return 3.5, true }
+	defer func() { loadProbeFn = old }()
+	if v, ok := defaultLoadAvg1m(); !ok || v != 3.5 {
+		t.Fatalf("default reader gave %v, %v, want 3.5, true", v, ok)
 	}
 }
