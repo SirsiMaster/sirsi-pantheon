@@ -178,7 +178,7 @@ func TestRetryOnLostFenceDoesNotRetryUnknownReleaseOutcome(t *testing.T) {
 		return nil, releaseWriteError("fixture", ErrLostLifecycleFence)
 	})
 	var outcome *ReleaseOutcomeError
-	if calls != 1 || !errors.Is(err, ErrReleaseOutcomeUnknown) || errors.Is(err, ErrLostLifecycleFence) || !errors.As(err, &outcome) || !errors.Is(outcome.Cause(), ErrLostLifecycleFence) || !strings.Contains(err.Error(), "write may have applied") {
+	if calls != 1 || !errors.Is(err, ErrReleaseOutcomeUnknown) || errors.Is(err, ErrLostLifecycleFence) || !errors.As(err, &outcome) || !errors.Is(outcome.Cause(), ErrLostLifecycleFence) || !strings.Contains(err.Error(), "write may have applied") || !strings.Contains(err.Error(), "may be delivered later") || !strings.Contains(err.Error(), "terminal outcome") {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }

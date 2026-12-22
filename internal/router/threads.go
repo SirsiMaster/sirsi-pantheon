@@ -818,18 +818,19 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 }
 
 // ReleaseOutcomeError means a release write may have applied before a later
-// error. Inspect the record before retrying; Cause retains the diagnostic.
+// error. Reconcile the original request's custody and terminal outcome before
+// relying on a record read or retrying; Cause retains the diagnostic.
 type ReleaseOutcomeError struct {
 	threadID string
 	err      error
 }
 
 // ErrReleaseOutcomeUnknown signals that the release may have been applied and
-// callers must inspect the record before attempting the operation again.
+// callers must reconcile the original request before attempting it again.
 var ErrReleaseOutcomeUnknown = errors.New("thread release outcome unknown")
 
 func (e *ReleaseOutcomeError) Error() string {
-	return fmt.Sprintf("thread %q release failed; the write may have applied, inspect the record before retrying: %v", e.threadID, e.err)
+	return fmt.Sprintf("thread %q release failed; the write may have applied or may be delivered later; reconcile the original request's custody and terminal outcome before relying on a record read or retrying: %v", e.threadID, e.err)
 }
 
 func (e *ReleaseOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
