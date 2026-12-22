@@ -1,1 +1,0 @@
-- **router:** Keep a mutation in unknown-outcome custody when the relay receives a server error; the service may have applied the mutation. Refs: ADR-069, `internal/routerstore/spool.go`.

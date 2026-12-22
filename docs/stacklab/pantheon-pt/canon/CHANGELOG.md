@@ -8,6 +8,16 @@
 - On recognized hosts, warn when the local reader reports another lane's deferring current booking; enforcement remains opt-in and reader failures fail open.
 - The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
 - In human-readable output, `sirsi router pull <agent>` and successful non-queued `sirsi maat reserve` calls may show other recently live threads or active reservations with the same ID. Lookups are best-effort; when the caller's thread cannot be identified, it may appear in the thread list. This is informational and does not change exit codes.
+- `verifyRouterItemReceipt` now accepts a third link: the response names a request ("your item R") that exists, was addressed to the completing agent, and whose id equals the task id. Lanes that `task add`ed a task after already answering and closing the request (SHA/SSA review tasks) could not complete it. Every other check (from-agent, dead letter, response/closed) is unchanged. Refs: PANTHEON_RULES.md A35.
+- Preserve queued mutations with non-200 2xx responses or invalid HTTP 200 wire envelopes for reconciliation.
+- Preserve mutation custody when a server error leaves the outcome unknown.
+- Preserve an unknown mutation outcome on HTTP 3xx without forwarding to the redirect target.
+- Preserve queued mutations when HTTP success carries a service error.
+- These custody changes do not guarantee that later same-lane requests wait for an unknown outcome to be reconciled.
+- Start the embedded Apollo page while its status probe runs.
+- Keep committed Apollo content accessible while loading and offer an explicit reload after a failure on an exposed page.
+- Report uncertain Apollo installation status without claiming the app is absent.
+- On Unix, bounded Ma’at history requests report inability to advance a continuation. Prefix-skip and captured-record reads preserve cancellation and deadline errors; the MCP history surface still reports errors generically. Knowledge provenance query failures preserve an already-canceled context.
 
 ## 2026-12-21 — v0.24.219 release candidate
 

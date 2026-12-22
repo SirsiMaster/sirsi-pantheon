@@ -1,1 +1,0 @@
-- **router:** Preserve queued mutations when a successful HTTP response carries a service error, rather than reporting delivery and deleting the request. The outcome requires reconciliation. Refs: ADR-069, `internal/routerstore/spool.go`.

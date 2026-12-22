@@ -26,6 +26,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - In human-readable output, `sirsi router pull <agent>` and successful non-queued `sirsi maat reserve` calls may show other recently live threads or active reservations with the same ID. Lookups are best-effort; when the caller's thread cannot be identified, it may appear in the thread list. This is informational and does not change exit codes.
 
+- `verifyRouterItemReceipt` now accepts a third link: the response names a request ("your item R") that exists, was addressed to the completing agent, and whose id equals the task id. Lanes that `task add`ed a task after already answering and closing the request (SHA/SSA review tasks) could not complete it. Every other check (from-agent, dead letter, response/closed) is unchanged.
+  Refs: PANTHEON_RULES.md A35
+
+- **router:** Keep a queued mutation in unknown-outcome custody on a non-200 2xx response or an invalid HTTP 200 wire envelope, rather than treating it as delivered. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Keep a mutation in unknown-outcome custody when the relay receives a server error; the service may have applied the mutation. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Preserve an unknown mutation outcome when the relay receives an HTTP 3xx, while continuing to refuse forwarding credentials or requests to a redirect target. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+- **router:** Preserve queued mutations when a successful HTTP response carries a service error, rather than reporting delivery and deleting the request. The outcome requires reconciliation. Refs: ADR-069, `internal/routerstore/spool.go`.
+
+  These changes retain the affected request; they do not guarantee that later requests in the same lane wait for an unknown outcome to be reconciled.
+
+- **Apollo:** Open the embedded Apollo page while its status check runs, avoiding an unnecessary wait when the status probe is slow. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
+- **Apollo:** Keep the embedded page accessible while its committed content is still loading, and offer a reload instead of automatically replacing a page that may already be in use. Refs: `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
+- **Apollo:** When its service and Fleet Care status are unavailable, avoid calling a possible local Apollo app uninstalled and offer a clear recovery path. Refs: `internal/apollo/overview.go`, `macapp/Sources/SirsiMenubar/ApolloModuleView.swift`.
+
 ## [0.24.219] — 2026-12-21
 
 - On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.
