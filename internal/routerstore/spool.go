@@ -1537,10 +1537,15 @@ type outboxOutcome int
 // queuedResultShape validates the common result field without retaining a
 // potentially large slice of individual result values. encoding/json has
 // already checked the complete value's syntax before calling UnmarshalJSON.
-type queuedResultShape struct{ count int }
+type queuedResultShape struct {
+	count            int
+	method           reflect.Type
+	invalidPrimitive bool
+}
 
 func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 	r.count = 0 // encoding/json may call this twice for duplicate keys
+	r.invalidPrimitive = false
 	if bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
@@ -1551,8 +1556,25 @@ func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 		return nil
 	}
 	r.count = 1
-	depth, quoted, escaped := 0, false, false
+	depth, quoted, escaped, atStart := 0, false, false, true
 	for _, c := range raw[1 : len(raw)-1] {
+		if atStart && !quoted && depth == 0 {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+				continue
+			}
+			atStart = false
+			// Built-in string and bool have no custom decoder. JSON null is
+			// accepted by encoding/json for both, leaving the zero value.
+			if r.method != nil && r.count <= r.method.NumOut() {
+				t := r.method.Out(r.count - 1)
+				if t == reflect.TypeOf("") && c != '"' && c != 'n' {
+					r.invalidPrimitive = true
+				}
+				if t == reflect.TypeOf(false) && c != 't' && c != 'f' && c != 'n' {
+					r.invalidPrimitive = true
+				}
+			}
+		}
 		if quoted {
 			if escaped {
 				escaped = false
@@ -1573,6 +1595,7 @@ func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 		case ',':
 			if depth == 0 {
 				r.count++
+				atStart = true
 			}
 		}
 	}
@@ -1581,16 +1604,16 @@ func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 
 // The server encodes every non-error result in Store's method order. Unknown
 // methods cannot be confirmed against this version of the contract.
-func queuedResultCount(method string) (int, bool) {
+func queuedResultContract(method string) (reflect.Type, int, bool) {
 	m, ok := storeType.MethodByName(method)
 	if !ok {
-		return 0, false
+		return nil, 0, false
 	}
 	n := m.Type.NumOut()
 	if n > 0 && m.Type.Out(n-1) == errType {
 		n--
 	}
-	return n, true
+	return m.Type, n, true
 }
 
 type queuedWireResponse struct {
@@ -1694,8 +1717,9 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		// delivery even though the synchronous client accepts zero results.
 		unconfirmed = sr.Status != http.StatusOK || len(sr.Body) == 0
 		if !unconfirmed {
-			want, known := queuedResultCount(method)
-			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want
+			contract, want, known := queuedResultContract(method)
+			wire.Result.method = contract
+			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want || wire.Result.invalidPrimitive
 		}
 	}
 	switch {

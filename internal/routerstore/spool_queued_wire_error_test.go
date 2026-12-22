@@ -199,6 +199,11 @@ func TestQueuedResultCountMatchesMethod(t *testing.T) {
 		{"extra-result", "AckItem", `{"result":[true]}`, outboxUnknown},
 		{"expected-result", "ClaimTask", `{"result":[null]}`, outboxDelivered},
 		{"two-results", "SendGuarded", `{"result":["id",true]}`, outboxDelivered},
+		{"wrong-string-type", "SendGuarded", `{"result":[7,true]}`, outboxUnknown},
+		{"wrong-bool-type", "SendGuarded", `{"result":["id","true"]}`, outboxUnknown},
+		{"null-bool-parity", "SendGuarded", `{"result":["id",null]}`, outboxDelivered},
+		{"duplicate-correct-last", "SendGuarded", `{"result":[7,true],"result":["id",true]}`, outboxDelivered},
+		{"duplicate-invalid-last", "SendGuarded", `{"result":["id",true],"result":[7,true]}`, outboxUnknown},
 		{"missing-one-result", "SendGuarded", `{"result":["id"]}`, outboxUnknown},
 		{"zero-result", "AckItem", `{}`, outboxDelivered},
 		{"unknown-method", "FutureMethod", `{}`, outboxUnknown},
@@ -226,5 +231,31 @@ func TestQueuedResultCountMatchesMethod(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestQueuedPrimitiveShapeMatchesRemoteDecode(t *testing.T) {
+	contract, count, ok := queuedResultContract("SendGuarded")
+	if !ok || count != 2 {
+		t.Fatal("unexpected SendGuarded signature")
+	}
+	for _, value := range []string{
+		`["id",true]`, `[null,null]`, `["a,b\\\"c", false]`,
+		`[1,true]`, `["id","true"]`, `[{},true]`, `["id",[]]`, `[true,null]`,
+	} {
+		var raw []json.RawMessage
+		if err := json.Unmarshal([]byte(value), &raw); err != nil {
+			t.Fatalf("bad test fixture %q: %v", value, err)
+		}
+		var id string
+		var sent bool
+		remoteErr := errors.Join(json.Unmarshal(raw[0], &id), json.Unmarshal(raw[1], &sent))
+		result := queuedResultShape{method: contract}
+		if err := json.Unmarshal([]byte(value), &result); err != nil {
+			t.Fatal(err)
+		}
+		if (remoteErr != nil) != result.invalidPrimitive || result.count != 2 {
+			t.Errorf("%s: remote=%v, invalid=%v count=%d", value, remoteErr, result.invalidPrimitive, result.count)
+		}
 	}
 }
