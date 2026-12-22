@@ -136,13 +136,14 @@ What it does NOT do: deliver a held mutation after a longer outage. The lane's s
 
 ## Conservative classification of a new forward attempt (source candidate)
 
-For both fresh requests and a new attempt of a held request, the relay uses a
+For both fresh mutations and a new attempt of a held mutation, the relay uses a
 conservative pre-send classification before either re-dialing or retaining the
 request for retry. A DNS or dial cause nested inside a read/write operation, a
 joined error, or another ambiguous error is not proof that the complete attempt
 was unsent. It follows the existing outcome-unknown path, retains the envelope
 in non-retryable custody, and is not automatically replayed. Genuine pre-send
-failures retain the existing ordered hold behavior.
+failures retain the existing ordered hold behavior. The separate pooled pure-read
+path can still retry certain non-timeout ambiguous read failures.
 
 This change cannot establish whether a held request was already delivered by an
 older relay before the current attempt, and it does not introduce a durable
