@@ -602,7 +602,7 @@ func retryOnLostFence(pass func() ([]ReapedThread, error)) ([]ReapedThread, erro
 	)
 	for i := 0; i < attempts; i++ {
 		out, err = pass()
-		var unknown *releaseWriteOutcomeError
+		var unknown *ReleaseOutcomeError
 		if errors.As(err, &unknown) {
 			return out, err
 		}
@@ -627,7 +627,7 @@ func retryOnLostFenceErr(pass func() error) error {
 	var err error
 	for i := 0; i < attempts; i++ {
 		err = pass()
-		var unknown *releaseWriteOutcomeError
+		var unknown *ReleaseOutcomeError
 		if errors.As(err, &unknown) {
 			return err
 		}
@@ -817,9 +817,9 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 	return lost
 }
 
-// A transport or commit error can arrive after the release was applied. Never
-// describe that error as a rollback or automatically retry it as a lost fence.
-type releaseWriteOutcomeError struct {
+// ReleaseOutcomeError means a release write may have applied before a later
+// error. Inspect the record before retrying; Cause retains the diagnostic.
+type ReleaseOutcomeError struct {
 	threadID string
 	err      error
 }
@@ -828,14 +828,17 @@ type releaseWriteOutcomeError struct {
 // callers must inspect the record before attempting the operation again.
 var ErrReleaseOutcomeUnknown = errors.New("thread release outcome unknown")
 
-func (e *releaseWriteOutcomeError) Error() string {
+func (e *ReleaseOutcomeError) Error() string {
 	return fmt.Sprintf("thread %q release failed; the write may have applied, inspect the record before retrying: %v", e.threadID, e.err)
 }
 
-func (e *releaseWriteOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
+func (e *ReleaseOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
+
+// Cause returns the underlying diagnostic without treating it as a retryable fence.
+func (e *ReleaseOutcomeError) Cause() error { return e.err }
 
 func releaseWriteError(threadID string, err error) error {
-	return &releaseWriteOutcomeError{threadID: threadID, err: err}
+	return &ReleaseOutcomeError{threadID: threadID, err: err}
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {

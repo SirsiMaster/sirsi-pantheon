@@ -672,10 +672,14 @@ func TestRegistrationReleaseUsesBoundStore(t *testing.T) {
 
 type committedReleaseLostReplyStore struct {
 	routerstore.Store
-	writes int
+	writes   int
+	attempts int
 }
 
 func (s *committedReleaseLostReplyStore) UpsertThreadCAS(record routerstore.ThreadRecord) (bool, error) {
+	if record.ReleaseExpected != nil {
+		s.attempts++
+	}
 	ok, err := s.Store.UpsertThreadCAS(record)
 	if record.ReleaseExpected != nil && ok && err == nil {
 		s.writes++
@@ -725,8 +729,8 @@ func TestManualReleaseLostReplyDoesNotReportSuccessOrRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if releaseErr == nil || !errors.Is(releaseErr, ErrReleaseOutcomeUnknown) || errors.Is(releaseErr, ErrLostLifecycleFence) || !strings.Contains(releaseErr.Error(), "response lost after commit") || !strings.Contains(releaseErr.Error(), "write may have applied") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
-		t.Fatalf("err=%v writes=%d output=%q", releaseErr, bound.writes, output)
+	if releaseErr == nil || !errors.Is(releaseErr, ErrReleaseOutcomeUnknown) || errors.Is(releaseErr, ErrLostLifecycleFence) || !strings.Contains(releaseErr.Error(), "response lost after commit") || !strings.Contains(releaseErr.Error(), "write may have applied") || bound.writes != 1 || bound.attempts != 1 || strings.Contains(string(output), "released from quarantine") {
+		t.Fatalf("err=%v writes=%d attempts=%d output=%q", releaseErr, bound.writes, bound.attempts, output)
 	}
 	got, err := store.GetThreadRecord(th.ThreadID)
 	if err != nil || got.Status != string(ThreadStatusActive) {
