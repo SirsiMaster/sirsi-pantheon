@@ -150,7 +150,7 @@ func validNotices(in []UndeliveredNotice, now time.Time) []UndeliveredNotice {
 	var out []UndeliveredNotice
 	for _, n := range in {
 		n.ID, n.Method, n.To, n.Title = cleanNoticeText(n.ID), cleanNoticeText(n.Method), cleanNoticeText(n.To), cleanNoticeText(n.Title)
-		if n.ID == "" || n.Method == "" || n.Status < 100 || n.Status > 599 || !n.At.After(now.Add(-undeliveredTTL)) || n.At.After(now) {
+		if n.ID == "" || n.Method == "" || (n.Status < 100 || n.Status > 599) && !(n.Unknown && n.Status == 0) || !n.At.After(now.Add(-undeliveredTTL)) || n.At.After(now) {
 			continue
 		}
 		n.At = n.At.UTC()
