@@ -33,6 +33,48 @@ final class ApolloPlanContinuityTests: XCTestCase {
         draft.selectedEstates = Set(["cpu", "gpu", "neural-engine"])
     }
 
+    func testOpenApolloKeepsPushedPlannerAndDraft() {
+        let engine = SirsiEngine(), owner = window()
+        owner.select(.apollo)
+        owner.apolloPage = .planner
+        let planner = owner.apolloPlanner(engine: engine)
+        acceptCatalog(planner, catalog())
+        edit(planner.draft)
+        let nav = owner.navigation(for: .apollo)
+        nav.push(planner)
+        let plannerFrame = nav.stack.last?.id
+        owner.navigation(for: .maat).push(Text("Other workspace"))
+
+        owner.openApollo(engine: engine)
+
+        XCTAssertEqual(owner.section, .apollo)
+        XCTAssertEqual(nav.stack.count, 2)
+        nav.pop()
+        XCTAssertEqual(nav.stack.last?.id, plannerFrame)
+        XCTAssertFalse(owner.navigation(for: .maat).atRoot)
+        XCTAssertTrue(owner.apolloPlanner(engine: engine).draft === planner.draft)
+        assertSelection(planner.draft)
+    }
+
+    func testOpenApolloFromAnotherWorkspaceKeepsItsPlanner() {
+        let engine = SirsiEngine(), owner = window()
+        owner.select(.stackLab)
+        let planner = ApolloRunPlannerView(engine: engine, preloadedCatalog: catalog())
+        acceptCatalog(planner, catalog())
+        edit(planner.draft)
+        let nav = owner.navigation(for: .stackLab)
+        nav.push(planner)
+        let plannerFrame = nav.stack.last?.id
+
+        owner.openApollo(engine: engine)
+
+        XCTAssertEqual(owner.section, .stackLab)
+        XCTAssertEqual(nav.stack.count, 2)
+        nav.pop()
+        XCTAssertEqual(nav.stack.last?.id, plannerFrame)
+        assertSelection(planner.draft)
+    }
+
     private func acceptCatalog(_ planner: ApolloRunPlannerView, _ value: ApolloCatalog) {
         let token = planner.beginCapacityRefresh()
         planner.receiveCatalog(value, generation: token)

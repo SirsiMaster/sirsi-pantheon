@@ -51,6 +51,7 @@ struct PantheonDesktopView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .environmentObject(nav)
                 .environment(\.openPantheonWorkspace, openWorkspace)
+                .environment(\.openApollo, { session.openApollo(engine: engine) })
                 .environment(\.openPantheonOwnerActions, {
                     session.open(.maat, detail: OwnerActionsListView(engine: engine))
                 })
@@ -231,6 +232,8 @@ struct PantheonDesktopView: View {
                     ForEach(ApolloPage.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.menu).labelsHidden().fixedSize()
+                .disabled(!nav.atRoot)
+                .help(nav.atRoot ? "Choose an Apollo view" : "Go back to Apollo home to change views")
                 .accessibilityLabel("Apollo view: Apollo, Details or Run planner")
             }
             // Refresh belongs to the active workflow, whose inputs it retains.
@@ -383,6 +386,7 @@ enum PantheonWorkspace: String, CaseIterable, Identifiable {
 
 typealias OpenPantheonWorkspaceAction = @MainActor @Sendable (PantheonWorkspace) -> Void
 typealias OpenPantheonOwnerActionsAction = @MainActor @Sendable () -> Void
+typealias OpenApolloAction = @MainActor @Sendable () -> Void
 
 private struct OpenPantheonWorkspaceKey: EnvironmentKey {
     static let defaultValue: OpenPantheonWorkspaceAction? = nil
@@ -391,7 +395,14 @@ private struct OpenPantheonWorkspaceKey: EnvironmentKey {
 private struct OpenPantheonOwnerActionsKey: EnvironmentKey {
     static let defaultValue: OpenPantheonOwnerActionsAction? = nil
 }
+private struct OpenApolloKey: EnvironmentKey {
+    static let defaultValue: OpenApolloAction? = nil
+}
 extension EnvironmentValues {
+    var openApollo: OpenApolloAction? {
+        get { self[OpenApolloKey.self] }
+        set { self[OpenApolloKey.self] = newValue }
+    }
     var openPantheonOwnerActions: OpenPantheonOwnerActionsAction? {
         get { self[OpenPantheonOwnerActionsKey.self] }
         set { self[OpenPantheonOwnerActionsKey.self] = newValue }

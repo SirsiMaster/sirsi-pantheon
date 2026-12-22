@@ -73,6 +73,10 @@ import Combine
         defaults.set(workspace.rawValue, forKey: Self.selectionKey)
     }
 
+    func openApollo(engine: SirsiEngine) {
+        navigation.push(ApolloJourneyView(controller: apolloWeb, engine: engine))
+    }
+
     func open<Detail: View>(_ workspace: PantheonWorkspace, detail: Detail) {
         select(workspace)
         navigation(for: workspace).push(detail)

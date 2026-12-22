@@ -16,22 +16,22 @@ struct MercurySnapshotPresentation: View {
         VStack(alignment: .leading, spacing: 16) {
             if let h = projection.headline {
                 HStack(alignment: .top, spacing: 40) {
-                    headlineCell("MOVING NOW", h.wire, color: .primary, whenEmpty: "Nothing moving right now")
+                    headlineCell("MOVING NOW", h.wire, color: .primary, whenEmpty: "Rate unavailable")
                     headlineCell("WITH COMPRESSION", h.compressed, color: h.compressed.number == "—" ? .primary : gold,
-                                 whenEmpty: "No compressed transfer right now")
+                                 whenEmpty: "Rate unavailable")
                     headlineCell("SPEED-UP", h.gain, color: .primary, whenEmpty: "Shown when data is compressed")
                 }.frame(maxWidth: .infinity).monospacedDigit().accessibilityElement(children: .combine)
-                Text(currentAggregate ? mercuryFriendlyNames(h.context) : "Waiting for a fresh reading…")
+                Text(currentAggregate && h.wire.number != "—" ? mercuryFriendlyNames(h.context) : "Waiting for a complete rate…")
                     .sirsiFont(.caption).foregroundStyle(.secondary)
                 if let lamps = h.lamps, currentAggregate {
                     Text(mercuryTransportSentence(lamps)).sirsiFont(.caption).foregroundStyle(.secondary)
                 }
                 if let cables = h.cables {
-                    Text(currentAggregate ? (cables == 1 ? "1 cable carrying data" : "\(cables) cables carrying data") : "Cable count not available yet")
+                    Text(currentAggregate ? (cables == 1 ? "1 cable reported in snapshot" : "\(cables) cables reported in snapshot") : "Cable count not available yet")
                         .sirsiFont(.caption2).foregroundStyle(.secondary)
                 }
-                if let run = h.run_status, !run.isEmpty {
-                    Text("Transfer in progress: \(run)").sirsiFont(.callout)
+                if let run = h.run_status, !run.isEmpty, currentAggregate {
+                    Text("Run status at snapshot: \(run)").sirsiFont(.callout)
                 }
             }
             if let dashboard = projection.snapshot {
@@ -49,7 +49,7 @@ struct MercurySnapshotPresentation: View {
                         cableStrip(cable)
                     }
                 } else if !dashboard.nodes.isEmpty {
-                    Text("The cable diagram is not available right now. The numbers below are still live.")
+                    Text("The cable diagram is not available right now. Check the timestamps on the measurements below.")
                         .sirsiFont(.caption).foregroundStyle(gold)
                 }
                 DisclosureGroup("Details: raw measurements") {
@@ -108,9 +108,12 @@ struct MercurySnapshotPresentation: View {
     private func cableStrip(_ cable: MercurySceneGeometry.Cable) -> some View {
         let complete = cableIsCurrent(cable.id)
         return VStack(alignment: .leading, spacing: 4) {
-            Text("\(cable.letter) · \(complete ? cable.rate.number + " " + cable.rate.unit : "Unknown") · \(cable.state)")
+            Text("\(cable.letter) · \(complete ? cable.rate.number + " " + cable.rate.unit : "Unknown") · \(mercuryCableStateLabel(cable.state, current: readSucceeded && projection.envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed)))")
                 .sirsiFont(.callout, weight: .semibold)
-            if cable.state == "missing" { Text("\(cable.iface) · Missing peer").sirsiFont(.caption).foregroundStyle(gold) }
+            if cable.state == "missing" {
+                Text("\(cable.iface) · \(mercuryCableStateLabel("Missing peer", current: readSucceeded && projection.envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed)))")
+                    .sirsiFont(.caption).foregroundStyle(gold)
+            }
             ForEach(cable.directions.indices, id: \.self) { i in
                 let flow = cable.directions[i]
                 Text("\(mercuryFriendlyNames(flow.from)) → \(mercuryFriendlyNames(flow.to)) · \(directionRate(cable.id, from: flow.from, to: flow.to))")

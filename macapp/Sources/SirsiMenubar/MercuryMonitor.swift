@@ -311,12 +311,9 @@ struct MercuryMonitorDirection: Decodable {
     let rate: String
 }
 
-// How long a reading that was fresh when it arrived keeps counting as
-// current. The page re-reads every 2 s; without this grace a 3 s producer
-// window made the gauges go blank ("STALE") between every pair of reads.
-let mercuryDisplayGraceSeconds = 10.0
+// Age observations by the full elapsed monotonic time since the read completed.
 func mercuryDisplayElapsed(_ elapsed: Double?) -> Double? {
-    elapsed.map { max(0, $0 - mercuryDisplayGraceSeconds) }
+    elapsed
 }
 
 // Mercury names the Studio "M5-Studio" (chip prefix); people call it "Studio".
@@ -327,30 +324,37 @@ func mercuryFriendlyNames(_ text: String) -> String {
 // The transport lamps in one sentence; the raw lamps stay under Details.
 func mercuryTransportSentence(_ lamps: [MercuryMonitorLamp]) -> String {
     let on = Set(lamps.filter(\.on).map(\.label))
+    guard on.contains("RDMA") || on.contains("TCP") else { return "No active transport indicator reported." }
     let link = on.contains("RDMA") ? "direct memory transfer over Thunderbolt (RDMA)"
         : on.contains("TCP") ? "ordinary networking (TCP)" : "no link right now"
-    return "Moving by \(link)" + (on.contains("MERCURY") ? ", through Mercury." : ".")
+    return "Reported transport: \(link)" + (on.contains("MERCURY") ? ", through Mercury." : ".")
+}
+
+func mercuryCableStateLabel(_ state: String, current: Bool) -> String {
+    current ? state : "Last reported: \(state)"
 }
 
 // One plain-English sentence for the top of the Mercury page.
-func mercuryHealthSummary(_ projection: MercuryMonitorProjection?, readFailed: Bool, current: Bool) -> (title: String, detail: String, healthy: Bool) {
+func mercuryHealthSummary(_ projection: MercuryMonitorProjection?, readFailed: Bool, readCompletedAt: Double?, elapsed: Double?) -> (title: String, detail: String, healthy: Bool) {
     guard !readFailed, let projection else {
         return ("Mercury is not answering",
-                "Pantheon could not read Mercury on this Mac. Open the Sirsi Mercury app, then wait a few seconds.", false)
+                "Pantheon could not read Mercury. Check the configured monitor and its service using the normal operator controls, then refresh.", false)
     }
-    guard current, projection.state == "ok" || projection.state == "partial", let headline = projection.headline else {
+    guard projection.state == "ok" || projection.state == "partial" else {
+        return ("Mercury status unavailable", "\(projection.message) Check the configured monitor and its service, then refresh.", false)
+    }
+    guard projection.envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed) else {
         return ("Waiting for a fresh reading",
-                "Mercury answered, but its latest numbers are older than a few seconds. This usually clears on its own.", false)
+                "The latest reading is stale or its freshness cannot be established. Check the monitor if fresh readings do not return.", false)
     }
-    let macs = projection.snapshot?.nodes.filter { $0.state == "live" }.count ?? 0
-    let up = projection.scene?.cables.filter { $0.state == "up" }.count ?? 0
-    let macsText = macs == 1 ? "1 Mac" : "\(macs) Macs"
-    let cablesText = up == 1 ? "1 cable" : "\(up) cables"
-    if headline.wire.number == "—" || (headline.cables ?? 0) == 0 {
-        return ("Healthy and idle", "\(macsText) reporting, \(cablesText) connected. Nothing is moving right now.", true)
+    guard projection.aggregateIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
+          let headline = projection.headline,
+          let rate = Double(headline.wire.number), rate.isFinite, rate > 0,
+          let cables = headline.cables, cables > 0 else {
+        return ("Activity unavailable", "The current reading does not establish a complete moving-data rate. See the measurement details or refresh.", false)
     }
-    return ("Healthy and moving data",
-            "\(macsText) reporting, \(cablesText) connected, \(headline.wire.number) \(headline.wire.unit) moving between Macs.", true)
+    return ("Mercury reporting activity",
+            "\(headline.wire.number) \(headline.wire.unit) reported across \(cables) \(cables == 1 ? "cable" : "cables").", true)
 }
 
 struct MercuryLiveMachinesView: View {
@@ -359,8 +363,8 @@ struct MercuryLiveMachinesView: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           VStack(alignment: .leading, spacing: 12) {
             let elapsed = mercuryDisplayElapsed(monitor.elapsedSinceRead())
-            let current = monitor.error == nil && monitor.projection?.envelopeIsCurrent(readCompletedAt: monitor.readCompletedAt, elapsed: elapsed) == true
-            let health = mercuryHealthSummary(monitor.projection, readFailed: monitor.error != nil, current: current)
+            let health = mercuryHealthSummary(monitor.projection, readFailed: monitor.error != nil,
+                                              readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)
             HStack(alignment: .top, spacing: 10) {
                 Circle().fill(health.healthy ? PantheonTheme.emerald : gold).frame(width: 10, height: 10).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 4) {
@@ -373,7 +377,7 @@ struct MercuryLiveMachinesView: View {
             }
             if let projection = monitor.projection {
                 if let snapshot = projection.snapshot, snapshot.nodes.isEmpty {
-                    Text("Mercury is running but no Mac has reported yet.")
+                    Text("No Mac observations are available in this reading.")
                         .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
                 } else {
                     MercurySnapshotPresentation(projection: projection, readSucceeded: monitor.error == nil,

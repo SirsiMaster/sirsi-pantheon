@@ -47,6 +47,26 @@ func TestResolveDurableAnchorFindsClaudeAtVariableDepth(t *testing.T) {
 	}
 }
 
+// The Claude desktop app registers with --surface claude-code; it must resolve
+// exactly like --surface claude.
+func TestClaudeCodeSurfaceIsTheClaudeRuntime(t *testing.T) {
+	if !durableRuntimeForSurface("claude-code", "/path/to/claude") {
+		t.Fatal("claude-code surface rejected the claude executable")
+	}
+	if durableRuntimeForSurface("claude-code", "codex") {
+		t.Fatal("claude-code surface accepted codex")
+	}
+	lookup := ancestryLookup(map[int]anchorProcess{
+		50: {parentPID: 40, command: "python3"},
+		40: {parentPID: 30, command: "Claude Helper (GPU)"},
+		30: {parentPID: 1, command: "/path/to/claude"},
+	})
+	got, err := resolveDurableAnchor(50, "claude-code", lookup)
+	if err != nil || got != 30 {
+		t.Fatalf("anchor=%d err=%v, want claude process 30", got, err)
+	}
+}
+
 func TestResolveDurableAnchorSupportsEveryNamedInteractiveSurface(t *testing.T) {
 	tests := []struct {
 		surface string

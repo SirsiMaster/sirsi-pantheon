@@ -278,6 +278,9 @@ resources) or resource=PID (one). Multi-resource does not combine with
 		default:
 			fmt.Printf("𓆄 reserved %s for %s until %s  (id %s)\n", req.Resource, req.Holder, orNow(req.EstEnd), res.Reservation.ID)
 		}
+		if !maatJSON && !res.Queued && res.Reservation != nil {
+			printOtherReservations(cmd.OutOrStdout(), l, req.Holder, res.Reservation.ID)
+		}
 		return nil
 	},
 }
