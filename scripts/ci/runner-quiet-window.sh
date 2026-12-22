@@ -24,6 +24,12 @@
 # not by script name, so started and completed may run from different file names.
 # Env knobs: MAAT_HOOK_MACHINE (m1|m5|studio; default from hostname), MAAT_HOOK_SIRSI (binary),
 #   MAAT_HOOK_STATE_DIR, MAAT_HOOK_POLL_SEC (30), MAAT_HOOK_WAIT_SEC (override the bound, <=1800).
+#
+# File mode (MAAT_HOOK_DEFER_FILE=path). Asking Ma'at needs a router login, and CI users such as the
+# Studio's sirsi-ci run public-repo PR code, so they must hold NO credential. Set this and the hook
+# never runs sirsi: it reads the small JSON that maat-defer-publish.sh (run by a credentialed user)
+# writes. A missing, unreadable, unparsable or stale file means "don't wait"; stale is an mtime older
+# than MAAT_HOOK_DEFER_MAX_AGE_SEC (120). No `build` reservation is taken or released in this mode.
 
 # One place: "$GITHUB_REPOSITORY|$GITHUB_WORKFLOW" patterns the hook never touches.
 # Pantheon release jobs and FinalWishes deploys take their own custody; do not delay them.
@@ -53,6 +59,21 @@ call() {
   fi
 }
 
+# should_defer: reply in $out; returns 97 when the job must wait
+should_defer() {
+  if [ -z "$defer_file" ]; then
+    call should-defer "$machine" --json
+    return
+  fi
+  [ -f "$defer_file" ] || return 0
+  mtime=$(stat -c %Y "$defer_file" 2>/dev/null || stat -f %m "$defer_file" 2>/dev/null) || return 0
+  [ $(($(date +%s) - $(num "$mtime" 0))) -le "$max_age" ] || return 0
+  cat "$defer_file" >"$out" 2>/dev/null || return 0
+  case $(cat "$out") in '{'*'}') ;; *) return 0 ;; esac
+  grep -q '"defer": *true' "$out" || return 0
+  return 97
+}
+
 rfc3339() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 started() {
@@ -60,7 +81,7 @@ started() {
   deadline=$(($(date +%s) + wait_sec))
   announced=0
   while :; do
-    call should-defer "$machine" --json
+    should_defer
     [ $? = 97 ] || break # 0 = clear; a timeout or error = fail open
     holder=$(field holder)
     [ -n "$holder" ] || break # no reservation behind it (host memory pressure): do not wait
@@ -74,6 +95,10 @@ started() {
     fi
     sleep "$(min "$poll_sec" $((deadline - $(date +%s))))"
   done
+  if [ -n "$defer_file" ]; then
+    say "file mode: no router credential here, so no build reservation is taken"
+    return 0
+  fi
   end=$(($(date +%s) + reserve_min * 60))
   call reserve "$machine" --holder "github-runner-$machine" --regime build --json \
     --work "ci $GITHUB_REPOSITORY $GITHUB_WORKFLOW/$GITHUB_JOB run $GITHUB_RUN_ID" \
@@ -85,6 +110,7 @@ started() {
 }
 
 completed() {
+  [ -z "$defer_file" ] || return 0 # file mode took nothing
   [ -f "$statefile" ] || return 0 # started never ran, was exempt, or took nothing
   id=$(head -1 "$statefile")
   rm -f "$statefile"
@@ -95,9 +121,11 @@ completed() {
 main() {
   trap 'exit 0' INT TERM
   case ${1:-} in started | completed) ;; *) say "usage: runner-quiet-window.sh started|completed"; return 0 ;; esac
+  defer_file=${MAAT_HOOK_DEFER_FILE:-}
+  max_age=$(num "${MAAT_HOOK_DEFER_MAX_AGE_SEC:-}" 120)
   sirsi=${MAAT_HOOK_SIRSI:-$(command -v sirsi 2>/dev/null)}
   [ -n "$sirsi" ] || sirsi=${HOME:-/nonexistent}/.local/bin/sirsi
-  [ -x "$sirsi" ] || return 0
+  [ -n "$defer_file" ] || [ -x "$sirsi" ] || return 0
   machine=${MAAT_HOOK_MACHINE:-}
   if [ -z "$machine" ]; then # same host -> resource map as scripts/maat/admitted-run.py
     case $(hostname -s 2>/dev/null | tr 'A-Z' 'a-z') in
