@@ -367,14 +367,113 @@ func TestRequiredReleaseWriteRejectsUnchangedStoreRow(t *testing.T) {
 	}
 }
 
-func TestRequiredOrphanReleaseRejectsLegacyNoop(t *testing.T) {
-	t.Setenv(routercfg.StoreWakeEnv, "0")
-	thread := quarThread("orphan", "active", time.Hour)
-	thread.Host = "cloud-fixture"
-	if err := saveOrphanThread(thread); err != nil {
-		t.Fatalf("legacy sweep no-op changed: %v", err)
-	}
-	if err := saveRequiredOrphanThread(thread); err == nil || !strings.Contains(err.Error(), "mode changed") {
-		t.Fatalf("required orphan write error = %v", err)
+func TestManualReleaseUsesBoundStore(t *testing.T) {
+	for _, mode := range []string{"store-changed-same-row", "cloud-mode-changed", "row-deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv(routercfg.StoreWakeEnv, "1")
+			t.Setenv("SIRSI_ROUTER_URL", "")
+			t.Setenv(routerstore.EnvCloudHost, "")
+			dbPath := filepath.Join(t.TempDir(), "original.db")
+			otherDB := filepath.Join(t.TempDir(), "other.db")
+			t.Setenv("SIRSI_ROUTER_DB", dbPath)
+			host, err := routerstore.ThreadOwnerHost()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "cloud-mode-changed" {
+				host = "cloud-fixture"
+			}
+			th := quarThread("manual-bound", "quarantined", time.Hour)
+			th.Host = host
+			th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+			recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := openThreadStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "store-changed-same-row" {
+				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+					t.Fatal(err)
+				}
+				other, err := openThreadStore()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.UpsertThreadCAS(recs[0]); err != nil {
+					t.Fatal(err)
+				}
+				_ = other.Close()
+				if err := os.Setenv("SIRSI_ROUTER_DB", dbPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "stderr")
+			w, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := os.Stderr
+			os.Stderr = w
+			t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
+			bound := &afterThreadReadStore{Store: store, after: func() {
+				switch mode {
+				case "store-changed-same-row":
+					_ = os.Setenv("SIRSI_ROUTER_DB", otherDB)
+				case "cloud-mode-changed":
+					_ = os.Setenv(routercfg.StoreWakeEnv, "0")
+				case "row-deleted":
+					db, err := sql.Open("sqlite", dbPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = db.Exec("DELETE FROM threads WHERE thread_id = ?", th.ThreadID)
+					_ = db.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			root := t.TempDir()
+			_, releaseErr := unquarantineWithStore(root, th.ThreadID, bound)
+			_ = os.Setenv("SIRSI_ROUTER_DB", dbPath)
+			_ = os.Setenv(routercfg.StoreWakeEnv, "1")
+			_ = w.Close()
+			os.Stderr = old
+			out, err := os.ReadFile(path)
+			switched := mode == "store-changed-same-row"
+			if err != nil || (releaseErr == nil) != switched || (strings.Count(string(out), "released from quarantine") == 1) != switched {
+				t.Fatalf("mode=%s read=%v err=%v output=%q", mode, err, releaseErr, out)
+			}
+			if mode == "row-deleted" {
+				reg, err := loadThreadRegistryOne(root, th.ThreadID)
+				if err != nil || reg.Threads[th.ThreadID] != nil {
+					t.Fatalf("deleted row reappeared: %+v %v", reg, err)
+				}
+				return
+			}
+			want := ThreadStatusQuarantined
+			if switched {
+				want = ThreadStatusActive
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != want {
+				t.Fatalf("original status=%s want=%s", got, want)
+			}
+			if switched {
+				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
+					t.Fatal(err)
+				}
+				if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+					t.Fatalf("replacement status=%s", got)
+				}
+			}
+		})
 	}
 }

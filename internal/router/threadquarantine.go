@@ -211,14 +211,6 @@ func saveOrphanThread(t *Thread) error {
 	return saveOrphanThreadStore(t)
 }
 
-// A manual release cannot treat the legacy sweep's no-op as a write receipt.
-func saveRequiredOrphanThread(t *Thread) error {
-	if !routercfg.StoreWake() {
-		return errors.New("thread registry mode changed before required orphan release write")
-	}
-	return saveOrphanThreadStore(t)
-}
-
 func saveOrphanThreadStore(t *Thread) error {
 	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{t.ThreadID: t}})
 	if err != nil {
@@ -258,9 +250,56 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 	if threadID == "" {
 		return nil, fmt.Errorf("thread_id is required")
 	}
+	if routercfg.StoreWake() {
+		store, err := openThreadStore()
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return unquarantineWithStore(routerRoot, threadID, store)
+	}
+	return unquarantineWithRegistry(routerRoot, threadID, false, loadThreadRegistryOne, func(root string, reg *ThreadRegistry) error {
+		return getSaveThreadRegistryFn()(root, reg)
+	}, nil)
+}
+
+func unquarantineWithStore(routerRoot, threadID string, store routerstore.Store) (*Thread, error) {
+	load := func(_ string, id string) (*ThreadRegistry, error) { return loadThreadRegistryOneStore(store, id) }
+	save := func(_ string, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before required release write")
+		}
+		return saveThreadRegistryStore(reg, store)
+	}
+	orphan := func(t *Thread, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before required orphan release write")
+		}
+		prior, exists := reg.baseline[t.ThreadID]
+		if !exists || prior.Status != string(ThreadStatusQuarantined) {
+			return fmt.Errorf("thread %q has no observed quarantined row", t.ThreadID)
+		}
+		recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{t.ThreadID: t}})
+		if err != nil {
+			return err
+		}
+		recs[0].ReleaseExpected = &routerstore.ThreadReleaseExpected{Agent: prior.Agent, Status: prior.Status, LastSeenAt: prior.LastSeenAt, Host: prior.Host, Payload: append([]byte(nil), prior.Payload...)}
+		applied, err := store.UpsertThreadCAS(recs[0])
+		if err != nil {
+			return err
+		}
+		if !applied {
+			return fmt.Errorf("thread %q write %w", t.ThreadID, ErrLostLifecycleFence)
+		}
+		return nil
+	}
+	return unquarantineWithRegistry(routerRoot, threadID, true, load, save, orphan)
+}
+
+func unquarantineWithRegistry(routerRoot, threadID string, storeMode bool, load func(string, string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error, orphan func(*Thread, *ThreadRegistry) error) (*Thread, error) {
 	var out *Thread
 	err := retryOnLostFenceErr(func() error {
-		reg, err := loadThreadRegistryOne(routerRoot, threadID)
+		reg, err := load(routerRoot, threadID)
 		if err != nil {
 			return err
 		}
@@ -274,19 +313,28 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		// SaveThreadRegistry silently skips another host's record; reject it
 		// before mutating the candidate instead of reporting an unsaved release.
 		foreignCloud := false
-		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) {
-			if !routerstore.IsCloudExecutorHost(t.Host) {
-				return fmt.Errorf("thread %s is owned by host %s; run unquarantine on that host", threadID, t.Host)
+		if storeMode {
+			selfHost, herr := routerstore.ThreadOwnerHost()
+			if herr != nil {
+				return herr
 			}
-			foreignCloud = true
+			if !ownsRecordHost(t.Host, selfHost) {
+				if !routerstore.IsCloudExecutorHost(t.Host) {
+					return fmt.Errorf("thread %s is owned by host %s; run unquarantine on that host", threadID, t.Host)
+				}
+				foreignCloud = true
+			}
 		}
 		releaseQuarantineState(t)
 		out = t
 		if foreignCloud {
-			return saveRequiredOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
+			if orphan == nil {
+				return errors.New("required orphan release store unavailable")
+			}
+			return orphan(t, reg)
 		}
 		reg.requiredWrite = t.ThreadID
-		return getSaveThreadRegistryFn()(routerRoot, reg)
+		return save(routerRoot, reg)
 	})
 	if err != nil {
 		return nil, err
