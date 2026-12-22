@@ -1,0 +1,1 @@
+- **Tests:** the pre-push fixture no longer calls the real `gh` or leaves background Git maintenance running, so its temporary folder can always be removed.
