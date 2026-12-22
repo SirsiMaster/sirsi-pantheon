@@ -235,7 +235,7 @@ struct PantheonControlCenterView: View {
     private func navigate(_ workspace: PantheonWorkspace) {
         if let openWorkspace { openWorkspace(workspace); return }
         switch workspace {
-        case .apollo: nav.push(ApolloJourneyView(controller: ApolloWebController(), engine: engine))
+        case .apollo: nav.push(ApolloJourneyView(controller: nav.fallbackApolloController(), engine: engine))
         case .mercury: nav.push(MercuryWorkspaceView(engine: engine))
         case .ra: nav.push(RaFabricView(engine: engine))
         case .maat: nav.push(MaatWorkspaceView(engine: engine))
@@ -249,9 +249,10 @@ struct PantheonControlCenterView: View {
     }
 }
 
-@MainActor func openApolloFromLibrary(_ action: (@MainActor () -> Void)?, navigation: Nav, engine: SirsiEngine) {
+@MainActor func openApolloFromLibrary(_ action: (@MainActor () -> Void)?, navigation: Nav, engine: SirsiEngine,
+                                      makeController: @MainActor () -> ApolloWebController = { ApolloWebController() }) {
     if let action { action() }
-    else { navigation.push(ApolloJourneyView(controller: ApolloWebController(), engine: engine)) }
+    else { navigation.push(ApolloJourneyView(controller: navigation.fallbackApolloController(make: makeController), engine: engine)) }
 }
 
 struct PantheonLibraryView: View {

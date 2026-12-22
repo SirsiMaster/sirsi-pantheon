@@ -1,0 +1,1 @@
+- **Apollo:** Keep the fallback Apollo web view owned by its navigation context when moving between tools and reopening Apollo. Refs: `macapp/Sources/SirsiMenubar/ControlCenter.swift`, `macapp/Sources/SirsiMenubar/Views.swift`.
