@@ -1905,10 +1905,9 @@ func neverReachedService(err error) bool {
 
 // A nested DNS/dial cause is not sufficient when another wrapper identifies
 // a read/write phase or several competing causes. Leave those outcomes unknown.
-// This stricter check applies to initial MaatRead forwards only. Legacy queued
-// reads keep their old classification until an independently safe durable
-// frontier exists; that compatibility retains the legacy replay risk.
-func maatReadNeverReached(err error) bool {
+// Apply this before retrying or holding a forward: a nested pre-send cause
+// cannot prove that the complete transport attempt did not reach the service.
+func conservativeNeverReached(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -2031,8 +2030,8 @@ func (rl *Relay) forward(agent, id, path string) spoolResponse {
 	return rl.forwardWithQueuePolicy(agent, id, path, false)
 }
 
-// Preserve legacy queued-read classification until an ordering frontier is
-// available; this is compatibility, not proof that ambiguous replay is safe.
+// A queued attempt uses the same conservative error classification as a fresh
+// attempt. This does not establish whether an older relay already sent it.
 func (rl *Relay) forwardQueued(agent, id, path string) spoolResponse {
 	return rl.forwardWithQueuePolicy(agent, id, path, true)
 }
@@ -2161,10 +2160,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	// CRITICAL: the retry is gated on neverReachedService — a post-send failure
 	// (response lost mid-flight) is NEVER retried here; it falls through to the
 	// OUTCOME-UNKNOWN branch below, the exact discipline the durable outbox uses.
-	neverReached := neverReachedService
-	if req.Method == "MaatRead" && !queued {
-		neverReached = maatReadNeverReached
-	}
+	neverReached := conservativeNeverReached
 	if err != nil && neverReached(err) {
 		forwardClient.CloseIdleConnections()
 		if hr2, berr := buildReq(); berr == nil {

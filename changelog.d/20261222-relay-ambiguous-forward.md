@@ -1,0 +1,1 @@
+- **router:** Treat ambiguous read/write and joined transport errors as unknown outcomes for fresh and queued relay forwards, instead of retrying or holding them as proven unsent. Previously queued entries may already have been delivered by an older relay and still need reconciliation. Refs: ADR-069, `internal/routerstore/spool.go`.
