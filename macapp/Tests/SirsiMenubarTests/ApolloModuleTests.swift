@@ -110,6 +110,7 @@ final class ApolloModuleTests: XCTestCase {
         XCTAssertEqual(S.resolve(overview: "running", page: .loading), .starting)
         XCTAssertEqual(S.resolve(overview: "running", page: .idle), .starting)
         XCTAssertEqual(S.resolve(overview: "running", page: .failed), .unreachable)
+        XCTAssertEqual(S.resolve(overview: "unknown", page: .failed), .unreachable)
         XCTAssertEqual(S.resolve(overview: nil, page: .failed), .unreachable)
         for o in [nil, "running", "not_running", "not_installed"] { XCTAssertEqual(S.resolve(overview: o, page: .loaded), .ready) }
     }

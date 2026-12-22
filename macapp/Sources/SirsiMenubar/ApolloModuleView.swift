@@ -45,7 +45,7 @@ enum ApolloHTTPResponse {
 enum ApolloModuleState: Equatable {
     case checking, notInstalled, notRunning, starting, unreachable, ready
 
-    // overview is `sirsi apollo overview --json` state (running | not_running | not_installed), nil when unread.
+    // overview is `sirsi apollo overview --json` state, nil when unread.
     static func resolve(overview: String?, page: ApolloPageLoad) -> Self {
         if page == .loaded { return .ready }
         switch overview {
@@ -296,7 +296,7 @@ struct ApolloModuleView: View {
         VStack(spacing: 12) {
             switch controller.state {
             case .notInstalled:
-                Text("Apollo is not installed on this Mac.").sirsiFont(.title3, weight: .bold)
+                Text("Apollo was not found in its usual locations.").sirsiFont(.title3, weight: .bold)
                 Text("Install it from Stack Lab, then come back here.").foregroundStyle(.secondary)
                 Button("Open Stack Lab") { openWorkspace?(.stackLab) }
             case .notRunning:
@@ -306,8 +306,8 @@ struct ApolloModuleView: View {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.sirsi.apollo") { NSWorkspace.shared.open(url) }
                 }
             case .unreachable:
-                Text("Apollo is running, but its pages are not answering.").sirsiFont(.title3, weight: .bold)
-                Text("Pantheon keeps trying every few seconds.").foregroundStyle(.secondary)
+                Text("Apollo’s page is not responding.").sirsiFont(.title3, weight: .bold)
+                Text("If Apollo is installed, open it to start its service. Pantheon keeps trying every few seconds.").foregroundStyle(.secondary)
                 Button("Try now") { controller.loadPage() }
             case .starting:
                 ProgressView("Apollo is starting…")

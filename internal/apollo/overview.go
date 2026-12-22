@@ -22,7 +22,7 @@ var RouterBase = "http://127.0.0.1:8520"
 // `sirsi apollo overview` render it. Every number comes from Apollo itself.
 type Overview struct {
 	SchemaVersion  string            `json:"schema_version"`
-	State          string            `json:"state"` // running | not_running | not_installed
+	State          string            `json:"state"` // running | not_running | not_installed | unknown
 	Headline       string            `json:"headline"`
 	Advice         string            `json:"advice,omitempty"`
 	Version        string            `json:"version,omitempty"`
@@ -241,6 +241,21 @@ type fleetMachine struct {
 // back to Fleet Care's last local state.json so the screen still says what
 // is installed and what to do.
 func ReadOverview(home string) Overview {
+	return readOverview(home, []string{filepath.Join(home, "Applications", "Apollo.app"), "/Applications/Apollo.app"})
+}
+
+// The presence of a bundle is not signature verification. It is enough to
+// avoid telling the user that Apollo is absent when Fleet Care cannot answer.
+func possibleInstalledApp(paths []string) bool {
+	for _, path := range paths {
+		if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+func readOverview(home string, appLocations []string) Overview {
 	o := Overview{SchemaVersion: "apollo-overview/v1", Endpoint: RouterBase + "/v1", Modes: []OverviewMode{},
 		Machines: []OverviewMachine{}, ReadAt: time.Now().UTC(), Sources: map[string]string{}}
 
@@ -255,9 +270,13 @@ func ReadOverview(home string) Overview {
 			o.Headline = "Apollo " + local.App.Version + " is installed but not answering"
 			o.Advice = "Open Apollo from your Applications folder. If it still does not answer, open Apollo › Fleet Care and choose Repair."
 			o.Machines = append(o.Machines, machineFrom("this-mac", local, true))
+		} else if possibleInstalledApp(appLocations) {
+			o.State = "unknown"
+			o.Headline = "Apollo is not responding"
+			o.Advice = "Pantheon could not verify whether Apollo is installed. If it is, open Apollo and try again."
 		} else {
 			o.State = "not_installed"
-			o.Headline = "Apollo is not installed on this Mac"
+			o.Headline = "Apollo was not found in its usual locations"
 			o.Advice = "Install Apollo from the Sirsi Stack Lab, then reopen this screen."
 		}
 		return o
