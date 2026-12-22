@@ -874,6 +874,10 @@ var routerRespondCmd = &cobra.Command{
 				return fmt.Errorf("%w (thread %s) — nothing sent; the item stays open for the lead lane", routerstore.ErrWorkerAnswers, tid)
 			}
 		}
+		// Authority is checked BEFORE the send: a refused close must not follow a delivered reply.
+		if _, authErr := f.CheckCloseAuthority(me, item); authErr != nil {
+			return fmt.Errorf("respond: %w — nothing sent; %s stays open", authErr, args[0])
+		}
 		// NOTIFY FIRST, then close. There is no cross-row transaction here (the
 		// file era has no transaction at all), so one of the two orders has to
 		// be the survivable one — and only this order is. Closing first can

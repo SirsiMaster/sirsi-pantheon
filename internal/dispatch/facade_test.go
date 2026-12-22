@@ -432,6 +432,41 @@ func TestSendRejectsUnregisteredRecipientBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestCheckCloseAuthority(t *testing.T) {
+	f := testFacade(t)
+	toB, err := f.Send("a", "b", "t", "review", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toOwner, err := f.Send("a", "owner", "t", "decision", "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, actor, id, wantErr string
+		wantBehalf               bool
+	}{
+		{"recipient", "b", toB.ID, "", false},
+		{"owner-addressed refused", "supervisor", toOwner.ID, "addressed to the owner", false},
+		{"non-recipient without close:any", "a", toB.ID, "without capability close:any", false},
+		{"non-recipient with close:any", "supervisor", toB.ID, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, getErr := f.Get(tc.id)
+			if getErr != nil {
+				t.Fatal(getErr)
+			}
+			behalf, authErr := f.CheckCloseAuthority(tc.actor, item)
+			if tc.wantErr == "" && authErr != nil || tc.wantErr != "" && (authErr == nil || !strings.Contains(authErr.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", authErr, tc.wantErr)
+			}
+			if behalf != tc.wantBehalf {
+				t.Fatalf("onBehalf = %v, want %v", behalf, tc.wantBehalf)
+			}
+		})
+	}
+}
+
 func TestCloseItemEnforcesDeclaredActorAndAuditsDelegation(t *testing.T) {
 	f := testFacade(t)
 	res, err := f.Send("a", "b", "close authority", "review", "body")
