@@ -263,7 +263,10 @@ func updateObservedRelease(db threadSQLExecer, r ThreadRecord, scope []string) (
 	}
 	query := `UPDATE threads SET agent=?,status=?,last_seen_at=?,payload=?,host=CASE WHEN ?='' THEN host ELSE ? END
 WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND payload=?`
-	args := []any{r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
+	// Other lifecycle writes use lexical ordering, so persist the canonical
+	// fixed-width UTC representation rather than the caller's RFC3339 spelling.
+	canonicalTime := newTime.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	args := []any{r.Agent, r.Status, canonicalTime, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
 	if scope != nil {
 		ph, scopeArgs := scopeInClause(scope)
 		query += ` AND agent IN (` + ph + `)`

@@ -115,6 +115,20 @@ func TestRawHTTPResumeRejectsObservedReleaseRestriction(t *testing.T) {
 	if err := h.backend.UpsertThreads([]ThreadRecord{prior}); err != nil {
 		t.Fatal(err)
 	}
+	positive := prior
+	positive.ThreadID = "raw-positive"
+	if err := h.backend.UpsertThreads([]ThreadRecord{positive}); err != nil {
+		t.Fatal(err)
+	}
+	positive.Status = "active"
+	positive.Payload = []byte(`{"status":"active"}`)
+	positiveBody, err := json.Marshal(map[string]any{"args": []any{positive, prior.LastSeenAt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := signedPost(t, h.srv.URL, "host-token", client.session, client.runtime, "ResumeThreadCAS", "1788386400000.release-positive", positiveBody); code != 200 {
+		t.Fatalf("authorized ordinary resume failed: %d", code)
+	}
 	candidate := prior
 	candidate.Status = "active"
 	candidate.Payload = []byte(`{"status":"active"}`)
@@ -133,6 +147,39 @@ func TestRawHTTPResumeRejectsObservedReleaseRestriction(t *testing.T) {
 	}
 }
 
+func TestRawHTTPImportRejectsObservedReleaseRestriction(t *testing.T) {
+	h := newIdentityHarness(t)
+	client := h.client("claude-a")
+	if _, err := client.Inbox("claude-a"); err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	positive := ThreadRecord{ThreadID: "raw-import-positive", Agent: "claude-a", Host: host, Status: "active", LastSeenAt: h.now.Format(time.RFC3339Nano), Payload: []byte(`{"status":"active"}`)}
+	body, err := json.Marshal(map[string]any{"args": []any{[]ThreadRecord{positive}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := signedPost(t, h.srv.URL, "host-token", client.session, client.runtime, "ImportThreadsIfEmpty", "1788386400000.import-positive", body); code != 200 {
+		t.Fatalf("authorized ordinary import failed: %d", code)
+	}
+	restricted := positive
+	restricted.ThreadID = "raw-import-restricted"
+	restricted.ReleaseExpected = &ThreadReleaseExpected{Status: "quarantined"}
+	body, err = json.Marshal(map[string]any{"args": []any{[]ThreadRecord{restricted}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := signedPost(t, h.srv.URL, "host-token", client.session, client.runtime, "ImportThreadsIfEmpty", "1788386400000.import-restricted", body); code < 400 {
+		t.Fatalf("raw HTTP accepted restricted import: %d", code)
+	}
+	if _, err := h.backend.GetThreadRecord(restricted.ThreadID); err == nil {
+		t.Fatal("restricted row was inserted")
+	}
+}
+
 func TestThreadReleaseCASComparesTimestampsChronologically(t *testing.T) {
 	f := newScopedFixture(t, []string{"cloud-a"})
 	prior := ThreadRecord{ThreadID: "fractional", Agent: "cloud-a", Host: f.host, Status: "quarantined", LastSeenAt: "2026-12-21T10:00:00Z", Payload: []byte(`{"status":"quarantined"}`)}
@@ -145,6 +192,12 @@ func TestThreadReleaseCASComparesTimestampsChronologically(t *testing.T) {
 	candidate.ReleaseExpected = threadReleaseExpected(prior)
 	if ok, err := f.client("cloud-a").UpsertThreadCAS(candidate); err != nil || !ok {
 		t.Fatalf("later fractional timestamp rejected: %v %v", ok, err)
+	}
+	later := candidate
+	later.ReleaseExpected = nil
+	later.LastSeenAt = "2026-12-21T10:00:00.100000001Z"
+	if ok, err := f.backend.UpsertThreadCAS(later); err != nil || !ok {
+		t.Fatalf("subsequent newer lifecycle write rejected: %v %v", ok, err)
 	}
 }
 
