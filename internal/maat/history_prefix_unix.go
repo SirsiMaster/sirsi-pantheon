@@ -309,10 +309,10 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 
 func skipHistoryPrefix(reader io.Reader, offset int64) error {
 	_, err := io.CopyN(io.Discard, reader, offset)
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+	if err == nil {
+		return nil
 	}
-	return ErrHistorySnapshotChanged
+	return historySnapshotReadError(err)
 }
 
 func historyCursorAfterBudget(state *historyCursor, previous string, timedOut bool) (string, error) {

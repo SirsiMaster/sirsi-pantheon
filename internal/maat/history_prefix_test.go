@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -324,6 +325,45 @@ func TestSkipHistoryPrefixPreservesCancellation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := skipHistoryPrefix(historyFailingReader{tc.err}, 1); !errors.Is(err, tc.want) {
 				t.Fatalf("skip error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCaptureHistoryDecisionsPreservesReadCancellation(t *testing.T) {
+	for _, offset := range []int64{0, 1} {
+		for _, tc := range []struct {
+			name string
+			err  error
+			want error
+		}{
+			{"canceled", context.Canceled, context.Canceled},
+			{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+			{"truncated", io.EOF, ErrHistorySnapshotChanged},
+		} {
+			t.Run(fmt.Sprintf("offset-%d/%s", offset, tc.name), func(t *testing.T) {
+				ref := &historyOrder{Offset: offset, Size: 1}
+				_, _, _, err := captureHistoryDecisions(context.Background(), time.Now().Add(time.Second), bufio.NewReader(historyFailingReader{tc.err}), []*historyOrder{ref})
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("capture error = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"canceled-after-data", context.Canceled, context.Canceled},
+		{"truncated-after-data", io.EOF, ErrHistorySnapshotChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := &historyOrder{Size: 2}
+			reader := io.MultiReader(strings.NewReader("x"), historyFailingReader{tc.err})
+			_, _, _, err := captureHistoryDecisions(context.Background(), time.Now().Add(time.Second), bufio.NewReader(reader), []*historyOrder{ref})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("partial capture error = %v, want %v", err, tc.want)
 			}
 		})
 	}
