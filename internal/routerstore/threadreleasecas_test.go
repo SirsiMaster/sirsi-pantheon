@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -16,7 +17,7 @@ import (
 )
 
 type orphanAdoptionInterposer struct {
-	Store
+	*SQLiteStore
 	target   string
 	machine  string
 	armed    atomic.Bool
@@ -25,7 +26,7 @@ type orphanAdoptionInterposer struct {
 }
 
 func (i *orphanAdoptionInterposer) HostIdentity(id string) (string, error) {
-	identity, err := i.Store.HostIdentity(id)
+	identity, err := i.SQLiteStore.HostIdentity(id)
 	if err == nil && id == i.target && identity == id {
 		i.armed.Store(true)
 	}
@@ -33,9 +34,9 @@ func (i *orphanAdoptionInterposer) HostIdentity(id string) (string, error) {
 }
 
 func (i *orphanAdoptionInterposer) GetThreadRecord(id string) (ThreadRecord, error) {
-	record, err := i.Store.GetThreadRecord(id)
+	record, err := i.SQLiteStore.GetThreadRecord(id)
 	if err == nil && record.Host == i.target && i.armed.Load() {
-		i.once.Do(func() { i.adoptErr = i.Store.AdoptTokenMachineID(i.target, i.machine) })
+		i.once.Do(func() { i.adoptErr = i.SQLiteStore.AdoptTokenMachineID(i.target, i.machine) })
 	}
 	return record, err
 }
@@ -47,7 +48,7 @@ func TestObservedOrphanReleaseRejectsAdoptionAfterAuthorityCheck(t *testing.T) {
 			if _, _, err := backend.MintHostToken("cloud-orphan-race", "synthetic"); err != nil {
 				t.Fatal(err)
 			}
-			ip := &orphanAdoptionInterposer{Store: backend, target: "cloud-orphan-race", machine: machine}
+			ip := &orphanAdoptionInterposer{SQLiteStore: backend, target: "cloud-orphan-race", machine: machine}
 			var logs strings.Builder
 			_, client := ruleHarnessOn(t, "enforce", &logs, ip)
 			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
@@ -759,6 +760,80 @@ func TestObservedOrphanReleasePostgresServiceRole(t *testing.T) {
 			want := "active"
 			if adopted {
 				want = "quarantined"
+			}
+			if err != nil || got.Status != want {
+				t.Fatalf("stored row: %+v %v; want %s", got, err, want)
+			}
+		})
+	}
+}
+
+func TestObservedOrphanReleaseScopedHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+		adopt   bool
+	}{
+		{"allowed", true, false}, {"adopted-before-write", true, true}, {"outside-scope", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := newDst(t)
+			host := "cloud-http-" + tc.name
+			if _, _, err := backend.MintHostToken(host, "synthetic-target"); err != nil {
+				t.Fatal(err)
+			}
+			scope := []string{"ra"}
+			if tc.allowed {
+				scope = append(scope, "router-board")
+			}
+			token, _, err := backend.MintScopedHostToken("cloud-http-client", "synthetic-client", scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var store Store = backend
+			var interposer *orphanAdoptionInterposer
+			if tc.adopt {
+				interposer = &orphanAdoptionInterposer{SQLiteStore: backend, target: host, machine: host}
+				store = interposer
+			}
+			h, err := Handler(store, ServerOptions{Token: "synthetic-admin", MaxWait: time.Second, RuleOfRa: "enforce", RuleOfRaStale: 10 * time.Minute,
+				now: func() time.Time { return time.Date(2026, 9, 10, 15, 0, 0, 0, time.UTC) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+			prior := quarantineRecord(t, "scoped-http-"+tc.name, "router-board", host, "active", seen, nil)
+			if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+				Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior)}
+			rs := NewRemoteStore(srv.URL, token)
+			rs.sessionDir = ""
+			rs.host = "cloud-http-client"
+			rs.agent = "ra"
+			rs.now = func() time.Time { return time.Date(2026, 9, 10, 15, 0, 0, 0, time.UTC) }
+			ok, err := rs.UpsertThreadCAS(candidate)
+			if tc.allowed && !tc.adopt {
+				if err != nil || !ok {
+					t.Fatalf("allowed release: %v %v", ok, err)
+				}
+			} else if tc.adopt {
+				if err != nil || ok {
+					t.Fatalf("adopted release must lose its fence: %v %v", ok, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "lane scope") || ok {
+				t.Fatalf("outside-scope release must be refused: %v %v", ok, err)
+			}
+			if interposer != nil && (!interposer.armed.Load() || interposer.adoptErr != nil) {
+				t.Fatalf("adoption interposer: armed=%v err=%v release=%v", interposer.armed.Load(), interposer.adoptErr, err)
+			}
+			got, err := backend.GetThreadRecord(prior.ThreadID)
+			want := "quarantined"
+			if tc.allowed && !tc.adopt {
+				want = "active"
 			}
 			if err != nil || got.Status != want {
 				t.Fatalf("stored row: %+v %v; want %s", got, err, want)
