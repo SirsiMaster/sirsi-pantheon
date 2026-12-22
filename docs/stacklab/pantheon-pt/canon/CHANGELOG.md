@@ -2,6 +2,7 @@
 
 ## 2026-12-22 — v0.24.223 release candidate
 
+- v0.24.222 was tagged but never built or published; its changes ship in this release.
 - `router respond` now checks that the acting agent may close the item before sending the response, so a refused close no longer leaves a delivered reply.
 - Releases no longer wait for a `macos-15` hosted runner.
 - Ma'at run: the time limit and cancel now also end payload processes that left the payload's process group
@@ -9,7 +10,7 @@
   kernel start time and user re-checked before each signal; lane, fabric and load-bearing processes are skipped.
   Ended and skipped pids are in the terminal evidence.
   A normal exit still leaves deliberately detached processes running. macOS only.
-- Tests:
+- Tests: the pre-push fixture no longer calls the real `gh`, and Git's automatic maintenance is off in its main test repository. Both could still be writing while the temporary folder was removed.
 - In a confined lane (`SIRSI_ROUTER_FILE_ROOT` set), `--agent` must equal `SIRSI_AGENT_ID` and `router show` returns only items the lane sent or received. Elsewhere, a `--agent` that differs from `SIRSI_AGENT_ID` prints a warning and proceeds.
 - In a confined lane, `router close --proof` is refused unless the file is inside `SIRSI_ROUTER_FILE_ROOT`. The completion gate separately requires the proof inside the caller's git worktree, so in claude-mail (root `~/.sirsi/handoff/claude-mail`, outside any worktree) `close --proof` cannot succeed today.
 
