@@ -296,3 +296,102 @@ func TestLegacyQueuedObservedReleaseCanStillBeForwarded(t *testing.T) {
 		t.Fatalf("legacy entry disposition=%v forward count=%d", got, calls)
 	}
 }
+
+func TestObservedReleaseSafeRedialSucceeds(t *testing.T) {
+	root, lane, id := t.TempDir(), "fixture-lane", "fixture-1"
+	for _, dir := range []string{"req", "res", "inflight"} {
+		if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body, err := json.Marshal(wireRequest{Args: []json.RawMessage{mustHeldReleaseArg(t, ThreadRecord{ThreadID: "t"})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, lane, "req", id+".json")
+	if err := writeAtomic(path, spoolRequest{Method: "UpsertThreadCAS", Body: body}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	rl := &Relay{Spool: root, Base: "http://fixture.invalid", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Client: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("fixture unreachable")}
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"result":[true]}`)), Header: make(http.Header)}, nil
+		})}}
+	rl.handleOne(context.Background(), lane, path)
+	raw, err := os.ReadFile(filepath.Join(root, lane, "res", id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response spoolResponse
+	if err := json.Unmarshal(raw, &response); err != nil || response.Status != http.StatusOK || calls != 2 {
+		t.Fatalf("safe redial status=%d calls=%d err=%v", response.Status, calls, err)
+	}
+}
+
+func TestUnsentObservedReleaseSettlementFailureRetainsCustody(t *testing.T) {
+	for _, mode := range []string{"publish", "cleanup"} {
+		t.Run(mode, func(t *testing.T) {
+			root, lane, id := t.TempDir(), "fixture-lane", "fixture-1"
+			for _, dir := range []string{"req", "inflight"} {
+				if err := os.MkdirAll(filepath.Join(root, lane, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resDir := filepath.Join(root, lane, "res")
+			if mode == "publish" {
+				if err := os.WriteFile(resDir, []byte("obstruction"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(resDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(wireRequest{Args: []json.RawMessage{mustHeldReleaseArg(t, ThreadRecord{ThreadID: "t"})}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, lane, "req", id+".json")
+			if err := writeAtomic(path, spoolRequest{Method: "UpsertThreadCAS", Body: body}, 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			rl := &Relay{Spool: root, Base: "http://fixture.invalid", Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Client: &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("fixture unreachable")}
+				})}}
+			if mode == "cleanup" {
+				rl.removeInflightFn = func(string) error { return errors.New("fixture cleanup failure") }
+			}
+			rl.handleOne(context.Background(), lane, path)
+			if calls != 2 || !rl.settlementFailed.Load() {
+				t.Fatalf("calls=%d settlement debt=%v", calls, rl.settlementFailed.Load())
+			}
+			if _, err := os.Stat(filepath.Join(root, lane, "inflight", id+".json")); err != nil {
+				t.Fatalf("inflight custody missing: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, lane, "outbox", id+".json")); !os.IsNotExist(err) {
+				t.Fatalf("release unexpectedly queued: %v", err)
+			}
+			if mode == "cleanup" {
+				if n := rl.recoverInflight(); n != 1 {
+					t.Fatalf("restart recovered %d items", n)
+				}
+				raw, err := os.ReadFile(filepath.Join(resDir, id+".json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var response spoolResponse
+				if err := json.Unmarshal(raw, &response); err != nil || response.Status != http.StatusBadGateway || !strings.Contains(string(response.Body), "OUTCOME UNKNOWN") {
+					t.Fatalf("restart must report unknown: status=%d body=%s err=%v", response.Status, response.Body, err)
+				}
+				if _, err := os.Stat(filepath.Join(root, lane, "failed", id+".json")); err != nil {
+					t.Fatalf("restart failed custody missing: %v", err)
+				}
+			}
+		})
+	}
+}
