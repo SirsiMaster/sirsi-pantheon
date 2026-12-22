@@ -435,7 +435,7 @@ func TestThreadReleaseCASVersionFailsClosedForLegacyDecoder(t *testing.T) {
 	}
 }
 
-func TestObservedOrphanReleasePostgresWaitsForAdoption(t *testing.T) {
+func TestObservedOrphanReleasePostgresRefusesConcurrentAdoption(t *testing.T) {
 	if pgTestDSN() == "" {
 		t.Skip("requires isolated PostgreSQL test database")
 	}
@@ -470,19 +470,17 @@ func TestObservedOrphanReleasePostgresWaitsForAdoption(t *testing.T) {
 	}()
 	select {
 	case result := <-done:
-		t.Fatalf("release finished before adoption committed: %+v", result)
-	case <-time.After(100 * time.Millisecond):
+		if result.ok || result.err == nil || !strings.Contains(result.err.Error(), "could not obtain lock") {
+			t.Fatalf("concurrent adoption must refuse release: %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("NOWAIT release did not finish")
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case result := <-done:
-		if result.err != nil || result.ok {
-			t.Fatalf("release after committed adoption: %+v", result)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("release did not finish after adoption committed")
+	if ok, err := backend.UpsertThreadCAS(candidate); err != nil || ok {
+		t.Fatalf("committed adoption must lose fence: %v %v", ok, err)
 	}
 	got, err := backend.GetThreadRecord(prior.ThreadID)
 	if err != nil || got.Status != "quarantined" {
@@ -490,7 +488,7 @@ func TestObservedOrphanReleasePostgresWaitsForAdoption(t *testing.T) {
 	}
 }
 
-func TestObservedOrphanReleasePostgresLockTimeoutPreservesRow(t *testing.T) {
+func TestObservedOrphanReleasePostgresNowaitPreservesRow(t *testing.T) {
 	if pgTestDSN() == "" {
 		t.Skip("requires isolated PostgreSQL test database")
 	}
@@ -517,7 +515,7 @@ func TestObservedOrphanReleasePostgresLockTimeoutPreservesRow(t *testing.T) {
 	started := time.Now()
 	ok, err := backend.UpsertThreadCAS(candidate)
 	elapsed := time.Since(started)
-	if err == nil || !strings.Contains(err.Error(), "lock timeout") || ok || elapsed < 500*time.Millisecond || elapsed > 5*time.Second {
+	if err == nil || !strings.Contains(err.Error(), "could not obtain lock") || ok || elapsed > 2*time.Second {
 		t.Fatalf("contended release: ok=%v err=%v elapsed=%s", ok, err, elapsed)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -525,7 +523,7 @@ func TestObservedOrphanReleasePostgresLockTimeoutPreservesRow(t *testing.T) {
 	}
 	got, err := backend.GetThreadRecord(prior.ThreadID)
 	if err != nil || got.Status != "quarantined" {
-		t.Fatalf("stored row after lock timeout: %+v %v", got, err)
+		t.Fatalf("stored row after NOWAIT refusal: %+v %v", got, err)
 	}
 }
 
@@ -603,7 +601,7 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 	deadline := time.Now().Add(800 * time.Millisecond)
 	waiting := false
 	for time.Now().Before(deadline) {
-		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted)`).Scan(&waiting); err != nil {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%SELECT thread_id FROM threads%' AND NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted))`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
@@ -678,7 +676,7 @@ func TestObservedOrphanReleasePostgresInterruptedConnectionReleasesLock(t *testi
 	deadline := time.Now().Add(800 * time.Millisecond)
 	var pid int
 	for time.Now().Before(deadline) {
-		err = backend.db.QueryRow(`SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted LIMIT 1`).Scan(&pid)
+		err = backend.db.QueryRow(`SELECT a.pid FROM pg_stat_activity a WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%SELECT thread_id FROM threads%' AND NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted) LIMIT 1`).Scan(&pid)
 		if err == nil {
 			break
 		}
@@ -688,7 +686,7 @@ func TestObservedOrphanReleasePostgresInterruptedConnectionReleasesLock(t *testi
 		time.Sleep(10 * time.Millisecond)
 	}
 	if pid == 0 {
-		t.Fatal("release backend was not observed holding token lock while waiting")
+		t.Fatal("release backend was not observed waiting without the token lock")
 	}
 	var terminated bool
 	if err := backend.db.QueryRow(`SELECT pg_terminate_backend(?)`, pid).Scan(&terminated); err != nil || !terminated {
@@ -842,7 +840,7 @@ func TestObservedOrphanReleaseScopedHTTP(t *testing.T) {
 	}
 }
 
-func TestObservedOrphanReleasePostgresRevocationWaitsForBlockedRelease(t *testing.T) {
+func TestObservedOrphanReleasePostgresRevocationProceedsWhileRowBlocked(t *testing.T) {
 	if pgTestDSN() == "" {
 		t.Skip("requires isolated PostgreSQL test database")
 	}
@@ -877,7 +875,7 @@ func TestObservedOrphanReleasePostgresRevocationWaitsForBlockedRelease(t *testin
 	deadline := time.Now().Add(800 * time.Millisecond)
 	waiting := false
 	for time.Now().Before(deadline) {
-		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted)`).Scan(&waiting); err != nil {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%SELECT thread_id FROM threads%' AND NOT EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted))`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
@@ -886,22 +884,17 @@ func TestObservedOrphanReleasePostgresRevocationWaitsForBlockedRelease(t *testin
 		time.Sleep(10 * time.Millisecond)
 	}
 	if !waiting {
-		t.Fatal("release was not observed waiting while holding the token lock")
+		t.Fatal("release was not observed waiting without the token lock")
 	}
 	revokeDone := make(chan error, 1)
 	go func() { revokeDone <- backend.RevokeHostToken(token.ID) }()
-	waiting = false
-	for time.Now().Before(deadline) {
-		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE host_tokens SET revoked=%')`).Scan(&waiting); err != nil {
-			t.Fatal(err)
+	select {
+	case err := <-revokeDone:
+		if err != nil {
+			t.Fatalf("revocation while row blocked: %v", err)
 		}
-		if waiting {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !waiting {
-		t.Fatal("unrelated revocation was not observed waiting on the release lock")
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("revocation waited on a blocked release")
 	}
 	select {
 	case got := <-releaseDone:
@@ -911,19 +904,132 @@ func TestObservedOrphanReleasePostgresRevocationWaitsForBlockedRelease(t *testin
 	case <-time.After(3 * time.Second):
 		t.Fatal("release did not time out")
 	}
-	select {
-	case err := <-revokeDone:
-		if err != nil {
-			t.Fatalf("revocation after release timeout: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("revocation remained blocked")
-	}
 	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	got, err := backend.GetThreadRecord(prior.ThreadID)
 	if err != nil || got.Status != "quarantined" {
 		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
+
+func TestObservedOrphanReleasePostgresSnapshotIsolationControl(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	for _, tc := range []struct {
+		name         string
+		isolation    sql.IsolationLevel
+		wantAffected int64
+	}{
+		{"configured-repeatable-read", sql.LevelDefault, 1}, {"explicit-read-committed", sql.LevelReadCommitted, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admin := newDst(t)
+			u, err := url.Parse(pgTestDSN())
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := u.Query()
+			q.Set("default_transaction_isolation", "repeatable read")
+			u.RawQuery = q.Encode()
+			store, err := OpenPostgres(u.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			var configured string
+			if err := store.db.QueryRow(`SHOW default_transaction_isolation`).Scan(&configured); err != nil || configured != "repeatable read" {
+				t.Fatalf("configured isolation %q: %v", configured, err)
+			}
+			host := "cloud-snapshot-control"
+			if _, _, err := admin.MintHostToken(host, "synthetic"); err != nil {
+				t.Fatal(err)
+			}
+			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+			prior := quarantineRecord(t, "snapshot-control", "router-board", host, "active", seen, nil)
+			if ok, err := admin.UpsertThreadCAS(prior); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+				Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			tx, err := store.db.BeginTx(ctx, &sql.TxOptions{Isolation: tc.isolation})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := configureOrphanRelease(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			found, err := lockObservedReleaseRow(ctx, tx, prior.ThreadID, nil)
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			if err := admin.AdoptTokenMachineID(host, host); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.lockOrphanIdentity(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			res, err := updateObservedRelease(ctx, tx, candidate, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil || n != tc.wantAffected {
+				t.Fatalf("affected=%d err=%v; want %d", n, err, tc.wantAffected)
+			}
+			// Always roll back the unsafe negative control and positive control.
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := admin.GetThreadRecord(prior.ThreadID)
+			if err != nil || got.Status != "quarantined" {
+				t.Fatalf("row: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestObservedOrphanReleasePostgresScopedRowLockExcludesOtherLane(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	store := newDst(t)
+	prior := ThreadRecord{ThreadID: "scope-other", Agent: "other", Host: "cloud-scope-other", Status: "quarantined", LastSeenAt: "2026-09-08T15:00:00Z", Payload: []byte(`{"status":"quarantined"}`)}
+	if ok, err := store.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := configureOrphanRelease(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	found, err := lockObservedReleaseRow(ctx, tx, prior.ThreadID, []string{"router-board"})
+	if err != nil || found {
+		t.Fatalf("foreign row locked: %v %v", found, err)
+	}
+	if err := scopeViolation(ctx, tx, prior.ThreadID, map[string]bool{"router-board": true}); !errors.Is(err, ErrLaneScope) {
+		t.Fatalf("scope result: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := store.db.Exec(`UPDATE threads SET status=? WHERE thread_id=?`, "blocked", prior.ThreadID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("foreign row was locked")
 	}
 }

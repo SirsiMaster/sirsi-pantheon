@@ -206,11 +206,18 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			tx, err := s.db.BeginTx(ctx, nil)
+			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 			if err != nil {
 				return false, fmt.Errorf("routerstore: begin observed orphan release: %w", err)
 			}
 			defer func() { _ = tx.Rollback() }()
+			if err := configureOrphanRelease(ctx, tx); err != nil {
+				return false, err
+			}
+			found, err := lockObservedReleaseRow(ctx, tx, r.ThreadID, nil)
+			if err != nil || !found {
+				return false, err
+			}
 			if err := s.lockOrphanIdentity(ctx, tx); err != nil {
 				return false, err
 			}
@@ -268,14 +275,7 @@ type threadSQLExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-// PostgreSQL READ COMMITTED does not fence concurrent token mutations with a
-// NOT EXISTS predicate alone. Acquire the lock before a fresh statement snapshot.
-// The caller also bounds the transaction context. A commit communication failure
-// can have an unknown outcome and must be reconciled by the caller.
-func (s *SQLiteStore) lockOrphanIdentity(ctx context.Context, tx threadSQLExecer) error {
-	if s.dialect().name != "postgres" {
-		return fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
-	}
+func configureOrphanRelease(ctx context.Context, tx threadSQLExecer) error {
 	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'`); err != nil {
 		return fmt.Errorf("routerstore: bound orphan identity lock: %w", err)
 	}
@@ -285,7 +285,36 @@ func (s *SQLiteStore) lockOrphanIdentity(ctx context.Context, tx threadSQLExecer
 	if _, err := tx.ExecContext(ctx, `SET LOCAL idle_in_transaction_session_timeout = '3s'`); err != nil {
 		return fmt.Errorf("routerstore: bound idle orphan release transaction: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `LOCK TABLE host_tokens IN SHARE MODE`); err != nil {
+	return nil
+}
+
+func lockObservedReleaseRow(ctx context.Context, tx *txHandle, threadID string, scope []string) (bool, error) {
+	var id string
+	query := `SELECT thread_id FROM threads WHERE thread_id=?`
+	args := []any{threadID}
+	if scope != nil {
+		ph, scopeArgs := scopeInClause(scope)
+		query += ` AND agent IN (` + ph + `)`
+		args = append(args, scopeArgs...)
+	}
+	err := tx.QueryRowContext(ctx, query+` FOR UPDATE`, args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("routerstore: lock observed release row: %w", err)
+	}
+	return true, nil
+}
+
+// The row is locked first so a busy thread cannot hold up unrelated token
+// mutations. NOWAIT prevents this release from queueing ahead of token writers.
+// A lost commit response still has an unknown outcome requiring reconciliation.
+func (s *SQLiteStore) lockOrphanIdentity(ctx context.Context, tx threadSQLExecer) error {
+	if s.dialect().name != "postgres" {
+		return fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+	}
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE host_tokens IN SHARE MODE NOWAIT`); err != nil {
 		return fmt.Errorf("routerstore: lock orphan identity: %w", err)
 	}
 	return nil
@@ -486,7 +515,7 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		tx, err = s.db.BeginTx(ctx, nil)
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	} else {
 		tx, err = s.db.Begin()
 	}
@@ -495,6 +524,19 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	}
 	defer func() { _ = tx.Rollback() }()
 	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		if !scopeSet[r.Agent] {
+			return false, ErrLaneScope
+		}
+		if err := configureOrphanRelease(ctx, tx); err != nil {
+			return false, err
+		}
+		found, err := lockObservedReleaseRow(ctx, tx, r.ThreadID, scope)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, scopeViolation(ctx, tx, r.ThreadID, scopeSet)
+		}
 		if err := s.lockOrphanIdentity(ctx, tx); err != nil {
 			return false, err
 		}
