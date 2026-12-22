@@ -337,8 +337,9 @@ func SuperviseOnce(opts SuperviseOptions) (*SuperviseReport, error) {
 		// An armed lane (same definition WakePass uses) already has a loop that
 		// polls on its own. Invoking the adapter would `kickstart -k` it, killing the
 		// loop and wiping its back-off/no-progress state; and claiming an event we
-		// will not act on would burn a lease attempt toward terminal_failed.
-		if work.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready && !armed[id] {
+		// will not act on would burn a lease attempt toward terminal_failed. A
+		// quarantined lane is the same case: the invoker would refuse it.
+		if work.Classification == routerstore.LaneIdleWithWork && wakeHealth.Ready && !armed[id] && !IsLaneQuarantined(id) {
 			event, claimErr := durable.Store().ClaimWakeEventFor(id, DefaultWakeRetryAfter)
 			switch {
 			case claimErr == nil:

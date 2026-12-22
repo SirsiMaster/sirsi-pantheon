@@ -341,6 +341,10 @@ func wakeChildEnv(base []string, cfg AgentConfig) []string {
 }
 
 func defaultWakeInvoke(cfg AgentConfig, adapter string) error {
+	// Before spawning, and before a kickstart -k of the lane's running loop.
+	if IsLaneQuarantined(cfg.ID) {
+		return fmt.Errorf("wake %s: lane is quarantined on this Mac", cfg.ID)
+	}
 	switch adapter {
 	case WakeCLISpawn:
 		if len(cfg.Command) == 0 {

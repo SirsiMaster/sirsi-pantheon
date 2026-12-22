@@ -339,7 +339,7 @@ func cachedAttendedLiveWith(ttl time.Duration, probe func(string, string) bool) 
 }
 
 func currentHoldWith(routerRoot, agentID string, fruitless int, nextDispatchAllowed time.Time, attendedLive func(routerRoot, agentID string) bool) (string, time.Time, string) {
-	lane := fruitless >= wakeLoopFruitlessQuarantine
+	lane := fruitless >= wakeLoopFruitlessQuarantine || IsLaneQuarantined(agentID)
 	home, err := os.UserHomeDir()
 	fabric := err == nil && IsFabricQuarantined(home)
 	if lane || fabric {
