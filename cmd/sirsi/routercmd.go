@@ -123,6 +123,36 @@ func readBodyFile(path string) ([]byte, error) {
 	return data, err
 }
 
+// confineProofPath refuses a --proof path outside SIRSI_ROUTER_FILE_ROOT. It
+// must be absolute (relative proofs resolve against the repo root, not the lane
+// root) and, after symlink resolution, inside the resolved root.
+// ponytail: check-then-use gap (EvalSymlinks, then completionproof opens later);
+// acceptable because a confined lane cannot create symlinks. Upgrade path: have
+// completionproof read via os.Root.
+func confineProofPath(proof string) error {
+	root := os.Getenv(bodyFileRootEnv)
+	if root == "" || proof == "" {
+		return nil
+	}
+	refuse := fmt.Errorf("refused: --proof must be a file inside %s", root)
+	if !filepath.IsAbs(proof) {
+		return refuse
+	}
+	rr, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return refuse
+	}
+	rp, err := filepath.EvalSymlinks(proof)
+	if err != nil {
+		return refuse
+	}
+	rel, err := filepath.Rel(rr, rp)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return refuse
+	}
+	return nil
+}
+
 // bodyFileRootMax caps a confined @file read, matching sirsi-mail's draft-body cap.
 const bodyFileRootMax = 1 << 20
 
@@ -948,6 +978,9 @@ note on stderr when the sender is another agent.`,
 		repoRoot, err := router.FindRepoRoot()
 		if err != nil {
 			return fmt.Errorf("no .agents/idea-router/ found: %w", err)
+		}
+		if err := confineProofPath(closeProof); err != nil {
+			return err
 		}
 		// ADR-037 completion-proof gate (restored after the Router v2 facade
 		// rewrite dropped it — codex-home closure audit 2026-07-22). A close in

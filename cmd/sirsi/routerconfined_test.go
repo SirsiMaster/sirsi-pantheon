@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -73,6 +75,39 @@ func TestConfinedRouterShowScope(t *testing.T) {
 			}
 			if tc.wantShow && out.String() != "MD" {
 				t.Errorf("output %q", out.String())
+			}
+		})
+	}
+}
+
+func TestConfinedProofPath(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	for _, p := range []string{filepath.Join(root, "p.json"), filepath.Join(outside, "o.json")} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "link.json")
+	if err := os.Symlink(filepath.Join(outside, "o.json"), link); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, env, proof string
+		wantErr          bool
+	}{
+		{"absolute inside", root, filepath.Join(root, "p.json"), false},
+		{"absolute outside", root, filepath.Join(outside, "o.json"), true},
+		{"relative", root, "p.json", true},
+		{"dotdot escape", root, filepath.Join(root, "..", filepath.Base(outside), "o.json"), true},
+		{"symlink escape", root, link, true},
+		{"unconfined", "", "/etc/passwd", false},
+		{"unconfined relative", "", "p.json", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(bodyFileRootEnv, tc.env)
+			if err := confineProofPath(tc.proof); (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 			}
 		})
 	}

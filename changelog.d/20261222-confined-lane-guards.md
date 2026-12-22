@@ -1,0 +1,2 @@
+- In a confined lane (`SIRSI_ROUTER_FILE_ROOT` set), `--agent` must equal `SIRSI_AGENT_ID` and `router show` returns only items the lane sent or received. Elsewhere, a `--agent` that differs from `SIRSI_AGENT_ID` prints a warning and proceeds.
+- In a confined lane, `router close --proof` must name a file inside `SIRSI_ROUTER_FILE_ROOT`.
