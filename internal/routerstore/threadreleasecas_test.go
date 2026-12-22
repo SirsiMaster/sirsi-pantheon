@@ -571,6 +571,9 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 	}
 	backend := newDst(t)
 	host := "cloud-pg-row-blocked"
+	if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
 	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
 	prior := quarantineRecord(t, "pg-row-blocked", "router-board", host, "active", seen, nil)
 	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
@@ -596,7 +599,7 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 	deadline := time.Now().Add(800 * time.Millisecond)
 	waiting := false
 	for time.Now().Before(deadline) {
-		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%UPDATE threads SET agent=%')`).Scan(&waiting); err != nil {
+		if err := backend.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid WHERE a.datname=current_database() AND a.wait_event_type='Lock' AND a.query LIKE '%UPDATE threads SET agent=%' AND l.relation='router.host_tokens'::regclass AND l.mode='ShareLock' AND l.granted)`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting {
@@ -607,6 +610,11 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 	if !waiting {
 		t.Fatal("release update was not observed waiting for the row lock")
 	}
+	writer := make(chan error, 1)
+	go func() {
+		_, err := backend.db.Exec(`UPDATE host_tokens SET label=? WHERE host=?`, "after-release", host)
+		writer <- err
+	}()
 	select {
 	case result := <-done:
 		if result.ok || result.err == nil || !strings.Contains(result.err.Error(), "lock timeout") {
@@ -614,6 +622,14 @@ func TestObservedOrphanReleasePostgresBlockedUpdateTimesOut(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("blocked update did not terminate")
+	}
+	select {
+	case err := <-writer:
+		if err != nil {
+			t.Fatalf("token writer after release timeout: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("token writer remained blocked after release timeout")
 	}
 	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
