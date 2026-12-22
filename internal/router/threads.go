@@ -377,6 +377,10 @@ func LoadThreadRegistrySince(routerRoot string, since time.Time) (*ThreadRegistr
 }
 
 func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
+	return loadThreadRegistryStoreContextWithImportGuard(ctx, routerRoot, store, importLegacy, nil)
+}
+
+func loadThreadRegistryStoreContextWithImportGuard(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool, beforeImport func() error) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -397,6 +401,11 @@ func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot st
 			seed, seedErr := threadRecords(legacy)
 			if seedErr != nil {
 				return nil, seedErr
+			}
+			if beforeImport != nil {
+				if err := beforeImport(); err != nil {
+					return nil, err
+				}
 			}
 			if importErr := store.ImportThreadsIfEmpty(seed); importErr != nil {
 				return nil, importErr
@@ -870,7 +879,8 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t == nil {
 		return nil, fmt.Errorf("thread is nil")
 	}
-	if t.EnsureCompatible && !routercfg.StoreWake() {
+	storeMode := routercfg.StoreWake()
+	if t.EnsureCompatible && !storeMode {
 		return nil, fmt.Errorf("compatible registration requires the normal canonical CAS mode; explicit legacy mode is not overridden")
 	}
 	if t.AgentID == "" {
@@ -896,7 +906,17 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t.StartTime == "" && t.PID >= minAgentPID {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
-	if routercfg.StoreWake() {
+	return registerThreadInMode(routerRoot, t, storeMode)
+}
+
+func registerThreadInMode(routerRoot string, t *Thread, storeMode bool) (*Thread, error) {
+	if t.EnsureCompatible && !storeMode {
+		return nil, fmt.Errorf("compatible registration requires the normal canonical CAS mode; explicit legacy mode is not overridden")
+	}
+	if storeMode {
+		if !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before registration store open")
+		}
 		store, err := openThreadStore()
 		if err != nil {
 			return nil, err
@@ -955,12 +975,20 @@ func loadRegistrationRegistry(routerRoot string) (*ThreadRegistry, error) {
 }
 
 func loadRegistrationRegistryStore(routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
+	if !routercfg.StoreWake() {
+		return nil, errors.New("thread registry mode changed before registration store read")
+	}
 	reg, err := loadLiveThreadRegistryStoreContext(context.Background(), store)
 	if err != nil {
 		return nil, err
 	}
 	if len(reg.Threads) == 0 {
-		return loadThreadRegistryStoreContextWithImport(context.Background(), routerRoot, store, true)
+		return loadThreadRegistryStoreContextWithImportGuard(context.Background(), routerRoot, store, true, func() error {
+			if !routercfg.StoreWake() {
+				return errors.New("thread registry mode changed before registration import")
+			}
+			return nil
+		})
 	}
 	reg.liveOnly = false
 	return reg, nil

@@ -21,6 +21,20 @@ type afterThreadReadStore struct {
 	after func()
 }
 
+type afterEmptyThreadListStore struct {
+	routerstore.Store
+	once  sync.Once
+	after func()
+}
+
+func (s *afterEmptyThreadListStore) ListNonTerminalThreads() ([]routerstore.ThreadRecord, error) {
+	records, err := s.Store.ListNonTerminalThreads()
+	if err == nil && len(records) == 0 {
+		s.once.Do(s.after)
+	}
+	return records, err
+}
+
 func TestLegacyRegistryIORejectsModeChangeBeforeReadAndWrite(t *testing.T) {
 	t.Setenv(routercfg.StoreWakeEnv, "0")
 	th := quarThread("legacy-bound", "quarantined", time.Hour)
@@ -42,6 +56,52 @@ func TestLegacyRegistryIORejectsModeChangeBeforeReadAndWrite(t *testing.T) {
 	after, err := os.ReadFile(threadsPath(root))
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("legacy file changed: %v", err)
+	}
+}
+
+func TestCompatibleRegistrationDoesNotSwitchToLegacy(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("compatible-mode", "active", time.Hour)
+	th.EnsureCompatible = true
+	root := writeThreads(t, th)
+	before, err := os.ReadFile(threadsPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registerThreadInMode(root, th, true); err == nil {
+		t.Fatal("compatible registration accepted changed mode")
+	}
+	after, err := os.ReadFile(threadsPath(root))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("legacy file changed: %v", err)
+	}
+}
+
+func TestRegistrationRejectsModeChangeBeforeLegacyImport(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	th := quarThread("legacy-import", "active", time.Hour)
+	root := writeThreads(t, th)
+	if err := os.Setenv(routercfg.StoreWakeEnv, "1"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	bound := &afterEmptyThreadListStore{Store: store, after: func() { _ = os.Setenv(routercfg.StoreWakeEnv, "0") }}
+	input := *th
+	input.ThreadID = ""
+	if _, err := registerThreadWithStore(root, &input, bound); err == nil {
+		t.Fatal("registration accepted mode change")
+	}
+	records, err := store.ListThreads()
+	if err != nil || len(records) != 0 {
+		t.Fatalf("legacy rows imported after mode change: %d, %v", len(records), err)
 	}
 }
 
