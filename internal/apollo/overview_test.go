@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +49,8 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	RouterBase = srv.URL
 	defer func() { RouterBase = old }()
 
-	o := ReadOverview(t.TempDir())
+	home := t.TempDir()
+	o := readOverview(home, []string{filepath.Join(home, "Applications", "Apollo.app")})
 	if o.State != "running" || o.Version != "2.3.15" || o.Headline != "Apollo 2.3.15 is running on this Mac" {
 		t.Fatalf("%+v", o)
 	}
@@ -80,9 +83,39 @@ func TestReadOverviewRouterDown(t *testing.T) {
 	old := RouterBase
 	RouterBase = "http://127.0.0.1:1"
 	defer func() { RouterBase = old }()
-	o := ReadOverview(t.TempDir())
+	home := t.TempDir()
+	o := readOverview(home, []string{filepath.Join(home, "Applications", "Apollo.app")})
 	if o.State != "not_installed" || !strings.Contains(o.Advice, "Install Apollo") {
 		t.Fatalf("%+v", o)
+	}
+}
+
+func TestReadOverviewDoesNotCallPresentAppUninstalledWhenFleetStateMissing(t *testing.T) {
+	old := RouterBase
+	RouterBase = "http://127.0.0.1:1"
+	defer func() { RouterBase = old }()
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "Applications", "Apollo.app"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	o := ReadOverview(home)
+	if o.State != "unknown" || strings.Contains(o.Advice, "Install Apollo") {
+		t.Fatalf("present but unverified app was reported absent: %+v", o)
+	}
+}
+
+func TestReadOverviewDoesNotCallInaccessibleLocationAbsent(t *testing.T) {
+	old := RouterBase
+	RouterBase = "http://127.0.0.1:1"
+	defer func() { RouterBase = old }()
+	home := t.TempDir()
+	parent := filepath.Join(home, "not-a-directory")
+	if err := os.WriteFile(parent, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	o := readOverview(home, []string{filepath.Join(parent, "Apollo.app")})
+	if o.State != "unknown" {
+		t.Fatalf("unreadable location was reported absent: %+v", o)
 	}
 }
 
