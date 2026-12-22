@@ -15,17 +15,21 @@ concurrency:
   group: pantheon-release-${{ github.ref }}
   cancel-in-progress: false
 
-# Never materialize private SDK keys in release jobs. The setup-go cache must
-# contain the pinned private modules; a miss fails closed before publication.
+# Never materialize private SDK keys in release jobs. The release module cache
+# must contain the pinned private modules; a miss fails closed before publication.
 env:
   PANTHEON_CI_PRIVATE_CACHE_ONLY: '1'
 
 jobs:
   release:
     name: Verify Source for Native macOS Release
-    # The hosted macOS module cache contains the pinned private SDK; the
-    # standard Linux cache does not. A cache miss fails before signing.
-    runs-on: macos-15
+    # On the M1, like the build job: hosted macos-15 runners stopped picking up
+    # jobs in time (v0.24.220 was cancelled after 15 minutes in the queue). The
+    # release-only module cache there holds the pinned private SDK; a miss fails
+    # before signing.
+    runs-on: [self-hosted, macOS, ARM64, m1]
+    # The runner may first wait up to 45 minutes for a measurement window to close.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,6 +43,10 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false # self-hosted: the module cache persists locally
+
+      - name: Use release-only module cache
+        run: echo "GOMODCACHE=$(bash scripts/release-prime-modcache.sh --print-dir)" >> "$GITHUB_ENV"
 
       - name: Verify portable engine sources compile
         # This is source verification only. The commercial product is assembled,
@@ -46,6 +54,8 @@ jobs:
         # and PKG payload. Do not create a partial CLI release from this runner.
         env:
           CGO_ENABLED: "0"
+          GOMAXPROCS: "2" # shared Mac; same limits as ci.yml
+          GOFLAGS: "-p=2"
         run: |
           bash scripts/ci-private-sdk.sh go build ./cmd/sirsi
           bash scripts/ci-private-sdk.sh go build ./cmd/sirsi-agent
@@ -347,7 +357,9 @@ jobs:
 
   bump-cask:
     name: Publish canonical Homebrew Cask (DMG SHA256)
-    runs-on: macos-15
+    # Hosted, so the tap token never reaches a fleet Mac. Any Apple silicon image
+    # works: the job only runs the signed arm64 CLI.
+    runs-on: macos-26
     needs: menubar
     steps:
       - uses: actions/checkout@v4

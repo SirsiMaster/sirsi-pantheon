@@ -79,11 +79,11 @@ run_gate >/dev/null
 reset_workflow() { cp "$SOURCE_WORKFLOW" "$WORKFLOW"; }
 
 reset_workflow
-replace_once 'runs-on: [self-hosted, macOS, ARM64, m1]' 'runs-on: [self-hosted, macOS, ARM64]'
+replace_once $'runs-on: [self-hosted, macOS, ARM64, m1]\n    needs: release' $'runs-on: [self-hosted, macOS, ARM64]\n    needs: release'
 expect_refusal 'missing M1 runner label'
 
 reset_workflow
-replace_once 'runs-on: [self-hosted, macOS, ARM64, m1]' 'runs-on: [self-hosted, macOS, ARM64, m5]'
+replace_once $'runs-on: [self-hosted, macOS, ARM64, m1]\n    needs: release' $'runs-on: [self-hosted, macOS, ARM64, m5]\n    needs: release'
 expect_refusal 'mislabelled runner'
 
 reset_workflow
