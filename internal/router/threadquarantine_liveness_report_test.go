@@ -679,7 +679,7 @@ func (s *committedReleaseLostReplyStore) UpsertThreadCAS(record routerstore.Thre
 	ok, err := s.Store.UpsertThreadCAS(record)
 	if record.ReleaseExpected != nil && ok && err == nil {
 		s.writes++
-		return false, errors.New("synthetic transport response lost after commit")
+		return false, errors.Join(ErrLostLifecycleFence, errors.New("synthetic transport response lost after commit"))
 	}
 	return ok, err
 }
@@ -725,7 +725,7 @@ func TestManualReleaseLostReplyDoesNotReportSuccessOrRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "response lost after commit") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
+	if releaseErr == nil || !errors.Is(releaseErr, ErrLostLifecycleFence) || !strings.Contains(releaseErr.Error(), "response lost after commit") || !strings.Contains(releaseErr.Error(), "write may have applied") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
 		t.Fatalf("err=%v writes=%d output=%q", releaseErr, bound.writes, output)
 	}
 	got, err := store.GetThreadRecord(th.ThreadID)

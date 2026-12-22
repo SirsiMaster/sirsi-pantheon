@@ -602,6 +602,10 @@ func retryOnLostFence(pass func() ([]ReapedThread, error)) ([]ReapedThread, erro
 	)
 	for i := 0; i < attempts; i++ {
 		out, err = pass()
+		var unknown *releaseWriteOutcomeError
+		if errors.As(err, &unknown) {
+			return out, err
+		}
 		if !errors.Is(err, ErrLostLifecycleFence) {
 			return out, err
 		}
@@ -623,6 +627,10 @@ func retryOnLostFenceErr(pass func() error) error {
 	var err error
 	for i := 0; i < attempts; i++ {
 		err = pass()
+		var unknown *releaseWriteOutcomeError
+		if errors.As(err, &unknown) {
+			return err
+		}
 		if !errors.Is(err, ErrLostLifecycleFence) {
 			return err
 		}
@@ -773,6 +781,9 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		record.CreateOnly = reg.createOnly[record.ThreadID]
 		applied, err := store.UpsertThreadCAS(record)
 		if err != nil {
+			if record.ReleaseExpected != nil {
+				return releaseWriteError(record.ThreadID, err)
+			}
 			return err
 		}
 		if !applied && lost == nil {
@@ -794,6 +805,23 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		}
 	}
 	return lost
+}
+
+// A transport or commit error can arrive after the release was applied. Never
+// describe that error as a rollback or automatically retry it as a lost fence.
+type releaseWriteOutcomeError struct {
+	threadID string
+	err      error
+}
+
+func (e *releaseWriteOutcomeError) Error() string {
+	return fmt.Sprintf("thread %q release failed; the write may have applied, inspect the record before retrying: %v", e.threadID, e.err)
+}
+
+func (e *releaseWriteOutcomeError) Unwrap() error { return e.err }
+
+func releaseWriteError(threadID string, err error) error {
+	return &releaseWriteOutcomeError{threadID: threadID, err: err}
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {

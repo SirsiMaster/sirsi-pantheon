@@ -285,7 +285,7 @@ func unquarantineWithStore(routerRoot, threadID string, store routerstore.Store)
 		recs[0].ReleaseExpected = &routerstore.ThreadReleaseExpected{Agent: prior.Agent, Status: prior.Status, LastSeenAt: prior.LastSeenAt, Host: prior.Host, Payload: append([]byte(nil), prior.Payload...)}
 		applied, err := store.UpsertThreadCAS(recs[0])
 		if err != nil {
-			return err
+			return releaseWriteError(t.ThreadID, err)
 		}
 		if !applied {
 			return fmt.Errorf("thread %q write %w", t.ThreadID, ErrLostLifecycleFence)
