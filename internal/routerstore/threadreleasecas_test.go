@@ -102,6 +102,42 @@ func TestObservedOrphanReleaseSucceedsWithoutAdoption(t *testing.T) {
 	}
 }
 
+func TestObservedOrphanReleaseScopedRespectsAdoptedIdentity(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unadopted", true: "adopted"}[adopted], func(t *testing.T) {
+			backend := newDst(t)
+			host := "cloud-scoped-orphan"
+			if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+				t.Fatal(err)
+			}
+			if adopted {
+				if err := backend.AdoptTokenMachineID(host, host); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+			prior := quarantineRecord(t, "scoped-orphan", "router-board", host, "active", seen, nil)
+			if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+				Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+			ok, err := backend.UpsertThreadCASScoped(candidate, []string{"router-board"})
+			if err != nil || ok == adopted {
+				t.Fatalf("adopted=%v: ok=%v err=%v", adopted, ok, err)
+			}
+			got, err := backend.GetThreadRecord(prior.ThreadID)
+			want := "active"
+			if adopted {
+				want = "quarantined"
+			}
+			if err != nil || got.Status != want {
+				t.Fatalf("stored row: %+v %v; want %s", got, err, want)
+			}
+		})
+	}
+}
+
 func TestObservedOrphanReleaseRejectsUnqualifiedBackend(t *testing.T) {
 	store := &SQLiteStore{d: &dialect{hasPragmas: false}}
 	record := ThreadRecord{ThreadID: "orphan", Agent: "ra", Status: "active", ReleaseExpected: &ThreadReleaseExpected{Status: "quarantined"}, requireOrphanHost: true}
