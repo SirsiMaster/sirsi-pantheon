@@ -6,6 +6,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.220] — 2026-12-22
+
+- **thread:** `sirsi thread register --surface claude-code` from the Claude desktop app no longer fails with "no durable claude-code runtime found within 16 ancestors". The anchor resolver knew `claude` but sent `claude-code` to its default branch, which never matches; `claude-code` now resolves exactly like `claude`.
+
+  Refs: PANTHEON_RULES A27 (registration), A35 (check scoped to its claim)
+
+- **router:** `UpdateTask` now refuses any status change or `blocked_by` edit on a terminal task (done, canceled, withdrawn). Before, a lane could re-block a completed task with no lease; claim and complete then both refused it, and clearing `blocked_by` made it pending so a worker re-claimed it as a second attempt (seen 2026-12-22 on `publish-compasspoint-source-and-signature-285`). Outline, notes and link edits on terminal tasks still work. The check sits in the store, so the CLI, the HTTP service and every other caller get it.
+
+  Refs: PANTHEON_RULES A36 (completion evidence), ADR-057
+
+- Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
+
+- **maat:** `admitted-run.py` local-scope runs now warn (stderr + `quiet_window_notice` in the run's terminal record) when another agent holds an active quiet/loaded booking on the host, read via the existing `sirsi maat should-defer <host> --json`. Warn-first per the 2026-12-19 owner rule: the run still proceeds, and an unreachable reader fails open with a "could not check" notice. `SIRSI_MAAT_QUIET_ENFORCE_LOCAL=1` (default off; turning it on is an owner decision) refuses such runs with a non-zero exit.
+
+- The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
+
 ## [0.24.219] — 2026-12-21
 
 - On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.

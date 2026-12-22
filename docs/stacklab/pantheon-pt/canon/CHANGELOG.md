@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-22 — v0.24.220 release candidate
+
+- Accept `claude-code` as a Claude runtime surface for thread registration.
+- Refuse status or blocker changes on terminal router tasks while allowing notes and metadata edits.
+- Clarify that Apollo's planner checks a plan without starting a model, and add an Open Apollo action that preserves the draft. Clarify Mercury's incomplete and historical readings while retaining the cable diagram.
+- Warn when local-scope admitted runs overlap another lane's quiet or loaded booking; enforcement remains opt-in.
+- The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
+
 ## 2026-12-21 — v0.24.219 release candidate
 
 - On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.
