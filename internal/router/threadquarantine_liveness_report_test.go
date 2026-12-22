@@ -1,6 +1,7 @@
 package router
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -199,13 +200,14 @@ func TestForeignQuarantinedRegistrationDoesNotReportRelease(t *testing.T) {
 }
 
 func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
-	for _, mode := range []string{"owner-changed", "store-mode-changed"} {
+	for _, mode := range []string{"owner-changed", "store-mode-changed", "store-changed", "row-deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv(routercfg.StoreWakeEnv, "1")
 			t.Setenv("SIRSI_ROUTER_URL", "")
 			t.Setenv(routerstore.EnvCloudHost, "")
-			t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+			dbPath := filepath.Join(t.TempDir(), "r.db")
+			t.Setenv("SIRSI_ROUTER_DB", dbPath)
 			host, err := routerstore.ThreadOwnerHost()
 			if err != nil {
 				t.Fatal(err)
@@ -238,9 +240,22 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 				if mode == "owner-changed" {
 					_ = os.Setenv(routerstore.EnvCloudHost, "cloud-fixture")
 					defer os.Setenv(routerstore.EnvCloudHost, "")
-				} else {
+				} else if mode == "store-mode-changed" {
 					_ = os.Setenv(routercfg.StoreWakeEnv, "0")
 					defer os.Setenv(routercfg.StoreWakeEnv, "1")
+				} else if mode == "store-changed" {
+					_ = os.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "other.db"))
+					defer os.Setenv("SIRSI_ROUTER_DB", dbPath)
+				} else {
+					db, err := sql.Open("sqlite", dbPath)
+					if err != nil {
+						return err
+					}
+					_, err = db.Exec("DELETE FROM threads WHERE thread_id = ?", th.ThreadID)
+					_ = db.Close()
+					if err != nil {
+						return err
+					}
 				}
 				return SaveThreadRegistry(root, reg)
 			})
@@ -249,6 +264,13 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 			out, err := os.ReadFile(path)
 			if err != nil || heartbeatErr == nil || strings.Contains(string(out), "released from quarantine") {
 				t.Fatalf("mode=%s read=%v err=%v output=%q", mode, err, heartbeatErr, out)
+			}
+			if mode == "row-deleted" {
+				reg, err := loadThreadRegistryOne(root, th.ThreadID)
+				if err != nil || reg.Threads[th.ThreadID] != nil {
+					t.Fatalf("deleted row reappeared: reg=%+v err=%v", reg, err)
+				}
+				return
 			}
 			if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
 				t.Fatalf("stored status = %s, want quarantined", got)
@@ -292,5 +314,17 @@ func TestRequiredReleaseWriteRejectsUnchangedStoreRow(t *testing.T) {
 	}
 	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
 		t.Fatalf("stored status = %s, want quarantined", got)
+	}
+}
+
+func TestRequiredOrphanReleaseRejectsLegacyNoop(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	thread := quarThread("orphan", "active", time.Hour)
+	thread.Host = "cloud-fixture"
+	if err := saveOrphanThread(thread); err != nil {
+		t.Fatalf("legacy sweep no-op changed: %v", err)
+	}
+	if err := saveRequiredOrphanThread(thread); err == nil || !strings.Contains(err.Error(), "mode changed") {
+		t.Fatalf("required orphan write error = %v", err)
 	}
 }

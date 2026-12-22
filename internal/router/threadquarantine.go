@@ -10,6 +10,7 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -207,6 +208,18 @@ func saveOrphanThread(t *Thread) error {
 	if !routercfg.StoreWake() {
 		return nil
 	}
+	return saveOrphanThreadStore(t)
+}
+
+// A manual release cannot treat the legacy sweep's no-op as a write receipt.
+func saveRequiredOrphanThread(t *Thread) error {
+	if !routercfg.StoreWake() {
+		return errors.New("thread registry mode changed before required orphan release write")
+	}
+	return saveOrphanThreadStore(t)
+}
+
+func saveOrphanThreadStore(t *Thread) error {
 	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{t.ThreadID: t}})
 	if err != nil {
 		return err
@@ -270,7 +283,7 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		releaseQuarantineState(t)
 		out = t
 		if foreignCloud {
-			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
+			return saveRequiredOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
 		}
 		reg.requiredWrite = t.ThreadID
 		return getSaveThreadRegistryFn()(routerRoot, reg)
