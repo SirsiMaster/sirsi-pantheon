@@ -30,6 +30,7 @@ class HookRefs(unittest.TestCase):
         self.git('config', 'user.name', 'Fixture')
         self.git('config', 'user.email', 'fixture@example.invalid')
         self.git('config', 'core.hooksPath', '/dev/null')
+        self.git('config', 'maintenance.auto', 'false')  # no detached git after a commit
         (self.repo / 'VERSION').write_text('1\n')
         (self.repo / 'README').write_text('one\n')
         self.commit('initial')
@@ -54,6 +55,9 @@ exec "$TEST_GIT" "$@"
 ''')
         self.script('go', '#!/bin/sh\nprintf "go %s\\n" "$*" >> "$TEST_LOG"\nexit 0\n')
         self.script('gofmt', '#!/bin/sh\nexit 0\n')
+        # The hook asks gh for the last CI result. The real one calls GitHub and writes
+        # $HOME/.local/state/gh, which can race the cleanup of this fixture.
+        self.script('gh', '#!/bin/sh\nprintf "gh %s\\n" "$*" >> "$TEST_LOG"\nexit 1\n')
 
     def script(self, name, content):
         path = self.bin / name
