@@ -1938,9 +1938,9 @@ func neverReachedService(err error) bool {
 
 // A nested DNS/dial cause is not sufficient when another wrapper identifies
 // a read/write phase or several competing causes. Leave those outcomes unknown.
-// This stricter check applies to initial MaatRead forwards only. Legacy queued
-// reads keep their old classification until an independently safe durable
-// frontier exists; that compatibility retains the legacy replay risk.
+// This stricter check applies to initial MaatRead and lease-claim forwards.
+// Legacy queued requests keep their old classification until an independently
+// safe durable frontier exists; that compatibility retains the replay risk.
 func maatReadNeverReached(err error) bool {
 	if err == nil {
 		return false
@@ -2195,7 +2195,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	// (response lost mid-flight) is NEVER retried here; it falls through to the
 	// OUTCOME-UNKNOWN branch below, the exact discipline the durable outbox uses.
 	neverReached := neverReachedService
-	if req.Method == "MaatRead" && !queued {
+	if !queued && (req.Method == "MaatRead" || isLeaseClaim(req.Method)) {
 		neverReached = maatReadNeverReached
 	}
 	if err != nil && neverReached(err) {
