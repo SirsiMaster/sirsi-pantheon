@@ -195,7 +195,7 @@ func durableRuntimeForSurface(surface, command string) bool {
 	switch strings.ToLower(strings.TrimSpace(surface)) {
 	case "codex":
 		return match("codex", "codex-code-mode-host")
-	case "claude":
+	case "claude", "claude-code":
 		return match("claude", "claude-code")
 	case "gemini":
 		return match("gemini", "gemini-cli")
