@@ -20,17 +20,17 @@ final class ModuleDeepLinkTests: XCTestCase {
         XCTAssertThrowsError(try MenubarCommandParser.parse(["SirsiMenubar", "--open", "bogus"]))
     }
 
-    func testMercuryGraceKeepsAFreshReadingCurrentBetweenReads() {
-        XCTAssertEqual(mercuryDisplayElapsed(4), 0)
-        XCTAssertEqual(mercuryDisplayElapsed(12), 2)
+    func testMercuryDisplayUsesFullElapsedTime() {
+        XCTAssertEqual(mercuryDisplayElapsed(4), 4)
+        XCTAssertEqual(mercuryDisplayElapsed(12), 12)
         XCTAssertNil(mercuryDisplayElapsed(nil))
-        XCTAssertEqual(mercuryHealthSummary(nil, readFailed: true, current: false).title, "Mercury is not answering")
+        XCTAssertEqual(mercuryHealthSummary(nil, readFailed: true, readCompletedAt: nil, elapsed: nil).title, "Mercury is not answering")
     }
 
     func testMercuryPlainWords() throws {
         XCTAssertEqual(mercuryFriendlyNames("M5 → M5-Studio · M5-Studio → M5"), "M5 → Studio · Studio → M5")
         let lamps = try JSONDecoder().decode([MercuryMonitorLamp].self, from: Data(#"[{"label":"TCP","on":false},{"label":"RDMA","on":true},{"label":"MERCURY","on":true}]"#.utf8))
-        XCTAssertEqual(mercuryTransportSentence(lamps), "Moving by direct memory transfer over Thunderbolt (RDMA), through Mercury.")
+        XCTAssertEqual(mercuryTransportSentence(lamps), "Reported transport: direct memory transfer over Thunderbolt (RDMA), through Mercury.")
     }
 
     func testStackLabStoreDecodesTheCLIShape() throws {

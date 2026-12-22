@@ -3,6 +3,46 @@ import XCTest
 @testable import SirsiMenubar
 
 final class MercuryParityTests: XCTestCase {
+    func testUnknownTransportAndHistoricalCableLabels() {
+        XCTAssertEqual(mercuryTransportSentence([]), "No active transport indicator reported.")
+        XCTAssertEqual(mercuryCableStateLabel("up", current: true), "up")
+        XCTAssertEqual(mercuryCableStateLabel("up", current: false), "Last reported: up")
+    }
+    private func summaryProjection(state: String = "ok", number: String = "12", cables: Int = 1) throws -> MercuryMonitorProjection {
+        let json = """
+        {"state":"\(state)","message":"fixture",
+         "snapshot":{"generated_at":100,"source":{"host":"a","build":"fixture"},
+           "nodes":[{"id":"a","name":"A","state":"live","observed_at":100,"age_s":0,"freshness_s":3,"gpu":{},"cpu":{}},
+                    {"id":"b","name":"B","state":"live","observed_at":100,"age_s":0,"freshness_s":3,"gpu":{},"cpu":{}}],
+           "links":[{"id":"c","state":"up","directions":[{"from":"a","to":"b","wire_gbs":0.012,"observed_at":100},{"from":"b","to":"a","wire_gbs":0.012,"observed_at":100}]}]},
+         "scene":{"cables":[{"id":"c","state":"up","iface":"en1","directions":[{"from":"a","to":"b","rate":"12 MB/s"},{"from":"b","to":"a","rate":"12 MB/s"}]}]},
+         "headline":{"wire":{"number":"\(number)","unit":"MB/s"},"compressed":{"number":"—","unit":""},"gain":{"number":"—","unit":""},"context":"fixture","cables":\(cables)}}
+        """
+        return try JSONDecoder().decode(MercuryMonitorProjection.self, from: Data(json.utf8))
+    }
+
+    func testSummaryRequiresCompleteFreshActivity() throws {
+        let good = try summaryProjection()
+        XCTAssertTrue(mercuryHealthSummary(good, readFailed: false, readCompletedAt: 100, elapsed: 2.9).healthy)
+        for elapsed in [3.1, 11.0] {
+            let summary = mercuryHealthSummary(good, readFailed: false, readCompletedAt: 100, elapsed: mercuryDisplayElapsed(elapsed))
+            XCTAssertFalse(summary.healthy)
+            XCTAssertEqual(summary.title, "Waiting for a fresh reading")
+        }
+        XCTAssertFalse(mercuryHealthSummary(good, readFailed: false, readCompletedAt: nil, elapsed: 0).healthy)
+        XCTAssertFalse(mercuryHealthSummary(good, readFailed: false, readCompletedAt: 97, elapsed: 0).healthy)
+        XCTAssertFalse(mercuryHealthSummary(good, readFailed: true, readCompletedAt: 100, elapsed: 0).healthy)
+        for projection in [try summaryProjection(state: "partial"), try summaryProjection(number: "—"),
+                           try summaryProjection(number: "0"), try summaryProjection(cables: 0)] {
+            let summary = mercuryHealthSummary(projection, readFailed: false, readCompletedAt: 100, elapsed: 0)
+            XCTAssertFalse(summary.healthy)
+            XCTAssertEqual(summary.title, "Activity unavailable")
+        }
+        let offline = mercuryHealthSummary(try summaryProjection(state: "offline"), readFailed: false, readCompletedAt: 100, elapsed: 0)
+        XCTAssertFalse(offline.healthy)
+        XCTAssertTrue(offline.detail.contains("configured monitor"))
+    }
+
     private func projection(_ state: String) throws -> MercuryMonitorProjection {
         try JSONDecoder().decode(MercuryMonitorProjection.self, from: JSONSerialization.data(withJSONObject: [
             "state": state, "message": "fixture", "snapshot": ["generated_at": 100, "nodes": [], "links": []]
