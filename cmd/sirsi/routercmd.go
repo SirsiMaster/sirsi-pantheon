@@ -1303,6 +1303,7 @@ Idempotent; --dry-run reports the full plan without changing anything.`,
 var routerQuarantineCmd = &cobra.Command{
 	Use:   "quarantine",
 	Short: "Stand the whole fabric down — no dispatcher may start a new lane or consumer",
+	Args:  cobra.NoArgs, // `quarantine <id>` must not stand the whole fabric down
 	Long: `Writes the fabric quarantine marker every dispatcher checks BEFORE
 reviving a dead launchd label or spawning a new inbox consumer.
 
@@ -1357,6 +1358,7 @@ launchctl bootout/disable.`,
 var routerUnquarantineCmd = &cobra.Command{
 	Use:   "unquarantine",
 	Short: "Clear the fabric quarantine marker so dispatch resumes",
+	Args:  cobra.NoArgs, // `unquarantine <id>` must not lift a fabric hold
 	Long: `Clears the fabric quarantine marker. With --agent, clears only that lane's
 marker on this Mac (an owner-approved action).`,
 	RunE: func(cmd *cobra.Command, args []string) error {

@@ -1,17 +1,20 @@
 package router
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
 func TestLaneQuarantine(t *testing.T) {
 	root := openGateEnv(t)
 	home, _ := os.UserHomeDir()
 	if err := os.WriteFile(filepath.Join(root, "agents.json"),
-		[]byte(`{"agents":{"gate-agent":{"id":"gate-agent","type":"claude"},"other":{"id":"other","type":"claude"}}}`), 0o600); err != nil {
+		[]byte(`{"agents":{"gate-agent":{"id":"gate-agent","type":"claude"},"other":{"id":"other","type":"claude"},"res":{"id":"res","type":"gemma","consumer":{"mode":"resident"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"", "nobody", "../x", "a/b"} {
@@ -24,6 +27,13 @@ func TestLaneQuarantine(t *testing.T) {
 	}
 	if QuarantineLane(root, home, "gate-agent", "  ") == nil {
 		t.Error("quarantine accepted an empty reason")
+	}
+
+	if err := QuarantineLane(root, home, "res", "why"); err == nil || !strings.Contains(err.Error(), "resident consumer") {
+		t.Errorf("resident lane: %v", err)
+	}
+	if IsLaneQuarantined("res") {
+		t.Error("refused resident lane still got a marker")
 	}
 
 	var latch dispatchGateLatch
@@ -102,5 +112,50 @@ func TestKickstartHonorsLaneQuarantine(t *testing.T) {
 	}
 	if len(revived) != 1 || revived[0] != "ai.sirsi.router.wake.free" {
 		t.Fatalf("revived %v, want only the free lane", revived)
+	}
+}
+
+func holdLane(t *testing.T, agentID string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".sirsi"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(LaneQuarantineMarkerPath(home, agentID), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAckedItemsStayForAHeldLane(t *testing.T) {
+	holdLane(t, "lane")
+	r := &convRec{}
+	r.install(t)
+	runAcked(&ackedConverter{}, []work.Item{ackedItem("a", 9)}, TaskLoad{})
+	if len(r.ids) != 0 {
+		t.Fatalf("held lane's acknowledged items were converted: %v", r.ids)
+	}
+}
+
+func TestSuperviseOnceDoesNotClaimForAHeldLane(t *testing.T) {
+	holdLane(t, fmt.Sprintf("lane-armed-%d", armedLaneSeq.Load()+1))
+	invoked, events := superviseArmedLane(t, nil, PIDAlive, 0)
+	if invoked != 0 {
+		t.Fatalf("adapter invoked %d times for a held lane", invoked)
+	}
+	for _, e := range events {
+		if e.Attempts != 0 || e.Status != "pending" {
+			t.Fatalf("wake event claimed for a held lane: %+v", e)
+		}
+	}
+}
+
+func TestKickstartHonorsHoldOnAnUnderscoreID(t *testing.T) {
+	holdLane(t, "a_b")
+	if !wakeLabelHeld(WakeLaunchAgentLabel("a_b")) {
+		t.Fatal("the held lane's label would be revived")
+	}
+	if wakeLabelHeld(WakeLaunchAgentLabel("a_c")) {
+		t.Fatal("another lane's label is held")
 	}
 }

@@ -45,8 +45,12 @@ func QuarantineLane(routerRoot, home, agentID, reason string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := reg.Lookup(agentID); err != nil {
+	cfg, err := reg.Lookup(agentID)
+	if err != nil {
 		return err
+	}
+	if cfg.DeclaresResidentConsumer() {
+		return fmt.Errorf("agent %q has a resident consumer that runs as its own service; this switch does not control it, so nothing was held", agentID)
 	}
 	path := LaneQuarantineMarkerPath(home, agentID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

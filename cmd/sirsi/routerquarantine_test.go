@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
+	"github.com/spf13/cobra"
 )
 
 // The --agent flags must never change what the bare command does, and a
@@ -42,5 +43,13 @@ func TestRouterQuarantineCommandScope(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("bare quarantine did not set the fabric marker: %v", err)
+	}
+}
+
+func TestRouterQuarantineCommandsRefuseAPositionalID(t *testing.T) {
+	for _, cmd := range []*cobra.Command{routerQuarantineCmd, routerUnquarantineCmd} {
+		if cmd.ValidateArgs([]string{"claude-home"}) == nil {
+			t.Errorf("%s accepted a positional agent id", cmd.Name())
+		}
 	}
 }

@@ -68,11 +68,11 @@ type ackedConverter struct {
 }
 
 // pass converts the oldest few acknowledged items (max ackedConvertMax, at most one pass per
-// ackedConvertEvery) when the lane is idle with no claimable or leased task. idle is the caller's
+// ackedConvertEvery) when the lane is not quarantined, is idle with no claimable or leased task. idle is the caller's
 // "complete reads, a consumer that can claim tasks, none running". attended is evaluated only once
 // there is something to convert. It returns the item ids it converted.
 func (c *ackedConverter) pass(routerRoot, agent string, now time.Time, items []work.Item, tl TaskLoad, idle bool, attended func() bool) []string {
-	if !idle || tl.Dispatchable > 0 || tl.Leased > 0 || now.Before(c.next) || work.IsOwnerRecipient(agent) {
+	if !idle || tl.Dispatchable > 0 || tl.Leased > 0 || now.Before(c.next) || work.IsOwnerRecipient(agent) || IsLaneQuarantined(agent) {
 		return nil
 	}
 	var cand []work.Item

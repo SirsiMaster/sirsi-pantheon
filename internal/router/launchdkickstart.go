@@ -410,7 +410,27 @@ func managedPlist(name string) bool {
 // wakeLabelHeld reports whether label is the wake loop of a quarantined lane.
 func wakeLabelHeld(label string) bool {
 	agentID, ok := strings.CutPrefix(label, wakeLaunchAgentPrefix)
-	return ok && IsLaneQuarantined(agentID)
+	if !ok {
+		return false
+	}
+	if IsLaneQuarantined(agentID) {
+		return true
+	}
+	// The label can differ from the id ("_" becomes "-"), and markers carry the
+	// id, so also compare each held id's label.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	marker := LaneQuarantineMarkerPath(home, "")
+	entries, _ := os.ReadDir(filepath.Dir(marker)) // unreadable already held above
+	for _, e := range entries {
+		id, held := strings.CutPrefix(e.Name(), filepath.Base(marker))
+		if held && WakeLaunchAgentLabel(id) == label {
+			return true
+		}
+	}
+	return false
 }
 
 // labelForPlist derives the launchd label from the plist filename. Sirsi and
