@@ -69,6 +69,85 @@ func TestThreadReleaseCASAllowsAuthorizedLegacyBlankHost(t *testing.T) {
 	}
 }
 
+func TestResumeRejectsObservedReleaseRestriction(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	for _, mode := range []string{"local", "scoped", "remote"} {
+		t.Run(mode, func(t *testing.T) {
+			prior := ThreadRecord{ThreadID: "suspended-" + mode, Agent: "cloud-a", Host: f.host, Status: "suspended", LastSeenAt: "2026-12-21T10:00:00Z", Payload: []byte(`{"status":"suspended"}`)}
+			if err := f.backend.UpsertThreads([]ThreadRecord{prior}); err != nil {
+				t.Fatal(err)
+			}
+			candidate := prior
+			candidate.Status = "active"
+			candidate.Payload = []byte(`{"status":"active"}`)
+			candidate.ReleaseExpected = &ThreadReleaseExpected{Status: "quarantined"}
+			var err error
+			switch mode {
+			case "local":
+				err = f.backend.ResumeThreadCAS(candidate, prior.LastSeenAt)
+			case "scoped":
+				err = f.backend.ResumeThreadCASScoped(candidate, prior.LastSeenAt, []string{"cloud-a"})
+			case "remote":
+				err = f.client("cloud-a").ResumeThreadCAS(candidate, prior.LastSeenAt)
+			}
+			if err == nil {
+				t.Fatal("resume ignored observed-release restriction")
+			}
+			got, err := f.backend.GetThreadRecord(prior.ThreadID)
+			if err != nil || got.Status != "suspended" {
+				t.Fatalf("stored row: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRawHTTPResumeRejectsObservedReleaseRestriction(t *testing.T) {
+	h := newIdentityHarness(t)
+	client := h.client("claude-a")
+	if _, err := client.Inbox("claude-a"); err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := ThreadRecord{ThreadID: "raw-suspended", Agent: "claude-a", Host: host, Status: "suspended", LastSeenAt: h.now.Format(time.RFC3339Nano), Payload: []byte(`{"status":"suspended"}`)}
+	if err := h.backend.UpsertThreads([]ThreadRecord{prior}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := prior
+	candidate.Status = "active"
+	candidate.Payload = []byte(`{"status":"active"}`)
+	candidate.ReleaseExpected = &ThreadReleaseExpected{Status: "quarantined"}
+	body, err := json.Marshal(map[string]any{"args": []any{candidate, prior.LastSeenAt}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := signedPost(t, h.srv.URL, "host-token", client.session, client.runtime, "ResumeThreadCAS", "1788386400000.release-restriction", body)
+	if code < 400 {
+		t.Fatalf("raw HTTP accepted restricted resume: %d", code)
+	}
+	got, err := h.backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "suspended" {
+		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
+
+func TestThreadReleaseCASComparesTimestampsChronologically(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	prior := ThreadRecord{ThreadID: "fractional", Agent: "cloud-a", Host: f.host, Status: "quarantined", LastSeenAt: "2026-12-21T10:00:00Z", Payload: []byte(`{"status":"quarantined"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := prior
+	candidate.Status, candidate.LastSeenAt = "active", "2026-12-21T10:00:00.1Z"
+	candidate.Payload = []byte(`{"status":"active"}`)
+	candidate.ReleaseExpected = threadReleaseExpected(prior)
+	if ok, err := f.client("cloud-a").UpsertThreadCAS(candidate); err != nil || !ok {
+		t.Fatalf("later fractional timestamp rejected: %v %v", ok, err)
+	}
+}
+
 func TestThreadReleaseCASRequiresExactObservedRow(t *testing.T) {
 	f := newScopedFixture(t, []string{"cloud-a"})
 	for _, tc := range []struct {

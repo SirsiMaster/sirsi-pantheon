@@ -246,9 +246,13 @@ func updateObservedRelease(db threadSQLExecer, r ThreadRecord, scope []string) (
 	expected := r.ReleaseExpected
 	if expected == nil || r.CreateOnly || expected.Status != "quarantined" || len(expected.Payload) == 0 ||
 		r.Agent != expected.Agent || (expected.Host != "" && r.Host != "" && r.Host != expected.Host) ||
-		(r.Status != "active" && r.Status != "idle" && r.Status != "blocked" && r.Status != "stale-heartbeat") ||
-		r.LastSeenAt < expected.LastSeenAt {
+		(r.Status != "active" && r.Status != "idle" && r.Status != "blocked" && r.Status != "stale-heartbeat") {
 		return nil, fmt.Errorf("%w: invalid observed quarantine release", ErrInvalidInput)
+	}
+	previousTime, previousErr := time.Parse(time.RFC3339Nano, expected.LastSeenAt)
+	newTime, newErr := time.Parse(time.RFC3339Nano, r.LastSeenAt)
+	if previousErr != nil || newErr != nil || newTime.Before(previousTime) {
+		return nil, fmt.Errorf("%w: invalid observed release timestamp", ErrInvalidInput)
 	}
 	var oldPayload, newPayload struct {
 		Status string `json:"status"`
@@ -276,6 +280,9 @@ WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND pay
 // exact suspended row observed by the caller prevents a heartbeat that loaded
 // before a concurrent suspend from implicitly resuming the thread.
 func (s *SQLiteStore) ResumeThreadCAS(record ThreadRecord, suspendedAt string) error {
+	if record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: observed release cannot use suspended resume", ErrInvalidInput)
+	}
 	if err := rejectPrunedThreadInput(record); err != nil {
 		return err
 	}
@@ -455,6 +462,9 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 
 // ResumeThreadCASScoped is ResumeThreadCAS with the scope check folded into the write's own predicate.
 func (s *SQLiteStore) ResumeThreadCASScoped(record ThreadRecord, suspendedAt string, scope []string) error {
+	if record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: observed release cannot use suspended resume", ErrInvalidInput)
+	}
 	if err := rejectPrunedThreadInput(record); err != nil {
 		return err
 	}

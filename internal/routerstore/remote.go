@@ -626,6 +626,11 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 			return fmt.Errorf("%w: remote import requires BackfillWithBatch and a retained batch ID", ErrInvalidInput)
 		}
 	}
+	if method == "ResumeThreadCAS" && len(args) > 0 {
+		if record, ok := args[0].(ThreadRecord); ok && record.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release cannot use suspended resume", ErrInvalidInput)
+		}
+	}
 	if (method == "UpsertThreads" || method == "ImportThreadsIfEmpty") && len(args) == 1 {
 		if records, ok := args[0].([]ThreadRecord); ok {
 			for _, record := range records {
