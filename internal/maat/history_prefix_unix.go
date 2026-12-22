@@ -157,10 +157,10 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 			digest, passErr := historyPrefixPass(file, tentative.PrefixBytes, expected, workCtx, overallDeadline, func(reader *bufio.Reader) error {
 				if tentative.Offset > 0 {
 					workClock.pause()
-					_, skipErr := io.CopyN(io.Discard, reader, tentative.Offset)
+					skipErr := skipHistoryPrefix(reader, tentative.Offset)
 					workClock.resume()
 					if skipErr != nil {
-						return ErrHistorySnapshotChanged
+						return skipErr
 					}
 				}
 				switch phase {
@@ -305,6 +305,14 @@ func (j *FileDecisionJournal) queryHistoryPrefixBound(query HistoryQuery) (Histo
 	}
 	page.Integrity, page.MatchCount, page.EvidenceMatches = cursorIntegrity(working), working.Seen, working.EvidenceSeen
 	return page, nil
+}
+
+func skipHistoryPrefix(reader io.Reader, offset int64) error {
+	_, err := io.CopyN(io.Discard, reader, offset)
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return ErrHistorySnapshotChanged
 }
 
 func historyCursorAfterBudget(state *historyCursor, previous string, timedOut bool) (string, error) {

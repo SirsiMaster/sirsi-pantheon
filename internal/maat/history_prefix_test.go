@@ -307,6 +307,28 @@ func TestHistoryWorkBudgetRefusesUnchangedContinuation(t *testing.T) {
 	}
 }
 
+type historyFailingReader struct{ err error }
+
+func (r historyFailingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestSkipHistoryPrefixPreservesCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"canceled", context.Canceled, context.Canceled},
+		{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+		{"truncated", io.EOF, ErrHistorySnapshotChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := skipHistoryPrefix(historyFailingReader{tc.err}, 1); !errors.Is(err, tc.want) {
+				t.Fatalf("skip error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestSmallHistoryQueryCompletesAfterVerifiedPhasesInOneCall(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "private")
 	if err := os.Mkdir(root, 0700); err != nil {
