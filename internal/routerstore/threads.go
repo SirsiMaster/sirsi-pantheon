@@ -118,6 +118,11 @@ func (s *SQLiteStore) ThreadBinding(threadID string) (ThreadBinding, error) {
 // ImportThreadsIfEmpty atomically seeds the store at cutover. A non-empty
 // table is already authoritative and is never blended with a stale JSON file.
 func (s *SQLiteStore) ImportThreadsIfEmpty(records []ThreadRecord) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -240,10 +245,17 @@ type threadSQLExecer interface {
 func updateObservedRelease(db threadSQLExecer, r ThreadRecord, scope []string) (sql.Result, error) {
 	expected := r.ReleaseExpected
 	if expected == nil || r.CreateOnly || expected.Status != "quarantined" || len(expected.Payload) == 0 ||
-		r.Agent != expected.Agent || (r.Host != "" && r.Host != expected.Host) ||
-		r.Status == "quarantined" || r.Status == "closed" || r.Status == "reaped" || r.Status == "suspended" ||
+		r.Agent != expected.Agent || (expected.Host != "" && r.Host != "" && r.Host != expected.Host) ||
+		(r.Status != "active" && r.Status != "idle" && r.Status != "blocked" && r.Status != "stale-heartbeat") ||
 		r.LastSeenAt < expected.LastSeenAt {
 		return nil, fmt.Errorf("%w: invalid observed quarantine release", ErrInvalidInput)
+	}
+	var oldPayload, newPayload struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(expected.Payload, &oldPayload) != nil || json.Unmarshal(r.Payload, &newPayload) != nil ||
+		oldPayload.Status != expected.Status || newPayload.Status != r.Status {
+		return nil, fmt.Errorf("%w: observed release payload status mismatch", ErrInvalidInput)
 	}
 	query := `UPDATE threads SET agent=?,status=?,last_seen_at=?,payload=?,host=CASE WHEN ?='' THEN host ELSE ? END
 WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND payload=?`
