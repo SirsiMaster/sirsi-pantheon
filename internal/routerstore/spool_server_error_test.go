@@ -58,6 +58,9 @@ func TestMutationServerErrorRetainsUnknownOutcome(t *testing.T) {
 					if err := json.Unmarshal(raw, &response); err != nil || response.Status != http.StatusBadGateway || !strings.Contains(string(response.Body), "OUTCOME UNKNOWN") {
 						t.Errorf("fresh outcome status=%d body=%s err=%v", response.Status, response.Body, err)
 					}
+					if !strings.Contains(string(response.Body), "service may have applied") || strings.Contains(string(response.Body), "after receiving the request") {
+						t.Errorf("response overstates service receipt: %s", response.Body)
+					}
 				}
 				if applied.Load() != 1 {
 					t.Errorf("service applied mutation %d times", applied.Load())

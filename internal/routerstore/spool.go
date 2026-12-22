@@ -2197,7 +2197,7 @@ func (rl *Relay) forwardWithQueuePolicy(agent, id, path string, queued bool) spo
 	// An HTTP server error can be generated after a mutation has committed.
 	// Treat it as unknown, not as a rejection or a never-reached attempt.
 	if !isPureRead(req.Method) && resp.StatusCode >= 500 && resp.StatusCode <= 599 {
-		return unknown(fmt.Sprintf("service returned HTTP %d after receiving the request", resp.StatusCode))
+		return unknown(fmt.Sprintf("received HTTP %d; the service may have applied the mutation", resp.StatusCode))
 	}
 	unknownOutcome := resp.StatusCode == http.StatusBadGateway
 	return spoolResponse{Status: resp.StatusCode, Body: body, outcomeUnknown: unknownOutcome, Read: isPureRead(req.Method) && !unknownOutcome, gzipOK: req.Gzip}

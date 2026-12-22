@@ -1,1 +1,1 @@
-- **router:** Keep a mutation in unknown-outcome custody when the service returns a server error after receiving it; the service may have applied it before failing. Refs: ADR-069, `internal/routerstore/spool.go`.
+- **router:** Keep a mutation in unknown-outcome custody when the relay receives a server error; the service may have applied the mutation. Refs: ADR-069, `internal/routerstore/spool.go`.
