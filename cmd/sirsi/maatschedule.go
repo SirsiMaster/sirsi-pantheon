@@ -583,7 +583,11 @@ var maatShouldDeferCmd = &cobra.Command{
 			if cur == nil {
 				fmt.Printf("𓆄 DEFER — %s: local memory pressure is elevated\n", args[0])
 			} else {
-				fmt.Printf("𓆄 DEFER — %s reserved by %s (%s) until %s\n", args[0], cur.Holder, cur.Regime, orNow(cur.EstEnd))
+				also := ""
+				if schedule.UnderPressure() {
+					also = "; local memory pressure is elevated"
+				}
+				fmt.Printf("𓆄 DEFER — %s reserved by %s (%s) until %s%s\n", args[0], cur.Holder, cur.Regime, orNow(cur.EstEnd), also)
 			}
 		} else {
 			fmt.Printf("𓆄 clear — %s\n", args[0])

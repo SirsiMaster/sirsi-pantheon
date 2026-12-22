@@ -68,6 +68,7 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 	horizonEnd := now.Add(time.Duration(horizonHours) * time.Hour)
 	cov := Coverage{Resource: resource, HorizonHours: horizonHours, Now: now.Format(time.RFC3339)}
 
+	var live []Reservation
 	var reservedIntervals [][2]time.Time
 	for _, r := range reservations {
 		if !sameResource(r.Resource, resource) {
@@ -90,8 +91,7 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 		}
 		s, e := parseWindow(r)
 		if !now.Before(s) && now.Before(e) {
-			rr := r
-			cov.Current = &rr
+			live = append(live, r)
 		} else if s.After(now) {
 			cov.Upcoming = append(cov.Upcoming, r)
 		}
@@ -106,6 +106,13 @@ func (l *Ledger) Coverage(resource string, horizonHours int) (Coverage, error) {
 		if ce.After(cs) {
 			reservedIntervals = append(reservedIntervals, [2]time.Time{cs, ce})
 		}
+	}
+
+	if hold := latestMeasurement(live); hold != nil {
+		cov.Current = hold
+	} else if len(live) != 0 {
+		cur := primaryHolder(live)
+		cov.Current = &cur
 	}
 
 	cov.ReservedMinutes = int(mergedMinutes(reservedIntervals))
@@ -146,28 +153,74 @@ func mergedMinutes(intervals [][2]time.Time) int64 {
 }
 
 // ShouldDefer reports whether a self-hosted CI runner (or any low-priority
-// background job) on `machine` must defer right now, because a quiet or loaded
-// measurement reservation currently covers that machine, OR because this
-// host's own live memory pressure is at Warn/Critical. The pressure check runs
-// FIRST — it's the cheaper read (no ledger fetch) and must never be masked by
-// "no reservation covers this machine" (2026-09-26: the stall that motivated
-// this had no covering reservation at all). Build-regime reservations do not
-// force a deferral on the regime check (they are the runners themselves), but
-// pressure still applies regardless of regime. A runner calls this before
-// starting a job (P3).
+// background job) on `machine` must defer right now, because ANY live quiet or
+// loaded measurement reservation covers that machine, OR because this host's
+// own live memory pressure is at Warn/Critical. Build-regime reservations do
+// not force a deferral on the regime check (they are the runners themselves),
+// and never hide a quiet or loaded one booked beside them, but pressure still
+// applies regardless of regime. A runner calls this before starting a job (P3).
+//
+// Under pressure the answer is always defer, never an error: the ledger is read
+// only to name a quiet or loaded booking, so that a runner keeps waiting for a
+// measurement that is itself causing the pressure. An unreadable or missing
+// ledger must not mask pressure (2026-09-26: the stall that motivated this had
+// no covering reservation at all); the reservation is then nil, and a runner
+// does not wait on pressure alone.
+//
+// The returned reservation is the quiet/loaded one ending last (an open end is
+// latest), or, with no pressure and nothing forcing a deferral, the primary
+// live holder.
 func (l *Ledger) ShouldDefer(machine string) (bool, *Reservation, error) {
-	if level, _ := getPressureFn()(); level >= guard.PressureWarn {
-		return true, nil, nil
+	if UnderPressure() {
+		var hold *Reservation
+		if l.store != nil {
+			_, hold, _ = l.liveMeasurement(machine) // hold is nil on error
+		}
+		return true, hold, nil
 	}
-	cur, err := l.WhoIsOn(machine)
-	if err != nil {
+	live, hold, err := l.liveMeasurement(machine)
+	if err != nil || len(live) == 0 {
 		return false, nil, err
 	}
-	if cur == nil {
-		return false, nil, nil
+	if hold != nil {
+		return true, hold, nil
 	}
-	if cur.Regime == RegimeQuiet || cur.Regime == RegimeLoaded {
-		return true, cur, nil
+	cur := primaryHolder(live)
+	return false, &cur, nil
+}
+
+// UnderPressure reports whether this host's memory pressure is Warn or worse.
+func UnderPressure() bool {
+	level, _ := getPressureFn()()
+	return level >= guard.PressureWarn
+}
+
+// liveMeasurement returns the live holders of machine and, among them, the
+// quiet or loaded booking ending last (nil when there is none).
+func (l *Ledger) liveMeasurement(machine string) (live []Reservation, hold *Reservation, err error) {
+	live, err = l.LiveHolders(machine)
+	if err != nil {
+		return nil, nil, err
 	}
-	return false, cur, nil
+	return live, latestMeasurement(live), nil
+}
+
+// latestMeasurement returns the quiet or loaded booking in live ending last, or nil.
+func latestMeasurement(live []Reservation) (hold *Reservation) {
+	for i, r := range live {
+		if (r.Regime == RegimeQuiet || r.Regime == RegimeLoaded) && (hold == nil || endsLater(r, *hold)) {
+			hold = &live[i]
+		}
+	}
+	return hold
+}
+
+// endsLater reports whether a's stated end is after b's; no end counts as latest.
+func endsLater(a, b Reservation) bool {
+	ae, aerr := time.Parse(time.RFC3339, a.EstEnd)
+	be, berr := time.Parse(time.RFC3339, b.EstEnd)
+	if berr != nil {
+		return false
+	}
+	return aerr != nil || ae.After(be)
 }
