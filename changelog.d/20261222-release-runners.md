@@ -1,0 +1,1 @@
+- **Releases no longer wait for a `macos-15` hosted runner.** The source check runs on the M1 with the release module cache, and the Homebrew cask job runs on `macos-26`. v0.24.220 was lost, and the v0.24.221 cask was not published, because those jobs were cancelled after 15 minutes in the queue.
