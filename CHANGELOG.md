@@ -6,6 +6,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.223] — 2026-12-22
+
+Release note: v0.24.222 was tagged but never built or published, because its first job was cancelled in the runner queue. Its changes, listed in the next section, ship in this release.
+
+- `router respond` now checks that the acting agent may close the item before sending the response, so a refused close no longer leaves a delivered reply.
+
+- **Releases no longer wait for a `macos-15` hosted runner.** The source check runs on the M1 with the release module cache, and the Homebrew cask job runs on `macos-26`. Those jobs were cancelled after 15 minutes in the queue: v0.24.220 was never published, and the v0.24.221 cask was published only on the fourth attempt.
+
+- Ma'at run: the time limit and cancel now also end payload processes that left the payload's process group
+  (for example with `setsid`), when they were seen descending from the run. TERM, then KILL after 2 s, with the
+  kernel start time and user re-checked before each signal; lane, fabric and load-bearing processes are skipped.
+  Ended and skipped pids are in the terminal evidence.
+  A normal exit still leaves deliberately detached processes running. macOS only.
+
+- **Tests:** the pre-push fixture no longer calls the real `gh`, and Git's automatic maintenance is off in its main test repository. Both could still be writing while the temporary folder was removed.
+
+- In a confined lane (`SIRSI_ROUTER_FILE_ROOT` set), `--agent` must equal `SIRSI_AGENT_ID` and `router show` returns only items the lane sent or received. Elsewhere, a `--agent` that differs from `SIRSI_AGENT_ID` prints a warning and proceeds.
+
+- In a confined lane, `router close --proof` is refused unless the file is inside `SIRSI_ROUTER_FILE_ROOT`. The completion gate separately requires the proof inside the caller's git worktree, so in claude-mail (root `~/.sirsi/handoff/claude-mail`, outside any worktree) `close --proof` cannot succeed today.
+
 ## [0.24.222] — 2026-12-22
 
 - **Moving to Trash no longer overwrites a same-named item** (macOS). On a name
