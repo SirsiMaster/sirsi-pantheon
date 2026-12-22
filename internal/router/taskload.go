@@ -6,6 +6,7 @@ import (
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 type laneTaskLoaderKey struct{}
@@ -46,7 +47,11 @@ func LaneTaskLoad(routerRoot, agent string) (TaskLoad, error) {
 		return TaskLoad{}, fmt.Errorf("router: task load: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	st, err := f.Store().RunnableFor(agent)
+	return taskLoadFromStore(f.Store(), agent)
+}
+
+func taskLoadFromStore(store routerstore.Store, agent string) (TaskLoad, error) {
+	st, err := store.RunnableFor(agent)
 	if err != nil {
 		return TaskLoad{}, fmt.Errorf("router: task load for %s: %w", agent, err)
 	}

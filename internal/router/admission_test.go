@@ -30,7 +30,7 @@ var expectedGateNames = []string{
 // in order.
 var expectedGateCalls = []string{
 	"fabricDispatchQuarantined", "fabricDispatchOverloaded", "measurementWindowOpen",
-	"attendedSessionOwnsInbox", "workerLacksAnswerGrant", "hostConsumerSlotsFull",
+	"attendedSessionOwnsInboxWith", "workerLacksAnswerGrant", "hostConsumerSlotsFull",
 	"spawnCeilingReached",
 }
 
@@ -192,7 +192,7 @@ func callNames(n ast.Node) []string {
 // TestRunWakeLoopHasNoInlineGates fails if RunWakeLoop evaluates a gate itself
 // instead of through dispatchGatesOpen.
 func TestRunWakeLoopHasNoInlineGates(t *testing.T) {
-	fd := funcDecl(parseRouterFile(t, "wake.go"), "RunWakeLoop")
+	fd := funcDecl(parseRouterFile(t, "wake.go"), "runWakeController")
 	if fd == nil {
 		t.Fatal("RunWakeLoop not found")
 	}

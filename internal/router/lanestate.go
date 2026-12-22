@@ -319,6 +319,10 @@ const attendedHoldTTL = 5 * time.Minute
 
 // cachedAttendedLive memoizes the attended probe for one loop (one agent) for attendedHoldTTL.
 func cachedAttendedLive(ttl time.Duration) func(routerRoot, agentID string) bool {
+	return cachedAttendedLiveWith(ttl, func(root, agent string) bool { return getAttendedLiveFn()(root, agent) })
+}
+
+func cachedAttendedLiveWith(ttl time.Duration, probe func(string, string) bool) func(string, string) bool {
 	var (
 		at   time.Time
 		key  string
@@ -328,7 +332,7 @@ func cachedAttendedLive(ttl time.Duration) func(routerRoot, agentID string) bool
 		if k := routerRoot + "\x00" + agentID; k == key && !at.IsZero() && time.Since(at) < ttl {
 			return last
 		}
-		last = getAttendedLiveFn()(routerRoot, agentID)
+		last = probe(routerRoot, agentID)
 		key, at = routerRoot+"\x00"+agentID, time.Now()
 		return last
 	}

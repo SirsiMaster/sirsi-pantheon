@@ -77,6 +77,10 @@ func AttendedSessionLive(routerRoot, agentID string) bool {
 	if err != nil {
 		return false
 	}
+	return attendedThreadLive(reg, agentID)
+}
+
+func attendedThreadLive(reg *ThreadRegistry, agentID string) bool {
 	now := time.Now().UTC()
 	for _, t := range reg.SortedThreads() {
 		if t == nil || t.AgentID != agentID {

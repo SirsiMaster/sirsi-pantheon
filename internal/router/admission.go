@@ -64,6 +64,7 @@ type dispatchGateInput struct {
 	RouterRoot, AgentID, ThreadID string
 	Depth                         int
 	InboxErr                      error // OpenItems error; depth is meaningless when set
+	AttendedLive                  func() bool
 	QuotaBlocked                  bool
 	Consumer                      *ResolvedConsumer
 	Run                           *consumerRun // in-flight/last consumer, or nil
@@ -169,7 +170,11 @@ func dispatchGatesOpen(in dispatchGateInput, latch *dispatchGateLatch) dispatchD
 		return closed(gateMeasurementWindow, "measurement window open")
 	}
 	eval(gateAttended)
-	if attendedSessionOwnsInbox(in.RouterRoot, agentID, prefix, depth) {
+	attendedLive := in.AttendedLive
+	if attendedLive == nil {
+		attendedLive = func() bool { return getAttendedLiveFn()(in.RouterRoot, agentID) }
+	}
+	if attendedSessionOwnsInboxWith(in.RouterRoot, agentID, prefix, depth, attendedLive) {
 		return closed(gateAttended, "attended session owns the inbox")
 	}
 	eval(gateAnswerGrant)
