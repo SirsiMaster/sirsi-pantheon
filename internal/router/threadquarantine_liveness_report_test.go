@@ -725,7 +725,7 @@ func TestManualReleaseLostReplyDoesNotReportSuccessOrRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if releaseErr == nil || !errors.Is(releaseErr, ErrLostLifecycleFence) || !strings.Contains(releaseErr.Error(), "response lost after commit") || !strings.Contains(releaseErr.Error(), "write may have applied") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
+	if releaseErr == nil || !errors.Is(releaseErr, ErrReleaseOutcomeUnknown) || errors.Is(releaseErr, ErrLostLifecycleFence) || !strings.Contains(releaseErr.Error(), "response lost after commit") || !strings.Contains(releaseErr.Error(), "write may have applied") || bound.writes != 1 || strings.Contains(string(output), "released from quarantine") {
 		t.Fatalf("err=%v writes=%d output=%q", releaseErr, bound.writes, output)
 	}
 	got, err := store.GetThreadRecord(th.ThreadID)

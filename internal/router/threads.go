@@ -777,17 +777,21 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 	// lost fence so the caller still redoes from a fresh load. A real error
 	// (not a lost CAS) still aborts immediately.
 	var lost error
+	requiredApplied := false
 	for _, record := range dirty {
 		record.CreateOnly = reg.createOnly[record.ThreadID]
 		applied, err := store.UpsertThreadCAS(record)
 		if err != nil {
-			if record.ReleaseExpected != nil {
-				return releaseWriteError(record.ThreadID, err)
+			if record.ReleaseExpected != nil || requiredApplied {
+				return releaseWriteError(reg.requiredWrite, err)
 			}
 			return err
 		}
 		if !applied && lost == nil {
 			lost = fmt.Errorf("thread %q mutation %w", record.ThreadID, ErrLostLifecycleFence)
+		}
+		if applied && record.ThreadID == reg.requiredWrite {
+			requiredApplied = true
 		}
 	}
 	for id, old := range reg.baseline {
@@ -797,12 +801,18 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 			}
 			deleted, err := store.DeleteThreadCAS(id, old.Status, old.LastSeenAt, selfHost)
 			if err != nil {
+				if requiredApplied {
+					return releaseWriteError(reg.requiredWrite, err)
+				}
 				return err
 			}
 			if !deleted && lost == nil {
 				lost = fmt.Errorf("thread %q prune %w", id, ErrLostLifecycleFence)
 			}
 		}
+	}
+	if lost != nil && requiredApplied {
+		return releaseWriteError(reg.requiredWrite, lost)
 	}
 	return lost
 }
@@ -814,11 +824,15 @@ type releaseWriteOutcomeError struct {
 	err      error
 }
 
+// ErrReleaseOutcomeUnknown signals that the release may have been applied and
+// callers must inspect the record before attempting the operation again.
+var ErrReleaseOutcomeUnknown = errors.New("thread release outcome unknown")
+
 func (e *releaseWriteOutcomeError) Error() string {
 	return fmt.Sprintf("thread %q release failed; the write may have applied, inspect the record before retrying: %v", e.threadID, e.err)
 }
 
-func (e *releaseWriteOutcomeError) Unwrap() error { return e.err }
+func (e *releaseWriteOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
 
 func releaseWriteError(threadID string, err error) error {
 	return &releaseWriteOutcomeError{threadID: threadID, err: err}
