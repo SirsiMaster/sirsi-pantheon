@@ -1,0 +1,2 @@
+- Manual thread unquarantine reports a release only after the registry write succeeds; a refused or failed write no longer emits a misleading release message. Refs: ADR-067, `internal/router/threadquarantine.go`.
+- On an updated relay, a fresh observed release that provably could not reach the service returns a non-queued error instead of being replayed later. Existing queued requests, older relays, timeouts, cancellations and uncertain outcomes still require reconciliation. Refs: ADR-069, `internal/routerstore/spool.go`.

@@ -21,7 +21,7 @@ func (s *server) keepAttendedSession(name string, in []reflect.Value) (bool, Thr
 }
 
 func leaseReapOfAttended(r ThreadRecord) bool {
-	if r.Status != "reaped" || r.CreateOnly {
+	if r.Status != "reaped" || r.CreateOnly || r.ReleaseExpected != nil {
 		return false
 	}
 	var p struct {

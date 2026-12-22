@@ -1,0 +1,1 @@
+- Heartbeat, registration and manual unquarantine require the target release write before reporting success; they reject foreign-host releases and changes in registry mode that could otherwise produce a false receipt. Refs: ADR-067, `internal/router/threads.go`.

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -265,5 +266,134 @@ func TestQuarantineUnquarantineRefusesForeignHostRecord(t *testing.T) {
 	}
 	if got := statusOf(t, root, "mac-thr").Status; got != ThreadStatusQuarantined {
 		t.Fatalf("record changed: %s", got)
+	}
+}
+
+func TestUnquarantineDoesNotReportReleaseWhenSaveFails(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("save-fails", "quarantined", time.Hour)
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	root := writeThreads(t, th)
+	if err := os.Chmod(root, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0700) })
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	_, releaseErr := UnquarantineThread(root, th.ThreadID)
+	_ = w.Close()
+	os.Stderr = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "create temp threads.json") {
+		t.Fatalf("expected the unwritable registry save to fail, got %v", releaseErr)
+	}
+	if strings.Contains(string(out), "released from quarantine") {
+		t.Fatalf("reported an unsaved release: %q", out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
+		t.Fatalf("stored status = %s, want quarantined", got)
+	}
+}
+
+func TestUnquarantineReportsOneSuccessfulRelease(t *testing.T) {
+	t.Setenv(routercfg.StoreWakeEnv, "0")
+	th := quarThread("save-succeeds", "quarantined", time.Hour)
+	th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+	root := writeThreads(t, th)
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	_, releaseErr := UnquarantineThread(root, th.ThreadID)
+	_ = w.Close()
+	os.Stderr = old
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || releaseErr != nil {
+		t.Fatalf("read output: %v; unquarantine: %v", err, releaseErr)
+	}
+	if n := strings.Count(string(out), "released from quarantine"); n != 1 {
+		t.Fatalf("release messages = %d, want 1: %q", n, out)
+	}
+	if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusActive {
+		t.Fatalf("stored status = %s, want active", got)
+	}
+}
+
+func TestUnquarantineReleaseMessageFollowsFenceRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failCount int
+		wantError bool
+	}{
+		{"recovered", 2, false},
+		{"exhausted", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(routercfg.StoreWakeEnv, "0")
+			th := quarThread("retry", "quarantined", time.Hour)
+			th.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+			root := writeThreads(t, th)
+			outputPath := filepath.Join(t.TempDir(), "stderr")
+			w, err := os.Create(outputPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var earlyOutput bool
+			var outputErr error
+			checkBeforeSaveReturns := func() {
+				b, err := os.ReadFile(outputPath)
+				if err != nil {
+					outputErr = err
+				}
+				earlyOutput = earlyOutput || strings.Contains(string(b), "released from quarantine")
+			}
+			calls := 0
+			load, realSave := legacyThreadRegistryIO()
+			save := func(root string, reg *ThreadRegistry) error {
+				calls++
+				checkBeforeSaveReturns()
+				if calls <= tc.failCount {
+					return ErrLostLifecycleFence
+				}
+				err := realSave(root, reg)
+				checkBeforeSaveReturns()
+				return err
+			}
+			old := os.Stderr
+			os.Stderr = w
+			_, releaseErr := unquarantineWithRegistry(root, th.ThreadID, false, load, save, nil)
+			_ = w.Close()
+			os.Stderr = old
+			out, readErr := os.ReadFile(outputPath)
+			if readErr != nil || outputErr != nil || calls != 3 || earlyOutput {
+				t.Fatalf("output errors: %v, %v; save calls = %d, want 3; early release message = %v", readErr, outputErr, calls, earlyOutput)
+			}
+			wantMessages, wantStatus := 1, ThreadStatusActive
+			if tc.wantError {
+				wantMessages, wantStatus = 0, ThreadStatusQuarantined
+				if !errors.Is(releaseErr, ErrLostLifecycleFence) {
+					t.Fatalf("error = %v, want lost fence", releaseErr)
+				}
+			} else if releaseErr != nil {
+				t.Fatal(releaseErr)
+			}
+			if n := strings.Count(string(out), "released from quarantine"); n != wantMessages {
+				t.Fatalf("release messages = %d, want %d: %q", n, wantMessages, out)
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != wantStatus {
+				t.Fatalf("stored status = %s, want %s", got, wantStatus)
+			}
+		})
 	}
 }

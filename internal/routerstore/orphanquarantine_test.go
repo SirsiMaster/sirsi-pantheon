@@ -3,6 +3,7 @@ package routerstore
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,18 @@ func TestOrphanHostQuarantineRule(t *testing.T) {
 	}
 	rel := ThreadRecord{ThreadID: "o-stale", Agent: "router-board", Status: "active", LastSeenAt: rec.LastSeenAt, Host: "cloud-board",
 		Payload: orphanPayload(t, "o-stale", "router-board", "cloud-board", "active", old, nil, nil)}
+	before, err := backend.GetThreadRecord("o-stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := raC.UpsertThreadCAS(rel); ok || !errors.Is(err, ErrThreadAuthority) {
+		t.Fatalf("legacy unversioned orphan release must be refused: ok=%v err=%v", ok, err)
+	}
+	prior, err := backend.GetThreadRecord("o-stale")
+	if err != nil || !reflect.DeepEqual(prior, before) {
+		t.Fatalf("refused legacy release changed the row: %+v err=%v", prior, err)
+	}
+	rel.ReleaseExpected = &ThreadReleaseExpected{Agent: prior.Agent, Status: prior.Status, LastSeenAt: prior.LastSeenAt, Host: prior.Host, Payload: prior.Payload}
 	if ok, err := raC.UpsertThreadCAS(rel); err != nil || !ok {
 		t.Fatalf("ra unquarantine must be allowed: ok=%v err=%v", ok, err)
 	}

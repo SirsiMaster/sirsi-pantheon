@@ -244,10 +244,11 @@ type SuspendPayload struct {
 
 // ThreadRegistry is the on-disk record of live threads.
 type ThreadRegistry struct {
-	Threads    map[string]*Thread `json:"threads"`
-	baseline   map[string]routerstore.ThreadRecord
-	createOnly map[string]bool
-	liveOnly   bool // loaded without terminal history (LoadLiveThreadRegistry): never saved
+	Threads       map[string]*Thread `json:"threads"`
+	baseline      map[string]routerstore.ThreadRecord
+	createOnly    map[string]bool
+	liveOnly      bool   // loaded without terminal history (LoadLiveThreadRegistry): never saved
+	requiredWrite string // a release must apply this exact row before success is reported
 }
 
 const threadsFilename = "threads.json"
@@ -376,6 +377,10 @@ func LoadThreadRegistrySince(routerRoot string, since time.Time) (*ThreadRegistr
 }
 
 func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool) (*ThreadRegistry, error) {
+	return loadThreadRegistryStoreContextWithImportGuard(ctx, routerRoot, store, importLegacy, nil)
+}
+
+func loadThreadRegistryStoreContextWithImportGuard(ctx context.Context, routerRoot string, store routerstore.Store, importLegacy bool, beforeImport func() error) (*ThreadRegistry, error) {
 	list := func() ([]routerstore.ThreadRecord, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -396,6 +401,11 @@ func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot st
 			seed, seedErr := threadRecords(legacy)
 			if seedErr != nil {
 				return nil, seedErr
+			}
+			if beforeImport != nil {
+				if err := beforeImport(); err != nil {
+					return nil, err
+				}
 			}
 			if importErr := store.ImportThreadsIfEmpty(seed); importErr != nil {
 				return nil, importErr
@@ -592,6 +602,10 @@ func retryOnLostFence(pass func() ([]ReapedThread, error)) ([]ReapedThread, erro
 	)
 	for i := 0; i < attempts; i++ {
 		out, err = pass()
+		var unknown *ReleaseOutcomeError
+		if errors.As(err, &unknown) {
+			return out, err
+		}
 		if !errors.Is(err, ErrLostLifecycleFence) {
 			return out, err
 		}
@@ -613,6 +627,10 @@ func retryOnLostFenceErr(pass func() error) error {
 	var err error
 	for i := 0; i < attempts; i++ {
 		err = pass()
+		var unknown *ReleaseOutcomeError
+		if errors.As(err, &unknown) {
+			return err
+		}
 		if !errors.Is(err, ErrLostLifecycleFence) {
 			return err
 		}
@@ -668,7 +686,11 @@ func SaveThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	if reg.Threads == nil {
 		reg.Threads = map[string]*Thread{}
 	}
-	if routercfg.StoreWake() {
+	storeWake := routercfg.StoreWake()
+	if reg.requiredWrite != "" && (reg.baseline != nil) != storeWake {
+		return errors.New("thread registry mode changed before required release write")
+	}
+	if storeWake {
 		store, err := openThreadStore()
 		if err != nil {
 			return err
@@ -677,6 +699,24 @@ func SaveThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 		return saveThreadRegistryStore(reg, store)
 	}
 	return saveLegacyThreadRegistry(routerRoot, reg)
+}
+
+// Legacy operations retain their selected file backend even if process-wide
+// configuration changes while the operation is in flight.
+func legacyThreadRegistryIO() (func(string, string) (*ThreadRegistry, error), func(string, *ThreadRegistry) error) {
+	load := func(root, _ string) (*ThreadRegistry, error) {
+		if routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before legacy read")
+		}
+		return loadLegacyThreadRegistry(root)
+	}
+	save := func(root string, reg *ThreadRegistry) error {
+		if routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before legacy write")
+		}
+		return saveLegacyThreadRegistry(root, reg)
+	}
+	return load, save
 }
 
 func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error {
@@ -705,14 +745,30 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		return err
 	}
 	dirty := records[:0]
+	requiredDirty := false
 	for _, record := range records {
 		if !ownsRecordHost(record.Host, selfHost) {
 			continue
 		}
 		old, exists := reg.baseline[record.ThreadID]
 		if !exists || payloadChanged(record.ThreadID, old.Payload, record.Payload) {
+			if record.ThreadID == reg.requiredWrite {
+				if !exists || old.Status != string(ThreadStatusQuarantined) {
+					return fmt.Errorf("thread %q required release has no observed quarantined row", reg.requiredWrite)
+				}
+				record.ReleaseExpected = &routerstore.ThreadReleaseExpected{
+					Agent: old.Agent, Status: old.Status, LastSeenAt: old.LastSeenAt,
+					Host: old.Host, Payload: append([]byte(nil), old.Payload...),
+				}
+			}
 			dirty = append(dirty, record)
+			if record.ThreadID == reg.requiredWrite {
+				requiredDirty = true
+			}
 		}
+	}
+	if reg.requiredWrite != "" && !requiredDirty {
+		return fmt.Errorf("thread %q required release write was skipped or unchanged", reg.requiredWrite)
 	}
 	// Every row is an independent compare-and-swap. A row that loses its fence
 	// must not stop the rows after it from being written: returning mid-loop
@@ -721,14 +777,21 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 	// lost fence so the caller still redoes from a fresh load. A real error
 	// (not a lost CAS) still aborts immediately.
 	var lost error
+	requiredApplied := false
 	for _, record := range dirty {
 		record.CreateOnly = reg.createOnly[record.ThreadID]
 		applied, err := store.UpsertThreadCAS(record)
 		if err != nil {
+			if record.ReleaseExpected != nil || requiredApplied {
+				return releaseWriteError(reg.requiredWrite, err)
+			}
 			return err
 		}
 		if !applied && lost == nil {
 			lost = fmt.Errorf("thread %q mutation %w", record.ThreadID, ErrLostLifecycleFence)
+		}
+		if applied && record.ThreadID == reg.requiredWrite {
+			requiredApplied = true
 		}
 	}
 	for id, old := range reg.baseline {
@@ -738,6 +801,9 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 			}
 			deleted, err := store.DeleteThreadCAS(id, old.Status, old.LastSeenAt, selfHost)
 			if err != nil {
+				if requiredApplied {
+					return releaseWriteError(reg.requiredWrite, err)
+				}
 				return err
 			}
 			if !deleted && lost == nil {
@@ -745,7 +811,35 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 			}
 		}
 	}
+	if lost != nil && requiredApplied {
+		return releaseWriteError(reg.requiredWrite, lost)
+	}
 	return lost
+}
+
+// ReleaseOutcomeError means a release write may have applied before a later
+// error. Reconcile the original request's custody and terminal outcome before
+// relying on a record read or retrying; Cause retains the diagnostic.
+type ReleaseOutcomeError struct {
+	threadID string
+	err      error
+}
+
+// ErrReleaseOutcomeUnknown signals that the release may have been applied and
+// callers must reconcile the original request before attempting it again.
+var ErrReleaseOutcomeUnknown = errors.New("thread release outcome unknown")
+
+func (e *ReleaseOutcomeError) Error() string {
+	return fmt.Sprintf("thread %q release failed; the write may have applied or may be delivered later; do not retry or rely on a record read until the original request can no longer be delivered and its outcome is reconciled; if that cannot be established, retain the unknown outcome: %v", e.threadID, e.err)
+}
+
+func (e *ReleaseOutcomeError) Unwrap() error { return ErrReleaseOutcomeUnknown }
+
+// Cause returns the underlying diagnostic without treating it as a retryable fence.
+func (e *ReleaseOutcomeError) Cause() error { return e.err }
+
+func releaseWriteError(threadID string, err error) error {
+	return &ReleaseOutcomeError{threadID: threadID, err: err}
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
@@ -831,7 +925,8 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t == nil {
 		return nil, fmt.Errorf("thread is nil")
 	}
-	if t.EnsureCompatible && !routercfg.StoreWake() {
+	storeMode := routercfg.StoreWake()
+	if t.EnsureCompatible && !storeMode {
 		return nil, fmt.Errorf("compatible registration requires the normal canonical CAS mode; explicit legacy mode is not overridden")
 	}
 	if t.AgentID == "" {
@@ -857,7 +952,57 @@ func RegisterThread(routerRoot string, t *Thread) (*Thread, error) {
 	if t.StartTime == "" && t.PID >= minAgentPID {
 		t.StartTime = PIDStartTimeOf(t.PID)
 	}
-	return registerThreadRetry(routerRoot, t, registerLoader(t), SaveThreadRegistry)
+	return registerThreadInMode(routerRoot, t, storeMode)
+}
+
+func registerThreadInMode(routerRoot string, t *Thread, storeMode bool) (*Thread, error) {
+	if t.EnsureCompatible && !storeMode {
+		return nil, fmt.Errorf("compatible registration requires the normal canonical CAS mode; explicit legacy mode is not overridden")
+	}
+	if storeMode {
+		if !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before registration store open")
+		}
+		store, err := openThreadStore()
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return registerThreadWithStore(routerRoot, t, store)
+	}
+	loadOne, save := legacyThreadRegistryIO()
+	load := func(root string) (*ThreadRegistry, error) { return loadOne(root, t.ThreadID) }
+	return registerThreadRetryWithOne(routerRoot, t, load, save, loadOne, false)
+}
+
+func registerThreadWithStore(root string, t *Thread, store routerstore.Store) (*Thread, error) {
+	loadOne := func(_ string, id string) (*ThreadRegistry, error) {
+		if !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before registration read")
+		}
+		reg, err := loadThreadRegistryOneStore(store, id)
+		if err == nil && !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed during registration read")
+		}
+		return reg, err
+	}
+	load := func(root string) (*ThreadRegistry, error) {
+		if t.ThreadID != "" {
+			return loadOne(root, t.ThreadID)
+		}
+		reg, err := loadRegistrationRegistryStore(root, store)
+		if err == nil && !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed during registration read")
+		}
+		return reg, err
+	}
+	save := func(_ string, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before registration write")
+		}
+		return saveThreadRegistryStore(reg, store)
+	}
+	return registerThreadRetryWithOne(root, t, load, save, loadOne, true)
 }
 
 // registerLoader is the read a registration needs. A pinned ThreadID touches only its own row (the
@@ -885,12 +1030,24 @@ func loadRegistrationRegistry(routerRoot string) (*ThreadRegistry, error) {
 		return nil, err
 	}
 	defer store.Close()
+	return loadRegistrationRegistryStore(routerRoot, store)
+}
+
+func loadRegistrationRegistryStore(routerRoot string, store routerstore.Store) (*ThreadRegistry, error) {
+	if !routercfg.StoreWake() {
+		return nil, errors.New("thread registry mode changed before registration store read")
+	}
 	reg, err := loadLiveThreadRegistryStoreContext(context.Background(), store)
 	if err != nil {
 		return nil, err
 	}
 	if len(reg.Threads) == 0 {
-		return loadThreadRegistryStoreContextWithImport(context.Background(), routerRoot, store, true)
+		return loadThreadRegistryStoreContextWithImportGuard(context.Background(), routerRoot, store, true, func() error {
+			if !routercfg.StoreWake() {
+				return errors.New("thread registry mode changed before registration import")
+			}
+			return nil
+		})
 	}
 	reg.liveOnly = false
 	return reg, nil
@@ -937,6 +1094,10 @@ func RegisterOwnThread(routerRoot string, t *Thread) (*Thread, error) {
 
 // Retry only re-derived CAS mutations; never replay a previously saved delta.
 func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error) (*Thread, error) {
+	return registerThreadRetryWithOne(root, input, load, save, loadThreadRegistryOne, routercfg.StoreWake())
+}
+
+func registerThreadRetryWithOne(root string, input *Thread, load func(string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error, loadOne func(string, string) (*ThreadRegistry, error), storeMode bool) (*Thread, error) {
 	intent := *input
 	intent.Watches = append([]string(nil), input.Watches...)
 	mintID := NewThreadID()
@@ -957,11 +1118,16 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 					return fmt.Errorf("registration target is occupied by a conflicting or retired binding")
 				}
 				if existing.Status == ThreadStatusQuarantined {
-					releaseQuarantine(existing, "proved alive")
+					if err := requireQuarantineWriteOwner(existing); err != nil {
+						return err
+					}
+					releaseQuarantineState(existing)
 					existing.LastSeenAt = time.Now().UTC()
+					reg.requiredWrite = existing.ThreadID
 					if err := save(root, reg); err != nil {
 						return err
 					}
+					reportQuarantineRelease(existing, "proved alive")
 				}
 				copy := *existing
 				copy.Watches = append([]string(nil), existing.Watches...)
@@ -970,10 +1136,10 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 			}
 			reg.createOnly = map[string]bool{intent.ThreadID: true}
 		}
-		if selected != nil && reg.Threads[selected.ThreadID] == nil && routercfg.StoreWake() {
+		if selected != nil && reg.Threads[selected.ThreadID] == nil && storeMode {
 			// A live-only load omits a row that went terminal mid-contention: read that one row so the
 			// retired/disappeared checks below see exactly what a full load showed.
-			one, oneErr := loadThreadRegistryOne(root, selected.ThreadID)
+			one, oneErr := loadOne(root, selected.ThreadID)
 			if oneErr != nil {
 				return oneErr
 			}
@@ -1098,8 +1264,16 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			// are the only non-renewable states (checked above).
 			//
 			// Found the live record for this session — renew the lease.
+			if existing.Status == ThreadStatusQuarantined {
+				if err := requireQuarantineWriteOwner(existing); err != nil {
+					return nil, err
+				}
+			}
 			existing.LastSeenAt = now
-			releaseQuarantine(existing, "proved alive")
+			released := releaseQuarantineState(existing)
+			if released {
+				reg.requiredWrite = existing.ThreadID
+			}
 			if existing.MachineID == "" {
 				existing.MachineID = t.MachineID
 			}
@@ -1143,6 +1317,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			if err := save(routerRoot, reg); err != nil {
 				return existing, err
 			}
+			if released {
+				reportQuarantineRelease(existing, "proved alive")
+			}
 			return existing, nil
 		}
 	}
@@ -1183,8 +1360,16 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 					!legacyStartMismatchAmbiguous(existing.StartTime, newStart) {
 					continue
 				}
+				if existing.Status == ThreadStatusQuarantined {
+					if err := requireQuarantineWriteOwner(existing); err != nil {
+						return nil, err
+					}
+				}
 				existing.LastSeenAt = now
-				releaseQuarantine(existing, "proved alive")
+				released := releaseQuarantineState(existing)
+				if released {
+					reg.requiredWrite = existing.ThreadID
+				}
 				if existing.MachineID == "" {
 					existing.MachineID = t.MachineID // backfill legacy record in place
 				}
@@ -1223,6 +1408,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 				if err := save(routerRoot, reg); err != nil {
 					return existing, err
 				}
+				if released {
+					reportQuarantineRelease(existing, "proved alive")
+				}
 				_ = id
 				return existing, nil
 			}
@@ -1251,8 +1439,15 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	if t.StartTime == "" {
 		t.StartTime = newStart
 	}
+	released := false
 	if prev := reg.Threads[t.ThreadID]; prev != nil && prev.Status == ThreadStatusQuarantined {
-		releaseQuarantine(prev, "proved alive") // pinned re-register of a parked thread: keep its start time
+		if err := requireQuarantineWriteOwner(prev); err != nil {
+			return nil, err
+		}
+		if err := requireQuarantineWriteOwner(t); err != nil {
+			return nil, err
+		}
+		released = releaseQuarantineState(prev) // pinned re-register of a parked thread: keep its start time
 		if t.StartedAt.IsZero() {
 			t.StartedAt = prev.StartedAt
 		}
@@ -1269,8 +1464,14 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	t.Watches = normalizeWatches(t.AgentID, t.Watches)
 
 	reg.Threads[t.ThreadID] = t
+	if released && t.Status != ThreadStatusQuarantined {
+		reg.requiredWrite = t.ThreadID
+	}
 	if err := save(routerRoot, reg); err != nil {
 		return t, err
+	}
+	if released && t.Status != ThreadStatusQuarantined {
+		reportQuarantineRelease(t, "proved alive")
 	}
 	return t, nil
 }
@@ -1338,7 +1539,29 @@ var ErrLiveWakeController = errors.New("live wake controller must close its own 
 // re-derived from a fresh load every attempt (same shape retryOnLostFenceErr
 // requires).
 func Heartbeat(routerRoot, threadID string, upd HeartbeatUpdate) (*Thread, error) {
-	return heartbeatWithRegistry(routerRoot, threadID, upd, loadThreadRegistryOne, SaveThreadRegistry)
+	if routercfg.StoreWake() {
+		store, err := openThreadStore()
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return heartbeatWithStore(routerRoot, threadID, upd, store)
+	}
+	load, save := legacyThreadRegistryIO()
+	return heartbeatWithRegistry(routerRoot, threadID, upd, load, save)
+}
+
+func heartbeatWithStore(routerRoot, threadID string, upd HeartbeatUpdate, store routerstore.Store) (*Thread, error) {
+	load := func(_ string, id string) (*ThreadRegistry, error) {
+		return loadThreadRegistryOneStore(store, id)
+	}
+	save := func(_ string, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before heartbeat write")
+		}
+		return saveThreadRegistryStore(reg, store)
+	}
+	return heartbeatWithRegistry(routerRoot, threadID, upd, load, save)
 }
 
 func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, load func(string, string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error) (*Thread, error) {
@@ -1371,8 +1594,13 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 		if cur.Status == ThreadStatusSuspended {
 			return fmt.Errorf("thread %q is suspended and cannot heartbeat; run `sirsi thread resume --thread %s` to restore it", threadID, threadID)
 		}
+		if cur.Status == ThreadStatusQuarantined {
+			if err := requireQuarantineWriteOwner(cur); err != nil {
+				return err
+			}
+		}
 		cur.LastSeenAt = time.Now().UTC()
-		releaseQuarantine(cur, "proved alive")
+		released := releaseQuarantineState(cur)
 		if upd.Status != "" {
 			cur.Status = upd.Status
 		}
@@ -1387,8 +1615,14 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 			l.PublishedAt = cur.LastSeenAt
 			cur.Lane = &l
 		}
+		if released && cur.Status != ThreadStatusQuarantined {
+			reg.requiredWrite = cur.ThreadID
+		}
 		if err := save(routerRoot, reg); err != nil {
 			return err
+		}
+		if released && cur.Status != ThreadStatusQuarantined {
+			reportQuarantineRelease(cur, "proved alive")
 		}
 		t = cur
 		return nil

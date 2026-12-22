@@ -16,12 +16,21 @@ type ThreadRecord struct {
 	// CreateOnly narrows this one CAS to INSERT ... ON CONFLICT DO NOTHING.
 	// It is transient intent, never a persisted grant or payload field.
 	CreateOnly bool `json:",omitempty"`
-	ThreadID   string
-	Agent      string
-	Status     string
-	LastSeenAt string
-	Payload    []byte
-	Host       string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+	// ReleaseExpected restricts this operation to updating the exact observed
+	// quarantined row. It is transient and never part of the stored payload.
+	ReleaseExpected   *ThreadReleaseExpected `json:",omitempty"`
+	requireOrphanHost bool                   // service-only authority condition; never accepted from the wire
+	ThreadID          string
+	Agent             string
+	Status            string
+	LastSeenAt        string
+	Payload           []byte
+	Host              string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+}
+
+type ThreadReleaseExpected struct {
+	Agent, Status, LastSeenAt, Host string
+	Payload                         []byte
 }
 
 // Keep the existing RPC and authority checks. Only the restrictive insert-only
@@ -37,22 +46,31 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid insert-only thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || version != "thread-insert-only.v1" {
+		if err := json.Unmarshal(parts[0], &version); err != nil {
 			return fmt.Errorf("%w: unsupported insert-only thread version", ErrInvalidInput)
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if !record.CreateOnly {
-			return fmt.Errorf("%w: insert-only thread restriction missing", ErrInvalidInput)
+		switch version {
+		case "thread-insert-only.v1":
+			if !record.CreateOnly || record.ReleaseExpected != nil {
+				return fmt.Errorf("%w: insert-only thread restriction missing", ErrInvalidInput)
+			}
+		case "thread-release-observed.v1":
+			if record.CreateOnly || record.ReleaseExpected == nil {
+				return fmt.Errorf("%w: observed release restriction missing", ErrInvalidInput)
+			}
+		default:
+			return fmt.Errorf("%w: unsupported restrictive thread version", ErrInvalidInput)
 		}
 		return nil
 	}
 	if err := json.Unmarshal(raw, record); err != nil {
 		return err
 	}
-	if record.CreateOnly {
-		return fmt.Errorf("%w: insert-only thread requires versioned argument", ErrInvalidInput)
+	if record.CreateOnly || record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: restrictive thread write requires versioned argument", ErrInvalidInput)
 	}
 	return nil
 }
@@ -101,6 +119,11 @@ func (s *SQLiteStore) ThreadBinding(threadID string) (ThreadBinding, error) {
 // ImportThreadsIfEmpty atomically seeds the store at cutover. A non-empty
 // table is already authoritative and is never blended with a stale JSON file.
 func (s *SQLiteStore) ImportThreadsIfEmpty(records []ThreadRecord) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -134,6 +157,11 @@ func (s *SQLiteStore) ImportThreadsIfEmpty(records []ThreadRecord) error {
 // stale active/idle/blocked heartbeat, preventing late liveness from reviving
 // an explicitly closed, reaped, or parked session.
 func (s *SQLiteStore) UpsertThreads(records []ThreadRecord) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -171,6 +199,48 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
+	if r.ReleaseExpected != nil {
+		if r.requireOrphanHost && !s.dialect().hasPragmas {
+			if s.dialect().name != "postgres" {
+				return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				return false, fmt.Errorf("routerstore: begin observed orphan release: %w", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := configureOrphanRelease(ctx, tx); err != nil {
+				return false, err
+			}
+			found, err := lockObservedReleaseRow(ctx, tx, r.ThreadID, nil)
+			if err != nil || !found {
+				return false, err
+			}
+			if err := s.lockOrphanIdentity(ctx, tx); err != nil {
+				return false, err
+			}
+			result, err := updateObservedRelease(ctx, tx, r, nil)
+			if err != nil {
+				return false, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return false, fmt.Errorf("routerstore: commit observed orphan release: %w", err)
+			}
+			return n == 1, nil
+		}
+		result, err := updateObservedRelease(context.Background(), s.db, r, nil)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		return n == 1, err
+	}
 	if r.CreateOnly {
 		result, err := s.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?) ON CONFLICT(thread_id) DO NOTHING`, r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host)
 		if err != nil {
@@ -201,10 +271,113 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 	return affected == 1, nil
 }
 
+type threadSQLExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func configureOrphanRelease(ctx context.Context, tx threadSQLExecer) error {
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1s'`); err != nil {
+		return fmt.Errorf("routerstore: bound orphan identity lock: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '3s'`); err != nil {
+		return fmt.Errorf("routerstore: bound orphan release statements: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL idle_in_transaction_session_timeout = '3s'`); err != nil {
+		return fmt.Errorf("routerstore: bound idle orphan release transaction: %w", err)
+	}
+	return nil
+}
+
+func lockObservedReleaseRow(ctx context.Context, tx *txHandle, threadID string, scope []string) (bool, error) {
+	var id string
+	query := `SELECT thread_id FROM threads WHERE thread_id=?`
+	args := []any{threadID}
+	if scope != nil {
+		ph, scopeArgs := scopeInClause(scope)
+		query += ` AND agent IN (` + ph + `)`
+		args = append(args, scopeArgs...)
+	}
+	err := tx.QueryRowContext(ctx, query+` FOR UPDATE`, args...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("routerstore: lock observed release row: %w", err)
+	}
+	return true, nil
+}
+
+// The row is locked first so a busy thread cannot hold up unrelated token
+// mutations. NOWAIT prevents this release from queueing ahead of token writers.
+// A lost commit response still has an unknown outcome requiring reconciliation.
+func (s *SQLiteStore) lockOrphanIdentity(ctx context.Context, tx threadSQLExecer) error {
+	if s.dialect().name != "postgres" {
+		return fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+	}
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE host_tokens IN SHARE MODE NOWAIT`); err != nil {
+		return fmt.Errorf("routerstore: lock orphan identity: %w", err)
+	}
+	return nil
+}
+
+// updateObservedRelease never inserts. Its full observed-envelope predicate
+// is evaluated atomically with the update, including the lane scope if set.
+func updateObservedRelease(ctx context.Context, db threadSQLExecer, r ThreadRecord, scope []string) (sql.Result, error) {
+	expected := r.ReleaseExpected
+	if expected == nil || r.CreateOnly || expected.Status != "quarantined" || len(expected.Payload) == 0 ||
+		r.Agent != expected.Agent || (expected.Host != "" && r.Host != "" && r.Host != expected.Host) ||
+		(r.Status != "active" && r.Status != "idle" && r.Status != "blocked" && r.Status != "stale-heartbeat") {
+		return nil, fmt.Errorf("%w: invalid observed quarantine release", ErrInvalidInput)
+	}
+	previousTime, previousErr := time.Parse(time.RFC3339Nano, expected.LastSeenAt)
+	newTime, newErr := time.Parse(time.RFC3339Nano, r.LastSeenAt)
+	if previousErr != nil || newErr != nil || newTime.Before(previousTime) {
+		return nil, fmt.Errorf("%w: invalid observed release timestamp", ErrInvalidInput)
+	}
+	var oldPayload, newPayload struct {
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(expected.Payload, &oldPayload) != nil || json.Unmarshal(r.Payload, &newPayload) != nil ||
+		oldPayload.Status != expected.Status || newPayload.Status != r.Status {
+		return nil, fmt.Errorf("%w: observed release payload status mismatch", ErrInvalidInput)
+	}
+	query := `UPDATE threads SET agent=?,status=?,last_seen_at=?,payload=?,host=CASE WHEN ?='' THEN host ELSE ? END
+WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND host=? AND payload=?`
+	// Other lifecycle writes use lexical ordering, so persist the canonical
+	// fixed-width UTC representation rather than the caller's RFC3339 spelling.
+	canonicalTime := newTime.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	if r.requireOrphanHost {
+		if !newTime.Equal(previousTime) {
+			return nil, fmt.Errorf("%w: orphan release must retain heartbeat time", ErrInvalidInput)
+		}
+		canonicalTime = expected.LastSeenAt
+		// SQLite evaluates this predicate with the row update under its writer
+		// lock. Other backends must establish equivalent serialization first.
+		query += ` AND NOT EXISTS (SELECT 1 FROM host_tokens WHERE revoked='' AND machine_id!='' AND (host=? OR machine_id=?))`
+	}
+	args := []any{r.Agent, r.Status, canonicalTime, r.Payload, r.Host, r.Host, r.ThreadID, expected.Agent, expected.Status, expected.LastSeenAt, expected.Host, expected.Payload}
+	if r.requireOrphanHost {
+		args = append(args, expected.Host, expected.Host)
+	}
+	if scope != nil {
+		ph, scopeArgs := scopeInClause(scope)
+		query += ` AND agent IN (` + ph + `)`
+		args = append(args, scopeArgs...)
+	}
+	result, err := db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("routerstore: update observed release %q: %w", r.ThreadID, err)
+	}
+	return result, nil
+}
+
 // ResumeThreadCAS is the sole suspended-to-active transition. Requiring the
 // exact suspended row observed by the caller prevents a heartbeat that loaded
 // before a concurrent suspend from implicitly resuming the thread.
 func (s *SQLiteStore) ResumeThreadCAS(record ThreadRecord, suspendedAt string) error {
+	if record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: observed release cannot use suspended resume", ErrInvalidInput)
+	}
 	if err := rejectPrunedThreadInput(record); err != nil {
 		return err
 	}
@@ -251,11 +424,11 @@ func scopeInClause(scope []string) (string, []any) {
 // no-op reasons (closed/suspended/host mismatch/stale heartbeat — silent, matching the unscoped method's
 // existing contract). It is read-only and runs AFTER the atomic write attempt already completed, so it
 // cannot itself be raced into approving an overwrite — the overwrite already did or didn't happen.
-func scopeViolation(q interface {
-	QueryRow(string, ...any) *sql.Row
+func scopeViolation(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, threadID string, scope map[string]bool) error {
 	var agent string
-	err := q.QueryRow(`SELECT agent FROM threads WHERE thread_id=?`, threadID).Scan(&agent)
+	err := q.QueryRowContext(ctx, `SELECT agent FROM threads WHERE thread_id=?`, threadID).Scan(&agent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // can't happen after a conflict, but not our call to diagnose further
 	}
@@ -270,6 +443,11 @@ func scopeViolation(q interface {
 
 // UpsertThreadsScoped is UpsertThreads with the scope check folded into the write's own predicate (see above).
 func (s *SQLiteStore) UpsertThreadsScoped(records []ThreadRecord, scope []string) error {
+	for _, r := range records {
+		if r.ReleaseExpected != nil {
+			return fmt.Errorf("%w: observed release requires single-row CAS", ErrInvalidInput)
+		}
+	}
 	if err := rejectPrunedThreadInput(records...); err != nil {
 		return err
 	}
@@ -304,7 +482,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 			return fmt.Errorf("routerstore: upsert thread %q: %w", r.ThreadID, err)
 		}
 		if affected, _ := res.RowsAffected(); affected == 0 {
-			if verr := scopeViolation(tx, r.ThreadID, scopeSet); verr != nil {
+			if verr := scopeViolation(context.Background(), tx, r.ThreadID, scopeSet); verr != nil {
 				return verr
 			}
 		}
@@ -320,6 +498,9 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas && s.dialect().name != "postgres" {
+		return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+	}
 	if len(scope) == 0 {
 		return false, fmt.Errorf("%w: scoped write with an empty scope", ErrLaneScope)
 	}
@@ -327,15 +508,48 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	for _, a := range scope {
 		scopeSet[a] = true
 	}
-	tx, err := s.db.Begin()
+	var tx *txHandle
+	var err error
+	ctx := context.Background()
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	} else {
+		tx, err = s.db.Begin()
+	}
 	if err != nil {
 		return false, fmt.Errorf("routerstore: begin scoped thread upsert: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		if !scopeSet[r.Agent] {
+			return false, ErrLaneScope
+		}
+		if err := configureOrphanRelease(ctx, tx); err != nil {
+			return false, err
+		}
+		found, err := lockObservedReleaseRow(ctx, tx, r.ThreadID, scope)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			return false, scopeViolation(ctx, tx, r.ThreadID, scopeSet)
+		}
+		if err := s.lockOrphanIdentity(ctx, tx); err != nil {
+			return false, err
+		}
+	}
 	ph, scopeArgs := scopeInClause(scope)
 	args := append([]any{r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host}, scopeArgs...)
 	var result sql.Result
-	if r.CreateOnly {
+	if r.ReleaseExpected != nil {
+		if !scopeSet[r.Agent] {
+			return false, ErrLaneScope
+		}
+		result, err = updateObservedRelease(ctx, tx, r, scope)
+	} else if r.CreateOnly {
 		if !scopeSet[r.Agent] {
 			return false, ErrLaneScope
 		}
@@ -362,7 +576,7 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 		return false, fmt.Errorf("routerstore: count upsert thread %q: %w", r.ThreadID, err)
 	}
 	if affected == 0 {
-		if verr := scopeViolation(tx, r.ThreadID, scopeSet); verr != nil {
+		if verr := scopeViolation(ctx, tx, r.ThreadID, scopeSet); verr != nil {
 			return false, verr
 		}
 	}
@@ -374,6 +588,9 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 
 // ResumeThreadCASScoped is ResumeThreadCAS with the scope check folded into the write's own predicate.
 func (s *SQLiteStore) ResumeThreadCASScoped(record ThreadRecord, suspendedAt string, scope []string) error {
+	if record.ReleaseExpected != nil {
+		return fmt.Errorf("%w: observed release cannot use suspended resume", ErrInvalidInput)
+	}
 	if err := rejectPrunedThreadInput(record); err != nil {
 		return err
 	}
@@ -404,7 +621,7 @@ WHERE thread_id=? AND status='suspended' AND last_seen_at=? AND (host='' OR ?=''
 		return fmt.Errorf("routerstore: count resumed thread %q: %w", record.ThreadID, err)
 	}
 	if affected != 1 {
-		if verr := scopeViolation(tx, record.ThreadID, scopeSet); verr != nil {
+		if verr := scopeViolation(context.Background(), tx, record.ThreadID, scopeSet); verr != nil {
 			return verr
 		}
 		return fmt.Errorf("routerstore: resume thread %q lost suspended-state fence", record.ThreadID)
@@ -468,7 +685,7 @@ func (s *SQLiteStore) DeleteThreadCASScoped(threadID, status, lastSeenAt, host s
 		for _, agent := range scope {
 			allowed[agent] = true
 		}
-		if err := scopeViolation(tx, threadID, allowed); err != nil {
+		if err := scopeViolation(context.Background(), tx, threadID, allowed); err != nil {
 			return false, err
 		}
 	}

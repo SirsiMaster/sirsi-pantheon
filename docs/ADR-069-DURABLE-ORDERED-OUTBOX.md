@@ -110,6 +110,25 @@ The source integration is governed jointly by this ADR's at-most-once outcome
 rule and ADR-062's existing service/lifecycle authority. It leaves the ordinary
 `Relay.Serve` unbounded join unchanged and does not certify installed behavior.
 
+### Fresh observed thread-release exception (source candidate)
+
+A versioned observed thread-release is tied to the caller's observation, so a
+late replay after the caller has re-read the row would make that read misleading.
+For a fresh marked `UpsertThreadCAS` release, an updated relay does not place
+the request in the ordered outbox if its initial connection attempts are all
+provably pre-send failures. It publishes a non-queued 503 instead. Read/write
+errors, joined causes and other ambiguous failures remain outcome-unknown and
+are not automatically replayed. Ordinary outbox writes retain their existing
+policy.
+
+This exception does not dispose of previously queued releases, change older
+relays, settle client timeout or cancellation, or prove that a read alone is
+enough to reconcile an uncertain outcome. Existing outbox entries retain their
+custody and may still be forwarded. Publication or cleanup failures retain
+inflight custody and settlement debt; restart recovery can report unknown.
+Rollout requires coordinated compatibility review and the existing independent
+review and release gates. Source tests alone do not establish fleet adoption.
+
 ## 8. Known gap (2026-12-17): held requests are refused by the service after 60 s
 
 A held request carries the signature and nonce its lane made when it created the request, and the service accepts a nonce for only 60 s (`nonceWindow`, `serve.go`). So an outbox item re-sent more than about a minute after it was written is refused with 401. Until 2026-12-17 the relay treated any answer as "delivered" and deleted the envelope. Measured from the relay logs since October: about 128,600 held requests were answered 401 and logged "held request delivered on retry". About 99.8% were reads and heartbeats; 45 `SendGuarded` (M5) and 77 `MaatMutate` were deleted after the client had been told it was "held durably and will deliver".

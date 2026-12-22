@@ -3,6 +3,7 @@ package router
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -167,5 +168,17 @@ func TestSuspendThreadGivesUpAfterBudget(t *testing.T) {
 	loseFenceTimes(t, 100)
 	if _, err := SuspendThread(root, thr.ThreadID, nil); !errors.Is(err, ErrLostLifecycleFence) {
 		t.Fatalf("want ErrLostLifecycleFence after the budget, got %v", err)
+	}
+}
+
+func TestRetryOnLostFenceDoesNotRetryUnknownReleaseOutcome(t *testing.T) {
+	calls := 0
+	_, err := retryOnLostFence(func() ([]ReapedThread, error) {
+		calls++
+		return nil, releaseWriteError("fixture", ErrLostLifecycleFence)
+	})
+	var outcome *ReleaseOutcomeError
+	if calls != 1 || !errors.Is(err, ErrReleaseOutcomeUnknown) || errors.Is(err, ErrLostLifecycleFence) || !errors.As(err, &outcome) || !errors.Is(outcome.Cause(), ErrLostLifecycleFence) || !strings.Contains(err.Error(), "write may have applied") || !strings.Contains(err.Error(), "may be delivered later") || !strings.Contains(err.Error(), "retain the unknown outcome") {
+		t.Fatalf("calls=%d err=%v", calls, err)
 	}
 }
