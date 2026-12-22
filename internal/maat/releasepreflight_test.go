@@ -211,7 +211,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		// provenance review while the negative contract controls remain in force.
 		// The ancestry candidate adds a prerequisite workflow check and helper;
 		// pins attest reviewed source bytes, not execution or publication.
-		".github/workflows/release.yml":          "3dae9babd046974b5f96f9497879ecd820a26f740200d43a7cde67e422d08547",
+		".github/workflows/release.yml":          "0f77c02518a8bf354e14fb2155ed92599e485a197d7117e150d26ba9c4d2efb9",
 		"scripts/check-release-main-ancestry.sh": "01a2d82200fe53eaca3b3a75d08f0360473c6b9add55c718f2776441e4780663",
 		"scripts/prepare-cask-cli.py":            "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
 		"scripts/release-custody.py":             "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
