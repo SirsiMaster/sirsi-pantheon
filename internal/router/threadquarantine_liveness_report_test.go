@@ -7,12 +7,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
+
+type afterThreadReadStore struct {
+	routerstore.Store
+	once  sync.Once
+	after func()
+}
+
+func (s *afterThreadReadStore) GetThreadRecord(id string) (routerstore.ThreadRecord, error) {
+	record, err := s.Store.GetThreadRecord(id)
+	if err == nil {
+		s.once.Do(s.after)
+	}
+	return record, err
+}
 
 // A retry derives from fresh state each time. No attempt may advertise release
 // before its save succeeds, and exhaustion must not advertise a release at all.
@@ -226,7 +241,7 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 			if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
 				t.Fatal(err)
 			}
-			_ = store.Close()
+			defer store.Close()
 			otherDB := filepath.Join(t.TempDir(), "other.db")
 			if mode == "store-changed-same-row" {
 				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {
@@ -253,33 +268,34 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 			os.Stderr = w
 			t.Cleanup(func() { os.Stderr = old; _ = w.Close() })
 			root := t.TempDir()
-			_, heartbeatErr := heartbeatWithRegistry(root, th.ThreadID, HeartbeatUpdate{}, loadThreadRegistryOne, func(root string, reg *ThreadRegistry) error {
+			bound := &afterThreadReadStore{Store: store, after: func() {
 				if mode == "owner-changed" {
 					_ = os.Setenv(routerstore.EnvCloudHost, "cloud-fixture")
-					defer os.Setenv(routerstore.EnvCloudHost, "")
 				} else if mode == "store-mode-changed" {
 					_ = os.Setenv(routercfg.StoreWakeEnv, "0")
-					defer os.Setenv(routercfg.StoreWakeEnv, "1")
 				} else if mode == "store-changed" || mode == "store-changed-same-row" {
 					_ = os.Setenv("SIRSI_ROUTER_DB", otherDB)
-					defer os.Setenv("SIRSI_ROUTER_DB", dbPath)
 				} else {
 					db, err := sql.Open("sqlite", dbPath)
 					if err != nil {
-						return err
+						t.Fatal(err)
 					}
 					_, err = db.Exec("DELETE FROM threads WHERE thread_id = ?", th.ThreadID)
 					_ = db.Close()
 					if err != nil {
-						return err
+						t.Fatal(err)
 					}
 				}
-				return SaveThreadRegistry(root, reg)
-			})
+			}}
+			_, heartbeatErr := heartbeatWithStore(root, th.ThreadID, HeartbeatUpdate{}, bound)
+			_ = os.Setenv(routerstore.EnvCloudHost, "")
+			_ = os.Setenv(routercfg.StoreWakeEnv, "1")
+			_ = os.Setenv("SIRSI_ROUTER_DB", dbPath)
 			_ = w.Close()
 			os.Stderr = old
 			out, err := os.ReadFile(path)
-			if err != nil || heartbeatErr == nil || strings.Contains(string(out), "released from quarantine") {
+			storeSwitched := mode == "store-changed" || mode == "store-changed-same-row"
+			if err != nil || (heartbeatErr == nil) != storeSwitched || (strings.Count(string(out), "released from quarantine") == 1) != storeSwitched {
 				t.Fatalf("mode=%s read=%v err=%v output=%q", mode, err, heartbeatErr, out)
 			}
 			if mode == "row-deleted" {
@@ -289,8 +305,17 @@ func TestHeartbeatReleaseRequiresTargetWrite(t *testing.T) {
 				}
 				return
 			}
-			if got := statusOf(t, root, th.ThreadID).Status; got != ThreadStatusQuarantined {
-				t.Fatalf("stored status = %s, want quarantined", got)
+			wantStatus := ThreadStatusQuarantined
+			if storeSwitched {
+				wantStatus = ThreadStatusActive
+			}
+			if got := statusOf(t, root, th.ThreadID).Status; got != wantStatus {
+				t.Fatalf("stored status = %s, want %s", got, wantStatus)
+			}
+			if mode == "store-changed" {
+				if _, err := os.Stat(otherDB); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("replacement store unexpectedly opened: %v", err)
+				}
 			}
 			if mode == "store-changed-same-row" {
 				if err := os.Setenv("SIRSI_ROUTER_DB", otherDB); err != nil {

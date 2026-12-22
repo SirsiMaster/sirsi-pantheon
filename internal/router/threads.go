@@ -1399,7 +1399,28 @@ var ErrLiveWakeController = errors.New("live wake controller must close its own 
 // re-derived from a fresh load every attempt (same shape retryOnLostFenceErr
 // requires).
 func Heartbeat(routerRoot, threadID string, upd HeartbeatUpdate) (*Thread, error) {
+	if routercfg.StoreWake() {
+		store, err := openThreadStore()
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		return heartbeatWithStore(routerRoot, threadID, upd, store)
+	}
 	return heartbeatWithRegistry(routerRoot, threadID, upd, loadThreadRegistryOne, SaveThreadRegistry)
+}
+
+func heartbeatWithStore(routerRoot, threadID string, upd HeartbeatUpdate, store routerstore.Store) (*Thread, error) {
+	load := func(_ string, id string) (*ThreadRegistry, error) {
+		return loadThreadRegistryOneStore(store, id)
+	}
+	save := func(_ string, reg *ThreadRegistry) error {
+		if !routercfg.StoreWake() {
+			return errors.New("thread registry mode changed before heartbeat write")
+		}
+		return saveThreadRegistryStore(reg, store)
+	}
+	return heartbeatWithRegistry(routerRoot, threadID, upd, load, save)
 }
 
 func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, load func(string, string) (*ThreadRegistry, error), save func(string, *ThreadRegistry) error) (*Thread, error) {
