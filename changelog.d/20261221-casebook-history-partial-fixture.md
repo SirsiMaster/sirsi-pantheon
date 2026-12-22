@@ -1,0 +1,1 @@
+- The casebook exact-ID test now follows bounded partial-history continuations while checking the total scan work and the final resolved result. Refs: `internal/maat/casebook/casebook.go`, ADR-120.
