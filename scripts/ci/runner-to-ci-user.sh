@@ -8,7 +8,7 @@
 # Usage: RUNNER_BUSY=false ACTIONS_RUNNER_INPUT_TOKEN=... \
 #   runner-to-ci-user.sh --runner-dir DIR --name NAME --labels L [--env-file F] [--resume] [--apply]
 #   --env-file F  lines appended to the new runner .env before it starts (e.g. the quiet-window hooks)
-#   --resume      continue after step 4 (old runner stopped, software copied)
+#   --resume      continue after step 4 (old runner stopped, software copied, not yet registered)
 #        runner-to-ci-user.sh --self-test
 set -eu
 
@@ -48,7 +48,11 @@ if [ "$SELFTEST" = 1 ]; then
   chk "dry-run prints plan" "DRY: " env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "dry-run prints rollback" "ROLLBACK" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "tar excludes .runner_migrated and config-out.txt" "--exclude ./.runner_migrated --exclude ./config-out.txt" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
-  chk "chown uses own group" "chown -R sirsi-ci:sirsi-ci" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "copy is unpacked as the CI user" 'sudo -n -u "$3" tar' env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
+  chk "unreadable env file rejected" "not a readable file" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x --env-file "$t/none"
+  chk "resume without a copy rejected" "has no copied runner" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name no-such-runner --labels x --resume
+  ln -s "$t/old/bin.9" "$t/r/bin"
+  chk "self-updated link stays in the new copy" "ln -sfn bin.9 " env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "daemon GroupName is sirsi-ci" "<key>GroupName</key><string>sirsi-ci</string>" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "verify checks admin-home isolation" "cannot enter admin home" env RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x
   chk "apply without token aborts" "ACTIONS_RUNNER_INPUT_TOKEN" env -u ACTIONS_RUNNER_INPUT_TOKEN RUNNER_BUSY=false HOME="$t" sh "$me" --runner-dir "$t/r" --name n --labels x --apply
@@ -61,6 +65,11 @@ case $LABELS in *[!A-Za-z0-9._,-]*) die "invalid --labels" ;; esac
 [ -f "$DIR/config.sh" ] || die "$DIR/config.sh not found"
 [ "${RUNNER_BUSY:-}" = false ] || die "RUNNER_BUSY must be exactly 'false' (Ra checks the GitHub API first)"
 [ "$APPLY" = 0 ] || [ -n "${ACTIONS_RUNNER_INPUT_TOKEN:-}" ] || die "ACTIONS_RUNNER_INPUT_TOKEN unset"
+
+case $DIR in /*) ;; *) die "--runner-dir must be absolute" ;; esac
+case $ENVFILE in ''|/*) ;; *) die "--env-file must be absolute" ;; esac
+[ -z "$ENVFILE" ] || { [ -f "$ENVFILE" ] && [ -r "$ENVFILE" ]; } || die "--env-file $ENVFILE is not a readable file"
+cd / # $CI cannot stand in the admin home
 
 NEW=$HOMEDIR/actions-runner/$NAME
 OLDPLIST=$HOME/Library/LaunchAgents/actions.runner.SirsiMaster-sirsi-pantheon.$NAME.plist
@@ -140,6 +149,10 @@ EOF
 
 echo "== 1. user"; ensure_user
 echo "== 2. runner idle: RUNNER_BUSY=false"
+if [ "$RESUME" = 1 ]; then
+  if [ -e "$OLDPLIST" ] || launchctl print "$DOM/$LABEL" >/dev/null 2>&1; then die "--resume: old runner is still installed; run without --resume"; fi
+  sudo -n test -f "$NEW/config.sh" || die "--resume: $NEW has no copied runner"
+fi
 if [ "$RESUME" = 0 ]; then
 echo "== 3. stop old runner"
 run launchctl bootout "$DOM/$LABEL"
@@ -147,20 +160,21 @@ run mv "$OLDPLIST" "$OLDPLIST.pre-ci-user"
 echo "== 4. copy runner software"
 # ponytail: abort if NEW exists; Ra removes a half-copied dir by hand (no rm -rf here)
 if sudo -n test -e "$NEW"; then die "$NEW exists; inspect, remove by hand, retry"; fi # admin can't stat inside 0700 /Users/sirsi-ci
-run sudo -n mkdir -p "$NEW"
-run sudo -n sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | tar -C "$2" -xf -' _ "$DIR" "$NEW"
+# $HOMEDIR belongs to $CI, whose jobs may run right now: root never writes in it (a planted link would redirect root).
+run sudo -n -u "$CI" mkdir -p "$NEW"
+run sh -c 'tar -C "$1" -cf - --exclude ./.runner --exclude ./.runner_migrated --exclude ./config-out.txt --exclude ./.credentials --exclude ./.credentials_rsaparams --exclude ./_work --exclude ./_diag --exclude ./.env --exclude ./.path --exclude ./.service . | sudo -n -u "$3" tar -C "$2" -xf -' _ "$DIR" "$NEW" "$CI"
 fi
-run sudo -n mkdir -p "$NEW/_diag"
+run sudo -n -u "$CI" mkdir -p "$NEW/_diag"
 # A self-updated runner has absolute bin/externals links into the OLD home; keep them inside $NEW.
 for l in bin externals; do
-  if t=$(readlink "$DIR/$l"); then run sudo -n ln -sfn "$(basename "$t")" "$NEW/$l"; fi
+  if t=$(readlink "$DIR/$l"); then run sudo -n -u "$CI" ln -sfn "$(basename "$t")" "$NEW/$l"; fi
 done
-run sudo -n chown "$CI:$CI" "$HOMEDIR/actions-runner"
-run sudo -n chown -R "$CI:$CI" "$NEW"
+if [ "$APPLY" = 1 ]; then sudo -n -u "$CI" test -x "$NEW/bin/Runner.Listener" || die "$NEW/bin/Runner.Listener is not runnable by $CI"; fi
 echo "== 5. register as $CI (token via env only)"
 set +x
 run sudo -n --preserve-env=ACTIONS_RUNNER_INPUT_TOKEN -H -u "$CI" sh -c 'cd "$1" && PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin ./config.sh --unattended --url "$2" --name "$3" --labels "$4" --replace --work _work' _ "$NEW" "$URL" "$NAME" "$LABELS"
-if [ -n "$ENVFILE" ]; then run sudo -n sh -c "cat \"\$1\" >> \"\$2/.env\"" _ "$ENVFILE" "$NEW"; run sudo -n chown "$CI:$CI" "$NEW/.env"; fi
+# As the CI user, never root: a CI job could have planted $NEW/.env as a link.
+if [ -n "$ENVFILE" ]; then run sudo -n -u "$CI" sh -c "cat >> \"\$1/.env\"" _ "$NEW" < "$ENVFILE"; fi
 echo "== 6. LaunchDaemon $DPLIST"
 if [ "$APPLY" = 1 ]; then
   tmp=$(mktemp); plist_xml > "$tmp"; plutil -lint "$tmp" >/dev/null
