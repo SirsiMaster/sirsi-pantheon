@@ -160,6 +160,14 @@ Three depth tiers:
 - **standard**: fast + Ma'at coverage + canon check (`MAAT_DEPTH=standard git push`)
 - **deep**: full test suite + full Ma'at assessment (`MAAT_DEPTH=deep git push`)
 
+The hook qualifies one content ref per push, using the checked-out commit. Push
+multiple branches separately and check out each commit before pushing it. Tag
+and deletion-only pushes keep their fast pass. A shallow clone can push when the
+pushed range stops short of its shallow boundary; otherwise run
+`git fetch --unshallow` and retry.
+A VERSION change in the pushed history requires deep checks, even if a
+shallower `MAAT_DEPTH` was requested.
+
 ## Feather Weight Score
 
 Ma'at scores projects on a 0-100 scale. A module scoring below 85 is considered "not yet canon" and cannot be included in a stable release.
