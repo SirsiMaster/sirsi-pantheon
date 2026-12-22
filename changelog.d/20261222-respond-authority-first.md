@@ -1,0 +1,1 @@
+- `router respond` now checks that the acting agent may close the item before sending the response, so a refused close no longer leaves a delivered reply.

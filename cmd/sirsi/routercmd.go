@@ -123,6 +123,36 @@ func readBodyFile(path string) ([]byte, error) {
 	return data, err
 }
 
+// confineProofPath refuses a --proof path outside SIRSI_ROUTER_FILE_ROOT. It
+// must be absolute (relative proofs resolve against the repo root, not the lane
+// root) and, after symlink resolution, inside the resolved root.
+// ponytail: check-then-use gap (EvalSymlinks, then completionproof opens later);
+// acceptable because a confined lane cannot create symlinks. Upgrade path: have
+// completionproof read via os.Root.
+func confineProofPath(proof string) error {
+	root := os.Getenv(bodyFileRootEnv)
+	if root == "" || proof == "" {
+		return nil
+	}
+	refuse := fmt.Errorf("refused: --proof must be a file inside %s", root)
+	if !filepath.IsAbs(proof) {
+		return refuse
+	}
+	rr, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return refuse
+	}
+	rp, err := filepath.EvalSymlinks(proof)
+	if err != nil {
+		return refuse
+	}
+	rel, err := filepath.Rel(rr, rp)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return refuse
+	}
+	return nil
+}
+
 // bodyFileRootMax caps a confined @file read, matching sirsi-mail's draft-body cap.
 const bodyFileRootMax = 1 << 20
 
@@ -620,6 +650,16 @@ func newRouterShowCmd(show func(string) (string, error), get func(string) (work.
 		Short: "Print the full text of a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getenv(bodyFileRootEnv) != "" {
+				me := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID"))
+				item, err := get(args[0])
+				if err != nil {
+					return err
+				}
+				if me == "" || (item.To != me && item.From != me) {
+					return fmt.Errorf("refused: confined lane %q may only show its own items", me)
+				}
+			}
 			if JsonOutput {
 				item, err := get(args[0])
 				if err != nil {
@@ -874,6 +914,10 @@ var routerRespondCmd = &cobra.Command{
 				return fmt.Errorf("%w (thread %s) — nothing sent; the item stays open for the lead lane", routerstore.ErrWorkerAnswers, tid)
 			}
 		}
+		// Authority is checked BEFORE the send: a refused close must not follow a delivered reply.
+		if _, authErr := f.CheckCloseAuthority(me, item); authErr != nil {
+			return fmt.Errorf("respond: %w — nothing sent; %s stays open", authErr, args[0])
+		}
 		// NOTIFY FIRST, then close. There is no cross-row transaction here (the
 		// file era has no transaction at all), so one of the two orders has to
 		// be the survivable one — and only this order is. Closing first can
@@ -934,6 +978,9 @@ note on stderr when the sender is another agent.`,
 		repoRoot, err := router.FindRepoRoot()
 		if err != nil {
 			return fmt.Errorf("no .agents/idea-router/ found: %w", err)
+		}
+		if err := confineProofPath(closeProof); err != nil {
+			return err
 		}
 		// ADR-037 completion-proof gate (restored after the Router v2 facade
 		// rewrite dropped it — codex-home closure audit 2026-07-22). A close in

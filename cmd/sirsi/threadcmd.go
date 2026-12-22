@@ -779,6 +779,18 @@ var (
 // returned. Rungs 1 and 2 are explicit and stay as given; dispatch judges them.
 func resolveCurrentAgent(routerRoot, override string) (string, string) {
 	if a := strings.TrimSpace(override); a != "" {
+		// Confined lanes read untrusted input, so their identity cannot be
+		// self-asserted; elsewhere a mismatch only warns because some scripts
+		// pass --agent on purpose.
+		env := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID"))
+		if a != env {
+			if os.Getenv(bodyFileRootEnv) != "" {
+				return "", fmt.Sprintf("refused: --agent %q differs from this confined lane's identity %q (SIRSI_AGENT_ID)", a, env)
+			}
+			if env != "" {
+				fmt.Fprintf(os.Stderr, "warning: --agent %q differs from SIRSI_AGENT_ID %q\n", a, env)
+			}
+		}
 		return a, "flag"
 	}
 	if a := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID")); a != "" {

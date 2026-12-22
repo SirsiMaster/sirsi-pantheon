@@ -634,25 +634,40 @@ func (f *Facade) CloseItem(actor, id, result string) error {
 	if err != nil {
 		return err
 	}
+	onBehalf, err := f.CheckCloseAuthority(actor, item)
+	if err != nil {
+		return err
+	}
+	if onBehalf {
+		result = fmt.Sprintf("Closed by declared actor %s on behalf of recipient %s.\n\n%s", actor, item.To, result)
+	}
+	return f.closeRaw(id, result)
+}
+
+// CheckCloseAuthority reports whether actor may close item, and whether it
+// would do so on the recipient's behalf (close:any). Callers that act before
+// closing (router respond sends first) call it up front so a refused close
+// never follows a delivered side effect.
+func (f *Facade) CheckCloseAuthority(actor string, item work.Item) (onBehalf bool, err error) {
 	// An item addressed to the owner is a decision request only the owner can
 	// answer — closing it (directly, or via a "transfer" that closes-then-sends)
 	// removes the decision from the owner's board without answering it. Refuse
 	// at this single choke point so every caller (close, respond, a future
 	// transfer) inherits the guard (Rule A35 — scope the check to the claim).
 	if work.IsOwnerRecipient(item.To) {
-		return fmt.Errorf("dispatch: item %s is addressed to the owner (%q) and cannot be closed by an agent", id, item.To)
+		return false, fmt.Errorf("dispatch: item %s is addressed to the owner (%q) and cannot be closed by an agent", item.ID, item.To)
 	}
-	if item.To != actor {
-		allowed, capabilityErr := f.agentHasCapability(actor, "close:any")
-		if capabilityErr != nil {
-			return fmt.Errorf("dispatch: verify delegated-close authority: %w", capabilityErr)
-		}
-		if !allowed {
-			return fmt.Errorf("dispatch: acting agent %q cannot close item %s addressed to %q without capability close:any", actor, id, item.To)
-		}
-		result = fmt.Sprintf("Closed by declared actor %s on behalf of recipient %s.\n\n%s", actor, item.To, result)
+	if item.To == actor {
+		return false, nil
 	}
-	return f.closeRaw(id, result)
+	allowed, capabilityErr := f.agentHasCapability(actor, "close:any")
+	if capabilityErr != nil {
+		return false, fmt.Errorf("dispatch: verify delegated-close authority: %w", capabilityErr)
+	}
+	if !allowed {
+		return false, fmt.Errorf("dispatch: acting agent %q cannot close item %s addressed to %q without capability close:any", actor, item.ID, item.To)
+	}
+	return true, nil
 }
 
 // ConvertItemToTask closes an open item and turns it into a task on agent's ledger in one store
