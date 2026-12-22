@@ -2,6 +2,8 @@ import XCTest
 import WebKit
 import Network
 import Combine
+import AppKit
+import SwiftUI
 @testable import SirsiMenubar
 
 private final class FixtureHTTPStatus: @unchecked Sendable {
@@ -21,14 +23,35 @@ private final class FixtureHTTPStatus: @unchecked Sendable {
     }
 }
 
-@MainActor private final class FixtureNavigationObserver: NSObject, WKNavigationDelegate {
+private final class StreamingPageFixture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connection: NWConnection?
+    private var count = 0
+    private var healthy = false
+    private var reject = false
+    func hold(_ c: NWConnection) { lock.lock(); connection = c; count += 1; lock.unlock() }
+    func requestCount() -> Int { lock.lock(); defer { lock.unlock() }; return count }
+    func shouldFinish() -> Bool { lock.lock(); defer { lock.unlock() }; return healthy }
+    func recover() { lock.lock(); healthy = true; lock.unlock() }
+    func rejectNext() { lock.lock(); reject = true; lock.unlock() }
+    func shouldReject() -> Bool { lock.lock(); defer { lock.unlock() }; return reject }
+    func close() { lock.lock(); let c = connection; connection = nil; lock.unlock(); c?.cancel() }
+}
+
+@MainActor private final class FixtureNavigationObserver: NSObject, WKNavigationDelegate, WKDownloadDelegate {
     let controller: ApolloWebController
     private(set) var mainResponseStatuses: [Int] = []
+    private(set) var lastStarted: WKNavigation?
+    var onCommit: (() -> Void)?
+    var onAction: ((URL?) -> Void)?
+    var onDownload: (() -> Void)?
+    var downloads: [WKDownload] = []
 
     init(controller: ApolloWebController) { self.controller = controller }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+        onAction?(action.request.url)
         controller.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
     }
 
@@ -41,7 +64,13 @@ private final class FixtureHTTPStatus: @unchecked Sendable {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        lastStarted = navigation
         controller.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        controller.webView(webView, didCommit: navigation)
+        onCommit?()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -55,6 +84,16 @@ private final class FixtureHTTPStatus: @unchecked Sendable {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         controller.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.append(download); download.delegate = self; onDownload?()
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        downloads.append(download); download.delegate = self; onDownload?()
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? { nil }
 }
 
 final class ApolloModuleTests: XCTestCase {
@@ -233,6 +272,111 @@ final class ApolloModuleTests: XCTestCase {
         XCTAssertEqual(controller.state, .ready)
     }
 
+    @MainActor func testWebKitCanUseCommittedPageBeforeNavigationFinishes() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let fixture = StreamingPageFixture()
+        defer { listener.cancel(); fixture.close() }
+        let queue = DispatchQueue(label: "apollo-streaming-page-fixture")
+        let listening = expectation(description: "local fixture listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { listening.fulfill() } }
+        let prefix = "<html><body><button id='run' onclick='window.didRun=true'>Run</button>" + String(repeating: " ", count: 4096)
+        let tail = "</body></html>"
+        listener.newConnectionHandler = { connection in
+            fixture.hold(connection)
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                if fixture.shouldReject() {
+                    let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+                    return
+                }
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(prefix.utf8.count + tail.utf8.count)\r\nConnection: close\r\n\r\n"
+                let full = fixture.shouldFinish()
+                connection.send(content: Data((header + prefix + (full ? tail : "")).utf8), completion: .contentProcessed { _ in
+                    if full { connection.cancel() }
+                })
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [listening], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() }, readOverview: { nil }, pageURL: url, allowsURL: { candidate in
+            candidate?.scheme == "http" && candidate?.host == "127.0.0.1" && candidate?.port == Int(port)
+        })
+        _ = NSApplication.shared
+        let engine = SirsiEngine()
+        engine.workspaceVisible = false
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ApolloModuleView(controller: controller, engine: engine))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        let observer = FixtureNavigationObserver(controller: controller)
+        let committed = expectation(description: "page begins rendering")
+        observer.onCommit = { committed.fulfill() }
+        controller.webView.navigationDelegate = observer
+        XCTAssertFalse(controller.canInteractWhileLoading)
+        controller.loadPage()
+        await fulfillment(of: [committed], timeout: 8)
+        observer.onCommit = nil
+        XCTAssertEqual(controller.load, .loading)
+        XCTAssertTrue(controller.canInteractWhileLoading)
+        let oldNavigation = try XCTUnwrap(observer.lastStarted)
+        host.layoutSubtreeIfNeeded()
+        let hit = host.hitTest(NSPoint(x: 150, y: 150))
+        XCTAssertTrue(hit === controller.webView || (hit?.isDescendant(of: controller.webView) ?? false), "the status overlay must not capture the page's mouse events")
+        for _ in 0..<30 {
+            if (try await controller.webView.evaluateJavaScript("!!document.getElementById('run')") as? Bool) == true { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let clicked = try await controller.webView.evaluateJavaScript("document.getElementById('run').click(); window.didRun === true") as? Bool
+        XCTAssertEqual(clicked, true)
+        let failed = expectation(description: "interrupted committed page reports failure")
+        var observation = controller.$load.dropFirst().sink { if $0 == .failed { failed.fulfill() } }
+        fixture.close()
+        await fulfillment(of: [failed], timeout: 8)
+        observation.cancel()
+        XCTAssertTrue(controller.pageCommitted)
+        // The workspace can leave and return; the new retry task must not
+        // reload a page that was already exposed to the person.
+        let retryTask = Task { await controller.keepTrying() }
+        try await Task.sleep(nanoseconds: 4_500_000_000)
+        retryTask.cancel()
+        await retryTask.value
+        XCTAssertEqual(fixture.requestCount(), 1)
+        fixture.recover()
+        let finished = expectation(description: "explicit reload can recover")
+        observation = controller.$load.dropFirst().sink { if $0 == .loaded { finished.fulfill() } }
+        controller.loadPage()
+        controller.webView(controller.webView, didStartProvisionalNavigation: oldNavigation)
+        controller.webView(controller.webView, didCommit: oldNavigation)
+        XCTAssertFalse(controller.pageCommitted, "a superseded navigation must not become current again")
+        await fulfillment(of: [finished], timeout: 8)
+        XCTAssertFalse(controller.canInteractWhileLoading)
+        XCTAssertEqual(controller.state, .ready)
+        observation.cancel()
+
+        fixture.rejectNext()
+        let provisionalFailure = expectation(description: "later navigation fails before committing")
+        provisionalFailure.assertForOverFulfill = false
+        observation = controller.$load.dropFirst().sink { if $0 == .failed { provisionalFailure.fulfill() } }
+        controller.loadPage()
+        await fulfillment(of: [provisionalFailure], timeout: 8)
+        observation.cancel()
+        XCTAssertFalse(controller.pageCommitted)
+        XCTAssertTrue(controller.hasExposedPage)
+        let requestsAtFailure = fixture.requestCount()
+        let noRetry = Task { await controller.keepTrying() }
+        try await Task.sleep(nanoseconds: 4_500_000_000)
+        noRetry.cancel()
+        await noRetry.value
+        XCTAssertEqual(fixture.requestCount(), requestsAtFailure, "failed later navigation must not auto-reload the exposed page")
+    }
+
     @MainActor func testWebKitRejectsRedirectToAnotherLocalOrigin() async throws {
         let sourceParameters = NWParameters.tcp
         sourceParameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -281,6 +425,51 @@ final class ApolloModuleTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 10)
         await fulfillment(of: [targetRequest, external], timeout: 1)
         withExtendedLifetime(controller) {}
+    }
+
+    @MainActor func testIntentionalExternalAndDownloadHandoffsPreserveLoadedPage() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "apollo-webkit-handoff-fixture")
+        let listening = expectation(description: "local fixture listening")
+        listener.stateUpdateHandler = { if case .ready = $0 { listening.fulfill() } }
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let body = "<html><body><a id='outside' href='https://example.invalid/'>Outside</a><a id='download' href='/file' download>Download</a></body></html>"
+                let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: queue)
+        await fulfillment(of: [listening], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let controller = ApolloWebController(makeDataStore: { .nonPersistent() }, openExternal: { _ in }, readOverview: { nil }, pageURL: url, allowsURL: { candidate in
+            candidate?.scheme == "http" && candidate?.host == "127.0.0.1" && candidate?.port == Int(port)
+        })
+        let observer = FixtureNavigationObserver(controller: controller)
+        controller.webView.navigationDelegate = observer
+        let loaded = expectation(description: "page loads")
+        let observation = controller.$load.dropFirst().sink { if $0 == .loaded { loaded.fulfill() } }
+        controller.loadPage()
+        await fulfillment(of: [loaded], timeout: 8)
+        observation.cancel()
+        let external = expectation(description: "external navigation reaches policy")
+        observer.onAction = { if $0?.host == "example.invalid" { external.fulfill() } }
+        _ = try await controller.webView.evaluateJavaScript("document.getElementById('outside').click()")
+        await fulfillment(of: [external], timeout: 8)
+        observer.onAction = nil
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(controller.state, .ready, "refused external navigation must not mark the page failed")
+        let downloading = expectation(description: "download handed off")
+        observer.onDownload = { downloading.fulfill() }
+        _ = try await controller.webView.evaluateJavaScript("document.getElementById('download').click()")
+        await fulfillment(of: [downloading], timeout: 8)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(controller.state, .ready, "download must not mark the page failed")
     }
 
     @MainActor func testPageSurvivesModuleSwitchesBecauseTheSessionOwnsIt() {
