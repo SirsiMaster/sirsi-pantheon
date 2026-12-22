@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [0.24.220] — 2026-12-22
 
+- **Ma’at history:** On Unix, a bounded history request now returns an error when it cannot advance its continuation instead of returning the same cursor indefinitely. Prefix-skip and captured-record reads preserve cancellation and deadline errors; the MCP history surface still reports history errors generically. Knowledge provenance query failures preserve an already-canceled context.
+
 - **thread:** `sirsi thread register --surface claude-code` from the Claude desktop app no longer fails with "no durable claude-code runtime found within 16 ancestors". The anchor resolver knew `claude` but sent `claude-code` to its default branch, which never matches; `claude-code` now resolves exactly like `claude`.
 
   Refs: PANTHEON_RULES A27 (registration), A35 (check scoped to its claim)
