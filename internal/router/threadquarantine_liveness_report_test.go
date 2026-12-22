@@ -77,6 +77,41 @@ func TestCompatibleRegistrationDoesNotSwitchToLegacy(t *testing.T) {
 	}
 }
 
+func TestCompatibleRegistrationRejectsModeChangeDuringBoundRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(routercfg.StoreWakeEnv, "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "r.db"))
+	host, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := &Thread{ThreadID: "compatible-bound", AgentID: "ra", Host: host, MachineID: "machine", Surface: "codex", SessionID: "session", PID: 9000, StartTime: "start", Status: ThreadStatusActive, StartedAt: time.Now().UTC()}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{th.ThreadID: th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.UpsertThreadCAS(recs[0]); err != nil {
+		t.Fatal(err)
+	}
+	input := *th
+	input.EnsureCompatible = true
+	bound := &afterThreadReadStore{Store: store, after: func() { _ = os.Setenv(routercfg.StoreWakeEnv, "0") }}
+	if _, err := registerThreadWithStore(t.TempDir(), &input, bound); err == nil {
+		t.Fatal("compatible registration accepted mode change during read")
+	}
+	stored, err := store.GetThreadRecord(th.ThreadID)
+	if err != nil || stored.Status != string(ThreadStatusActive) {
+		t.Fatalf("stored status=%s err=%v", stored.Status, err)
+	}
+}
+
 func TestRegistrationRejectsModeChangeBeforeLegacyImport(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(routercfg.StoreWakeEnv, "0")

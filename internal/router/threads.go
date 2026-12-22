@@ -930,12 +930,25 @@ func registerThreadInMode(routerRoot string, t *Thread, storeMode bool) (*Thread
 }
 
 func registerThreadWithStore(root string, t *Thread, store routerstore.Store) (*Thread, error) {
-	loadOne := func(_ string, id string) (*ThreadRegistry, error) { return loadThreadRegistryOneStore(store, id) }
+	loadOne := func(_ string, id string) (*ThreadRegistry, error) {
+		if !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed before registration read")
+		}
+		reg, err := loadThreadRegistryOneStore(store, id)
+		if err == nil && !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed during registration read")
+		}
+		return reg, err
+	}
 	load := func(root string) (*ThreadRegistry, error) {
 		if t.ThreadID != "" {
 			return loadOne(root, t.ThreadID)
 		}
-		return loadRegistrationRegistryStore(root, store)
+		reg, err := loadRegistrationRegistryStore(root, store)
+		if err == nil && !routercfg.StoreWake() {
+			return nil, errors.New("thread registry mode changed during registration read")
+		}
+		return reg, err
 	}
 	save := func(_ string, reg *ThreadRegistry) error {
 		if !routercfg.StoreWake() {
