@@ -22,6 +22,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1538,14 +1539,14 @@ type outboxOutcome int
 // potentially large slice of individual result values. encoding/json has
 // already checked the complete value's syntax before calling UnmarshalJSON.
 type queuedResultShape struct {
-	count            int
-	method           reflect.Type
-	invalidPrimitive bool
+	count              int
+	method             reflect.Type
+	invalidResultShape bool
 }
 
 func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 	r.count = 0 // encoding/json may call this twice for duplicate keys
-	r.invalidPrimitive = false
+	r.invalidResultShape = false
 	if bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
@@ -1568,10 +1569,18 @@ func (r *queuedResultShape) UnmarshalJSON(raw []byte) error {
 			if r.method != nil && r.count <= r.method.NumOut() {
 				t := r.method.Out(r.count - 1)
 				if t == reflect.TypeOf("") && c != '"' && c != 'n' {
-					r.invalidPrimitive = true
+					r.invalidResultShape = true
 				}
 				if t == reflect.TypeOf(false) && c != 't' && c != 'f' && c != 'n' {
-					r.invalidPrimitive = true
+					r.invalidResultShape = true
+				}
+				// A pointer to an ordinary struct accepts an object or null.
+				// Custom JSON/text decoders may accept other shapes; leave those
+				// to their own contract instead of guessing here.
+				if t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct &&
+					!t.Implements(reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()) &&
+					!t.Implements(reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()) && c != '{' && c != 'n' {
+					r.invalidResultShape = true
 				}
 			}
 		}
@@ -1719,7 +1728,7 @@ func (rl *Relay) retryOutboxOne(ctx context.Context, agent, f string) outboxOutc
 		if !unconfirmed {
 			contract, want, known := queuedResultContract(method)
 			wire.Result.method = contract
-			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want || wire.Result.invalidPrimitive
+			unconfirmed = !known || json.Unmarshal(sr.Body, &wire) != nil || wire.Error != nil || wire.Result.count != want || wire.Result.invalidResultShape
 		}
 	}
 	switch {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,6 +199,9 @@ func TestQueuedResultCountMatchesMethod(t *testing.T) {
 		{"missing-result", "ClaimTask", `{}`, outboxUnknown},
 		{"extra-result", "AckItem", `{"result":[true]}`, outboxUnknown},
 		{"expected-result", "ClaimTask", `{"result":[null]}`, outboxDelivered},
+		{"expected-object", "ClaimTask", `{"result":[{}]}`, outboxDelivered},
+		{"wrong-lease-number", "ClaimTask", `{"result":[7]}`, outboxUnknown},
+		{"wrong-lease-array", "ClaimTask", `{"result":[[]]}`, outboxUnknown},
 		{"two-results", "SendGuarded", `{"result":["id",true]}`, outboxDelivered},
 		{"wrong-string-type", "SendGuarded", `{"result":[7,true]}`, outboxUnknown},
 		{"wrong-bool-type", "SendGuarded", `{"result":["id","true"]}`, outboxUnknown},
@@ -254,8 +258,8 @@ func TestQueuedPrimitiveShapeMatchesRemoteDecode(t *testing.T) {
 		if err := json.Unmarshal([]byte(value), &result); err != nil {
 			t.Fatal(err)
 		}
-		if (remoteErr != nil) != result.invalidPrimitive || result.count != 2 {
-			t.Errorf("%s: remote=%v, invalid=%v count=%d", value, remoteErr, result.invalidPrimitive, result.count)
+		if (remoteErr != nil) != result.invalidResultShape || result.count != 2 {
+			t.Errorf("%s: remote=%v, invalid=%v count=%d", value, remoteErr, result.invalidResultShape, result.count)
 		}
 	}
 }
@@ -271,6 +275,10 @@ func FuzzQueuedResultShapeMatchesRemote(f *testing.F) {
 	if !ok {
 		f.Fatal("missing SendGuarded contract")
 	}
+	leaseContract, _, ok := queuedResultContract("ClaimTask")
+	if !ok {
+		f.Fatal("missing ClaimTask contract")
+	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		var reference []json.RawMessage
 		if json.Unmarshal(raw, &reference) != nil {
@@ -283,13 +291,74 @@ func FuzzQueuedResultShapeMatchesRemote(f *testing.F) {
 		if got.count != len(reference) {
 			t.Fatalf("count=%d want=%d", got.count, len(reference))
 		}
+		if len(reference) == 1 {
+			var lease *TaskLease
+			remoteErr := json.Unmarshal(reference[0], &lease)
+			leaseShape := queuedResultShape{method: leaseContract}
+			if err := json.Unmarshal(raw, &leaseShape); err != nil {
+				t.Fatal(err)
+			}
+			if remoteErr == nil && leaseShape.invalidResultShape {
+				t.Fatalf("valid lease shape rejected")
+			}
+		}
 		if len(reference) == 2 {
 			var id string
 			var sent bool
 			wantInvalid := errors.Join(json.Unmarshal(reference[0], &id), json.Unmarshal(reference[1], &sent)) != nil
-			if got.invalidPrimitive != wantInvalid {
-				t.Fatalf("invalid=%v want=%v", got.invalidPrimitive, wantInvalid)
+			if got.invalidResultShape != wantInvalid {
+				t.Fatalf("invalid=%v want=%v", got.invalidResultShape, wantInvalid)
 			}
 		}
 	})
+}
+
+func TestQueuedTaskLeaseShapeMatchesRemoteDecode(t *testing.T) {
+	contract, count, ok := queuedResultContract("ClaimTask")
+	if !ok || count != 1 {
+		t.Fatal("unexpected ClaimTask signature")
+	}
+	for _, value := range []string{`[null]`, `[{}]`, `[{"task_id":"a"}]`, `[7]`, `[[]]`, `["lease"]`, `[true]`} {
+		var raw []json.RawMessage
+		if err := json.Unmarshal([]byte(value), &raw); err != nil {
+			t.Fatalf("bad test fixture %q: %v", value, err)
+		}
+		var lease *TaskLease
+		remoteErr := json.Unmarshal(raw[0], &lease)
+		result := queuedResultShape{method: contract}
+		if err := json.Unmarshal([]byte(value), &result); err != nil {
+			t.Fatal(err)
+		}
+		if (remoteErr != nil) != result.invalidResultShape || result.count != 1 {
+			t.Errorf("%s: remote=%v, invalid=%v count=%d", value, remoteErr, result.invalidResultShape, result.count)
+		}
+	}
+}
+
+type queuedCustomJSON struct{}
+
+func (*queuedCustomJSON) UnmarshalJSON([]byte) error { return nil }
+
+type queuedCustomText struct{}
+
+func (*queuedCustomText) UnmarshalText([]byte) error { return nil }
+
+func TestQueuedStructShapeDoesNotGuessCustomDecoders(t *testing.T) {
+	for _, contract := range []reflect.Type{
+		reflect.TypeOf(func() (*queuedCustomJSON, error) { return nil, nil }),
+		reflect.TypeOf(func() (*queuedCustomText, error) { return nil, nil }),
+	} {
+		value := []byte(`["custom"]`)
+		var raw []json.RawMessage
+		if err := json.Unmarshal(value, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw[0], reflect.New(contract.Out(0)).Interface()); err != nil {
+			t.Fatalf("fixture custom decoder: %v", err)
+		}
+		shape := queuedResultShape{method: contract}
+		if err := json.Unmarshal(value, &shape); err != nil || shape.invalidResultShape || shape.count != 1 {
+			t.Fatalf("custom decoder was guessed: shape=%+v err=%v", shape, err)
+		}
+	}
 }
