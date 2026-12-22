@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-21 — v0.24.219 release candidate
+
+- On the M1, `thread unquarantine --thread <id>` printed "released ... status=active" and exited 0 for 101 threads owned by the M5. `SaveThreadRegistry` skips records of another host (the service refuses cross-host writes), so nothing persisted. `UnquarantineThread` now checks ownership first and, in store-wake mode, returns `thread <id> is owned by host <h>; run unquarantine on that host` (non-zero exit, no "released" line). Own-host and cloud-executor records behave as before.
+- Refs: A35 (scope the check to the claim), ADR-067 (host authority)
+- `sirsi router task complete --receipt` takes a fifth kind, `router:<item-id>`, for reviews whose request forbids any admission or execution, so nothing exists to point at except the verdict delivered as a router response. The router refuses unless the item exists, is from the completing agent, is delivered (a `RESPONSE:` decision, or a closed item; not a dead letter or a plain open request) and is tied to the task: it names the request converted into that task, or is addressed to the task's `commissioned_by` requester. `recheck-receipts` re-verifies these too. It proves delivery, not that the verdict is right. A router service redeploy is needed for the cloud path.
+- Refs: ADR-057, owner decision 2026-11-02 "Router-checked receipt"
+
 ## 2026-12-21 — v0.24.218 release candidate
 
 - The advisory recent-write scan tolerates unrelated ancestor timestamp changes while retaining checks for observed replacement and changes within the scanned tree; it is not an atomic snapshot.

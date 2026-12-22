@@ -261,11 +261,24 @@ func TestSearchHistoryExactCaseIDFiltersBeforeLinkedQualification(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := SearchHistory(journal, HistoryQuery{
+	query := HistoryQuery{
 		Query: Query{Text: cases[0].ID, Status: StatusResolved, Limit: 2}, Scope: maat.HistoryScopeAll,
-	})
-	if err != nil {
-		t.Fatal(err)
+	}
+	var result HistorySearchResult
+	var scanned int
+	for step := 0; step < 512; step++ {
+		result, err = SearchHistory(journal, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanned += result.Window.ScannedRecords
+		if result.Window.Coverage == maat.HistoryCoverageComplete {
+			break
+		}
+		if result.Window.Coverage != maat.HistoryCoveragePartial || len(result.View.Cases) != 0 || result.Window.NextCursor == "" || result.Window.NextCursor == query.Cursor {
+			t.Fatalf("provisional or stalled history: %+v", result)
+		}
+		query.Cursor = result.Window.NextCursor
 	}
 	if result.Window.Coverage != maat.HistoryCoverageComplete || result.Window.Returned != 1 ||
 		len(result.View.Cases) != 1 || result.View.Cases[0].ID != cases[0].ID ||
@@ -276,8 +289,8 @@ func TestSearchHistoryExactCaseIDFiltersBeforeLinkedQualification(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Window.ScannedRecords > 4*len(rows) {
-		t.Fatalf("exact ID qualified unrelated rows in repeated whole-journal passes: scanned=%d rows=%d", result.Window.ScannedRecords, len(rows))
+	if scanned > 4*len(rows) {
+		t.Fatalf("exact ID qualified unrelated rows in repeated whole-journal passes: scanned=%d rows=%d", scanned, len(rows))
 	}
 }
 

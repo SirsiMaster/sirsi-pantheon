@@ -259,7 +259,7 @@ const receiptRecheckAge = 24 * time.Hour
 var routerTaskRecheckReceiptsCmd = &cobra.Command{
 	Use:   "recheck-receipts",
 	Args:  cobra.NoArgs,
-	Short: "Re-verify done tasks' PR/CI/tag receipts; reopen any now proven false",
+	Short: "Re-verify done tasks' PR/CI/tag/router receipts; reopen any now proven false",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		f, err := openTaskFacade()
 		if err != nil {
@@ -702,7 +702,7 @@ func init() {
 		c.Flags().StringVar(&taskLeaseToken, "lease", "", "Fenced task lease token (required)")
 	}
 	routerTaskRenewCmd.Flags().DurationVar(&taskLeaseTTL, "ttl", 10*time.Minute, "Lease duration")
-	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "receipt", "", "Completion receipt the router verifies: pr:owner/repo#N | ci:owner/repo#RUN@SHA | tag:owner/repo@TAG | maat:RESERVATION-ID (required)")
+	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "receipt", "", "Completion receipt the router verifies: pr:owner/repo#N | ci:owner/repo#RUN@SHA | tag:owner/repo@TAG | maat:RESERVATION-ID | router:ITEM-ID (a delivered `router respond` answer from you, for read-only reviews) (required)")
 	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "result-ref", "", "Deprecated alias of --receipt; free text is refused")
 	_ = routerTaskCompleteCmd.Flags().MarkDeprecated("result-ref", "use --receipt; only a verifiable receipt completes a task")
 	routerTaskRecheckReceiptsCmd.Flags().DurationVar(&taskRecheckOlderThan, "older-than", 24*time.Hour, "Re-verify receipts last checked longer ago than this")

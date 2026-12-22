@@ -11,6 +11,9 @@ package routerstore
 //	                            task agent's name. NOT proof the run happened: the exit code
 //	                            is what the releaser reported. Scoped cloud tokens cannot
 //	                            reserve or release.
+//	router:ITEM-ID              a read-only review delivered as a router response: the item
+//	                            exists, is from the task agent, is delivered, and is tied to
+//	                            this task (verifyRouterItemReceipt). Proves delivery, not truth.
 //
 // Repos are bound to ReceiptRepoOwners and a receipt proves one task only. The
 // one exception: a pr receipt already used by another task may be used again by
@@ -106,7 +109,9 @@ var (
 	reCI     = regexp.MustCompile(`^(` + reRepo + `)#([1-9][0-9]*)@([0-9a-f]{40})$`)
 	reTag    = regexp.MustCompile(`^(` + reRepo + `)@([A-Za-z0-9._/+-]+)$`)
 	reMaat   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$`)
-	receipts = "pr:owner/repo#N, ci:owner/repo#RUN@SHA40, tag:owner/repo@TAG or maat:RESERVATION-ID"
+	receipts = "pr:owner/repo#N, ci:owner/repo#RUN@SHA40, tag:owner/repo@TAG, maat:RESERVATION-ID or router:ITEM-ID"
+	// reRespondedItem finds the request id a `router respond` body names ("your item <id>, closed ...").
+	reRespondedItem = regexp.MustCompile(`your item ([A-Za-z0-9][A-Za-z0-9._-]*)`)
 )
 
 // cleanSegments refuses empty, "." and ".." path segments, so a receipt can
@@ -139,7 +144,7 @@ func ParseReceipt(raw string) (kind, value string, err error) {
 	if !ok || value == "" {
 		return bad("is not a receipt")
 	}
-	re := map[string]*regexp.Regexp{"pr": rePR, "ci": reCI, "tag": reTag, "maat": reMaat}[kind]
+	re := map[string]*regexp.Regexp{"pr": rePR, "ci": reCI, "tag": reTag, "maat": reMaat, "router": reMaat}[kind]
 	if re == nil {
 		return bad("is not a receipt")
 	}
@@ -147,7 +152,7 @@ func ParseReceipt(raw string) (kind, value string, err error) {
 	if m == nil {
 		return bad("is not a receipt")
 	}
-	if kind == "maat" {
+	if kind == "maat" || kind == "router" {
 		return kind, value, nil
 	}
 	if !cleanSegments(m[1]) || (kind == "tag" && !cleanSegments(m[2])) {
@@ -161,14 +166,17 @@ func ParseReceipt(raw string) (kind, value string, err error) {
 
 // verifyReceipt is the one gate in front of status='done' for lane completions.
 // agent is the task's ledger agent: a maat receipt must be its own reservation.
-func (s *SQLiteStore) verifyReceipt(agent, raw string, now time.Time) (Receipt, error) {
+func (s *SQLiteStore) verifyReceipt(agent, taskID, raw string, now time.Time) (Receipt, error) {
 	kind, value, err := ParseReceipt(raw)
 	if err != nil {
 		return Receipt{}, err
 	}
 	r := Receipt{Kind: kind, Value: value, Tier: "router-verified", VerifiedAt: now.UTC().Format(time.RFC3339)}
-	if kind == "maat" {
+	switch kind {
+	case "maat":
 		return r, s.verifyMaatReceipt(agent, value)
+	case "router":
+		return r, s.verifyRouterItemReceipt(agent, taskID, value)
 	}
 	v := getReceiptVerifier()
 	if v == nil {
@@ -204,6 +212,56 @@ func (s *SQLiteStore) verifyMaatReceipt(agent, id string) error {
 		return fmt.Errorf("%w: reservation %s run exited %d", ErrReceiptInvalid, id, *r.ExitCode)
 	}
 	return nil
+}
+
+// verifyRouterItemReceipt proves a read-only review whose verdict was delivered
+// as a router response (`router respond` sends a fresh RESPONSE item from the
+// responder to the requester). The item must exist, come from the completing
+// agent, be delivered (a response, or a closed item; never a dead letter or a
+// still-open request) and be tied to THIS task by one of two links:
+//
+//  1. strongest: the response names the request it answers ("your item R") and
+//     the router's own item-convert link records R → this agent/task;
+//  2. the response is addressed to the task's requester (commissioned_by),
+//     when that is someone other than the agent itself.
+//
+// Like maat:, this proves the router holds that message, not that its verdict
+// is right: the agent authored it.
+func (s *SQLiteStore) verifyRouterItemReceipt(agent, taskID, id string) error {
+	it, err := s.Get(id)
+	if errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: no router item %s", ErrReceiptInvalid, id)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: router item read: %v", ErrReceiptUnverifiable, err)
+	}
+	if it.From != agent {
+		return fmt.Errorf("%w: router item %s is from %s, not %s", ErrReceiptInvalid, id, it.From, agent)
+	}
+	response := strings.HasPrefix(it.Title, "RESPONSE: ") && it.Type == "decision"
+	switch {
+	case it.Status == StatusDeadLetter:
+		return fmt.Errorf("%w: router item %s is a dead letter, never delivered", ErrReceiptInvalid, id)
+	case !response && it.Status != StatusClosed && it.Status != StatusCompleted:
+		return fmt.Errorf("%w: router item %s is %s and is not a response: only a delivered response or a closed item counts", ErrReceiptInvalid, id, it.Status)
+	}
+	t, err := s.GetTask(agent, taskID)
+	if err != nil {
+		return fmt.Errorf("%w: read task %s/%s: %v", ErrReceiptUnverifiable, agent, taskID, err)
+	}
+	if m := reRespondedItem.FindStringSubmatch(it.Instructions); m != nil {
+		var raw string
+		if s.db.QueryRow(`SELECT value FROM state WHERE key=?;`, convertLinkPrefix+m[1]).Scan(&raw) == nil {
+			var l convertLink
+			if json.Unmarshal([]byte(raw), &l) == nil && l.Agent == agent && l.TaskID == taskID {
+				return nil
+			}
+		}
+	}
+	if t.CommissionedBy != "" && t.CommissionedBy != agent && it.To == t.CommissionedBy {
+		return nil
+	}
+	return fmt.Errorf("%w: router item %s is not tied to task %s/%s (it must answer the request converted into this task, or be addressed to its requester %q)", ErrReceiptInvalid, id, agent, taskID, t.CommissionedBy)
 }
 
 // githubVerifier checks receipts against the GitHub REST API with a read-only token.
@@ -656,7 +714,7 @@ const (
 // receiptRecheckNow is the budget clock (a variable so tests can drive it).
 var receiptRecheckNow = time.Now
 
-// RecheckTaskReceipts re-verifies pr/ci/tag receipts last verified more than
+// RecheckTaskReceipts re-verifies pr/ci/tag/router receipts last verified more than
 // olderThan ago. Only a receipt now positively proven false reopens its task
 // (to pending, with a timeline note). Unverifiable answers and bare 404s — run
 // retention, token scope — are left alone: unknown is not invalid. Ma'at and
@@ -688,7 +746,7 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 	var queue []eligible
 	for _, r := range all {
 		var rc Receipt
-		if json.Unmarshal([]byte(r.value), &rc) != nil || rc.Tier != "router-verified" || rc.Kind == "maat" {
+		if json.Unmarshal([]byte(r.value), &rc) != nil || rc.Tier != "router-verified" || rc.Kind == "maat" { // router: items are re-checked: the router can prove them false locally
 			continue
 		}
 		if at, perr := time.Parse(time.RFC3339, rc.VerifiedAt); perr == nil && now.Sub(at) < olderThan {
@@ -719,7 +777,7 @@ func (s *SQLiteStore) RecheckTaskReceipts(olderThan time.Duration) ([]ReceiptRec
 		cursor = r.key
 		agent, taskID, _ := strings.Cut(strings.TrimPrefix(r.key, receiptStatePrefix), "/")
 		res := ReceiptRecheck{Agent: agent, TaskID: taskID, Receipt: rc.String()}
-		fresh, verr := s.verifyReceipt(agent, rc.String(), now)
+		fresh, verr := s.verifyReceipt(agent, taskID, rc.String(), now)
 		switch {
 		case verr == nil:
 			b, _ := json.Marshal(fresh)
