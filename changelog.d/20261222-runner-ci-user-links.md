@@ -1,0 +1,1 @@
+- **CI runner isolation:** `runner-to-ci-user.sh` repoints a self-updated runner's `bin`/`externals` links into the new copy (they pointed at the old home, so registration failed), adds `--env-file` and `--resume`. Refs: `scripts/ci/runner-to-ci-user.sh`.
