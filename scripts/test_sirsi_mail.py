@@ -24,6 +24,7 @@ class T(unittest.TestCase):
     def setUp(self):
         root = tempfile.mkdtemp()
         sm.LOG = os.path.join(root, "m.log")
+        sm.OWNED = os.path.join(root, "state", "owned.json")
         sm.STAGING = os.path.join(root, "staging"); os.mkdir(sm.STAGING)
         self.outside = os.path.join(root, "secret.json"); open(self.outside, "w").write("KEYMATERIAL")
 
@@ -34,6 +35,7 @@ class T(unittest.TestCase):
         os.symlink(self.outside, os.path.join(sm.STAGING, "link.txt"))
         os.mkfifo(os.path.join(sm.STAGING, "pipe"))
         self.stage(".hidden", "x")
+        sm.record("d1", None)  # own d1 so draft-update reaches the body-file check
         for bad in (self.outside, "../secret.json", "sub/../../secret.json", "link.txt", "pipe", ".hidden", "missing.txt", ""):
             for verb in (["draft-create"], ["draft-update", "d1"]):
                 f = Fake()
@@ -76,6 +78,50 @@ class T(unittest.TestCase):
         f = Fake(); b = self.stage("b.txt", "SECRETBODY")
         sm.run(["draft-create", "--to", "a@b.c", "--subject", "s", "--body-file", b], f)
         self.assertNotIn("SECRETBODY", open(sm.LOG).read())
+
+    def test_body_size_limit(self):
+        f = Fake()
+        big = self.stage("big.txt", "x" * (sm.MAX_BODY + 1))
+        with self.assertRaises(SystemExit):
+            sm.run(["draft-create", "--to", "a@b.c", "--subject", "s", "--body-file", big], f)
+        self.assertEqual(f.calls, [])
+        ok = self.stage("ok.txt", "x" * sm.MAX_BODY)
+        sm.run(["draft-create", "--to", "a@b.c", "--subject", "s", "--body-file", ok], f)
+        self.assertEqual([c[0] for c in f.calls], ["create"])
+
+    def test_search_max_clamped(self):
+        for given, sent in (("1000", 100), ("0", 1), ("-5", 1)):
+            f = Fake(); sm.run(["search", "q", "--max", given], f)
+            self.assertEqual(f.calls[0][1]["maxResults"], sent)
+
+    def test_search_audit_has_no_query(self):
+        sm.run(["search", "from:x@y.z subject:SECRETQ"], Fake())
+        log = open(sm.LOG).read()
+        self.assertIn("search", log); self.assertNotIn("SECRETQ", log)
+
+    def test_bad_ids_refused_before_any_call(self):
+        b = self.stage("b.txt", "hi"); sm.record("d1", None)
+        draft = ["--to", "a@b.c", "--subject", "s", "--body-file", b]
+        for bad in ("a/b", "..", "a?b", "a b", "", "m1\n", "TRASH\n"):
+            for argv in (["read", bad], ["draft-get", bad], ["draft-update", bad] + draft,
+                         ["draft-create", "--thread-id", bad] + draft,
+                         ["label", "m1", "--add", bad], ["label", "m1", "--remove", bad], ["label", bad]):
+                f = Fake()
+                with self.assertRaises(SystemExit, msg=(bad, argv)):
+                    sm.run(argv, f)
+                self.assertEqual(f.calls, [], (bad, argv))
+
+    def test_draft_update_only_owned(self):
+        b = self.stage("b.txt", "hi")
+        f = Fake()
+        with self.assertRaises(SystemExit):
+            sm.run(["draft-update", "d9", "--to", "a@b.c", "--subject", "s", "--body-file", b], f)
+        self.assertEqual(f.calls, [])
+        sm.run(["draft-create", "--to", "a@b.c", "--subject", "s", "--body-file", b, "--thread-id", "t1"], f)
+        self.assertEqual(sm.owned(), {"d1": "t1"})
+        f = Fake(); sm.run(["draft-update", "d1", "--to", "a@b.c", "--subject", "s", "--body-file", b], f)
+        self.assertEqual(f.calls[0][0], "update")
+        self.assertEqual(f.calls[0][1]["body"]["message"]["threadId"], "t1")
 
 
 if __name__ == "__main__":

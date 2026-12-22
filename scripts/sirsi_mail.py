@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sirsi-mail: the ONLY mailbox interface for the claude-mail lane (owner 2026-12-21: draft-only).
 
-Reads and labels mail, creates and edits drafts. It has no send, reply, forward, delete, trash,
+Reads and labels mail, creates drafts and edits only drafts this tool created (recorded in OWNED). It has no send, reply, forward, delete, trash,
 spam, filter or settings verb. The Gmail scope the robot holds (gmail.modify) could send, so the
 limit lives here: the verbs below are the whole surface, labels that trash or spam are refused,
 and the mailbox is fixed (no --user), so the delegation cannot be pointed at another person.
@@ -17,11 +17,13 @@ Usage: sirsi-mail profile | search QUERY [--max N] | read ID | labels
 directory), never a path: the wrapper runs with the user's full file access, so an unconfined path
 would let a mail body exfiltrate any readable file (e.g. the robot key) into a draft.
 """
-import argparse, base64, json, os, stat, sys, time
+import argparse, base64, json, os, re, stat, sys, time
 from email.message import EmailMessage
 
 MAILBOX = "cylton@sirsi.ai"
-KEY = os.path.expanduser("~/.config/gcloud/legacy_credentials/claude-agent@sirsi-nexus-live.iam.gserviceaccount.com/adc.json")
+KEY = os.environ.get("SIRSI_MAIL_KEY", "")  # path to the robot key; the wrapper written by scripts/install_sirsi_mail.sh sets it
+OWNED = os.path.expanduser("~/.sirsi/state/sirsi-mail-drafts.json")  # draft id -> threadId; outside the lane's writable dir on purpose
+ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 LOG = os.path.expanduser("~/.sirsi/logs/sirsi-mail.log")
 STAGING = os.path.expanduser("~/.sirsi/handoff/claude-mail")
@@ -31,6 +33,8 @@ FORBIDDEN_LABELS = {"TRASH", "SPAM", "SENT", "DRAFT"}
 
 
 def service():
+    if not KEY:
+        raise SystemExit("SIRSI_MAIL_KEY is not set")
     from google.oauth2 import service_account
     from googleapiclient.discovery import build
     c = service_account.Credentials.from_service_account_file(KEY, scopes=SCOPES, subject=MAILBOX)
@@ -47,6 +51,29 @@ def check_labels(labels):
     bad = sorted({l.upper() for l in labels} & FORBIDDEN_LABELS)
     if bad:
         raise SystemExit("refused: label(s) %s would trash, spam or fake-send mail; this lane is draft-only" % ", ".join(bad))
+
+
+def check_id(x):
+    if not ID_RE.fullmatch(x or ""):  # fullmatch: "$" alone would accept a trailing newline
+        raise SystemExit("refused: %r is not a valid Gmail id" % x)
+
+
+def owned():
+    try:
+        with open(OWNED) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def record(draft_id, thread_id):
+    # ponytail: no file lock (single lane); add fcntl lock if more than one writer appears
+    d = owned(); d[draft_id] = thread_id
+    os.makedirs(os.path.dirname(OWNED), exist_ok=True)
+    tmp = OWNED + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, OWNED)
 
 
 def read_body(name):
@@ -96,19 +123,27 @@ def run(argv, svc=None):
             d.add_argument("--thread-id")
         d.add_argument("--to", required=True); d.add_argument("--subject", required=True); d.add_argument("--body-file", required=True)
     a = p.parse_args(argv)
+    for x in (getattr(a, "id", None), getattr(a, "thread_id", None)):
+        if x is not None:
+            check_id(x)
+    if a.verb == "label":
+        check_labels(a.add + a.remove)
+        for l in a.add + a.remove:
+            check_id(l)
+    if a.verb == "draft-update" and a.id not in owned():
+        raise SystemExit("refused: draft %s was not created by sirsi-mail; only its own drafts can be updated" % a.id)
     text = read_body(a.body_file) if a.verb.startswith("draft-") and a.verb != "draft-get" else None
     g = svc or service()
     v = a.verb
     if v == "profile":
         out = g.getProfile(userId="me").execute(); audit(v)
     elif v == "search":
-        out = g.messages().list(userId="me", q=a.query, maxResults=min(a.max, 100)).execute(); audit(v, q=a.query)
+        out = g.messages().list(userId="me", q=a.query, maxResults=max(1, min(a.max, 100))).execute(); audit(v)
     elif v == "read":
         out = g.messages().get(userId="me", id=a.id, format="full").execute(); audit(v, id=a.id)
     elif v == "labels":
         out = g.labels().list(userId="me").execute(); audit(v)
     elif v == "label":
-        check_labels(a.add + a.remove)
         out = g.messages().modify(userId="me", id=a.id, body={"addLabelIds": a.add, "removeLabelIds": a.remove}).execute()
         audit(v, id=a.id, add=a.add, remove=a.remove)
     elif v == "drafts":
@@ -117,9 +152,9 @@ def run(argv, svc=None):
         out = g.drafts().get(userId="me", id=a.id).execute(); audit(v, id=a.id)
     elif v == "draft-create":
         body = mime(a.to, a.subject, text, a.thread_id)
-        out = g.drafts().create(userId="me", body=body).execute(); audit(v, id=out.get("id"))
+        out = g.drafts().create(userId="me", body=body).execute(); audit(v, id=out.get("id")); record(out["id"], a.thread_id)
     else:  # draft-update
-        body = mime(a.to, a.subject, text)
+        body = mime(a.to, a.subject, text, owned()[a.id])
         out = g.drafts().update(userId="me", id=a.id, body=body).execute(); audit(v, id=a.id)
     return out
 
