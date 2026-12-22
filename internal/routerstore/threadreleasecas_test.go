@@ -2,6 +2,7 @@ package routerstore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -521,5 +522,45 @@ func TestObservedOrphanReleasePostgresLockTimeoutPreservesRow(t *testing.T) {
 	got, err := backend.GetThreadRecord(prior.ThreadID)
 	if err != nil || got.Status != "quarantined" {
 		t.Fatalf("stored row after lock timeout: %+v %v", got, err)
+	}
+}
+
+func TestObservedOrphanReleasePostgresCancellationReleasesTokenLock(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	host := "cloud-pg-cancel"
+	if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tx, err := backend.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := backend.lockOrphanIdentity(tx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := backend.db.Exec(`UPDATE host_tokens SET machine_id=? WHERE host=?`, host, host)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("token writer finished while release held lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("token writer after cancellation: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("token writer remained blocked after release cancellation")
 	}
 }

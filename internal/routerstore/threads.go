@@ -204,7 +204,9 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 			if s.dialect().name != "postgres" {
 				return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
 			}
-			tx, err := s.db.Begin()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			tx, err := s.db.BeginTx(ctx, nil)
 			if err != nil {
 				return false, fmt.Errorf("routerstore: begin observed orphan release: %w", err)
 			}
@@ -266,16 +268,22 @@ type threadSQLExecer interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
-// PostgreSQL READ COMMITTED does not fence a concurrent token insertion or
-// adoption with a NOT EXISTS predicate alone. A short, bounded table lock keeps
-// token mutations out until the observed release commits. Acquire it before
-// taking a fresh statement snapshot. Unknown dialects remain fail-closed.
+// PostgreSQL READ COMMITTED does not fence concurrent token mutations with a
+// NOT EXISTS predicate alone. Acquire the lock before a fresh statement snapshot.
+// The caller also bounds the transaction context. A commit communication failure
+// can have an unknown outcome and must be reconciled by the caller.
 func (s *SQLiteStore) lockOrphanIdentity(tx threadSQLExecer) error {
 	if s.dialect().name != "postgres" {
 		return fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
 	}
 	if _, err := tx.Exec(`SET LOCAL lock_timeout = '1s'`); err != nil {
 		return fmt.Errorf("routerstore: bound orphan identity lock: %w", err)
+	}
+	if _, err := tx.Exec(`SET LOCAL statement_timeout = '3s'`); err != nil {
+		return fmt.Errorf("routerstore: bound orphan release statements: %w", err)
+	}
+	if _, err := tx.Exec(`SET LOCAL idle_in_transaction_session_timeout = '3s'`); err != nil {
+		return fmt.Errorf("routerstore: bound idle orphan release transaction: %w", err)
 	}
 	if _, err := tx.Exec(`LOCK TABLE host_tokens IN SHARE MODE`); err != nil {
 		return fmt.Errorf("routerstore: lock orphan identity: %w", err)
@@ -471,7 +479,15 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	for _, a := range scope {
 		scopeSet[a] = true
 	}
-	tx, err := s.db.Begin()
+	var tx *txHandle
+	var err error
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		tx, err = s.db.BeginTx(ctx, nil)
+	} else {
+		tx, err = s.db.Begin()
+	}
 	if err != nil {
 		return false, fmt.Errorf("routerstore: begin scoped thread upsert: %w", err)
 	}
