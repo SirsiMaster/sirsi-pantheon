@@ -272,6 +272,7 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		if foreignCloud {
 			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
 		}
+		reg.requiredWrite = t.ThreadID
 		return getSaveThreadRegistryFn()(routerRoot, reg)
 	})
 	if err != nil {

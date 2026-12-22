@@ -1,1 +1,1 @@
-- Heartbeat and registration report quarantine release only after a successful owned-record save; they reject foreign-host release attempts that the store would silently skip. Refs: ADR-067, `internal/router/threads.go`.
+- Heartbeat, registration and manual unquarantine require the target release write before reporting success; they reject foreign-host releases and changes in registry mode that could otherwise produce a false receipt. Refs: ADR-067, `internal/router/threads.go`.

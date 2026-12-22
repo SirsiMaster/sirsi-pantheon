@@ -244,10 +244,11 @@ type SuspendPayload struct {
 
 // ThreadRegistry is the on-disk record of live threads.
 type ThreadRegistry struct {
-	Threads    map[string]*Thread `json:"threads"`
-	baseline   map[string]routerstore.ThreadRecord
-	createOnly map[string]bool
-	liveOnly   bool // loaded without terminal history (LoadLiveThreadRegistry): never saved
+	Threads       map[string]*Thread `json:"threads"`
+	baseline      map[string]routerstore.ThreadRecord
+	createOnly    map[string]bool
+	liveOnly      bool   // loaded without terminal history (LoadLiveThreadRegistry): never saved
+	requiredWrite string // a release must apply this exact row before success is reported
 }
 
 const threadsFilename = "threads.json"
@@ -668,7 +669,11 @@ func SaveThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	if reg.Threads == nil {
 		reg.Threads = map[string]*Thread{}
 	}
-	if routercfg.StoreWake() {
+	storeWake := routercfg.StoreWake()
+	if reg.requiredWrite != "" && (reg.baseline != nil) != storeWake {
+		return errors.New("thread registry mode changed before required release write")
+	}
+	if storeWake {
 		store, err := openThreadStore()
 		if err != nil {
 			return err
@@ -705,6 +710,7 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		return err
 	}
 	dirty := records[:0]
+	requiredDirty := false
 	for _, record := range records {
 		if !ownsRecordHost(record.Host, selfHost) {
 			continue
@@ -712,7 +718,13 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 		old, exists := reg.baseline[record.ThreadID]
 		if !exists || payloadChanged(record.ThreadID, old.Payload, record.Payload) {
 			dirty = append(dirty, record)
+			if record.ThreadID == reg.requiredWrite {
+				requiredDirty = true
+			}
 		}
+	}
+	if reg.requiredWrite != "" && !requiredDirty {
+		return fmt.Errorf("thread %q required release write was skipped or unchanged", reg.requiredWrite)
 	}
 	// Every row is an independent compare-and-swap. A row that loses its fence
 	// must not stop the rows after it from being written: returning mid-loop
@@ -962,6 +974,7 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 					}
 					releaseQuarantineState(existing)
 					existing.LastSeenAt = time.Now().UTC()
+					reg.requiredWrite = existing.ThreadID
 					if err := save(root, reg); err != nil {
 						return err
 					}
@@ -1109,6 +1122,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			}
 			existing.LastSeenAt = now
 			released := releaseQuarantineState(existing)
+			if released {
+				reg.requiredWrite = existing.ThreadID
+			}
 			if existing.MachineID == "" {
 				existing.MachineID = t.MachineID
 			}
@@ -1202,6 +1218,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 				}
 				existing.LastSeenAt = now
 				released := releaseQuarantineState(existing)
+				if released {
+					reg.requiredWrite = existing.ThreadID
+				}
 				if existing.MachineID == "" {
 					existing.MachineID = t.MachineID // backfill legacy record in place
 				}
@@ -1296,6 +1315,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	t.Watches = normalizeWatches(t.AgentID, t.Watches)
 
 	reg.Threads[t.ThreadID] = t
+	if released && t.Status != ThreadStatusQuarantined {
+		reg.requiredWrite = t.ThreadID
+	}
 	if err := save(routerRoot, reg); err != nil {
 		return t, err
 	}
@@ -1421,6 +1443,9 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 			l := *upd.Lane
 			l.PublishedAt = cur.LastSeenAt
 			cur.Lane = &l
+		}
+		if released && cur.Status != ThreadStatusQuarantined {
+			reg.requiredWrite = cur.ThreadID
 		}
 		if err := save(routerRoot, reg); err != nil {
 			return err
