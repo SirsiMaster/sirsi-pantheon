@@ -105,6 +105,13 @@ func (t hideMutationRedirect) RoundTrip(req *http.Request) (*http.Response, erro
 	return response, err
 }
 
+// Preserve cancellation for legacy transports that rely on CancelRequest.
+func (t hideMutationRedirect) CancelRequest(req *http.Request) {
+	if c, ok := t.next.(interface{ CancelRequest(*http.Request) }); ok {
+		c.CancelRequest(req)
+	}
+}
+
 func sentinelName(err error) string {
 	for name, s := range sentinelErrors {
 		if errors.Is(err, s) {

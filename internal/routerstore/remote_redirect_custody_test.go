@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -103,5 +105,72 @@ func TestCommittedMutationRedirectDoesNotRepeatAtDestination(t *testing.T) {
 	got, err := store.GetThreadRecord(record.ThreadID)
 	if err != nil || got.Status != "active" {
 		t.Fatalf("first write not observed: %v", err)
+	}
+}
+
+type legacyCancellationFixture struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (t *legacyCancellationFixture) RoundTrip(*http.Request) (*http.Response, error) {
+	<-t.done // Deliberately ignores context and Request.Cancel.
+	return nil, context.Canceled
+}
+
+func (t *legacyCancellationFixture) CancelRequest(*http.Request) { t.once.Do(func() { close(t.done) }) }
+
+func TestMutationRedirectWrapperPreservesLegacyCancellation(t *testing.T) {
+	transport := &legacyCancellationFixture{done: make(chan struct{})}
+	t.Cleanup(func() { transport.once.Do(func() { close(transport.done) }) })
+	rs := &RemoteStore{base: "http://fixture.invalid", client: &http.Client{Transport: transport, Timeout: 100 * time.Millisecond}}
+	started := time.Now()
+	err := rs.do(context.Background(), "AckItem", nil, nil)
+	if err == nil || time.Since(started) > 2*time.Second {
+		t.Fatalf("legacy cancellation did not return promptly: %v", err)
+	}
+}
+
+func TestMutationRedirectWrapperPreservesSpoolDeadline(t *testing.T) {
+	root := t.TempDir()
+	transport := newSpoolTransport(root, "fixture")
+	transport.wait = 3 * time.Second
+	rs := &RemoteStore{base: "http://spool", client: &http.Client{Transport: transport, Timeout: 100 * time.Millisecond}}
+	started := time.Now()
+	err := rs.do(context.Background(), "AckItem", nil, nil)
+	if err == nil || time.Since(started) > 2*time.Second {
+		t.Fatalf("spool cancellation did not return promptly: %v", err)
+	}
+	files, globErr := filepath.Glob(filepath.Join(root, "fixture", "req", "*.json"))
+	if globErr != nil || len(files) != 0 {
+		t.Fatalf("unconsumed request remains: count=%d err=%v", len(files), globErr)
+	}
+}
+
+func TestMutationRedirectWrapperPreservesHTTPDeadline(t *testing.T) {
+	release := make(chan struct{})
+	canceled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+			canceled <- struct{}{}
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	client := server.Client()
+	client.Timeout = 100 * time.Millisecond
+	rs := &RemoteStore{base: server.URL, client: client}
+	started := time.Now()
+	err := rs.do(context.Background(), "AckItem", nil, nil)
+	if err == nil || time.Since(started) > 2*time.Second {
+		t.Fatalf("HTTP cancellation did not return promptly: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("fixture server did not observe cancellation")
 	}
 }
