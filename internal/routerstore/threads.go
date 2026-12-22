@@ -201,7 +201,29 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	}
 	if r.ReleaseExpected != nil {
 		if r.requireOrphanHost && !s.dialect().hasPragmas {
-			return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+			if s.dialect().name != "postgres" {
+				return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+			}
+			tx, err := s.db.Begin()
+			if err != nil {
+				return false, fmt.Errorf("routerstore: begin observed orphan release: %w", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := s.lockOrphanIdentity(tx); err != nil {
+				return false, err
+			}
+			result, err := updateObservedRelease(tx, r, nil)
+			if err != nil {
+				return false, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return false, fmt.Errorf("routerstore: commit observed orphan release: %w", err)
+			}
+			return n == 1, nil
 		}
 		result, err := updateObservedRelease(s.db, r, nil)
 		if err != nil {
@@ -242,6 +264,23 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 
 type threadSQLExecer interface {
 	Exec(string, ...any) (sql.Result, error)
+}
+
+// PostgreSQL READ COMMITTED does not fence a concurrent token insertion or
+// adoption with a NOT EXISTS predicate alone. A short, bounded table lock keeps
+// token mutations out until the observed release commits. Acquire it before
+// taking a fresh statement snapshot. Unknown dialects remain fail-closed.
+func (s *SQLiteStore) lockOrphanIdentity(tx threadSQLExecer) error {
+	if s.dialect().name != "postgres" {
+		return fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
+	}
+	if _, err := tx.Exec(`SET LOCAL lock_timeout = '1s'`); err != nil {
+		return fmt.Errorf("routerstore: bound orphan identity lock: %w", err)
+	}
+	if _, err := tx.Exec(`LOCK TABLE host_tokens IN SHARE MODE`); err != nil {
+		return fmt.Errorf("routerstore: lock orphan identity: %w", err)
+	}
+	return nil
 }
 
 // updateObservedRelease never inserts. Its full observed-envelope predicate
@@ -422,7 +461,7 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
-	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas && s.dialect().name != "postgres" {
 		return false, fmt.Errorf("%w: atomic orphan release unavailable on this backend", ErrInvalidInput)
 	}
 	if len(scope) == 0 {
@@ -437,6 +476,11 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 		return false, fmt.Errorf("routerstore: begin scoped thread upsert: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if r.ReleaseExpected != nil && r.requireOrphanHost && !s.dialect().hasPragmas {
+		if err := s.lockOrphanIdentity(tx); err != nil {
+			return false, err
+		}
+	}
 	ph, scopeArgs := scopeInClause(scope)
 	args := append([]any{r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host}, scopeArgs...)
 	var result sql.Result

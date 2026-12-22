@@ -429,3 +429,97 @@ func TestThreadReleaseCASVersionFailsClosedForLegacyDecoder(t *testing.T) {
 		t.Fatal("unversioned release restriction accepted")
 	}
 }
+
+func TestObservedOrphanReleasePostgresWaitsForAdoption(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	host := "cloud-pg-orphan-race"
+	if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+	prior := quarantineRecord(t, "pg-orphan", "router-board", host, "active", seen, nil)
+	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+	tx, err := backend.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE host_tokens SET machine_id=? WHERE host=?`, host, host); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		ok  bool
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		ok, err := backend.UpsertThreadCAS(candidate)
+		done <- outcome{ok, err}
+	}()
+	select {
+	case result := <-done:
+		t.Fatalf("release finished before adoption committed: %+v", result)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.err != nil || result.ok {
+			t.Fatalf("release after committed adoption: %+v", result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("release did not finish after adoption committed")
+	}
+	got, err := backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "quarantined" {
+		t.Fatalf("stored row: %+v %v", got, err)
+	}
+}
+
+func TestObservedOrphanReleasePostgresLockTimeoutPreservesRow(t *testing.T) {
+	if pgTestDSN() == "" {
+		t.Skip("requires isolated PostgreSQL test database")
+	}
+	backend := newDst(t)
+	host := "cloud-pg-orphan-timeout"
+	if _, _, err := backend.MintHostToken(host, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Date(2026, 9, 8, 15, 0, 0, 0, time.UTC)
+	prior := quarantineRecord(t, "pg-orphan-timeout", "router-board", host, "active", seen, nil)
+	if ok, err := backend.UpsertThreadCAS(prior); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	candidate := ThreadRecord{ThreadID: prior.ThreadID, Agent: prior.Agent, Host: host, Status: "active", LastSeenAt: prior.LastSeenAt,
+		Payload: orphanPayload(t, prior.ThreadID, prior.Agent, host, "active", seen, nil, nil), ReleaseExpected: threadReleaseExpected(prior), requireOrphanHost: true}
+	tx, err := backend.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE host_tokens SET machine_id=? WHERE host=?`, host, host); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	ok, err := backend.UpsertThreadCAS(candidate)
+	elapsed := time.Since(started)
+	if err == nil || !strings.Contains(err.Error(), "lock timeout") || ok || elapsed < 500*time.Millisecond || elapsed > 5*time.Second {
+		t.Fatalf("contended release: ok=%v err=%v elapsed=%s", ok, err, elapsed)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backend.GetThreadRecord(prior.ThreadID)
+	if err != nil || got.Status != "quarantined" {
+		t.Fatalf("stored row after lock timeout: %+v %v", got, err)
+	}
+}
