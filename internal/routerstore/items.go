@@ -404,6 +404,9 @@ func (s *SQLiteStore) SetWake(id, status, attemptedAt, adapter, wakeErr string) 
 // The close is a single atomic UPDATE guarded on status='open' — there is no
 // Get→check→UPDATE window, so two concurrent closers race safely: exactly one
 // wins, the other gets ErrAlreadyClosed (TestCloseItemConcurrentDoubleClose).
+//
+// One exception: a real result replaces an auto-close note (see AutoClosed),
+// once, and records the note after it.
 func (s *SQLiteStore) CloseItem(id, result string) error {
 	closedAt := s.clock().Format(time.RFC3339)
 	body := strings.TrimSpace(result)
@@ -421,6 +424,19 @@ func (s *SQLiteStore) CloseItem(id, result string) error {
 	}
 	if n == 1 {
 		return nil
+	}
+	if !AutoClosed(body) {
+		// status is left alone so the wake triggers on it do not fire twice.
+		const answer = `UPDATE items SET closed=?, result=? || result WHERE id=? AND status='closed' AND result LIKE ?;`
+		res, err = s.exec(answer, closedAt, body+beforeAnswer, id, autoClosedPrefix+"%")
+		if err != nil {
+			return fmt.Errorf("routerstore: Close %q: %w", id, err)
+		}
+		if n, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("routerstore: Close %q: rows affected: %w", id, err)
+		} else if n == 1 {
+			return nil
+		}
 	}
 	// Zero rows: the guard didn't match. Re-read to disambiguate a missing id
 	// (ErrNotFound) from a lost close race (ErrAlreadyClosed).

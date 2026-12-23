@@ -918,6 +918,14 @@ var routerRespondCmd = &cobra.Command{
 		if _, authErr := f.CheckCloseAuthority(me, item); authErr != nil {
 			return fmt.Errorf("respond: %w — nothing sent; %s stays open", authErr, args[0])
 		}
+		// An item whose auto-close was already replaced by an answer is refused
+		// before the send, so a second respond cannot deliver twice.
+		if row, rerr := f.Store().Get(args[0]); rerr == nil && row.Status == "closed" && routerstore.Answered(row.Result) {
+			return fmt.Errorf("respond: %s is already answered — nothing sent. See it with 'sirsi router show %s'; to add something, use 'sirsi router send --to %s'",
+				args[0], args[0], item.From)
+		} else if rerr != nil && !errors.Is(rerr, routerstore.ErrNotFound) {
+			return fmt.Errorf("respond: cannot check whether %s is already answered, nothing sent: %w", args[0], rerr)
+		}
 		// NOTIFY FIRST, then close. There is no cross-row transaction here (the
 		// file era has no transaction at all), so one of the two orders has to
 		// be the survivable one — and only this order is. Closing first can
@@ -954,6 +962,17 @@ var routerRespondCmd = &cobra.Command{
 		if cerr := f.CloseItem(me, args[0], result); cerr != nil {
 			return fmt.Errorf("%s notified via %s but closing %s FAILED — rerun respond, the resend dedupes: %w",
 				item.From, res.ID, args[0], cerr)
+		}
+		// closeRaw reads "already closed" as success, so look at what the item holds.
+		if row, rerr := f.Store().Get(args[0]); rerr == nil && !strings.Contains(row.Result, strings.TrimSpace(result)) {
+			if routerstore.AutoClosed(row.Result) {
+				// Only a service older than this client leaves the note in place.
+				fmt.Fprintf(os.Stderr, "  WARNING: the reply %s was delivered, but %s still shows %q: the router service needs an update to record the Result. Do not resend.\n",
+					res.ID, args[0], row.Result)
+			} else {
+				fmt.Printf("  %s was already closed; its first Result is kept\n", args[0])
+			}
+			return nil
 		}
 		fmt.Printf("  Closed %s (Result recorded)\n", args[0])
 		return nil
