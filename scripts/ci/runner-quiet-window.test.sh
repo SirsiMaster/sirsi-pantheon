@@ -255,7 +255,8 @@ FAKE_DEFER_N=1 sh "$P" m1 "$D" || fail "publisher failed"
 got=$(sed 's/"checked_at": "20[0-9-]*T[0-9:]*Z"/"checked_at": T/' "$D")
 [ "$got" = "${held%\}}, \"checked_at\": T}" ] || fail "publisher wrote: $got"
 [ "$(stat -c %a "$D" 2>/dev/null || stat -f %Lp "$D")" = 644 ] || fail "published file is not 0644"
-run started "MAAT_HOOK_DEFER_FILE=$D" MAAT_HOOK_WAIT_SEC=1
+# not 1: the hook counts whole seconds, so a tick right after it starts would end a 1 s wait unseen
+run started "MAAT_HOOK_DEFER_FILE=$D" MAAT_HOOK_WAIT_SEC=3
 waited || fail "hook did not wait on the publisher's own output"
 sh "$P" m1 "$D" || fail "publisher failed on a clear Mac"
 grep -q '^{"defer": false, "holder": "", "regime": "", "est_end": "", ' "$D" || fail "clear state wrong: $(cat "$D")"
