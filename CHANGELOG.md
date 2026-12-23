@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.225] — 2026-12-23
+
+- **After an update the menu bar app restarts itself** at a quiet moment, without opening its window.
+
+- `sirsi menubar quarantine` now stops the installed menu bar app and says so only when it did; the app leaves at once while quarantined.
+
+- fix(menubar): a failed reply, handoff or cleanup now says what happened in one plain sentence, with the raw error under "Details".
+  "Not sent", "sent but still open" and "not confirmed" have their own icons; "Mark handled" is hidden while an answer is unconfirmed.
+  Leaving the screen no longer forgets that an answer went out, and an unconfirmed handoff cannot be resent unchanged.
+
+- **Machine addresses are no longer in `machines.json`.** Each Mac reads them from its private peer
+  file (`~/.sirsi/fleet-peers.json`, mode 0600), including the fabric route scripts. Without the file,
+  `sirsi router machines` lists the machines with empty address columns and says how to create it,
+  and the route scripts and lanes that need an address stop with the same advice.
+
 ## [0.24.224] — 2026-12-23
 
 - **The machine registry now reads each Mac's addresses from the private `~/.sirsi/fleet-peers.json`** when
