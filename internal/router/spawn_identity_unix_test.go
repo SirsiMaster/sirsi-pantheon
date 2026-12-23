@@ -126,8 +126,8 @@ func TestApplyConsumerStall_RefusedKillIsNotReportedTerminated(t *testing.T) {
 	setPIDStateFn(func(int) PIDState { return PIDAlive })
 	setPIDStartFn(func(int) string { return "s" })
 	defer func() { setPIDStateFn(nil); setPIDStartFn(nil) }()
-	applyConsumerStall("t", run, nil, TaskLoad{}, nil, 1, t0, time.Minute)
-	msg := applyConsumerStall("t", run, nil, TaskLoad{}, nil, 1, t0.Add(2*time.Minute), time.Minute)
+	applyConsumerStall("t", run, nil, TaskLoad{}, nil, 1, t0, time.Minute, nil)
+	msg := applyConsumerStall("t", run, nil, TaskLoad{}, nil, 1, t0.Add(2*time.Minute), time.Minute, nil)
 	if !strings.Contains(msg, "NOT terminated") || strings.Contains(msg, "pid 4242 terminated") {
 		t.Fatalf("lastError claims a kill that was refused: %q", msg)
 	}

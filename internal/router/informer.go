@@ -347,7 +347,8 @@ func (l *informerLane) pass(now time.Time) {
 	// Stall-kill: the wake loop's exact policy (shared applyConsumerStall). l.run
 	// is only ever a consumer this lane spawned or adopted from its own marker.
 	// The stall reason is not persisted: the informer owns no thread record.
-	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, queueErr, shown, now, wakeLoopConsumerStall)
+	_ = informerStallFn("informer "+l.agentID, l.run, items, tload, queueErr, shown, now, wakeLoopConsumerStall,
+		func(since time.Time) (time.Time, error) { return laneLeaseRenewal(l.routerRoot, l.agentID, since) })
 	// An exit is scored only against a complete queue read (unknown is not "no
 	// work"); an incomplete pass leaves it unscored for the next one.
 	if l.run != nil && !l.run.running() && !l.scored && queueErr == nil {

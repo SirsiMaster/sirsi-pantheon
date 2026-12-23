@@ -108,7 +108,7 @@ func TestWakeLoopTaskReadFailureHoldsDispatch(t *testing.T) {
 		// (admission.go) so the informer applies the same guards; the loop must
 		// still call them with the combined queueErr.
 		"noteIncompleteQueueRead(run, queueErr)",
-		`applyConsumerStall("wake-loop "+agentID, run, items, tload, queueErr, shown, now, wakeLoopConsumerStall)`,
+		`applyConsumerStall("wake-loop "+agentID, run, items, tload, queueErr, shown, now, wakeLoopConsumerStall, laneBinding.lastRenewal)`,
 	} {
 		if !strings.Contains(string(src), guard) {
 			t.Errorf("wake loop does not apply task-read failure guard %q", guard)
