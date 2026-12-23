@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let menuBridge = PantheonMenuBridge()
     private var refreshTimer: Timer?
     private var instanceLease: MenubarInstanceLease?
+    private let executablePath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    private lazy var updateWatch = UpdateWatch(launched: ExecutableIdentity(path: executablePath))
 
     @objc func chooseProject(_ sender: Any?) {
         showWorkspace(sender)
@@ -164,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         instanceLease = lease
+        _ = updateWatch // record the identity of what is running now
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(handleOpenWorkspaceNotification(_:)), name: Self.openWorkspaceNotification, object: nil)
 
@@ -248,7 +251,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // Closed means closed: a minimized or hidden window is still the owner's.
+    private var isIdle: Bool {
+        !NSApp.isHidden && NSApp.modalWindow == nil
+            && !NSApp.windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
+            && !NSApp.windows.contains { $0.contentView.map(holdsTypedText) ?? false }
+            && !engine.busy && !engine.scanInProgress && !hasChildProcess()
+            // After PR 1884 merges, add: && engine.ownerOutcomes.isEmpty
+            && !FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.sirsi/menubar-quarantine")
+    }
+
     @objc private func handleRefreshTimer(_ timer: Timer) {
+        // Before this tick starts its own reads, or it would never look idle.
+        if updateWatch.shouldRestart(now: ExecutableIdentity(path: executablePath), idle: isIdle) {
+            // The restart itself is not wired yet: launchd does not relaunch
+            // this job after a clean exit.
+            Logger(subsystem: "ai.sirsi.pantheon", category: "lifecycle")
+                .notice("A new version is installed and the app is idle")
+        }
         engine.refresh()
         Task { @MainActor [weak self] in
             guard let self else { return }
