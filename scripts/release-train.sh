@@ -267,7 +267,8 @@ for _ in $(seq 1 12); do
 done
 [ -n "$RID" ] || die "tag v$VERSION was pushed but its release run was not observed; reconcile the existing tag and workflow before retrying"
 release_complete=0
-for _ in $(seq 1 120); do
+# Up to 4 hours: the self-hosted jobs run in turn and may each wait for a measurement window.
+for _ in $(seq 1 1440); do
   observation=""; observation_state=0
   observe_release_run || observation_state=$?
   [ "$observation_state" != 1 ] || die "release run $RID identity changed or conflicts; reconcile the existing tag and run before retrying"
