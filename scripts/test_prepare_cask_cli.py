@@ -1,10 +1,12 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 import zipfile
@@ -160,6 +162,52 @@ class PrepareCaskCLITest(unittest.TestCase):
         self.assertLess(publish.index(check + 'sirsi-pantheon.rb'), publish.index('-X PUT'))
         self.assertLess(publish.index('-X PUT'), publish.index(check + 'published-cask.rb'))
         self.assertNotIn('go run ./cmd/sirsi cask-release', prepare + publish)
+
+class CaskReadBackTest(unittest.TestCase):
+    """Runs the publish step's own shell against a fake gh, cask check and sleep."""
+    commit = 'c' * 40
+
+    def publish(self, stale_reads):
+        workflow = (SCRIPT.parent.parent / '.github/workflows/release.yml').read_text()
+        step = workflow.split('- name: Publish and read back Casks/', 1)[1].split('  publish-npm:', 1)[0]
+        script = textwrap.dedent(step.split('        run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fakes = {
+                'gh': f"""#!/bin/bash
+echo "$*" >> calls
+case "$*" in
+  *"-X PUT"*) echo {self.commit} ;;
+  *"--jq .sha"*) echo oldblob ;;
+  *) reads=$(grep -c -- '--jq .content' calls)
+     if (( reads <= {stale_reads} )); then echo old | base64; else base64 < sirsi-pantheon.rb; fi ;;
+esac
+""",
+                'cask-check': '#!/bin/bash\ncmp -s "$3" sirsi-pantheon.rb\n',
+                'sleep': '#!/bin/bash\n',
+            }
+            for name, body in fakes.items():
+                (root / name).write_text(body)
+                (root / name).chmod(0o755)
+            (root / 'sirsi-pantheon.rb').write_text('cask\n')
+            env = {'PATH': f'{root}:{os.environ["PATH"]}', 'RUNNER_TEMP': temp,
+                   'VERSION': '1.0.0', 'SHA256': 'a' * 64, 'GH_TOKEN': 'fake'}
+            done = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            calls = (root / 'calls').read_text().splitlines()
+        self.assertEqual(sum('-X PUT' in c for c in calls), 1)
+        return done, [c for c in calls if '--jq .content' in c]
+
+    def test_stale_reads_are_retried_at_the_commit_then_the_branch(self):
+        done, reads = self.publish(stale_reads=2)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(['?ref=' + self.commit in c for c in reads], [True, True, True, False])
+
+    def test_a_cask_that_never_matches_still_fails(self):
+        done, reads = self.publish(stale_reads=10 ** 6)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('still does not match', done.stderr)
+        self.assertEqual(len(reads), 7)
+
 
 if __name__ == '__main__':
     unittest.main()
