@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -166,13 +167,20 @@ func runHapiWatch(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "𓁢 Hapi watching memory every %s · %s · Ctrl-C to stop\n", g.Interval, mode)
 
-	stop := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() { <-sig; close(stop) }()
+	go func() { <-sig; cancel() }()
+	// Not while a process is paused: only this run knows to resume it.
+	restart := restartDue(g.Holding, selfReplaced(), time.Now)
 
 	var lastTier guard.MemTier = -1
-	g.Start(stop, func(r guard.GovernResult) {
+	g.Start(ctx.Done(), func(r guard.GovernResult) {
+		if restart() {
+			fmt.Fprintln(os.Stderr, "𓁢 Hapi: installed executable replaced; exiting 0 for launchd to start the new one.")
+			cancel()
+		}
 		// Print every intervention; otherwise only print when the tier changes so
 		// the loop is quiet when healthy (no idle churn in the user's terminal).
 		for _, a := range r.Actions {

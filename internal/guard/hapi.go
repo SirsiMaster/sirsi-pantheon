@@ -566,6 +566,13 @@ func (g *MemGovernor) resumeSuspended(pid int, p hapiGoverned) error {
 	return err
 }
 
+// Holding reports whether this governor has a process paused that it still has to resume.
+func (g *MemGovernor) Holding() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.suspended) > 0
+}
+
 // GovernResult reports one governance pass — what was observed and what was done.
 type GovernResult struct {
 	Sample         MemSample     `json:"sample"`
@@ -692,6 +699,12 @@ func (g *MemGovernor) Start(stop <-chan struct{}, onPass func(GovernResult)) {
 	t := time.NewTicker(g.Interval)
 	defer t.Stop()
 	pass := func() {
+		// A tick can win the select against a closed stop; never pause anything then.
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		res, err := g.GovernOnce()
 		if err != nil {
 			return
