@@ -1,7 +1,6 @@
 package routerstore
 
 import (
-	"fmt"
 	"log"
 	"regexp"
 	"strings"
@@ -13,7 +12,8 @@ import (
 // Auto-close of cited items (Ra, 2026-12-02). Lanes ANSWER messages but never
 // close them, so inboxes saturate at RecipientHaltAt. When X sends a message
 // that cites an open item addressed TO X, that item is closed as an ack
-// ("auto-closed: answered by <new id>"). Runs inside SendGuarded, so the local
+// ("auto-closed: answered by <new id>"; a later real answer replaces that
+// note, see CloseItem). Runs inside SendGuarded, so the local
 // SQLite store, the Postgres-backed service and every remote client share it;
 // a service deploy activates it with no Mac release.
 //
@@ -43,6 +43,20 @@ const idStampLayout = "20060102-150405"
 var AutoCloseTypes = map[string]bool{"proposal": true, "review": true, "decision": true}
 
 var autoCloseLog = log.Printf
+
+// An auto-close is the router's guess that a citing message answered the item,
+// so a real answer may still replace the note, once. CloseItem and `router
+// respond` share this rule.
+const (
+	autoClosedPrefix = "auto-closed: answered by "
+	beforeAnswer     = "\n\nBefore this answer: "
+)
+
+// AutoClosed reports whether an item's result is still the auto-close note.
+func AutoClosed(result string) bool { return strings.HasPrefix(result, autoClosedPrefix) }
+
+// Answered reports whether a real result has already replaced an auto-close note.
+func Answered(result string) bool { return strings.Contains(result, beforeAnswer+autoClosedPrefix) }
 
 var (
 	reStrong = regexp.MustCompile(`\d{8}-\d{6}`)
@@ -118,7 +132,7 @@ func (s *SQLiteStore) autoCloseCited(r SendReq, newID string) {
 		if !cited {
 			continue
 		}
-		if err := s.CloseItem(it.ID, fmt.Sprintf("auto-closed: answered by %s", newID)); err != nil {
+		if err := s.CloseItem(it.ID, autoClosedPrefix+newID); err != nil {
 			autoCloseLog("routerstore: auto-close %s (answered by %s): %v", it.ID, newID, err)
 			continue
 		}
