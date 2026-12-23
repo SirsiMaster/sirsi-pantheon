@@ -178,7 +178,12 @@ def observe(timeout, args, cancel_file=None):
                 except OSError:
                     pass
             process.wait(timeout=5)
-            outcome = (0, bytes(data)) if gh_code == 0 and not cleanup_unverified else (126, b'')
+            # 125: gh itself failed and its group was cleaned up like a success,
+            # so a read-only caller may repeat it. Everything else stays 124/126.
+            if cleanup_unverified:
+                outcome = (126, b'')
+            else:
+                outcome = (0, bytes(data)) if gh_code == 0 else (125, b'')
     except (OSError, ValueError, subprocess.TimeoutExpired):
         outcome = (126, b'')
     finally:

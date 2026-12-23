@@ -92,6 +92,14 @@ gh pr create --base main --head "$B" --title "release: prepare Pantheon v$VERSIO
 PR_NUMBER="$(gh pr view "$B" --json number -q .number)" || die "cannot identify release PR"
 sleep 15
 checks_passed=0
+# Waits only, never writes: a failed READ means "not observed yet". 6 failed
+# rounds in a row (about a minute) stop the train with that read's message.
+read_fails=0
+read_retry() {
+  read_fails=$((read_fails + 1))
+  [ "$read_fails" -lt 6 ] || die "$1"
+  sleep 10
+}
 attempt_jobs() {
   local run="$1" attempts="$2" index payload separator=""
   printf '['
@@ -103,18 +111,19 @@ attempt_jobs() {
   printf ']'
 }
 for _ in $(seq 1 180); do
-  workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$REVIEWED_HEAD&event=pull_request&per_page=100")" || die "cannot read exact-commit workflow runs"
+  workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$REVIEWED_HEAD&event=pull_request&per_page=100")" || { read_retry "cannot read exact-commit workflow runs"; continue; }
   selection_state=0
   selection="$(printf '%s\n' "$workflows" | /usr/bin/python3 -I -B -c "$QUALIFIER" select "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE")" || selection_state=$?
   [ "$selection_state" != 1 ] || die "workflow run qualification failed or returned invalid data"
-  if [ "$selection_state" = 2 ]; then sleep 10; continue; fi
+  if [ "$selection_state" = 2 ]; then read_fails=0; sleep 10; continue; fi
   read -r ci_run ci_attempt canon_run canon_attempt secrets_run secrets_attempt binding_run binding_attempt <<< "$selection"
-  checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/check-runs?per_page=100")" || die "cannot read exact-commit check runs"
-  statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/status?per_page=100")" || die "cannot read exact-commit statuses"
-  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || die "cannot read CI attempt jobs"
-  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || die "cannot read canon attempt jobs"
-  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || die "cannot read secrets attempt jobs"
-  binding_jobs="$(attempt_jobs "$binding_run" "$binding_attempt")" || die "cannot read binding attempt jobs"
+  checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/check-runs?per_page=100")" || { read_retry "cannot read exact-commit check runs"; continue; }
+  statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$REVIEWED_HEAD/status?per_page=100")" || { read_retry "cannot read exact-commit statuses"; continue; }
+  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || { read_retry "cannot read CI attempt jobs"; continue; }
+  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || { read_retry "cannot read canon attempt jobs"; continue; }
+  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || { read_retry "cannot read secrets attempt jobs"; continue; }
+  binding_jobs="$(attempt_jobs "$binding_run" "$binding_attempt")" || { read_retry "cannot read binding attempt jobs"; continue; }
+  read_fails=0
   check_state=0
   printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$checks" "$statuses" "$workflows" "$ci_jobs" "$canon_jobs" "$secrets_jobs" "$binding_jobs" | /usr/bin/python3 -I -B -c "$QUALIFIER" checks "$REVIEWED_HEAD" "$PR_NUMBER" "$PREP_BASE" || check_state=$?
   [ "$check_state" != 1 ] || die "exact-commit checks failed, were cancelled or returned invalid data"
@@ -135,17 +144,18 @@ MERGED_TREE="$(git rev-parse "$MERGED_SHA^{tree}")" || die "cannot identify merg
 # may have executed against a synthetic merge, not the eventual pushed commit.
 merge_checks_passed=0
 for _ in $(seq 1 180); do
-  workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$MERGED_SHA&event=push&per_page=100")" || die "cannot read merge workflow runs"
+  workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$MERGED_SHA&event=push&per_page=100")" || { read_retry "cannot read merge workflow runs"; continue; }
   selection_state=0
   selection="$(printf '%s\n' "$workflows" | /usr/bin/python3 -I -B -c "$QUALIFIER" select-push "$MERGED_SHA")" || selection_state=$?
   [ "$selection_state" != 1 ] || die "merge workflow qualification failed or returned invalid data"
-  if [ "$selection_state" = 2 ]; then sleep 10; continue; fi
+  if [ "$selection_state" = 2 ]; then read_fails=0; sleep 10; continue; fi
   read -r ci_run ci_attempt canon_run canon_attempt secrets_run secrets_attempt <<< "$selection"
-  checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/check-runs?per_page=100")" || die "cannot read merge check runs"
-  statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/status?per_page=100")" || die "cannot read merge statuses"
-  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || die "cannot read merge CI attempt jobs"
-  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || die "cannot read merge canon attempt jobs"
-  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || die "cannot read merge secrets attempt jobs"
+  checks="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/check-runs?per_page=100")" || { read_retry "cannot read merge check runs"; continue; }
+  statuses="$(gh api --paginate --slurp "repos/{owner}/{repo}/commits/$MERGED_SHA/status?per_page=100")" || { read_retry "cannot read merge statuses"; continue; }
+  ci_jobs="$(attempt_jobs "$ci_run" "$ci_attempt")" || { read_retry "cannot read merge CI attempt jobs"; continue; }
+  canon_jobs="$(attempt_jobs "$canon_run" "$canon_attempt")" || { read_retry "cannot read merge canon attempt jobs"; continue; }
+  secrets_jobs="$(attempt_jobs "$secrets_run" "$secrets_attempt")" || { read_retry "cannot read merge secrets attempt jobs"; continue; }
+  read_fails=0
   check_state=0
   printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$checks" "$statuses" "$workflows" "$ci_jobs" "$canon_jobs" "$secrets_jobs" | /usr/bin/python3 -I -B -c "$QUALIFIER" checks-push "$MERGED_SHA" || check_state=$?
   [ "$check_state" != 1 ] || die "merge checks failed, were cancelled or returned invalid data"
@@ -251,7 +261,10 @@ observe_release_run() {
   local selection result=0
   OBS_RESPONSE=""
   gh_timed 30 api --hostname github.com --paginate --slurp "repos/SirsiMaster/sirsi-pantheon/actions/workflows/release.yml/runs?branch=v$VERSION&per_page=100" || {
+    result=$?
     echo "release observation failed, timed out, was interrupted, or cleanup is unverified" >&2
+    # 125 is the observer's "gh failed and was cleaned up": the only retryable read.
+    [ "$result" != 125 ] || return 4
     return 1
   }
   selection="$(printf '%s\n' "$OBS_RESPONSE" | /usr/bin/python3 -I -B -c "$QUALIFIER" select-release-run "$MERGED_SHA" "v$VERSION")" || result=$?
@@ -261,6 +274,8 @@ observe_release_run() {
 for _ in $(seq 1 12); do
   observation=""; observation_state=0
   observe_release_run || observation_state=$?
+  if [ "$observation_state" = 4 ]; then read_retry "release run identity is conflicting or invalid; reconcile the existing tag and workflow before retrying"; continue; fi
+  read_fails=0
   [ "$observation_state" != 1 ] || die "release run identity is conflicting or invalid; reconcile the existing tag and workflow before retrying"
   if [ "$observation_state" = 0 ]; then read -r RID run_status run_conclusion <<< "$observation"; break; fi
   sleep 10
@@ -271,6 +286,8 @@ release_complete=0
 for _ in $(seq 1 1440); do
   observation=""; observation_state=0
   observe_release_run || observation_state=$?
+  if [ "$observation_state" = 4 ]; then read_retry "release run $RID identity changed or conflicts; reconcile the existing tag and run before retrying"; continue; fi
+  read_fails=0
   [ "$observation_state" != 1 ] || die "release run $RID identity changed or conflicts; reconcile the existing tag and run before retrying"
   [ "$observation_state" != 2 ] || die "release run $RID is no longer uniquely observed; reconcile the existing tag and run before retrying"
   if [ "$observation_state" = 3 ]; then sleep 10; continue; fi
