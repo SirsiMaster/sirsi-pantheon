@@ -146,8 +146,9 @@ class ReleaseAncestry(unittest.TestCase):
         cask_checkout = '      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.ref }}\n          fetch-depth: 0'
         for job, following, effect, label, checkout, needs, effects in [
             ('release', 'menubar', 'bash scripts/ci-private-sdk.sh go build ./cmd/sirsi', 'Verify release commit is on main', named_checkout, None, [('Verify portable engine sources compile', [])]),
-            ('menubar', 'bump-cask', 'scripts/reserve-release-draft.py', 'Verify native attempt commit is on main', named_checkout, 'release', [('Reserve exact source-bound release draft', ['github.run_attempt == 1']), ('Build + sign + notarize DMG and PKG (arm64 — Apple silicon)', ['github.run_attempt == 1']), ('Stage draft and verify exact signed release assets before publication', [])]),
-            ('bump-cask', 'publish-npm', '-X PUT', 'Verify cask attempt commit is on main', cask_checkout, 'menubar', [('Publish and read back Casks/sirsi-pantheon.rb in homebrew-tools', [])]),
+            ('menubar', 'prepare-cask', 'scripts/reserve-release-draft.py', 'Verify native attempt commit is on main', named_checkout, 'release', [('Reserve exact source-bound release draft', ['github.run_attempt == 1']), ('Build + sign + notarize DMG and PKG (arm64 — Apple silicon)', ['github.run_attempt == 1']), ('Stage draft and verify exact signed release assets before publication', [])]),
+            ('prepare-cask', 'bump-cask', 'cask-release render', 'Verify cask attempt commit is on main', cask_checkout, 'menubar', [('Render and verify the canonical cask bytes', [])]),
+            ('bump-cask', 'publish-npm', '-X PUT', 'Verify cask publish commit is on main', cask_checkout, 'prepare-cask', [('Publish and read back Casks/sirsi-pantheon.rb in homebrew-tools', [])]),
             ('publish-npm', None, 'npm publish --provenance', 'Verify npm attempt commit is on main', named_checkout, 'release', [('Publish thoth-init (skip if this version is already on npm)', [])]),
         ]:
             with self.subTest(job=job):
@@ -171,7 +172,7 @@ class ReleaseAncestry(unittest.TestCase):
                     mutant = workflow[:start] + section.replace(checkout, changed, 1) + workflow[end:]
                     with self.assertRaises(AssertionError):
                         self.assert_attempt_guard(mutant, *args)
-                if job == 'bump-cask':
+                if job in ('prepare-cask', 'bump-cask'):
                     changed = checkout.replace('ref: ${{ github.ref }}', 'ref: refs/heads/main')
                     mutant = workflow[:start] + section.replace(checkout, changed, 1) + workflow[end:]
                     with self.assertRaises(AssertionError):

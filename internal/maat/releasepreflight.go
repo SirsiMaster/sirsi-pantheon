@@ -116,6 +116,8 @@ var releaseContractRequirements = []releaseContractRequirement{
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 			`      - name: Verify cask attempt commit is on main
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+			`      - name: Verify cask publish commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 			`      - name: Verify npm attempt commit is on main
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 		},
@@ -162,8 +164,18 @@ var releaseContractRequirements = []releaseContractRequirement{
 			`CLI="$(python3 -B scripts/prepare-cask-cli.py`,
 			`"${PANTHEON_CASK_CLI:?}" cask-release render`,
 			`"${PANTHEON_CASK_CLI:?}" cask-release verify`,
+			`echo "${CASK_SHA256}  sirsi-pantheon.rb" | sha256sum --check --strict`,
+			`[[ "$PUBLIC_SHA" == "$SHA256" ]] ||`,
+			`go build -o "$RUNNER_TEMP/cask-check" ./tools/cask-check`,
+			`"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" sirsi-pantheon.rb`,
+			`"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" published-cask.rb`,
 		},
 		Hint: "Restore same-run custody and the verified bundled CLI for Cask render and readback, then re-run this source preflight.",
+	},
+	{
+		ID: "cask-hosted-verifier", Path: "tools/cask-check/main.go",
+		Needles: []string{`caskrelease.Verify(raw, caskrelease.Input{Version: os.Args[1], DMGSHA256: os.Args[2]})`, `os.Exit(1)`},
+		Hint:    "Restore the hosted exact-byte cask check that does not trust the preparing runner.",
 	},
 	{
 		ID: "cask-custody-verification", Path: "scripts/prepare-cask-cli.py",

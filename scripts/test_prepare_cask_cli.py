@@ -148,13 +148,18 @@ class PrepareCaskCLITest(unittest.TestCase):
 
     def test_workflow_keeps_same_run_custody_and_all_three_cask_checks(self):
         workflow = (SCRIPT.parent.parent / '.github/workflows/release.yml').read_text()
-        section = workflow.split('  bump-cask:', 1)[1].split('  publish-npm:', 1)[0]
-        self.assertIn('name: pantheon-release-custody-${{ github.run_id }}', section)
-        self.assertIn('scripts/prepare-cask-cli.py', section)
-        self.assertEqual(section.count('cask-release render'), 1)
-        self.assertEqual(section.count('cask-release verify'), 2)
-        self.assertNotIn('go run ./cmd/sirsi cask-release', section)
-
+        prepare = workflow.split('  prepare-cask:', 1)[1].split('  bump-cask:', 1)[0]
+        publish = workflow.split('  bump-cask:', 1)[1].split('  publish-npm:', 1)[0]
+        self.assertIn('name: pantheon-release-custody-${{ github.run_id }}', prepare)
+        self.assertIn('scripts/prepare-cask-cli.py', prepare)
+        self.assertEqual(prepare.count('cask-release render'), 1)
+        self.assertEqual(prepare.count('cask-release verify'), 1)
+        # Hosted checks: exact bytes from source before the PUT and on read-back.
+        check = '"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" '
+        self.assertEqual(publish.count(check), 2)
+        self.assertLess(publish.index(check + 'sirsi-pantheon.rb'), publish.index('-X PUT'))
+        self.assertLess(publish.index('-X PUT'), publish.index(check + 'published-cask.rb'))
+        self.assertNotIn('go run ./cmd/sirsi cask-release', prepare + publish)
 
 if __name__ == '__main__':
     unittest.main()
