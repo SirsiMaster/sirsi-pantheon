@@ -116,7 +116,7 @@ func TestMain(m *testing.M) {
 	testBinary = filepath.Join(tmpDir, "sirsi")
 	testStoreDB = filepath.Join(tmpDir, "router.db")
 
-	buildCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	buildCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	build := exec.CommandContext(buildCtx, "go", "build", "-o", testBinary, "./cmd/sirsi/")
