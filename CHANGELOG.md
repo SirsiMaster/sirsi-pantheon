@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.224] — 2026-12-23
+
+- **The machine registry now reads each Mac's addresses from the private `~/.sirsi/fleet-peers.json`** when
+  that file is valid, in preference to `machines.json`. `machines.json` is unchanged in this release.
+
+- **Router: wake instructions tell lanes to answer with `sirsi router respond`.** They named a helper
+  script that the Ma'at guard refuses; the workaround registered a new thread without the answering
+  role, so finished work was refused at the reply and started again on the next wake.
+
+- **A worker that keeps renewing its task lease is no longer stopped as stalled after 30 minutes.** Renewals
+  alone hold it for at most 2 hours without any other durable change, and do not count as progress when its
+  exit is scored. Worker prompts now ask for a renewal at least every 20 minutes on long work.
+
+- **Release: the release script waits long enough for a slow release.** It gave up after 20
+  minutes; the self-hosted jobs may each wait for a measurement window. It now waits up to 4 hours.
+
+- **Release train: a failed GitHub read no longer ends a release wait.** It is retried (6 in a
+  row stop the train); writes are never retried. The hosted cask and npm jobs now have time limits.
+
+- fix(menubar): your decision now reaches the lane that asked. It is sent from `owner`, then the item is dismissed, and a failure is shown as one.
+  "Mark handled" now uses `router dismiss` too: the router refused the old `router close` on items addressed to the owner.
+  A failed work handoff or ghost cleanup is no longer shown as a success.
+
+- **Release build:** the macOS app job on the M1 may now run for 75 minutes instead of 30, because its runner can first wait up to 45 minutes for a measurement window to close.
+
+- **Release: the Homebrew Cask is prepared on the M1 and published from Linux.** Hosted Apple
+  silicon runners stopped picking the cask job up. The signed CLI now renders and verifies the
+  cask on the self-hosted runner, which never receives the tap token. A hosted Linux job does not
+  trust that result: it hashes the public DMG itself and checks the exact cask bytes from source,
+  before publishing and again on the read-back.
+
 ## [0.24.223] — 2026-12-22
 
 Release note: v0.24.222 was tagged but never built or published, because its first job was cancelled in the runner queue. Its changes, listed in the next section, ship in this release.
