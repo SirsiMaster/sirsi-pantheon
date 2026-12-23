@@ -63,7 +63,7 @@ def tail_address(target):
         pass
     raise PolicyError(
         "no tailnet address for %s: create ~/.sirsi/fleet-peers.json (your own file, mode 0600) as "
-        '{"peers":{"%s":{"dest":"user@alias","alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}}'
+        '{"peers":{"%s":{"dest":"user@alias","alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}'
         % (machine, machine))
 
 

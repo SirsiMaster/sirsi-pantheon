@@ -361,5 +361,14 @@ class EndpointPolicy(unittest.TestCase):
             self.assertIn("globalknownhostsfile /tmp/foreign-known-hosts", result.stdout)
 
 
+class PeerFileAdviceTest(unittest.TestCase):
+    def test_example_in_the_refusal_is_valid_json(self):
+        with patch.object(policy, "PEER_FILE", Path("/nonexistent/fleet-peers.json")):
+            with self.assertRaises(policy.PolicyError) as caught:
+                policy.tail_address("m1")
+        text = str(caught.exception)
+        self.assertIn("M1", json.loads(text[text.index("{"):text.rindex("}") + 1])["peers"])
+
+
 if __name__ == "__main__":
     unittest.main()
