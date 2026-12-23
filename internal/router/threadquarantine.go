@@ -54,11 +54,12 @@ type QuarantineChange struct {
 }
 
 // releaseQuarantine restores a quarantined record to its prior (live) status
-// and drops the note. It reports whether anything changed. The caller owns the
-// save; last_seen_at is the caller's to refresh when the release is a proof of life.
-func releaseQuarantine(t *Thread, why string) bool {
+// and drops the note. It only changes the record: the caller saves and, once the
+// save has succeeded, calls the returned func to say so (a no-op if nothing
+// changed). last_seen_at is the caller's to refresh when the release is a proof of life.
+func releaseQuarantine(t *Thread, why string) (announce func()) {
 	if t == nil || t.Status != ThreadStatusQuarantined {
-		return false
+		return func() {}
 	}
 	prior := ThreadStatusActive
 	if t.Quarantine != nil && t.Quarantine.PriorStatus != "" && !t.Quarantine.PriorStatus.IsTerminal() && !t.Quarantine.PriorStatus.IsParked() {
@@ -66,8 +67,9 @@ func releaseQuarantine(t *Thread, why string) bool {
 	}
 	t.Status = prior
 	t.Quarantine = nil
-	fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: %s\n", t.ThreadID, t.AgentID, why)
-	return true
+	return func() {
+		fmt.Fprintf(os.Stderr, "thread %s (%s): released from quarantine: %s\n", t.ThreadID, t.AgentID, why)
+	}
 }
 
 // QuarantineThreads parks stale threads. With threadID set it targets exactly
@@ -227,6 +229,7 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		return nil, fmt.Errorf("thread_id is required")
 	}
 	var out *Thread
+	var announce func()
 	err := retryOnLostFenceErr(func() error {
 		reg, err := loadThreadRegistryOne(routerRoot, threadID)
 		if err != nil {
@@ -239,9 +242,9 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		if t.Status != ThreadStatusQuarantined {
 			return fmt.Errorf("thread %q is %s, not quarantined", threadID, t.Status)
 		}
-		// Decide ownership BEFORE releasing: releaseQuarantine prints, and
-		// SaveThreadRegistry silently skips another host's record, so a foreign
-		// release would report success and persist nothing.
+		// Decide ownership BEFORE releasing: SaveThreadRegistry silently skips
+		// another host's record, so a foreign release would report success and
+		// persist nothing.
 		foreignCloud := false
 		if selfHost, herr := routerstore.ThreadOwnerHost(); routercfg.StoreWake() && herr == nil && !ownsRecordHost(t.Host, selfHost) {
 			if !routerstore.IsCloudExecutorHost(t.Host) {
@@ -249,15 +252,16 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 			}
 			foreignCloud = true
 		}
-		releaseQuarantine(t, "released by operator")
+		announce = releaseQuarantine(t, "released by operator")
 		out = t
 		if foreignCloud {
 			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
 		}
-		return SaveThreadRegistry(routerRoot, reg)
+		return getSaveThreadRegistryFn()(routerRoot, reg)
 	})
 	if err != nil {
 		return nil, err
 	}
+	announce()
 	return out, nil
 }

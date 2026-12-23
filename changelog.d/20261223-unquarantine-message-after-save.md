@@ -1,0 +1,1 @@
+- A thread's "released from quarantine" line is now printed only after the release has been saved, and only once. Refs: PANTHEON_RULES.md.
