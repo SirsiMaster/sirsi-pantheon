@@ -1,0 +1,1 @@
+- **Release: the Homebrew Cask is prepared on the M1 and published from Linux.** Hosted Apple\n  silicon runners stopped picking the cask job up. The signed CLI now renders and verifies the\n  cask on the self-hosted runner, which never receives the tap token; a hosted Linux job checks\n  the handed-off bytes, publishes them and compares the read-back.\n

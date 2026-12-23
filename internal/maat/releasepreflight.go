@@ -116,6 +116,8 @@ var releaseContractRequirements = []releaseContractRequirement{
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 			`      - name: Verify cask attempt commit is on main
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
+			`      - name: Verify cask publish commit is on main
+        run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 			`      - name: Verify npm attempt commit is on main
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"`,
 		},
@@ -162,6 +164,9 @@ var releaseContractRequirements = []releaseContractRequirement{
 			`CLI="$(python3 -B scripts/prepare-cask-cli.py`,
 			`"${PANTHEON_CASK_CLI:?}" cask-release render`,
 			`"${PANTHEON_CASK_CLI:?}" cask-release verify`,
+			`echo "${CASK_SHA256}  sirsi-pantheon.rb" | sha256sum --check --strict`,
+			`[[ "$RECORDS" == "  version \"${VERSION}\""$'\n'"  sha256 \"${SHA256}\"" ]] ||`,
+			`cmp sirsi-pantheon.rb published-cask.rb`,
 		},
 		Hint: "Restore same-run custody and the verified bundled CLI for Cask render and readback, then re-run this source preflight.",
 	},

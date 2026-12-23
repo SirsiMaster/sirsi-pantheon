@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -40,6 +41,59 @@ class ReleaseAdmissionContract(unittest.TestCase):
             self.assertIn('launchctl print', signer)
             self.assertLess(source.index('      - name: ' + name),
                             source.index('      - name: Reserve exact source-bound release draft'))
+
+    def _assert_tap_token_stays_hosted(self, source):
+        head, jobs = source.split('\njobs:\n', 1)
+        self.assertNotIn('HOMEBREW_TAP_TOKEN', head)
+        holders = [block for block in re.split(r'(?m)^(?=  [A-Za-z0-9_-]+:$)', jobs)
+                   if 'HOMEBREW_TAP_TOKEN }}' in block]
+        self.assertEqual(len(holders), 1)
+        self.assertEqual(re.findall(r'(?m)^    runs-on:.*$', holders[0]), ['    runs-on: ubuntu-latest'])
+        for wholesale in ('secrets: inherit', 'toJSON(secrets', 'secrets['):
+            self.assertNotIn(wholesale, source)
+
+    def test_tap_token_never_reaches_a_self_hosted_job(self):
+        source = (ROOT / '.github/workflows/release.yml').read_text()
+        self._assert_tap_token_stays_hosted(source)
+        for mutant in (
+            source.replace('runs-on: ubuntu-latest\n    needs: prepare-cask',
+                           'runs-on: [self-hosted, macOS, ARM64, m1]\n    needs: prepare-cask'),
+            source.replace('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          TAG_NAME',
+                           'GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}\n          TAG_NAME'),
+        ):
+            self.assertNotEqual(mutant, source)
+            with self.assertRaises(AssertionError):
+                self._assert_tap_token_stays_hosted(mutant)
+
+    def test_publish_job_refuses_unexpected_cask_bytes(self):
+        source = (ROOT / '.github/workflows/release.yml').read_text()
+        block = source.split('      - name: Verify the handed-off cask bytes', 1)[1].split('      - name:', 1)[0]
+        shell = textwrap.dedent(block.split('        run: |\n', 1)[1])
+        dmg = 'a' * 64
+        good = f'cask "sirsi-pantheon" do\n  version "1.2.3"\n  sha256 "{dmg}"\nend\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Linux sha256sum stand-in so the fixture also runs on a bare Mac.
+            shim = root / 'sha256sum'
+            shim.write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+            shim.chmod(0o700)
+
+            def run(body, **changes):
+                (root / 'sirsi-pantheon.rb').write_text(body)
+                env = dict(PATH=directory + ':/usr/bin:/bin', GITHUB_REF_NAME='v1.2.3', VERSION='1.2.3',
+                           SHA256=dmg, CASK_SHA256=hashlib.sha256(body.encode()).hexdigest())
+                env.update(changes)
+                return subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell], cwd=root, env=env,
+                                      capture_output=True, text=True, timeout=10).returncode
+
+            self.assertEqual(run(good), 0)
+            self.assertNotEqual(run(good, CASK_SHA256='b' * 64), 0)
+            self.assertNotEqual(run(good, SHA256='b' * 64), 0)
+            self.assertNotEqual(run(good, VERSION='1.2.4'), 0)
+            self.assertNotEqual(run(good, GITHUB_REF_NAME='v1.2.4'), 0)
+            self.assertNotEqual(run(good.replace('"1.2.3"', '"9.9.9"')), 0)
+            self.assertNotEqual(run(good + '  version "9.9.9"\n'), 0)
+            self.assertNotEqual(run(good + '  sha256 :no_check\n'), 0)
 
     def test_private_modcache_is_release_only_and_checked_before_reservation(self):
         source = (ROOT / '.github/workflows/release.yml').read_text()

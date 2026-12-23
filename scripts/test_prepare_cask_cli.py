@@ -148,13 +148,16 @@ class PrepareCaskCLITest(unittest.TestCase):
 
     def test_workflow_keeps_same_run_custody_and_all_three_cask_checks(self):
         workflow = (SCRIPT.parent.parent / '.github/workflows/release.yml').read_text()
-        section = workflow.split('  bump-cask:', 1)[1].split('  publish-npm:', 1)[0]
-        self.assertIn('name: pantheon-release-custody-${{ github.run_id }}', section)
-        self.assertIn('scripts/prepare-cask-cli.py', section)
-        self.assertEqual(section.count('cask-release render'), 1)
-        self.assertEqual(section.count('cask-release verify'), 2)
-        self.assertNotIn('go run ./cmd/sirsi cask-release', section)
-
+        prepare = workflow.split('  prepare-cask:', 1)[1].split('  bump-cask:', 1)[0]
+        publish = workflow.split('  bump-cask:', 1)[1].split('  publish-npm:', 1)[0]
+        self.assertIn('name: pantheon-release-custody-${{ github.run_id }}', prepare)
+        self.assertIn('scripts/prepare-cask-cli.py', prepare)
+        self.assertEqual(prepare.count('cask-release render'), 1)
+        self.assertEqual(prepare.count('cask-release verify'), 1)
+        # Third check: the tap read-back must equal the CLI-verified bytes.
+        self.assertEqual(publish.count('cmp sirsi-pantheon.rb published-cask.rb'), 1)
+        self.assertLess(publish.index('-X PUT'), publish.index('cmp sirsi-pantheon.rb published-cask.rb'))
+        self.assertNotIn('go run ./cmd/sirsi cask-release', prepare + publish)
 
 if __name__ == '__main__':
     unittest.main()
