@@ -872,6 +872,9 @@ final class SirsiEngine: ObservableObject {
 
     // ── Router board (fabric liveness) ───────────────────────────────────────
     @Published var routerBoard: RouterBoard?
+    // ponytail: in memory only, so an app restart forgets these and offers Send
+    // again; persist them if that ever bites.
+    @Published private(set) var ownerOutcomes: [String: OwnerActionOutcome] = [:]
     @Published var routerLoading = false
     @Published var routerReadAt: Date?
     @Published var routerReadError: String?
@@ -1213,12 +1216,12 @@ final class SirsiEngine: ObservableObject {
 
     // Owner items take `router dismiss --agent owner`: the router refuses
     // `close` and `respond` on anything addressed to the owner.
-    func closeOwnerItem(id: String, note: String,
-                        after previous: OwnerActionOutcome? = nil) async -> OwnerActionOutcome {
+    func closeOwnerItem(id: String, note: String) async -> OwnerActionOutcome {
         busy = true; defer { busy = false }
         let receipt = await Self.runCaptured(args: Self.dismissArgs(
             id: id, result: note.isEmpty ? "Handled by owner via menubar." : note))
-        let outcome = Self.closeOutcome(receipt, after: previous)
+        let outcome = Self.closeOutcome(receipt, after: ownerOutcomes[id])
+        remember(outcome, for: id)
         recordActivity(title: outcome.state == .done ? "Owner action — mark handled" : "Owner action — mark handled failed",
                        command: "router dismiss \(id)", result: outcome.record)
         await loadRouterBoard()
@@ -1233,6 +1236,7 @@ final class SirsiEngine: ObservableObject {
         let outcome = await Self.sendOwnerDecision(id: id, from: item?.from, title: item?.title, text: text) {
             await Self.runCaptured(args: $0)
         }
+        remember(outcome, for: id)
         let title: String
         switch outcome.state {
         case .done, .sentButOpen: title = "Owner action — decision sent"
@@ -1242,6 +1246,16 @@ final class SirsiEngine: ObservableObject {
         recordActivity(title: title, command: "send + dismiss \(id)", result: outcome.record)
         await loadRouterBoard()
         return outcome
+    }
+
+    // Outcomes that must survive leaving the screen, so Back cannot re-offer a
+    // send that may already have gone out.
+    func remember(_ outcome: OwnerActionOutcome, for id: String) {
+        switch outcome.state {
+        case .sentButOpen, .unconfirmed: ownerOutcomes[id] = outcome
+        case .done: ownerOutcomes[id] = nil
+        case .failed, .closeFailed: break
+        }
     }
 
     static func closeOutcome(_ receipt: CommandExecution,

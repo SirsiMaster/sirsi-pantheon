@@ -2257,6 +2257,12 @@ struct RaHandoffView: View {
     @State private var instructions = ""
     @State private var result: SirsiEngine.FabricHandoffOutcome?
     @State private var sending = false
+    // Sends that may have arrived: the same words to the same lane stay locked.
+    @State private var unconfirmed: Set<[String]> = []
+
+    static func sendKey(_ recipient: String, _ title: String, _ instructions: String) -> [String] {
+        [recipient, title, instructions].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
 
     private var knownRecipients: [String] {
         let pending = engine.routerBoard?.pendingByAgent?.keys.map { $0 } ?? []
@@ -2268,6 +2274,7 @@ struct RaHandoffView: View {
         !recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !unconfirmed.contains(Self.sendKey(recipient, title, instructions)) &&
             !sending
     }
 
@@ -2358,8 +2365,10 @@ struct RaHandoffView: View {
             Divider()
             Button {
                 sending = true
+                let key = Self.sendKey(recipient, title, instructions)
                 Task {
                     result = await engine.sendFabricWork(to: recipient, title: title, type: kind, instructions: instructions)
+                    if result?.unconfirmed == true { unconfirmed.insert(key) }
                     sending = false
                 }
             } label: {
@@ -5482,7 +5491,11 @@ struct OwnerActionView: View {
     @State private var loading = true
     @State private var confirmClose = false
     @State private var decision = ""
-    @State private var outcome: OwnerActionOutcome?
+    // Only what may be forgotten on Back; the rest lives in the engine.
+    @State private var passing: OwnerActionOutcome?
+
+    var outcome: OwnerActionOutcome? { engine.ownerOutcomes[itemID] ?? passing }
+    var offersSend: Bool { outcome?.allowsSend ?? true }
 
     private var meta: OwnerGated? { engine.ownerGatedItems.first { $0.id == itemID } }
 
@@ -5504,7 +5517,7 @@ struct OwnerActionView: View {
         }
         .confirmationDialog("\(closeTitle ?? "Mark handled")?", isPresented: $confirmClose, titleVisibility: .visible) {
             Button(closeTitle ?? "Mark handled", role: .destructive) {
-                Task { outcome = await engine.closeOwnerItem(id: itemID, note: "", after: outcome) }
+                Task { passing = await engine.closeOwnerItem(id: itemID, note: "") }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -5553,19 +5566,19 @@ struct OwnerActionView: View {
         }.padding(14)
     }
 
-    private var closeTitle: String? {
+    var closeTitle: String? {
         guard let outcome else { return "Mark handled" }
         return outcome.closeTitle
     }
 
     @ViewBuilder private var levers: some View {
         VStack(spacing: 8) {
-            if meta?.type == "decision" && (outcome?.allowsSend ?? true) {
+            if meta?.type == "decision" && offersSend {
                 HStack(spacing: 8) {
                     TextField("Your decision…", text: $decision)
                         .textFieldStyle(.roundedBorder).sirsiFont(.caption)
                     Button("Send") {
-                        Task { outcome = await engine.replyOwnerDecision(id: itemID, text: decision) }
+                        Task { passing = await engine.replyOwnerDecision(id: itemID, text: decision) }
                     }
                     .disabled(decision.trimmingCharacters(in: .whitespaces).isEmpty || engine.busy)
                 }

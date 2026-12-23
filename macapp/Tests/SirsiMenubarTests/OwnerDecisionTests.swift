@@ -44,6 +44,30 @@ final class OwnerDecisionTests: XCTestCase {
         XCTAssertEqual(Set(Notice.Kind.allCases.map(\.spokenLabel)).count, 4)
     }
 
+    // A newly built view is what the owner gets after Back.
+    @MainActor func testReopenedItemRemembersWhatWentOut() {
+        let engine = SirsiEngine()
+        engine.remember(OwnerActionOutcome(state: .unconfirmed, text: "u"), for: "lost")
+        engine.remember(OwnerActionOutcome(state: .sentButOpen, text: "s"), for: "open")
+        let lost = OwnerActionView(engine: engine, itemID: "lost")
+        XCTAssertFalse(lost.offersSend)
+        XCTAssertNil(lost.closeTitle)
+        let open = OwnerActionView(engine: engine, itemID: "open")
+        XCTAssertFalse(open.offersSend)
+        XCTAssertEqual(open.closeTitle, "Close this item")
+        engine.remember(SirsiEngine.closeOutcome(exit(0), after: engine.ownerOutcomes["open"]), for: "open")
+        XCTAssertNil(engine.ownerOutcomes["open"])
+        engine.remember(OwnerActionOutcome(state: .failed, text: "f"), for: "fresh")
+        XCTAssertNil(engine.ownerOutcomes["fresh"])
+    }
+
+    @MainActor func testUnconfirmedHandoffStaysLockedUntilEdited() {
+        let locked: Set<[String]> = [RaHandoffView.sendKey("ra", "Title", "Do it")]
+        XCTAssertTrue(locked.contains(RaHandoffView.sendKey(" ra ", "Title", "Do it\n")))
+        XCTAssertFalse(locked.contains(RaHandoffView.sendKey("ra", "Title", "Do it now")))
+        XCTAssertFalse(locked.contains(RaHandoffView.sendKey("horus", "Title", "Do it")))
+    }
+
     @MainActor func testSendThenDismissAsOwner() async {
         let (outcome, calls, bodies) = await reply(from: "ra", [exit(0), exit(0)])
         XCTAssertEqual(outcome.state, .done)
