@@ -1,0 +1,1 @@
+- `sirsi setup` no longer says "Pantheon is ready". It now says what it checked: the tools Pantheon needs are installed and it could read a protected folder. If it cannot, it says Full Disk Access is the usual reason and how to turn it on. `sirsi setup --json` adds `readiness_scope`; `ready` is unchanged. Refs: PANTHEON_RULES.md.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -161,6 +162,17 @@ type depStatusJSON struct {
 	InstallCmd  string `json:"install_cmd"`
 }
 
+func setupReadinessScope(platform string) string {
+	if platform == "darwin" {
+		return "checks that the required commands are installed and that one protected folder can be read (not a full permission check)"
+	}
+	return "checks that the required commands are installed"
+}
+
+func setupReady(missingRequired int, fullDiskAccess bool) bool {
+	return missingRequired == 0 && fullDiskAccess
+}
+
 type setupJSONReport struct {
 	Platform        string                     `json:"platform"`
 	Dependencies    []depStatusJSON            `json:"dependencies"`
@@ -171,6 +183,7 @@ type setupJSONReport struct {
 	SupervisorOK    bool                       `json:"supervisor_installed"`
 	BinaryPath      string                     `json:"binary_path"`
 	Ready           bool                       `json:"ready"`
+	ReadinessScope  string                     `json:"readiness_scope"`
 }
 
 func runSetup(_ *cobra.Command, _ []string) error {
@@ -301,9 +314,9 @@ func runSetup(_ *cobra.Command, _ []string) error {
 
 	fdaOK := setup.FullDiskAccessGranted()
 	if fdaOK {
-		output.Success("  Full Disk Access: granted.")
+		output.Success("  Pantheon could read a protected folder.")
 	} else {
-		output.Warn("  Full Disk Access: not granted.")
+		output.Warn("  Pantheon could not read a protected folder. The usual reason is that Full Disk Access is off.")
 		fmt.Println("  Without it, scans hit a permission prompt for every protected folder.")
 		fmt.Println()
 		fmt.Println("  Add this binary to Full Disk Access:")
@@ -329,7 +342,7 @@ func runSetup(_ *cobra.Command, _ []string) error {
 				_, _ = reader.ReadString('\n')
 				if setup.FullDiskAccessGranted() {
 					fdaOK = true
-					output.Success("  Full Disk Access: granted.")
+					output.Success("  Pantheon could read a protected folder.")
 				} else {
 					output.Warn("  Still not detected — a terminal restart is sometimes required.")
 				}
@@ -409,19 +422,23 @@ func runSetup(_ *cobra.Command, _ []string) error {
 			missingRequired++
 		}
 	}
-	if missingRequired == 0 && fdaOK {
-		output.Success("  Pantheon is ready. Try:  sirsi scan")
-		return nil
+	printSetupSummary(missingRequired, fdaOK)
+	return nil
+}
+
+func printSetupSummary(missingRequired int, fdaOK bool) {
+	if setupReady(missingRequired, fdaOK) {
+		output.Success("  Setup checks passed: the tools Pantheon needs are installed and it could read a protected folder. Anything not installed is listed above. Next: sirsi scan")
+		return
 	}
 	output.Warn("  Setup incomplete:")
 	if missingRequired > 0 {
 		fmt.Printf("    • %d required dependency(ies) still missing\n", missingRequired)
 	}
 	if !fdaOK {
-		fmt.Println("    • Full Disk Access not yet granted")
+		fmt.Println("    • Pantheon could not read a protected folder (usually Full Disk Access is off; see Step 3 above)")
 	}
 	fmt.Println("  Re-run 'sirsi setup' after addressing the above.")
-	return nil
 }
 
 func runSetupJSON() error {
@@ -454,9 +471,13 @@ func runSetupJSON() error {
 			}
 		}
 	}
-	rep.Ready = rep.MissingRequired == 0 && rep.FullDiskAccess
+	return writeSetupJSON(os.Stdout, rep)
+}
 
-	enc := json.NewEncoder(os.Stdout)
+func writeSetupJSON(w io.Writer, rep setupJSONReport) error {
+	rep.Ready = setupReady(rep.MissingRequired, rep.FullDiskAccess)
+	rep.ReadinessScope = setupReadinessScope(rep.Platform)
+	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
 }
