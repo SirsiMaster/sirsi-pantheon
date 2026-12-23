@@ -25,9 +25,9 @@ func TestSetupJSONReadiness(t *testing.T) {
 			if err := json.Unmarshal(b.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			scope := "the required commands were found and one protected folder could be read (not a full permission check)"
+			scope := "checks that the required commands are installed and that one protected folder can be read (not a full permission check)"
 			if platform != "darwin" {
-				scope = "the required commands were found"
+				scope = "checks that the required commands are installed"
 			}
 			if got.Ready != tc.ready || got.ReadinessScope != scope {
 				t.Errorf("platform=%s missing=%d FDA=%t: %s", platform, tc.missing, tc.fda, b.String())

@@ -164,9 +164,9 @@ type depStatusJSON struct {
 
 func setupReadinessScope(platform string) string {
 	if platform == "darwin" {
-		return "the required commands were found and one protected folder could be read (not a full permission check)"
+		return "checks that the required commands are installed and that one protected folder can be read (not a full permission check)"
 	}
-	return "the required commands were found"
+	return "checks that the required commands are installed"
 }
 
 func setupReady(missingRequired int, fullDiskAccess bool) bool {
