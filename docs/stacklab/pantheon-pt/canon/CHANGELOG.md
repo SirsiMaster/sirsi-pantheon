@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-23 — v0.24.227 release candidate
+
+- The memory watcher no longer leaves a program frozen when it has to close it.
+- The dashboard and the memory watcher now restart themselves after an update.
+
 ## 2026-12-23 — v0.24.226 release candidate
 
 - The menu bar app is reopened only after a crash or an update restart: Quit and `sirsi menubar quarantine` now keep it closed. Re-run `sirsi setup` to update an existing login item.
