@@ -120,19 +120,23 @@ Shared residency requires a separate scoped store and consumer authority for eac
 
 ## One-lane pilot results (2026-12-20)
 
-The pass marks were written before the first run and were not changed afterwards. One headless lane was used. Its own wake loop kept running throughout, and the shared informer ran in the foreground for each test.
+The pass marks were written before the first run and were not changed afterwards. The plan also required that the hourly spawn ceiling never be exceeded and that no new router 5xx appear; neither was recorded, so neither is claimed here. The task-claim check was added after the first runs showed that workers had no thread ID. One headless lane was used. Its own wake loop kept running throughout, and the shared informer ran in the foreground.
+
+The run logs support the attestations, the dispatches, the consumer counts and the 42 s miss. The marker times, the claim result, the 36 s and the wrong-Mac refusal come from notes written during the test.
 
 | Check | Mark | Result |
 |---|---|---|
-| Lane-to-Mac pin attested by the service before any dispatch | within 60 s | passed in every run read |
-| Delivery marker after send, five timed runs on v0.24.208 and later | at most 5 s | 1.6, 2.7, 2.0, 3.9 and 2.1 s |
+| Lane-to-Mac pin attested by the service before any dispatch | within 60 s | passed in all eight saved run logs |
+| Delivery marker after the send command returned, five timed runs at least 10 minutes apart on v0.24.208 and later | at most 5 s | 1.6, 2.7, 2.0, 3.9 and 2.1 s |
 | Consumers for the lane at once | never two | one at most in every run |
-| Worker claims a real task under its own lane name and thread | works | passed on v0.24.208 |
+| Worker claims a scratch task under its own lane name and thread | works | passed on v0.24.208 |
 | Informer off | wake loop still delivers | delivered in 36 s |
 | Informer on a Mac the lane is not pinned to | refused, no dispatch | refused by the service, no worker started |
 
-One earlier run (v0.24.206) missed the 5 s mark: 42 s. The host-load gate held the dispatch at a load of 9.2 on 10 cores, and the wake loop waited for the same reason. That is the gate working as designed, but it is a miss against the mark: the 5 s figure holds only when the host accepts new work.
+One earlier run (v0.24.206) missed the 5 s mark: 42 s. The host-load gate held the informer's dispatch at a load of 9.2 on 10 cores. That is the gate working as designed, but it is a miss against the mark: the 5 s figure holds only when the host accepts new work.
 
-Faults the pilot found, all fixed: the idle poll outlasted the relay's header timeout (#1756), workers got no thread ID (#1760), workers inherited their launcher's agent name (#1763), and a finished worker's record kept holding its lane (#1765).
+Faults the pilot found, all fixed: the idle poll outlasted the relay's header timeout (#1756), workers got no thread ID (#1760), and workers inherited their launcher's agent name (#1763).
 
 What this does not show: behaviour over 24 hours, more than one lane, or lanes that are read by an attended session. The informer is not installed as a resident service, no wake loop has been retired, and both need a separate owner decision. The 24-hour pilot required above is still open.
+
+The informer borrows the wake loop's thread ID, so it cannot yet serve this lane without that loop. The delivery marker was observed with the service's Rule of Ra in `log` mode, not `enforce`. The service now enforces lane pins (#1752) and `claude-nexus` remains opted in, which supersedes the 2026-12-19 note that no live lane sets `delivery.informer`.
