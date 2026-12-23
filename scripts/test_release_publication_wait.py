@@ -108,10 +108,11 @@ sys.exit(130 if present else 7)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('INSTALL_STARTED', result.stdout)
 
-    def run_wait(self, list_results):
+    def run_wait(self, list_results, rounds=3):
         source = Path(__file__).with_name("release-train.sh").read_text()
         block = source.split('RID=""\nobserve_release_run() {', 1)[1]
         block = 'RID=""\nobserve_release_run() {' + block.split('# BEGIN RELEASE CASK OBSERVATION', 1)[0]
+        helper = 'read_fails=0\nread_retry() {' + source.split('read_fails=0\nread_retry() {', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "list").write_text("\n".join(list_results) + "\n")
@@ -121,7 +122,7 @@ OBS_CANCELLED=0
 MERGED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 QUALIFIER="$(cat "$TEST_QUALIFIER")"
 die() { echo "STOP: $*" >&2; exit 1; }
-seq() { printf '1\n2\n3\n'; }
+seq() { local i; for ((i=1; i<=ROUNDS; i++)); do echo "$i"; done; }
 sleep() { :; }
 gh_timed() {
   [ "$1" = 30 ] && [ "$2" = api ] && [ "$3" = --hostname ] && [ "$4" = github.com ] &&
@@ -131,11 +132,11 @@ gh_timed() {
   file="$TEST_ROOT/list"
   value="$(head -n 1 "$file")"
   tail -n +2 "$file" > "$file.next"; mv "$file.next" "$file"
-  case "$value" in ERROR) return 3;; UNKNOWN) return 126;; CANCELLED) return 130;; esac
+  case "$value" in FAIL) return 125;; ERROR) return 3;; UNKNOWN) return 126;; CANCELLED) return 130;; esac
   OBS_RESPONSE="$value"
 }
-''' + block + '\necho "FINISHED:$RID"\n'
-            result = subprocess.run(["bash", "-c", script], env={"TEST_ROOT": directory, "TEST_QUALIFIER": str(Path(__file__).with_name('release-train-qualify.py').resolve())},
+''' + helper + block + '\necho "FINISHED:$RID"\n'
+            result = subprocess.run(["bash", "-c", script], env={"ROUNDS": str(rounds), "TEST_ROOT": directory, "TEST_QUALIFIER": str(Path(__file__).with_name('release-train-qualify.py').resolve())},
                                     text=True, capture_output=True, check=False)
             calls = root / 'calls'
             result.calls = len(calls.read_text()) if calls.exists() else 0
@@ -205,14 +206,47 @@ gh_timed() {
                 self.assertEqual(result.calls, 1)
                 self.assertIn('reconcile', result.stderr)
 
+    def test_failed_reads_retry_and_six_in_a_row_stop(self):
+        running = self.runs(self.run_entry())
+        done = self.runs(self.run_entry(status='completed', conclusion='success'))
+        # First line is discovery; the rest feed the long wait.
+        for results in (['FAIL', running, 'FAIL', done], [running, *['FAIL'] * 5, running, *['FAIL'] * 5, done]):
+            with self.subTest(results=len(results)):
+                result = self.run_wait(results, rounds=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('FINISHED:123', result.stdout)
+        result = self.run_wait([running, *['FAIL'] * 6, done], rounds=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.calls, 7)
+        self.assertIn('STOP: cannot read the release run from GitHub', result.stderr)
+        result = self.run_wait([*['FAIL'] * 6, running], rounds=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.calls, 6)
+        self.assertIn('STOP: cannot read the release run from GitHub', result.stderr)
+
+    def test_empty_reply_is_never_a_pass(self):
+        result = self.run_wait([self.runs(self.run_entry()), '', self.runs(self.run_entry())])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('FINISHED', result.stdout)
+
     def test_release_wait_outlasts_the_workflow_job_limits(self):
         import re
         train = Path(__file__).with_name("release-train.sh").read_text()
         workflow = (Path(__file__).parent.parent / ".github/workflows/release.yml").read_text()
         rounds = re.search(r"release_complete=0\n(?:#.*\n)*for _ in \$\(seq 1 (\d+)\); do", train)
-        limits = [int(m) for m in re.findall(r"(?m)^    timeout-minutes: (\d+)$", workflow)]
-        self.assertTrue(limits)
-        self.assertGreaterEqual(int(rounds.group(1)) * 10, sum(limits) * 60)
+        jobs = re.split(r"(?m)^  ([A-Za-z0-9_-]+):\n", workflow.split("\njobs:\n", 1)[1])
+        jobs = dict(zip(jobs[1::2], jobs[2::2]))
+        self.assertIn("bump-cask", jobs)
+
+        def path_minutes(name):
+            # Every job needs its own bound, or GitHub's 6-hour default applies.
+            limit = re.search(r"(?m)^    timeout-minutes: (\d+)$", jobs[name])
+            self.assertIsNotNone(limit, name)
+            needs = re.search(r"(?m)^    needs: (.+)$", jobs[name])
+            before = re.findall(r"[A-Za-z0-9_-]+", needs.group(1)) if needs else []
+            return int(limit.group(1)) + max(map(path_minutes, before), default=0)
+
+        self.assertGreaterEqual(int(rounds.group(1)) * 10, max(map(path_minutes, jobs)) * 60)
 
 
 if __name__ == "__main__":

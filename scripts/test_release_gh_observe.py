@@ -31,7 +31,10 @@ class BoundedGHTests(unittest.TestCase):
                 self.assertEqual(observer.observe(2, ['api']), (0, b'complete'))
             bad = self.script(directory, 'printf partial; exit 7')
             with mock.patch.object(observer, 'GH', bad):
-                self.assertEqual(observer.observe(2, ['api']), (126, b''))
+                # A cleaned-up gh failure has its own code: the release wait may repeat it.
+                self.assertEqual(observer.observe(2, ['api']), (125, b''))
+                with mock.patch.object(observer.os, 'killpg', side_effect=PermissionError):
+                    self.assertEqual(observer.observe(2, ['api']), (126, b''))
 
     def test_success_signals_group_with_redirected_stdout_descendant(self):
         with tempfile.TemporaryDirectory() as directory:

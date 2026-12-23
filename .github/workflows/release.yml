@@ -461,6 +461,7 @@ jobs:
     # bytes against this commit's renderer before and after publishing.
     runs-on: ubuntu-latest
     needs: prepare-cask
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -552,6 +553,7 @@ jobs:
     if: ${{ github.ref != 'refs/tags/v0.24.164' && github.ref != 'refs/tags/v0.24.165' }}
     runs-on: ubuntu-latest
     needs: release
+    timeout-minutes: 10
     # Non-fatal: thoth-init publishing 404'd (package not yet claimed / OIDC
     # trusted-publisher not configured), which failed the WHOLE release run and
     # masked the signed-DMG result. The npm tool is decoupled from the signed

@@ -465,7 +465,8 @@ class BindingTests(unittest.TestCase):
 
 class ShellIntegrationTests(unittest.TestCase):
     def run_sequence(self, checks, *, changed_head=False, changed_tree=False, statuses=None,
-                     workflows=None, mergeable="CLEAN", push=None):
+                     workflows=None, mergeable="CLEAN", push=None, fail=("", 0),
+                     empty="", merge_fails=False):
         source = HELPER.with_name("release-train.sh").read_text()
         # Execute exactly the bounded gate/merge/binding portion. Any source
         # change to its delimiters fails this test instead of broadening scope.
@@ -500,6 +501,12 @@ bash() {
   [ "$*" = "$ROOT/scripts/release-prime-modcache.sh $(printf 'c%.0s' {1..40})" ] || { echo "unexpected bash: $*" >&2; return 94; }
 }
 gh() {
+  # Injected faults: the first FAIL_COUNT calls matching FAIL_MATCH fail; EMPTY_MATCH replies nothing.
+  if [ -n "$FAIL_MATCH" ] && [[ "$*" == *$FAIL_MATCH* ]]; then
+    f=0; [ ! -f "$TEST_DIR/failed" ] || read -r f < "$TEST_DIR/failed"
+    if [ "$f" -lt "$FAIL_COUNT" ]; then echo "$((f+1))" > "$TEST_DIR/failed"; return 1; fi
+  fi
+  [ -z "$EMPTY_MATCH" ] || [[ "$*" != *$EMPTY_MATCH* ]] || return 0
   case "$*" in
     api*"/commits/cccccccccccccccccccccccccccccccccccccccc/check-runs"*) cat "$TEST_DIR/push-checks" ;;
     api*"/commits/cccccccccccccccccccccccccccccccccccccccc/status"*) cat "$TEST_DIR/push-statuses" ;;
@@ -530,7 +537,7 @@ gh() {
       case " $* " in *" --slurp "*) : ;; *) return 92 ;; esac
       case "$*" in *"event=push"*) : > "$TEST_DIR/push-phase"; cat "$TEST_DIR/push-workflows" ;; *) cat "$TEST_DIR/workflows" ;; esac ;;
     'pr merge synthetic --squash --match-head-commit '*)
-      printf '%s\n' "$*" >> "$TEST_DIR/merges" ;;
+      printf '%s\n' "$*" >> "$TEST_DIR/merges"; [ "$MERGE_FAILS" = 0 ] || return 1 ;;
     'pr view synthetic --json headRefOid -q .headRefOid')
       if [ "$CHANGED_HEAD" = 1 ]; then printf 'd%.0s' {1..40}; else printf '%s' "$REVIEWED_HEAD"; fi ;;
     'pr view synthetic --json mergeStateStatus -q .mergeStateStatus') printf '%s' "$MERGEABLE" ;;
@@ -551,12 +558,51 @@ git() {
             env = os.environ.copy()
             env.update(TEST_ROOT=str(HELPER.parent.parent), TEST_DIR=directory,
                        CHECK_COUNT=str(len(checks)), CHANGED_HEAD=str(int(changed_head)),
-                       CHANGED_TREE=str(int(changed_tree)), MERGEABLE=mergeable)
+                       CHANGED_TREE=str(int(changed_tree)), MERGEABLE=mergeable,
+                       FAIL_MATCH=fail[0], FAIL_COUNT=str(fail[1]), EMPTY_MATCH=empty,
+                       MERGE_FAILS=str(int(merge_fails)))
             result = subprocess.run(["/bin/bash", "-c", harness + segment + '\nprintf "BOUND\\n"\n'],
                                     env=env, text=True, capture_output=True, timeout=40)
             merges = (tmp / "merges").read_text().splitlines() if (tmp / "merges").exists() else []
             count = int((tmp / "count").read_text()) if (tmp / "count").exists() else 0
             return result, merges, count
+
+    PR_READS = ("event=pull_request", "a/check-runs", "a/status", "/runs/101/attempts")
+    MERGE_READS = ("event=push", "c/check-runs", "c/status")
+
+    def test_a_failed_read_retries_and_then_succeeds(self):
+        for read in self.PR_READS + self.MERGE_READS:
+            for times in (1, 5):
+                with self.subTest(read=read, times=times):
+                    result, merges, _ = self.run_sequence([check_pages(passing_gates())], fail=(read, times))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(merges), 1)
+                    self.assertIn("BOUND", result.stdout)
+
+    def test_six_failed_reads_in_a_row_stop_with_the_message(self):
+        messages = ("exact-commit workflow runs", "exact-commit check runs", "exact-commit statuses",
+                    "CI attempt jobs", "merge workflow runs", "merge check runs", "merge statuses")
+        for read, message in zip(self.PR_READS + self.MERGE_READS, messages):
+            with self.subTest(read=read):
+                result, merges, _ = self.run_sequence([check_pages(passing_gates())], fail=(read, 6))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("STOP: cannot read " + message, result.stderr)
+                self.assertEqual(len(merges), int(read in self.MERGE_READS))
+                self.assertNotIn("BOUND", result.stdout)
+
+    def test_empty_reply_is_never_a_pass(self):
+        for read in self.PR_READS + self.MERGE_READS:
+            with self.subTest(read=read):
+                result, merges, _ = self.run_sequence([check_pages(passing_gates())], empty=read)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(merges), int(read in self.MERGE_READS))
+                self.assertNotIn("BOUND", result.stdout)
+
+    def test_failed_merge_write_stops_at_once(self):
+        result, merges, _ = self.run_sequence([check_pages(passing_gates())], merge_fails=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(merges), 1)
+        self.assertIn("STOP: merge failed", result.stderr)
 
     def test_pending_then_success(self):
         pending = passing_gates()
