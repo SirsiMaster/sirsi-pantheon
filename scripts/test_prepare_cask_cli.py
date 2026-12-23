@@ -154,9 +154,11 @@ class PrepareCaskCLITest(unittest.TestCase):
         self.assertIn('scripts/prepare-cask-cli.py', prepare)
         self.assertEqual(prepare.count('cask-release render'), 1)
         self.assertEqual(prepare.count('cask-release verify'), 1)
-        # Third check: the tap read-back must equal the CLI-verified bytes.
-        self.assertEqual(publish.count('cmp sirsi-pantheon.rb published-cask.rb'), 1)
-        self.assertLess(publish.index('-X PUT'), publish.index('cmp sirsi-pantheon.rb published-cask.rb'))
+        # Hosted checks: exact bytes from source before the PUT and on read-back.
+        check = '"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" '
+        self.assertEqual(publish.count(check), 2)
+        self.assertLess(publish.index(check + 'sirsi-pantheon.rb'), publish.index('-X PUT'))
+        self.assertLess(publish.index('-X PUT'), publish.index(check + 'published-cask.rb'))
         self.assertNotIn('go run ./cmd/sirsi cask-release', prepare + publish)
 
 if __name__ == '__main__':

@@ -456,8 +456,9 @@ jobs:
 
   bump-cask:
     name: Publish canonical Homebrew Cask (DMG SHA256)
-    # Hosted, so the tap token never reaches a fleet Mac. It runs no Pantheon
-    # binary: it publishes only the bytes the signed CLI rendered and verified.
+    # Hosted, so the tap token never reaches a fleet Mac. It does not trust the
+    # prepare job: it hashes the public DMG itself and checks the exact cask
+    # bytes against this commit's renderer before and after publishing.
     runs-on: ubuntu-latest
     needs: prepare-cask
     permissions:
@@ -471,6 +472,25 @@ jobs:
       - name: Verify cask publish commit is on main
         run: bash scripts/check-release-main-ancestry.sh "$GITHUB_SHA"
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Built before any step holds the tap token. No private modules: the tool
+      # imports only the cask renderer and the standard library.
+      - name: Build the hosted cask check
+        env:
+          CGO_ENABLED: "0"
+          GOPROXY: "off"
+          GOFLAGS: -mod=readonly
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$(git rev-parse "${GITHUB_SHA}^{commit}")" ]] || { echo 'checkout commit mismatch' >&2; exit 1; }
+          go build -o "$RUNNER_TEMP/cask-check" ./tools/cask-check
+
       - name: Download the verified cask bytes
         uses: actions/download-artifact@v4
         with:
@@ -479,22 +499,36 @@ jobs:
       - name: Verify the handed-off cask bytes
         env:
           VERSION: ${{ needs.prepare-cask.outputs.version }}
-          SHA256: ${{ needs.prepare-cask.outputs.dmg_sha256 }}
           CASK_SHA256: ${{ needs.prepare-cask.outputs.cask_sha256 }}
         run: |
           set -euo pipefail
           [[ "$VERSION" == "${GITHUB_REF_NAME#v}" ]] || { echo 'cask version differs from tag' >&2; exit 1; }
-          [[ "$SHA256" =~ ^[0-9a-f]{64}$ && "$CASK_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'malformed cask digest' >&2; exit 1; }
+          [[ "$CASK_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'malformed cask digest' >&2; exit 1; }
           echo "${CASK_SHA256}  sirsi-pantheon.rb" | sha256sum --check --strict
-          RECORDS="$(grep -E '^[[:space:]]*(version|sha256)[[:space:]]' sirsi-pantheon.rb)"
-          [[ "$RECORDS" == "  version \"${VERSION}\""$'\n'"  sha256 \"${SHA256}\"" ]] || { echo 'cask version or DMG SHA256 mismatch' >&2; exit 1; }
+
+      - name: Verify the public DMG digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          SHA256: ${{ needs.prepare-cask.outputs.dmg_sha256 }}
+        run: |
+          set -euo pipefail
+          DMG="SirsiPantheon-${TAG_NAME#v}-arm64.dmg"
+          gh release download "$TAG_NAME" \
+            --repo SirsiMaster/sirsi-pantheon \
+            --pattern "$DMG" \
+            --dir "$RUNNER_TEMP/cask-dmg"
+          PUBLIC_SHA=$(sha256sum "$RUNNER_TEMP/cask-dmg/$DMG" | awk '{print $1}')
+          [[ "$PUBLIC_SHA" == "$SHA256" ]] || { echo 'public DMG differs from the prepared cask digest' >&2; exit 1; }
 
       - name: Publish and read back Casks/sirsi-pantheon.rb in homebrew-tools
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.prepare-cask.outputs.version }}
+          SHA256: ${{ needs.prepare-cask.outputs.dmg_sha256 }}
         run: |
           set -euo pipefail
+          "$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" sirsi-pantheon.rb
           CASK_PATH="Casks/sirsi-pantheon.rb"
           REPO="SirsiMaster/homebrew-tools"
 
@@ -509,8 +543,7 @@ jobs:
             -f sha="${BLOB_SHA}"
 
           gh api "repos/${REPO}/contents/${CASK_PATH}" --jq '.content' | base64 --decode > published-cask.rb
-          # Byte equality with the CLI-verified file is what cask-release verify checks.
-          cmp sirsi-pantheon.rb published-cask.rb
+          "$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" published-cask.rb
 
   publish-npm:
     name: Publish thoth-init to npm (OIDC)

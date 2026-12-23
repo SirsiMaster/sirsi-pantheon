@@ -198,7 +198,8 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// CLI. Pin the exact workflow and preparation helper; these source checks
 	// do not themselves prove signature validation or authorize publication.
 	// The cask split renders and verifies on the M1 without the tap token and
-	// publishes those digest-bound bytes from a hosted Linux job.
+	// publishes those digest-bound bytes from a hosted Linux job, which hashes
+	// the public DMG and re-verifies the exact bytes from source itself.
 	pinned := map[string]string{
 		// Candidate syntax/minimum is checked here; update_app_darwin.go
 		// independently checks direction against the observed installation.
@@ -213,7 +214,7 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 		// provenance review while the negative contract controls remain in force.
 		// The ancestry candidate adds a prerequisite workflow check and helper;
 		// pins attest reviewed source bytes, not execution or publication.
-		".github/workflows/release.yml":          "e190f6e9f077087ec918b04197082fff2c5fa34a663266050892c6db41f99f0f",
+		".github/workflows/release.yml":          "f97eba4eed638acb96ef91152dee6ac8894f7652865ba6b5a5ae7aa6bbcaf6fa",
 		"scripts/check-release-main-ancestry.sh": "01a2d82200fe53eaca3b3a75d08f0360473c6b9add55c718f2776441e4780663",
 		"scripts/prepare-cask-cli.py":            "b382069f39af94608b2d2e80d009eee50d31a43f8ea0fc2299f8a1cb98792418",
 		"scripts/release-custody.py":             "f60bd0824e5883ef2eeb41ee57965b06c85641b149cdcebf2e9c2f58da9dd4df",
@@ -290,8 +291,11 @@ func TestPreflightReleaseContractMissingControlsStillBlock(t *testing.T) {
 		{"cask-render", ".github/workflows/release.yml", `"${PANTHEON_CASK_CLI:?}" cask-release render`, "cask-custody-workflow"},
 		{"cask-verify", ".github/workflows/release.yml", `"${PANTHEON_CASK_CLI:?}" cask-release verify`, "cask-custody-workflow"},
 		{"cask-handoff-digest", ".github/workflows/release.yml", `echo "${CASK_SHA256}  sirsi-pantheon.rb" | sha256sum --check --strict`, "cask-custody-workflow"},
-		{"cask-handoff-records", ".github/workflows/release.yml", `[[ "$RECORDS" == "  version \"${VERSION}\""$'\n'"  sha256 \"${SHA256}\"" ]] ||`, "cask-custody-workflow"},
-		{"cask-readback", ".github/workflows/release.yml", `cmp sirsi-pantheon.rb published-cask.rb`, "cask-custody-workflow"},
+		{"cask-public-dmg-digest", ".github/workflows/release.yml", `[[ "$PUBLIC_SHA" == "$SHA256" ]] ||`, "cask-custody-workflow"},
+		{"cask-check-build", ".github/workflows/release.yml", `go build -o "$RUNNER_TEMP/cask-check" ./tools/cask-check`, "cask-custody-workflow"},
+		{"cask-before-publish", ".github/workflows/release.yml", `"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" sirsi-pantheon.rb`, "cask-custody-workflow"},
+		{"cask-readback", ".github/workflows/release.yml", `"$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" published-cask.rb`, "cask-custody-workflow"},
+		{"cask-hosted-verifier", "tools/cask-check/main.go", `caskrelease.Verify(raw, caskrelease.Input{Version: os.Args[1], DMGSHA256: os.Args[2]})`, "cask-hosted-verifier"},
 		{"custody-source-version", "scripts/prepare-cask-cli.py", `record.get('commit') != commit or record.get('version') != version`, "cask-custody-verification"},
 		{"custody-input-digest", "scripts/prepare-cask-cli.py", `custody.sha(regular(source / name)) != expected`, "cask-custody-verification"},
 		{"custody-public-dmg", "scripts/prepare-cask-cli.py", `custody.sha(regular(public_dmg)) != record['sha256'][names[0]]`, "cask-custody-verification"},
