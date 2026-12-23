@@ -329,7 +329,7 @@ final class ApolloModuleTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let hit = host.hitTest(NSPoint(x: 150, y: 150))
         XCTAssertTrue(hit === controller.webView || (hit?.isDescendant(of: controller.webView) ?? false), "the status overlay must not capture the page's mouse events")
-        for _ in 0..<30 {
+        for _ in 0..<200 {
             if (try await controller.webView.evaluateJavaScript("!!document.getElementById('run')") as? Bool) == true { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }

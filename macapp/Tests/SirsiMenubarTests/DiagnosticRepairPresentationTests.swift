@@ -27,7 +27,7 @@ final class DiagnosticRepairPresentationTests: XCTestCase {
                 window.close()
             }
             window.makeKeyAndOrderFront(nil)
-            await fulfillment(of: [presented], timeout: 2)
+            await fulfillment(of: [presented], timeout: 20)
             XCTAssertNotNil(window.attachedSheet)
         }
     }

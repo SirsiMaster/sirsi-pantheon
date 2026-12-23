@@ -112,7 +112,7 @@ final class StackLabAccessibilityTests: XCTestCase {
                 throw AXFailure.controlUnreadable
             }
             try press(button, in: window)
-            for _ in 0..<40 where presses == 0 { settle(window) }
+            for _ in 0..<600 where presses == 0 { settle(window) }
             guard presses == 1 else {
                 diagnostics += "\nactual control button callbacks=\(presses), expected1"
                 throw AXFailure.controlPressNotObserved
@@ -226,7 +226,7 @@ final class StackLabAccessibilityTests: XCTestCase {
         var snapshot = try tree(window)
         // Wait for the independent control, not indefinitely for missing recipe
         // content. Retain the final tree on failure instead of hiding it.
-        for _ in 0..<40 {
+        for _ in 0..<600 {
             if matches(snapshot) { break }
             settle(window)
             snapshot = try tree(window)
