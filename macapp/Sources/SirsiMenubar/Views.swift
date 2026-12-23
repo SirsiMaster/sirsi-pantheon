@@ -2349,11 +2349,7 @@ struct RaHandoffView: View {
                     }
 
                     if let result {
-                        Label(result.text, systemImage: result.succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .sirsiFont(.caption)
-                            .foregroundStyle(result.succeeded ? .green : .red)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        PlainNotice(notice: result.notice)
                     }
                 }
                 .padding(16)
@@ -3903,8 +3899,7 @@ struct GhostsView: View {
     @State private var loading = true
     @State private var cleaning = false
     @State private var confirmClean = false
-    @State private var toast: String?
-    @State private var toastOK = true
+    @State private var notice: Notice?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3957,13 +3952,9 @@ struct GhostsView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 60)
             }
-            if let toast {
+            if let notice {
                 Divider()
-                HStack(spacing: 6) {
-                    Image(systemName: toastOK ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(toastOK ? .green : .orange)
-                    Text(toast).sirsiFont(.caption); Spacer()
-                }.padding(.horizontal, 14).padding(.vertical, 8)
+                PlainNotice(notice: notice).padding(.horizontal, 14).padding(.vertical, 8)
             }
             // The lever the audit asked for: a SAFE clean (Go `ghosts clean` —
             // dry-run/trash-first/protected-aware). Only shown when there's
@@ -3994,10 +3985,10 @@ struct GhostsView: View {
     private func clean() async {
         cleaning = true
         let receipt = await SirsiEngine.runCaptured(args: ["ghosts", "clean", "--confirm", "--json"], timeout: 12)
-        let exited = SirsiEngine.commandSucceeded(receipt)
-        toastOK = exited && SirsiEngine.resultOK(receipt.stdout)
-        toast = exited ? SirsiEngine.summaryLine(receipt.stdout) : SirsiEngine.failureLine(receipt)
-        engine.recordActivity(title: "Clean ghost remnants", command: "ghosts clean --confirm", result: toast ?? "")
+        let done = SirsiEngine.cleanupNotice(receipt)
+        notice = done
+        engine.recordActivity(title: "Clean ghost remnants", command: "ghosts clean --confirm",
+                              result: [done.message, done.detail].compactMap { $0 }.joined(separator: " "))
         cleaning = false
         await load()
     }
@@ -5499,8 +5490,11 @@ struct OwnerActionView: View {
         VStack(spacing: 0) {
             BackBar(title: "Owner action")
             maybeScrollBody
-            Divider()
-            levers
+            // Unconfirmed has no buttons, so no empty footer either.
+            if outcome?.state != .unconfirmed {
+                Divider()
+                levers
+            }
         }
         .navigationTitle("Owner action")
         .task {
@@ -5508,13 +5502,15 @@ struct OwnerActionView: View {
             body_ = await SirsiEngine.ownerItemBody(id: itemID)
             loading = false
         }
-        .confirmationDialog("Mark this handled?", isPresented: $confirmClose, titleVisibility: .visible) {
-            Button("Mark handled", role: .destructive) {
-                Task { outcome = await engine.closeOwnerItem(id: itemID, note: "") }
+        .confirmationDialog("\(closeTitle ?? "Mark handled")?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button(closeTitle ?? "Mark handled", role: .destructive) {
+                Task { outcome = await engine.closeOwnerItem(id: itemID, note: "", after: outcome) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Closes the item in the Ra fabric. Do this after you've actually done what it asks.")
+            Text(outcome?.state == .sentButOpen
+                ? "Your answer was already sent. This only closes the item."
+                : "Closes the item in the Ra fabric. Do this after you've actually done what it asks.")
         }
     }
 
@@ -5545,16 +5541,7 @@ struct OwnerActionView: View {
                     }
                 }
             }
-            if let o = outcome {
-                let ok = o.state == .done
-                HStack(spacing: 6) {
-                    Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(ok ? Color.green : Color.orange)
-                    Text(o.text).sirsiFont(.caption).textSelection(.enabled)
-                }
-                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7).fill((ok ? Color.green : Color.orange).opacity(0.12)))
-            }
+            if let o = outcome { PlainNotice(notice: o.notice) }
             if loading {
                 HStack { Spacer(); ProgressView(); Spacer() }.padding(.top, 20)
             } else {
@@ -5566,9 +5553,14 @@ struct OwnerActionView: View {
         }.padding(14)
     }
 
+    private var closeTitle: String? {
+        guard let outcome else { return "Mark handled" }
+        return outcome.closeTitle
+    }
+
     @ViewBuilder private var levers: some View {
         VStack(spacing: 8) {
-            if meta?.type == "decision" && (outcome == nil || outcome?.state == .failed) {
+            if meta?.type == "decision" && (outcome?.allowsSend ?? true) {
                 HStack(spacing: 8) {
                     TextField("Your decision…", text: $decision)
                         .textFieldStyle(.roundedBorder).sirsiFont(.caption)
@@ -5579,11 +5571,11 @@ struct OwnerActionView: View {
                 }
             }
             HStack {
-                if outcome?.state != .done {
+                if let closeTitle {
                     Button { confirmClose = true } label: {
-                        Label("Mark handled", systemImage: "checkmark.circle")
+                        Label(closeTitle, systemImage: "checkmark.circle")
                     }.disabled(engine.busy)
-                } else {
+                } else if outcome?.state == .done {
                     Button { nav.pop() } label: { Label("Done", systemImage: "chevron.left") }
                 }
                 if engine.busy { ProgressView().controlSize(.small).padding(.leading, 4) }

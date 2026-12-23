@@ -398,9 +398,35 @@ struct OwnerGated: Decodable, Identifiable {
 
 // What happened to an owner action; `text` is what the owner reads.
 struct OwnerActionOutcome: Equatable {
-    enum State { case done, sentButOpen, unconfirmed, failed }
+    // failed: the answer was not sent. closeFailed: only the close was tried.
+    enum State { case done, sentButOpen, unconfirmed, failed, closeFailed }
     let state: State
     let text: String
+    var detail: String? = nil
+
+    var allowsSend: Bool { state == .failed || state == .closeFailed }
+
+    // The close button's name; nil hides it. Unconfirmed hides it because
+    // closing could drop an item whose answer never arrived.
+    var closeTitle: String? {
+        switch state {
+        case .done, .unconfirmed: nil
+        case .sentButOpen: "Close this item"
+        case .failed, .closeFailed: "Mark handled"
+        }
+    }
+
+    var notice: Notice {
+        let kind: Notice.Kind = switch state {
+        case .done: .done
+        case .sentButOpen: .sentButOpen
+        case .unconfirmed: .unknown
+        case .failed, .closeFailed: .failed
+        }
+        return Notice(kind: kind, message: text, detail: detail)
+    }
+
+    var record: String { [text, detail].compactMap { $0 }.joined(separator: " ") }
 }
 
 // MARK: - Fleet board (shared producer)
@@ -748,6 +774,12 @@ final class SirsiEngine: ObservableObject {
     struct FabricHandoffOutcome {
         let text: String
         let succeeded: Bool
+        var unconfirmed = false
+        var detail: String? = nil
+
+        var notice: Notice {
+            Notice(kind: succeeded ? .done : unconfirmed ? .unknown : .failed, message: text, detail: detail)
+        }
     }
 
     @Published var findings: [Finding] = []
@@ -1181,15 +1213,14 @@ final class SirsiEngine: ObservableObject {
 
     // Owner items take `router dismiss --agent owner`: the router refuses
     // `close` and `respond` on anything addressed to the owner.
-    func closeOwnerItem(id: String, note: String) async -> OwnerActionOutcome {
+    func closeOwnerItem(id: String, note: String,
+                        after previous: OwnerActionOutcome? = nil) async -> OwnerActionOutcome {
         busy = true; defer { busy = false }
         let receipt = await Self.runCaptured(args: Self.dismissArgs(
             id: id, result: note.isEmpty ? "Handled by owner via menubar." : note))
-        let outcome = Self.commandSucceeded(receipt)
-            ? OwnerActionOutcome(state: .done, text: "Marked handled.")
-            : OwnerActionOutcome(state: .failed, text: "Not marked handled: \(Self.failureLine(receipt))")
+        let outcome = Self.closeOutcome(receipt, after: previous)
         recordActivity(title: outcome.state == .done ? "Owner action — mark handled" : "Owner action — mark handled failed",
-                       command: "router dismiss \(id)", result: outcome.text)
+                       command: "router dismiss \(id)", result: outcome.record)
         await loadRouterBoard()
         return outcome
     }
@@ -1206,12 +1237,25 @@ final class SirsiEngine: ObservableObject {
         switch outcome.state {
         case .done, .sentButOpen: title = "Owner action — decision sent"
         case .unconfirmed: title = "Owner action — decision send unconfirmed"
-        case .failed: title = "Owner action — decision not sent"
+        case .failed, .closeFailed: title = "Owner action — decision not sent"
         }
-        recordActivity(title: title, command: "send + dismiss \(id)", result: outcome.text)
+        recordActivity(title: title, command: "send + dismiss \(id)", result: outcome.record)
         await loadRouterBoard()
         return outcome
     }
+
+    static func closeOutcome(_ receipt: CommandExecution,
+                             after previous: OwnerActionOutcome?) -> OwnerActionOutcome {
+        if commandSucceeded(receipt) { return OwnerActionOutcome(state: .done, text: "Marked handled.") }
+        // The answer already went out: keep saying so, and keep Send hidden.
+        if let previous, previous.state == .sentButOpen {
+            return OwnerActionOutcome(state: .sentButOpen, text: previous.text, detail: rawDetail(receipt))
+        }
+        return OwnerActionOutcome(state: .closeFailed, text: "This item could not be closed, so it still shows here.",
+                                  detail: rawDetail(receipt))
+    }
+
+    static let notSentText = "Your answer was not sent. Nothing changed, so you can try again."
 
     static func sendOwnerDecision(id: String, from: String?, title: String?, text: String,
                                   run: ([String]) async -> CommandExecution) async -> OwnerActionOutcome {
@@ -1221,29 +1265,30 @@ final class SirsiEngine: ObservableObject {
             if commandSucceeded(show) { sender = senderFromShow(show.stdout) }
         }
         guard !sender.isEmpty else {
-            return OwnerActionOutcome(state: .failed, text: "Not sent: could not tell which lane asked. Nothing was closed.")
+            return OwnerActionOutcome(state: .failed, text: notSentText, detail: "Could not tell which lane asked.")
         }
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("owner-decision-\(UUID().uuidString).md")
         do {
             try Data("Owner decision on item \(id):\n\n\(text)\n".utf8).write(to: file, options: .atomic)
         } catch {
-            return OwnerActionOutcome(state: .failed, text: "Not sent: couldn't prepare the reply (\(error.localizedDescription)). Nothing was closed.")
+            return OwnerActionOutcome(state: .failed, text: notSentText, detail: "Couldn't prepare the reply: \(error.localizedDescription)")
         }
         defer { try? FileManager.default.removeItem(at: file) }
 
         let sent = await run(["router", "send", "--from", "owner", "--to", sender, "--type", "decision",
                               "--title", "Owner decision: \(title ?? id)", "--instructions", "@\(file.path)"])
         guard commandSucceeded(sent) else {
-            let why = failureLine(sent)
             if mayHaveArrived(sent) {
-                return OwnerActionOutcome(state: .unconfirmed, text: "May have been sent to \(sender); check before sending again. The item is still open. \(why)")
+                return OwnerActionOutcome(state: .unconfirmed, text: "Your answer may not have arrived at \(sender). Ra can check.",
+                                          detail: rawDetail(sent))
             }
-            return OwnerActionOutcome(state: .failed, text: "Not sent: \(why) Nothing was closed.")
+            return OwnerActionOutcome(state: .failed, text: notSentText, detail: rawDetail(sent))
         }
         let closed = await run(dismissArgs(id: id, result: "@\(file.path)"))
         guard commandSucceeded(closed) else {
-            return OwnerActionOutcome(state: .sentButOpen, text: "Sent to \(sender), but the item is still open. Do not send it again. \(failureLine(closed))")
+            return OwnerActionOutcome(state: .sentButOpen, text: "Your answer was sent to \(sender). This item could not be closed, so it still shows here. You don't need to send it again.",
+                                      detail: rawDetail(closed))
         }
         return OwnerActionOutcome(state: .done, text: "Sent to \(sender) and closed.")
     }
@@ -1258,10 +1303,30 @@ final class SirsiEngine: ObservableObject {
         if commandSucceeded(receipt) {
             return FabricHandoffOutcome(text: firstMeaningful(stripANSI(receipt.stdout + receipt.stderr)), succeeded: true)
         }
-        let why = failureLine(receipt)
-        return FabricHandoffOutcome(text: mayHaveArrived(receipt)
-            ? "May have arrived at \(recipient); check before sending again. \(why)"
-            : "Not sent: \(why)", succeeded: false)
+        let unconfirmed = mayHaveArrived(receipt)
+        return FabricHandoffOutcome(text: unconfirmed
+            ? "Your work may not have arrived at \(recipient). Ra can check."
+            : handoffNotSentText, succeeded: false, unconfirmed: unconfirmed, detail: rawDetail(receipt))
+    }
+
+    static let handoffNotSentText = "Your work was not handed off. Nothing changed, so you can try again."
+
+    // Everything the command said, for "Details": no ANSI codes, no error glyph.
+    static func rawDetail(_ receipt: CommandExecution) -> String {
+        let raw = [receipt.issue, stripANSI(receipt.stderr + receipt.stdout)].compactMap { $0 }.joined(separator: "\n")
+        return String(raw.replacingOccurrences(of: "𓁵", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).prefix(1500))
+    }
+
+    static func cleanupNotice(_ receipt: CommandExecution) -> Notice {
+        if !receipt.complete {
+            return Notice(kind: .unknown, message: "The cleanup may not have finished. Ra can check.", detail: rawDetail(receipt))
+        }
+        if receipt.exitCode == 0 && resultOK(receipt.stdout) {
+            return Notice(kind: .done, message: summaryLine(receipt.stdout))
+        }
+        return Notice(kind: .failed, message: "The cleanup did not finish. The list shows what is still there.",
+                      detail: rawDetail(receipt))
     }
 
     static func dismissArgs(id: String, result: String) -> [String] {
@@ -1310,7 +1375,8 @@ final class SirsiEngine: ObservableObject {
         do {
             try Data(body.utf8).write(to: file, options: .atomic)
         } catch {
-            return FabricHandoffOutcome(text: "Couldn't prepare the handoff: \(error.localizedDescription)", succeeded: false)
+            return FabricHandoffOutcome(text: Self.handoffNotSentText, succeeded: false,
+                                        detail: "Couldn't prepare the handoff: \(error.localizedDescription)")
         }
         defer { try? FileManager.default.removeItem(at: file) }
 
