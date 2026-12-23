@@ -121,7 +121,7 @@ func TestApplyConsumerStall_EquivalentToFrozenInlineCode(t *testing.T) {
 				return killErr
 			}
 			noteIncompleteQueueRead(newRun2, s.lerr)
-			if msg := applyConsumerStall("wake-loop agent-x", newRun2, s.items, s.tl, s.lerr, 3, now, wakeLoopConsumerStall); msg != "" {
+			if msg := applyConsumerStall("wake-loop agent-x", newRun2, s.items, s.tl, s.lerr, 3, now, wakeLoopConsumerStall, nil); msg != "" {
 				newErr = msg
 			}
 			stallTerminateFn = terminateConsumer
@@ -154,7 +154,7 @@ func TestApplyConsumerStall_NilRunNeverKills(t *testing.T) {
 	called := false
 	stallTerminateFn = func(int, string, bool) error { called = true; return nil }
 	defer func() { stallTerminateFn = terminateConsumer }()
-	if msg := applyConsumerStall("x", nil, nil, TaskLoad{}, nil, 1, time.Now().Add(24*time.Hour), time.Nanosecond); msg != "" || called {
+	if msg := applyConsumerStall("x", nil, nil, TaskLoad{}, nil, 1, time.Now().Add(24*time.Hour), time.Nanosecond, nil); msg != "" || called {
 		t.Fatalf("nil run must be a no-op, got msg=%q called=%v", msg, called)
 	}
 }
@@ -179,7 +179,7 @@ func TestInformer_StalledConsumerIsKilled(t *testing.T) {
 			wakeLoopConsumerStall, consumerKillGrace = time.Minute, 100*time.Millisecond
 			defer func() { wakeLoopConsumerStall, consumerKillGrace, informerStallFn = oldStall, oldGrace, oldFn }()
 			if tc.disabled {
-				informerStallFn = func(string, *consumerRun, []work.Item, TaskLoad, error, int, time.Time, time.Duration) string {
+				informerStallFn = func(string, *consumerRun, []work.Item, TaskLoad, error, int, time.Time, time.Duration, func(time.Time) (time.Time, error)) string {
 					return ""
 				}
 			}
@@ -408,7 +408,7 @@ func TestStallPolicyIsShared(t *testing.T) {
 			t.Errorf("%s does not call %s", c.name, c.caller)
 			continue
 		}
-		if last, ok := call.Args[len(call.Args)-1].(*ast.Ident); !ok || last.Name != "wakeLoopConsumerStall" {
+		if last, ok := call.Args[len(call.Args)-2].(*ast.Ident); !ok || last.Name != "wakeLoopConsumerStall" {
 			t.Errorf("%s must pass wakeLoopConsumerStall as the threshold", c.name)
 		}
 		// Both callers forget the stall clock on an incomplete queue read.

@@ -35,6 +35,13 @@ func (b wakeLaneBinding) taskLoad(legacy func(string, string) (TaskLoad, error))
 	return taskLoadFromStore(b.store, b.thread.AgentID)
 }
 
+func (b wakeLaneBinding) lastRenewal(since time.Time) (time.Time, error) {
+	if b.store == nil {
+		return laneLeaseRenewal(b.root, b.thread.AgentID, since)
+	}
+	return leaseRenewalFromStore(b.store, b.thread.AgentID, since)
+}
+
 func (b wakeLaneBinding) attendedLive() bool {
 	if b.store == nil {
 		return getAttendedLiveFn()(b.root, b.thread.AgentID)

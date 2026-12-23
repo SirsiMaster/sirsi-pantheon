@@ -770,6 +770,7 @@ type consumerRun struct {
 	progressMark string
 	progressAt   time.Time
 	stalled      bool
+	renewedAt    time.Time // newest task-lease renewal that held off the stall kill
 
 	// acted latches once this run is seen making a durable router action: an item it
 	// could see closed or newly acknowledged, or a task lease claimed. Scoring counts it
@@ -827,6 +828,10 @@ func (r *consumerRun) observe(items []work.Item, tl TaskLoad) {
 // in the consumer's favor; replace with the ledger's last durable action per
 // consumer if arrivals ever mask a real stall.
 var wakeLoopConsumerStall = 30 * time.Minute
+
+// wakeLoopRenewalCap bounds how long task-lease renewals alone can hold off the
+// stall kill, counted from the last durable change.
+var wakeLoopRenewalCap = 2 * time.Hour
 
 // inboxMark fingerprints the open inbox: a change means a durable router action
 // landed (close removes an id, acknowledge stamps acked_at) or an item arrived.
@@ -1598,7 +1603,7 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 		// and assumes nothing about what the stale consumer did.
 		// The policy itself lives in applyConsumerStall (admission.go), shared with
 		// the informer.
-		if msg := applyConsumerStall("wake-loop "+agentID, run, items, tload, queueErr, shown, now, wakeLoopConsumerStall); msg != "" {
+		if msg := applyConsumerStall("wake-loop "+agentID, run, items, tload, queueErr, shown, now, wakeLoopConsumerStall, laneBinding.lastRenewal); msg != "" {
 			lastError = msg
 		}
 

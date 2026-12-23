@@ -263,11 +263,18 @@ func noteIncompleteQueueRead(run *consumerRun, queueErr error) {
 // depth. The kill carries the run's recorded start identity (run.startedAt), so
 // terminateConsumer refuses a pid that has since been reused.
 //
+// Task-lease renewals (renewed: the newest one at or after since, zero if none;
+// nil = none) show life, not work (ADR-057): one inside the threshold holds off
+// the kill, but only until wakeLoopRenewalCap after the last durable change.
+// They never touch progressMark or acted, so exit scoring does not see them. A
+// failed renewal read counts as none.
+//
 // It observes the run, so callers must not observe it again on the same pass.
 // Returns "" unless THIS call stalled the consumer. Never add a copy of this
 // logic to a caller — TestStallPolicyIsShared fails if one appears.
 func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tload TaskLoad,
-	queueErr error, shown int, now time.Time, threshold time.Duration) string {
+	queueErr error, shown int, now time.Time, threshold time.Duration,
+	renewed func(since time.Time) (time.Time, error)) string {
 	if run == nil || queueErr != nil || !run.running() {
 		return ""
 	}
@@ -276,7 +283,20 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 	switch {
 	case run.progressAt.IsZero() || mark != run.progressMark:
 		run.progressMark, run.progressAt = mark, now
-	case !run.stalled && now.Sub(run.progressAt) >= threshold:
+	case !run.stalled && now.Sub(run.progressAt) >= threshold &&
+		(now.Sub(run.renewedAt) >= threshold || now.Sub(run.progressAt) >= wakeLoopRenewalCap):
+		// Read only here, so a healthy consumer costs no extra store call.
+		if renewed != nil && now.Sub(run.progressAt) < wakeLoopRenewalCap {
+			at, err := renewed(now.Add(-threshold))
+			if err != nil {
+				log.Printf("%s: lease renewal read failed; stall rule applies: %v", prefix, err)
+			} else if !at.IsZero() {
+				run.renewedAt = at
+				log.Printf("%s: consumer pid %d kept: task lease renewed at %s, no other durable change since %s (limit %s)",
+					prefix, run.pid, at.Format(time.RFC3339), run.progressAt.UTC().Format(time.RFC3339), wakeLoopRenewalCap)
+				return ""
+			}
+		}
 		run.stalled = true
 		lastError := fmt.Sprintf("stale consumer pid %d terminated: no durable router action "+
 			"(claim/acknowledge/close) in %s at inbox depth %d", run.pid, now.Sub(run.progressAt).Round(time.Second), shown)

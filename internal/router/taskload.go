@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
@@ -56,6 +57,47 @@ func taskLoadFromStore(store routerstore.Store, agent string) (TaskLoad, error) 
 		return TaskLoad{}, fmt.Errorf("router: task load for %s: %w", agent, err)
 	}
 	return TaskLoad{Dispatchable: st.DispatchableLedgerTasks, Leased: st.LeasedLedgerTasks, Actionable: st.ActionableLedgerTasks, Parked: st.ParkedOpenItems}, nil
+}
+
+// laneLeaseRenewal is leaseRenewalFromStore over the durable store; zero when the
+// host is not cut over (no ledger, no leases).
+func laneLeaseRenewal(routerRoot, agent string, since time.Time) (time.Time, error) {
+	if !routercfg.StoreWake() {
+		return time.Time{}, nil
+	}
+	f, err := dispatch.OpenRoot(routerRoot)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("router: lease renewal: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return leaseRenewalFromStore(f.Store(), agent, since)
+}
+
+// leaseRenewalFromStore returns the newest time at or after since that a task of
+// agent's own ledger holding a live lease was written (a renewal stamps updated),
+// or zero. It uses calls the service already serves. A lease names the lane, not
+// the process, so another session of the same lane also counts.
+func leaseRenewalFromStore(store routerstore.Store, agent string, since time.Time) (time.Time, error) {
+	var last time.Time
+	tasks, err := store.ListTasks(agent)
+	if err != nil {
+		return last, fmt.Errorf("router: lease renewal for %s: %w", agent, err)
+	}
+	since = since.Truncate(time.Second) // updated has second precision
+	for _, t := range tasks {
+		at, perr := time.Parse(time.RFC3339, t.Updated)
+		if t.Status != "in-progress" || perr != nil || at.Before(since) || !at.After(last) {
+			continue
+		}
+		e, err := store.TaskEligibility(agent, t.TaskID)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("router: lease renewal for %s: %w", agent, err)
+		}
+		if e.LeaseHeld && !e.LeaseExpired {
+			last = at
+		}
+	}
+	return last, nil
 }
 
 // shownDepth is the inbox depth every log, heartbeat status and board reports.
