@@ -13,12 +13,21 @@
 
 GATE_OUT="${GATE_OUT:-$(mktemp -d)}"
 
+# Run a command without the hook's repository-local git variables. go (module
+# fetches) and tests run git on other repositories; an inherited GIT_DIR would
+# point that git at the pushed one. Subshell: the hook keeps its own.
+without_hook_git() (
+    names=$(git rev-parse --local-env-vars) || return 1
+    for name in $names; do unset "$name"; done
+    "$@"
+)
+
 gate_advise() {
     local step="$1" file="$2"
     [ "${MAAT_ADVISE:-}" = "off" ] && return 0
     [ -s "$file" ] || return 0
     local root; root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-    if ! (cd "$root" && go run ./cmd/maat-advise --step "$step" < "$file") 2>"$GATE_OUT/advise.err"; then
+    if ! (cd "$root" && without_hook_git go run ./cmd/maat-advise --step "$step" < "$file") 2>"$GATE_OUT/advise.err"; then
         echo "  𓆄 Ma'at: the advisor could not run ($(head -c 160 "$GATE_OUT/advise.err" | tr '\n' ' ')); read the failure above."
     fi
     return 0
@@ -44,7 +53,7 @@ build_rules_warn() {
     local root; root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
     if [ -z "$bin" ]; then
         bin="$GATE_OUT/sirsi-build-rules"
-        _br_timed "${MAAT_BUILD_RULES_BUILD_TIMEOUT:-25}" sh -c 'cd "$1" && go build -o "$2" ./cmd/sirsi' _ "$root" "$bin" >/dev/null 2>&1 || rc=$?
+        without_hook_git _br_timed "${MAAT_BUILD_RULES_BUILD_TIMEOUT:-25}" sh -c 'cd "$1" && go build -o "$2" ./cmd/sirsi' _ "$root" "$bin" >/dev/null 2>&1 || rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "  𓆄 build-rules: checker not built (status $rc); skipped, push unaffected"
             return 0
@@ -68,7 +77,7 @@ gate_show_failure() {
 gate_run() {
     local step="$1"; shift
     local log="$GATE_OUT/$step.log"
-    "$@" >"$log" 2>&1
+    without_hook_git "$@" >"$log" 2>&1
     local rc=$?
     # The command's own status, captured before anything else runs. (An `if cmd; then ..; fi`
     # with no else yields 0 when cmd fails, which would make every failing step look green.)

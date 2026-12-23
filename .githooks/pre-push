@@ -349,16 +349,13 @@ fi
 SCRUB_SIRSI=$(env | sed -n 's/^\(SIRSI_[A-Za-z0-9_]*\)=.*/-u \1/p' | tr '\n' ' ')
 
 run_git_isolated_tests() (
-    # Test fixtures create foreign repositories. Git documents clearing its
-    # repository-local hook environment before operating in another worktree.
-    # Keep this in a subshell: the hook itself still needs its original refs.
-    local name git_names
-    git_names=$(git rev-parse --local-env-vars) || return 1
-    for name in $git_names; do unset "$name"; done
+    # Test fixtures create foreign repositories: no hook git variables
+    # (without_hook_git, gate-advise.sh) and no SIRSI_* ones.
+    local name
     for name in $(compgen -e); do
         case "$name" in SIRSI_*) unset "$name" ;; esac
     done
-    "$@"
+    without_hook_git "$@"
 )
 
 if [ "$DEPTH" = "deep" ]; then
@@ -386,7 +383,7 @@ fi
 
 # ── 6. Ma'at — only on standard/deep ────────────────────────────────
 if [ "$DEPTH" = "standard" ] || [ "$DEPTH" = "deep" ]; then
-    go build -o ./sirsi ./cmd/sirsi/ 2>/dev/null
+    without_hook_git go build -o ./sirsi ./cmd/sirsi/ 2>/dev/null
     if [ -x "./sirsi" ]; then
         echo "  𓆄 Ma'at quality assessment..."
         gate_run maat-pulse ./sirsi maat pulse --skip-test || {
