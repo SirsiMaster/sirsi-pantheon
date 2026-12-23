@@ -5490,7 +5490,7 @@ struct OwnerActionView: View {
     @State private var loading = true
     @State private var confirmClose = false
     @State private var decision = ""
-    @State private var resultLine: String?
+    @State private var outcome: OwnerActionOutcome?
 
     private var meta: OwnerGated? { engine.ownerGatedItems.first { $0.id == itemID } }
 
@@ -5509,7 +5509,7 @@ struct OwnerActionView: View {
         }
         .confirmationDialog("Mark this handled?", isPresented: $confirmClose, titleVisibility: .visible) {
             Button("Mark handled", role: .destructive) {
-                Task { resultLine = await engine.closeOwnerItem(id: itemID, note: "") }
+                Task { outcome = await engine.closeOwnerItem(id: itemID, note: "") }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -5544,13 +5544,15 @@ struct OwnerActionView: View {
                     }
                 }
             }
-            if let r = resultLine {
+            if let o = outcome {
+                let ok = o.state == .done
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                    Text(r).sirsiFont(.caption)
+                    Image(systemName: ok ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(ok ? Color.green : Color.orange)
+                    Text(o.text).sirsiFont(.caption).textSelection(.enabled)
                 }
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.green.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 7).fill((ok ? Color.green : Color.orange).opacity(0.12)))
             }
             if loading {
                 HStack { Spacer(); ProgressView(); Spacer() }.padding(.top, 20)
@@ -5565,18 +5567,18 @@ struct OwnerActionView: View {
 
     @ViewBuilder private var levers: some View {
         VStack(spacing: 8) {
-            if meta?.type == "decision" && resultLine == nil {
+            if meta?.type == "decision" && (outcome == nil || outcome?.state == .failed) {
                 HStack(spacing: 8) {
                     TextField("Your decision…", text: $decision)
                         .textFieldStyle(.roundedBorder).sirsiFont(.caption)
                     Button("Send") {
-                        Task { resultLine = await engine.replyOwnerDecision(id: itemID, text: decision) }
+                        Task { outcome = await engine.replyOwnerDecision(id: itemID, text: decision) }
                     }
                     .disabled(decision.trimmingCharacters(in: .whitespaces).isEmpty || engine.busy)
                 }
             }
             HStack {
-                if resultLine == nil {
+                if outcome?.state != .done {
                     Button { confirmClose = true } label: {
                         Label("Mark handled", systemImage: "checkmark.circle")
                     }.disabled(engine.busy)

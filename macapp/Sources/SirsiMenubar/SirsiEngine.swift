@@ -396,6 +396,13 @@ struct OwnerGated: Decodable, Identifiable {
 }
 
 
+// What happened to an owner action; `text` is what the owner reads.
+struct OwnerActionOutcome: Equatable {
+    enum State { case done, sentButOpen, unconfirmed, failed }
+    let state: State
+    let text: String
+}
+
 // MARK: - Fleet board (shared producer)
 //
 // Decoded verbatim from `sirsi router fleet --json` — the SAME computation
@@ -1172,39 +1179,95 @@ final class SirsiEngine: ObservableObject {
         await run(args: ["router", "show", id], stdin: nil)
     }
 
-    // closeOwnerItem marks the item handled: `sirsi router close <id> --result @f`.
-    func closeOwnerItem(id: String, note: String) async -> String {
+    // Owner items take `router dismiss --agent owner`: the router refuses
+    // `close` and `respond` on anything addressed to the owner.
+    func closeOwnerItem(id: String, note: String) async -> OwnerActionOutcome {
         busy = true; defer { busy = false }
-        let out = await Self.run(args: ["router", "close", id, "--result",
-                                        note.isEmpty ? "Handled by owner via menubar." : note],
-                                 stdin: nil)
-        let line = Self.firstMeaningful(out)
-        recordActivity(title: "Owner action — mark handled", command: "router close \(id)", result: line)
+        let receipt = await Self.runCaptured(args: Self.dismissArgs(
+            id: id, result: note.isEmpty ? "Handled by owner via menubar." : note))
+        let outcome = Self.commandSucceeded(receipt)
+            ? OwnerActionOutcome(state: .done, text: "Marked handled.")
+            : OwnerActionOutcome(state: .failed, text: "Not marked handled: \(Self.failureLine(receipt))")
+        recordActivity(title: outcome.state == .done ? "Owner action — mark handled" : "Owner action — mark handled failed",
+                       command: "router dismiss \(id)", result: outcome.text)
         await loadRouterBoard()
-        return line
+        return outcome
     }
 
-    // replyOwnerDecision routes the owner's decision text BACK to the sender as
-    // fresh inbound (sirsi-respond.sh notifies; a bare close is only an audit
-    // trail the sender never sees).
-    func replyOwnerDecision(id: String, text: String) async -> String {
+    // dismiss only closes the owner's item, so the decision is first sent to
+    // the lane that asked, as fresh inbound that wakes it.
+    func replyOwnerDecision(id: String, text: String) async -> OwnerActionOutcome {
         busy = true; defer { busy = false }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let tmp = NSTemporaryDirectory() + "owner-decision-\(UUID().uuidString.prefix(8)).md"
-        try? text.write(toFile: tmp, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(atPath: tmp) }
-        let script = home + "/.local/bin/sirsi-respond.sh"
-        let out: String
-        if FileManager.default.isExecutableFile(atPath: script) {
-            out = await Self.runProgram(script, args: [id, tmp])
-        } else {
-            // Fallback: close with the decision as the result (audit-only).
-            out = await Self.run(args: ["router", "close", id, "--result", text], stdin: nil)
+        let item = ownerGatedItems.first { $0.id == id }
+        let outcome = await Self.sendOwnerDecision(id: id, from: item?.from, title: item?.title, text: text) {
+            await Self.runCaptured(args: $0)
         }
-        let line = Self.firstMeaningful(out)
-        recordActivity(title: "Owner action — decision sent", command: "respond \(id)", result: line)
+        let title: String
+        switch outcome.state {
+        case .done, .sentButOpen: title = "Owner action — decision sent"
+        case .unconfirmed: title = "Owner action — decision send unconfirmed"
+        case .failed: title = "Owner action — decision not sent"
+        }
+        recordActivity(title: title, command: "send + dismiss \(id)", result: outcome.text)
         await loadRouterBoard()
-        return line
+        return outcome
+    }
+
+    static func sendOwnerDecision(id: String, from: String?, title: String?, text: String,
+                                  run: ([String]) async -> CommandExecution) async -> OwnerActionOutcome {
+        var sender = (from ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if sender.isEmpty {
+            let show = await run(["router", "show", id])
+            if commandSucceeded(show) { sender = senderFromShow(show.stdout) }
+        }
+        guard !sender.isEmpty else {
+            return OwnerActionOutcome(state: .failed, text: "Not sent: could not tell which lane asked. Nothing was closed.")
+        }
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("owner-decision-\(UUID().uuidString).md")
+        do {
+            try Data("Owner decision on item \(id):\n\n\(text)\n".utf8).write(to: file, options: .atomic)
+        } catch {
+            return OwnerActionOutcome(state: .failed, text: "Not sent: couldn't prepare the reply (\(error.localizedDescription)). Nothing was closed.")
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        let sent = await run(["router", "send", "--from", "owner", "--to", sender, "--type", "decision",
+                              "--title", "Owner decision: \(title ?? id)", "--instructions", "@\(file.path)"])
+        guard commandSucceeded(sent) else {
+            let why = failureLine(sent)
+            // A cut-off, queued, or committed-then-errored send may still arrive.
+            if !sent.complete || why.contains("committed item") || why.contains("queued") {
+                return OwnerActionOutcome(state: .unconfirmed, text: "May have been sent to \(sender); check before sending again. The item is still open. \(why)")
+            }
+            return OwnerActionOutcome(state: .failed, text: "Not sent: \(why) Nothing was closed.")
+        }
+        let closed = await run(dismissArgs(id: id, result: "@\(file.path)"))
+        guard commandSucceeded(closed) else {
+            return OwnerActionOutcome(state: .sentButOpen, text: "Sent to \(sender), but the item is still open. Do not send it again. \(failureLine(closed))")
+        }
+        return OwnerActionOutcome(state: .done, text: "Sent to \(sender) and closed.")
+    }
+
+    static func dismissArgs(id: String, result: String) -> [String] {
+        ["router", "dismiss", id, "--agent", "owner", "--result", result]
+    }
+
+    // Exit status, not resultOK: the CLI's error line does not start with "error".
+    static func commandSucceeded(_ receipt: CommandExecution) -> Bool {
+        receipt.complete && receipt.exitCode == 0
+    }
+
+    static func failureLine(_ receipt: CommandExecution) -> String {
+        receipt.issue ?? firstMeaningful(stripANSI(receipt.stderr + receipt.stdout))
+    }
+
+    // The `from:` value in `router show` front matter, "" when unreadable.
+    static func senderFromShow(_ out: String) -> String {
+        let parts = out.components(separatedBy: "---\n")
+        guard parts.count > 2,
+              let line = parts[1].split(separator: "\n").first(where: { $0.hasPrefix("from:") }) else { return "" }
+        return line.dropFirst(5).trimmingCharacters(in: CharacterSet(charactersIn: " \"\r"))
     }
 
     // sendFabricWork is the menubar's native Ra handoff. The form owns the
@@ -1732,33 +1795,6 @@ final class SirsiEngine: ObservableObject {
         let receipt = await runCaptured(args: args, stdin: stdin)
         if !receipt.complete { return receipt.displayText }
         return stripANSI(receipt.stdout + receipt.stderr)
-    }
-
-    // runProgram runs an arbitrary local executable (e.g. sirsi-respond.sh)
-    // with the same $HOME cwd, output capture, and 30-second UI bound as run().
-    nonisolated static func runProgram(_ path: String, args: [String]) async -> String {
-        await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
-                p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-                p.executableURL = URL(fileURLWithPath: path)
-                p.arguments = args
-                let outPipe = Pipe()
-                p.standardOutput = outPipe
-                p.standardError = outPipe
-                do { try p.run() } catch {
-                    cont.resume(returning: "error: \(error.localizedDescription)")
-                    return
-                }
-                let deadline = DispatchTime.now() + .seconds(30)
-                let timeoutWork = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: deadline, execute: timeoutWork)
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                timeoutWork.cancel()
-                cont.resume(returning: stripANSI(String(data: data, encoding: .utf8) ?? ""))
-            }
-        }
     }
 
     // ── Local-LLM query (on-device, NEVER cloud) ─────────────────────────────
