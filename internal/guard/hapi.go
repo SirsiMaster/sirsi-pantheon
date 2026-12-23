@@ -47,6 +47,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/seba"
@@ -566,6 +567,29 @@ func (g *MemGovernor) resumeSuspended(pid int, p hapiGoverned) error {
 	return err
 }
 
+// Holding reports whether this governor has a process paused that it still has to resume.
+func (g *MemGovernor) Holding() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.suspended) > 0
+}
+
+// continuePaused lets a paused process run again just before it gets SIGTERM.
+// Continue first: on macOS a multithreaded program that catches SIGTERM does not
+// act on one sent while it was stopped, even once continued. It stays held, for
+// a later pass or a normal stop, unless it was continued or is gone.
+func (g *MemGovernor) continuePaused(pid int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, paused := g.suspended[pid]
+	if !paused {
+		return
+	}
+	if err := g.resumeSuspended(pid, p); err == nil || errors.Is(err, errHapiIncarnation) || errors.Is(err, syscall.ESRCH) {
+		delete(g.suspended, pid)
+	}
+}
+
 // GovernResult reports one governance pass — what was observed and what was done.
 type GovernResult struct {
 	Sample         MemSample     `json:"sample"`
@@ -657,10 +681,8 @@ func (g *MemGovernor) GovernOnce() (GovernResult, error) {
 	// compute (it consented; the host comes first). Never a non-governed process.
 	if tier >= TierEmergency {
 		for pid, p := range governed {
+			g.continuePaused(pid)
 			if getKillFn()(pid, p.Name, p.Start) == nil {
-				g.mu.Lock()
-				delete(g.suspended, pid)
-				g.mu.Unlock()
 				res.Actions = append(res.Actions, fmt.Sprintf("KILLED governed %s (pid %d) — emergency; free RAM critically low", p.Name, pid))
 				stele.Inscribe("hapi", stele.TypeGuardAlert, "", map[string]string{"action": "kill", "pid": strconv.Itoa(pid), "name": p.Name, "tier": tier.String()})
 			}
@@ -692,6 +714,12 @@ func (g *MemGovernor) Start(stop <-chan struct{}, onPass func(GovernResult)) {
 	t := time.NewTicker(g.Interval)
 	defer t.Stop()
 	pass := func() {
+		// A tick can win the select against a closed stop; never pause anything then.
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		res, err := g.GovernOnce()
 		if err != nil {
 			return

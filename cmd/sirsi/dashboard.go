@@ -125,18 +125,21 @@ func runDashboard(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	// Block until signal.
+	// Block until a signal, or until an update replaced this launchd job's executable.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
-
-	fmt.Println()
-	output.Info("Shutting down dashboard...")
-	cancelFabric()
-	_ = srv.Stop()
-	if nStore != nil {
-		nStore.Close()
-	}
+	ticker := time.NewTicker(selfRestartEvery)
+	defer ticker.Stop()
+	serveUntilStop(sigCh, ticker.C, srv.ActionRunning, selfReplaced(), func() {
+		fmt.Println()
+		output.Info("Shutting down dashboard...")
+		cancelFabric()
+		// Waits up to 5s for requests; open event streams end with the process.
+		_ = srv.Stop()
+		if nStore != nil {
+			nStore.Close()
+		}
+	})
 }
 
 // collectDashboardLedgerAgent is the library call behind `sirsi router ledger <agent> --json`.

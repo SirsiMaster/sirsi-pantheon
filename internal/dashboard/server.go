@@ -414,6 +414,9 @@ func (s *Server) Stop() error {
 	return err
 }
 
+// ActionRunning reports whether a command started from the dashboard is still running.
+func (s *Server) ActionRunning() bool { return s.runner != nil && s.runner.IsRunning() }
+
 // URL returns the dashboard base URL.
 func (s *Server) URL() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", s.cfg.Port)
