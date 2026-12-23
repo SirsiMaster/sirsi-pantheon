@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -1060,23 +1061,18 @@ func TestSuppressMenubarDown(t *testing.T) {
 // menubar-liveness-not-quarantine-aware: a menubar the owner deliberately
 // took offline (plist removed from LaunchAgents, same shape as gemma-broker
 // quarantine) must not page the owner every StartInterval about a state they
-// chose. probeMenubar's pgrep check is real (not injectable), so on a
-// machine where the SwiftUI menubar happens to be running this only exercises
-// the "running" branch, not the new suppress branch — either is a legitimate
-// OK result (never a finding either way); TestSuppressMenubarDown above
-// covers the suppress logic itself directly and unconditionally.
+// chose.
 func TestProbeMenubar_QuarantinedIsSuppressed(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("menubar probe is darwin-only")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	f := probeMenubar()
+	f := probeMenubarWith(func() bool { return false })
 	if !f.OK {
-		t.Errorf("probeMenubar() with no plist installed = %+v, want OK=true "+
-			"(deliberately quarantined, or the real menubar happens to be running)", f)
+		t.Errorf("probeMenubar() with no plist installed = %+v, want OK=true", f)
 	}
-	if f.Detail != "running" && f.Fixable {
+	if f.Fixable {
 		t.Errorf("probeMenubar() suppress branch = %+v, want Fixable=false", f)
 	}
 }
@@ -1108,15 +1104,29 @@ func TestProbeMenubar_QuarantineMarkerSuppressesEvenWithPlistPresent(t *testing.
 		t.Fatalf("write marker: %v", err)
 	}
 
-	f := probeMenubar()
-	if f.Detail == "running" {
-		t.Skip("the real menubar happens to be running on this machine — suppress branch not exercised")
-	}
+	f := probeMenubarWith(func() bool { return false })
 	if !f.OK {
 		t.Errorf("probeMenubar() with plist present + quarantine marker = %+v, want OK=true", f)
 	}
 	if f.Fixable {
 		t.Errorf("probeMenubar() quarantined = %+v, want Fixable=false", f)
+	}
+}
+
+func TestMenubarProcessPatternMatchesOnlyTheInstalledApp(t *testing.T) {
+	re := regexp.MustCompile(MenubarProcessPattern)
+	for command, want := range map[string]bool{
+		"/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar":                   true,
+		"/Users/x/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar --open x":  true,
+		"/Users/x/Applications/Sirsi Menubar.app/Contents/MacOS/SirsiMenubar":       true,
+		"/usr/bin/codesign /Applications/Pantheon.app/Contents/MacOS/sirsi-menubar": false,
+		"/Applications/Pantheon.app/Contents/MacOS/sirsi menubar quarantine":        false,
+		"/Applications/Pantheon.app/Contents/MacOS/sirsi-menubar-helper":            false,
+		"/tmp/build/Pantheon.app/Contents/MacOS/sirsi-menubar":                      false,
+	} {
+		if got := re.MatchString(command); got != want {
+			t.Errorf("match(%q) = %v, want %v", command, got, want)
+		}
 	}
 }
 

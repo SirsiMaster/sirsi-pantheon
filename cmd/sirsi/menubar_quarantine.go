@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,8 +27,9 @@ var menubarCmd = &cobra.Command{
 var menubarQuarantineCmd = &cobra.Command{
 	Use:   "quarantine",
 	Short: "Stop the menubar and tell liveness-watch to stand down",
-	Long: `Stops the SwiftUI menubar (if running) and writes the quarantine marker
-liveness-watch checks BEFORE alerting on a down menubar. Without this, "the
+	Long: `Writes the quarantine marker, then stops the menu bar app. The app
+leaves at once when it sees the marker, and liveness-watch checks it BEFORE
+alerting on a down menubar. Without this, "the
 menubar isn't running" has always meant "relaunch it" — there was no way to
 say "I stopped this on purpose."
 
@@ -51,10 +54,22 @@ func runMenubarQuarantine(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
 	}
-	// Best-effort graceful stop — quarantine is meaningful even if nothing is
-	// currently running, so a failed kill here is not fatal to writing the marker.
-	_ = exec.Command("pkill", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run()
+	return quarantineMenubar(cmd.OutOrStdout(), home, exitStatus, time.Sleep)
+}
 
+// exitStatus returns a command's exit status, or an error when it did not run.
+func exitStatus(name string, args ...string) (int, error) {
+	err := exec.Command(name, args...).Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), nil
+	}
+	return 0, err
+}
+
+// quarantineMenubar writes the marker before stopping anything: a relaunch
+// that follows the stop must already find it.
+func quarantineMenubar(out io.Writer, home string, run func(string, ...string) (int, error), sleep func(time.Duration)) error {
 	path := liveness.MenubarQuarantineMarkerPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
@@ -62,8 +77,32 @@ func runMenubarQuarantine(cmd *cobra.Command, _ []string) error {
 	if err := os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		return fmt.Errorf("menubar quarantine: %w", err)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Menubar quarantined. liveness-watch will not alert on it until `sirsi menubar unquarantine`.\n")
-	return nil
+	running := func() (bool, error) {
+		code, err := run("pgrep", "-f", liveness.MenubarProcessPattern)
+		if err == nil && code != 0 && code != 1 {
+			err = fmt.Errorf("pgrep exited %d", code)
+		}
+		return err == nil && code == 0, err
+	}
+	up, err := running()
+	if err != nil {
+		return fmt.Errorf("menubar quarantine: marker written, but could not tell whether the menu bar app is running: %w", err)
+	}
+	if !up {
+		fmt.Fprintln(out, "Menubar quarantined. It was not running.")
+		return nil
+	}
+	// The result is judged by what is still running, not by pkill's status.
+	_, _ = run("pkill", "-f", liveness.MenubarProcessPattern)
+	// A relaunched copy sees the marker and leaves by itself; give it time.
+	for range 20 {
+		if up, err = running(); err == nil && !up {
+			fmt.Fprintln(out, "Menubar quarantined and stopped.")
+			return nil
+		}
+		sleep(500 * time.Millisecond)
+	}
+	return errors.New("menubar quarantine: marker written, but could not stop the menu bar app; quit it from its menu")
 }
 
 func runMenubarUnquarantine(cmd *cobra.Command, _ []string) error {
@@ -75,6 +114,6 @@ func runMenubarUnquarantine(cmd *cobra.Command, _ []string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("menubar unquarantine: %w", err)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Quarantine cleared. liveness-watch will alert on its next tick if the menubar is down.\n")
+	fmt.Fprintf(cmd.OutOrStdout(), "Quarantine cleared. This did not start the menu bar app: open Pantheon, or let it start at your next login.\n")
 	return nil
 }

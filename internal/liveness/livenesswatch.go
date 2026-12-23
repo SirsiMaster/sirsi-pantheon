@@ -1041,19 +1041,29 @@ func suppressMenubarDown(processRunning, plistPresent bool) bool {
 	return !processRunning && !plistPresent
 }
 
-// probeMenubar checks the SwiftUI menubar is alive by its exact executable path
-// (never a bare "SirsiMenubar" that could match a build process).
+// MenubarProcessPattern is the pgrep/pkill -f pattern for the installed menu
+// bar app, current and earlier bundle. Anchored to the start of the command
+// line, so a tool that only names the executable never matches.
+const MenubarProcessPattern = `^(/Applications|/Users/[^/]+/Applications)/(Pantheon\.app/Contents/MacOS/sirsi-menubar|Sirsi Menubar\.app/Contents/MacOS/SirsiMenubar)( |$)`
+
+// probeMenubar checks the SwiftUI menubar is alive by its installed executable
+// path (never a bare "SirsiMenubar" that could match a build process).
 func probeMenubar() Finding {
+	return probeMenubarWith(func() bool {
+		return exec.Command("pgrep", "-f", MenubarProcessPattern).Run() == nil
+	})
+}
+
+func probeMenubarWith(isRunning func() bool) Finding {
 	f := Finding{Check: "menubar", Fixable: true,
 		Title: "liveness-watch: menubar not running",
-		Body: "The launchd liveness watch found no running SwiftUI menubar " +
-			"(Sirsi Menubar.app/Contents/MacOS/SirsiMenubar). Relaunch it: open the installed " +
-			"~/Applications/Sirsi Menubar.app (or rebuild via macapp/build-app.sh, then `open -n`)."}
+		Body: "The launchd liveness watch found no running SwiftUI menubar. " +
+			"Relaunch it: open the installed Pantheon app."}
 	if runtime.GOOS != "darwin" {
 		f.OK, f.Fixable, f.Detail = true, false, "not macOS"
 		return f
 	}
-	running := exec.Command("pgrep", "-f", "Sirsi Menubar.app/Contents/MacOS/SirsiMenubar").Run() == nil
+	running := isRunning()
 	if running {
 		f.OK, f.Detail = true, "running"
 		return f

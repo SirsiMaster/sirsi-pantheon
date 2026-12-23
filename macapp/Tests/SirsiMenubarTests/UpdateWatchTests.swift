@@ -57,6 +57,14 @@ final class UpdateWatchTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: flag.path))
     }
 
+    func testQuarantineMarkerMeansExitZero() throws {
+        XCTAssertNil(quarantineExitStatus(home: directory.path))
+        let state = directory.appendingPathComponent(".sirsi")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        try Data().write(to: state.appendingPathComponent("menubar-quarantine"))
+        XCTAssertEqual(quarantineExitStatus(home: directory.path), 0)
+    }
+
     func testQuietStartFlagIsConsumedAndExpires() throws {
         let flag = directory.appendingPathComponent("quiet")
         XCTAssertFalse(SelfRestart.startsQuietly(flag: flag))
