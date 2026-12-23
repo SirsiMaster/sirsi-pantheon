@@ -45,6 +45,11 @@ MainActor.assumeIsolated {
         // A snapshot-only flag with no `--snapshot` is a mistyped command, not a
         // request to open the surface. Launching here is what made the original
         // bug so hard to see: the app did something plausible instead of failing.
+        // Before anything is shown.
+        if let status = quarantineExitStatus(home: NSHomeDirectory()) {
+            FileHandle.standardError.write(Data("SirsiMenubar: quarantined; `sirsi menubar unquarantine` clears it\n".utf8))
+            exit(status)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         if case let .open(workspace) = command { delegate.initialWorkspace = workspace }

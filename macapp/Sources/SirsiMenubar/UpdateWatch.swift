@@ -72,6 +72,12 @@ enum SelfRestart {
     }
 }
 
+// The owner's `sirsi menubar quarantine`. Exit 0, so a job that restarts only
+// after a failure stays off.
+func quarantineExitStatus(home: String) -> Int32? {
+    FileManager.default.fileExists(atPath: home + "/.sirsi/menubar-quarantine") ? 0 : nil
+}
+
 // Any command this app started and has not reaped, whoever started it.
 func hasChildProcess() -> Bool {
     var pids = [pid_t](repeating: 0, count: 64)

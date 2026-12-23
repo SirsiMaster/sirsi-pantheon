@@ -1,5 +1,14 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-23 — v0.24.225 release candidate
+
+- After an update the menu bar app restarts itself
+- `sirsi menubar quarantine` now stops the installed menu bar app and says so only when it did; the app leaves at once while quarantined.
+- fix(menubar): a failed reply, handoff or cleanup now says what happened in one plain sentence, with the raw error under "Details".
+  "Not sent", "sent but still open" and "not confirmed" have their own icons; "Mark handled" is hidden while an answer is unconfirmed.
+  Leaving the screen no longer forgets that an answer went out, and an unconfirmed handoff cannot be resent unchanged.
+- Machine addresses are no longer in `machines.json`.
+
 ## 2026-12-23 — v0.24.224 release candidate
 
 - The machine registry now reads each Mac's addresses from the private `~/.sirsi/fleet-peers.json`

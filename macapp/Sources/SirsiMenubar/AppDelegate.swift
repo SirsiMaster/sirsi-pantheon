@@ -263,10 +263,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             && !NSApp.windows.contains { $0.contentView.map(holdsTypedText) ?? false }
             && !engine.busy && !engine.scanInProgress && !hasChildProcess()
             && engine.ownerOutcomes.isEmpty
-            && !FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.sirsi/menubar-quarantine")
     }
 
     @objc private func handleRefreshTimer(_ timer: Timer) {
+        // Asked to stop: leave now, busy or not.
+        if let status = quarantineExitStatus(home: NSHomeDirectory()) { exit(status) }
         // Before this tick starts its own reads, or it would never look idle.
         if updateWatch.shouldRestart(now: ExecutableIdentity(path: executablePath), idle: isIdle) {
             SelfRestart.perform(
