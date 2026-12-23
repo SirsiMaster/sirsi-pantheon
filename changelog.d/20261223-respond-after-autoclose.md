@@ -1,1 +1,0 @@
-- `sirsi router respond` on an item the router had auto-closed now records the real Result, with one line naming what auto-closed it; a second `respond` on it is refused. When an item was already closed by hand, `respond` says its first Result is kept. Recording the Result needs the router service updated; the new messages need the client updated. Refs: PANTHEON_RULES.md.

@@ -6,6 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.228] — 2026-12-23
+
+- `sirsi router respond` on an item the router had auto-closed now records the real Result, with one line naming what auto-closed it; a second `respond` on it is refused. When an item was already closed by hand, `respond` says its first Result is kept. Recording the Result needs the router service updated; the new messages need the client updated. Refs: PANTHEON_RULES.md.
+
+- **A release is no longer marked failed when the published Homebrew cask is read back too soon.** The
+  release now reads it again for up to a minute, and still fails if it never matches.
+
+- `sirsi setup` no longer says "Pantheon is ready". It now says what it checked: the tools Pantheon needs are installed and it could read a protected folder. If it cannot, it says Full Disk Access is the usual reason and how to turn it on. `sirsi setup --json` adds `readiness_scope`; `ready` is unchanged. Refs: PANTHEON_RULES.md.
+
 ## [0.24.227] — 2026-12-23
 
 - **The memory watcher no longer leaves a program frozen when it has to close it.** If it had paused
