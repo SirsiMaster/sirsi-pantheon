@@ -1,1 +1,1 @@
-- Clarify that `sirsi setup` readiness covers required commands found on PATH and, on macOS, one system TCC-directory read probe; expose the platform-specific scope in `setup --json` without changing `ready`. Refs: PANTHEON_RULES.md.
+- `sirsi setup` no longer says "Pantheon is ready". It now says what it checked: the tools Pantheon needs are installed and it could read a protected folder. If it cannot, it says Full Disk Access is the usual reason and how to turn it on. `sirsi setup --json` adds `readiness_scope`; `ready` is unchanged. Refs: PANTHEON_RULES.md.
