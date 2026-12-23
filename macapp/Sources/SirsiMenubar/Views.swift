@@ -3993,9 +3993,10 @@ struct GhostsView: View {
 
     private func clean() async {
         cleaning = true
-        let out = String(data: await SirsiEngine.runJSON(args: ["ghosts", "clean", "--confirm", "--json"]), encoding: .utf8) ?? ""
-        toastOK = SirsiEngine.resultOK(out)
-        toast = SirsiEngine.summaryLine(out)
+        let receipt = await SirsiEngine.runCaptured(args: ["ghosts", "clean", "--confirm", "--json"], timeout: 12)
+        let exited = SirsiEngine.commandSucceeded(receipt)
+        toastOK = exited && SirsiEngine.resultOK(receipt.stdout)
+        toast = exited ? SirsiEngine.summaryLine(receipt.stdout) : SirsiEngine.failureLine(receipt)
         engine.recordActivity(title: "Clean ghost remnants", command: "ghosts clean --confirm", result: toast ?? "")
         cleaning = false
         await load()

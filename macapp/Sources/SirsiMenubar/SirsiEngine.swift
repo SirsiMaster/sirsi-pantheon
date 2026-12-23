@@ -1236,8 +1236,7 @@ final class SirsiEngine: ObservableObject {
                               "--title", "Owner decision: \(title ?? id)", "--instructions", "@\(file.path)"])
         guard commandSucceeded(sent) else {
             let why = failureLine(sent)
-            // A cut-off, queued, or committed-then-errored send may still arrive.
-            if !sent.complete || why.contains("committed item") || why.contains("queued") {
+            if mayHaveArrived(sent) {
                 return OwnerActionOutcome(state: .unconfirmed, text: "May have been sent to \(sender); check before sending again. The item is still open. \(why)")
             }
             return OwnerActionOutcome(state: .failed, text: "Not sent: \(why) Nothing was closed.")
@@ -1247,6 +1246,22 @@ final class SirsiEngine: ObservableObject {
             return OwnerActionOutcome(state: .sentButOpen, text: "Sent to \(sender), but the item is still open. Do not send it again. \(failureLine(closed))")
         }
         return OwnerActionOutcome(state: .done, text: "Sent to \(sender) and closed.")
+    }
+
+    // A cut-off, queued, or committed-then-errored send may still arrive.
+    static func mayHaveArrived(_ receipt: CommandExecution) -> Bool {
+        let why = failureLine(receipt)
+        return !receipt.complete || why.contains("committed item") || why.contains("queued")
+    }
+
+    static func handoffOutcome(_ receipt: CommandExecution, to recipient: String) -> FabricHandoffOutcome {
+        if commandSucceeded(receipt) {
+            return FabricHandoffOutcome(text: firstMeaningful(stripANSI(receipt.stdout + receipt.stderr)), succeeded: true)
+        }
+        let why = failureLine(receipt)
+        return FabricHandoffOutcome(text: mayHaveArrived(receipt)
+            ? "May have arrived at \(recipient); check before sending again. \(why)"
+            : "Not sent: \(why)", succeeded: false)
     }
 
     static func dismissArgs(id: String, result: String) -> [String] {
@@ -1302,17 +1317,15 @@ final class SirsiEngine: ObservableObject {
         var args = ["router", "send", "--from", sender, "--to", recipient,
                     "--title", subject, "--instructions", "@\(file.path)"]
         if !type.isEmpty { args += ["--type", type] }
-        let out = await Self.run(args: args, stdin: nil)
-        let line = Self.firstMeaningful(out)
-        let succeeded = Self.resultOK(out)
-        if succeeded {
+        let outcome = Self.handoffOutcome(await Self.runCaptured(args: args), to: recipient)
+        if outcome.succeeded {
             recordActivity(title: "Ra handoff — \(subject)",
                            command: "ra handoff \(sender) → \(recipient)",
-                           result: line)
+                           result: outcome.text)
             await loadRouterBoard()
             await loadThreads()
         }
-        return FabricHandoffOutcome(text: line, succeeded: succeeded)
+        return outcome
     }
 
     // installWake shells `sirsi router wake-install <agent>` to arm a stranded

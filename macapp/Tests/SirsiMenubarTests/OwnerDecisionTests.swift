@@ -20,6 +20,16 @@ final class OwnerDecisionTests: XCTestCase {
         return (outcome, calls, bodies)
     }
 
+    @MainActor func testFailedHandoffIsReportedFailed() {
+        let refused = SirsiEngine.handoffOutcome(exit(1, stderr: "  𓁵 routerstore: no audience\n"), to: "ra")
+        XCTAssertFalse(refused.succeeded)
+        XCTAssertEqual(refused.text, "Not sent: 𓁵 routerstore: no audience")
+        let cut = SirsiEngine.handoffOutcome(CommandExecution(timedOut: true), to: "ra")
+        XCTAssertFalse(cut.succeeded)
+        XCTAssertTrue(cut.text.hasPrefix("May have arrived at ra; check before sending again."))
+        XCTAssertTrue(SirsiEngine.handoffOutcome(exit(0, stdout: "  Sent horus → ra: id\n"), to: "ra").succeeded)
+    }
+
     @MainActor func testSendThenDismissAsOwner() async {
         let (outcome, calls, bodies) = await reply(from: "ra", [exit(0), exit(0)])
         XCTAssertEqual(outcome.state, .done)
