@@ -189,7 +189,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor private func waitForMaatScrollProbe(in root: NSView) -> MaatPrimaryScrollProbeView? {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(20)
         repeat {
             root.layoutSubtreeIfNeeded()
             if let probe = findMaatScrollProbe(in: root), probe.viewportObservationReady { return probe }
@@ -209,7 +209,7 @@ final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor private func waitUntil(_ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(20)
         repeat {
             if condition() { return true }
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))

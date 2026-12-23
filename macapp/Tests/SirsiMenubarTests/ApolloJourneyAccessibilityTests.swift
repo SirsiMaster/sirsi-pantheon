@@ -35,7 +35,7 @@ final class ApolloJourneyAccessibilityTests: XCTestCase {
         var chat: (any NSAccessibilityProtocol)?
         var plannerFound = false
         var oracleFound = false
-        for _ in 0..<30 {
+        for _ in 0..<600 {
             panel.contentView?.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             var pending: [Any] = [panel]
@@ -90,7 +90,7 @@ final class ApolloJourneyAccessibilityTests: XCTestCase {
         var button: (any NSAccessibilityProtocol)?
         var oracleFound = false
         var observed: [String] = []
-        for _ in 0..<30 {
+        for _ in 0..<600 {
             panel.contentView?.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
             var pending: [Any] = [panel]

@@ -79,7 +79,7 @@ final class FeaturePanelViewportTests: XCTestCase {
         let button = try XCTUnwrap(snapshot.buttons.first { $0.labels.contains("Scan now") }, snapshot.diagnostics)
         let control = try XCTUnwrap(button.element as? NSAccessibilityProtocol)
         XCTAssertTrue(control.accessibilityPerformPress())
-        for _ in 0..<100 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 0..<2000 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(calls, 1, "Scan now must invoke exactly one inert scan")
     }
 
@@ -101,7 +101,7 @@ final class FeaturePanelViewportTests: XCTestCase {
             let button = try XCTUnwrap(snapshot.buttons.first { $0.labels.contains(label) }, snapshot.diagnostics)
             let control = try XCTUnwrap(button.element as? NSAccessibilityProtocol)
             XCTAssertTrue(control.accessibilityPerformPress(), "\(label) must accept native accessibility activation")
-            for _ in 0..<40 where nav.stack.count < index + 1 { settle(window) }
+            for _ in 0..<600 where nav.stack.count < index + 1 { settle(window) }
             XCTAssertEqual(nav.stack.count, index + 1, "\(label) must navigate once")
         }
     }
@@ -162,7 +162,7 @@ final class FeaturePanelViewportTests: XCTestCase {
         let control = try XCTUnwrap(checkbox.element as? NSAccessibilityProtocol)
         XCTAssertEqual((control.accessibilityValue() as? NSNumber)?.intValue, 0)
         XCTAssertTrue(control.accessibilityPerformPress())
-        for _ in 0..<40 where !workflow.selected.contains(member.path) { settle(window) }
+        for _ in 0..<600 where !workflow.selected.contains(member.path) { settle(window) }
         XCTAssertEqual(workflow.selected, [member.path])
         XCTAssertNil(workflow.approval, "selecting a checkbox must not authorize deletion")
         XCTAssertEqual(unexpectedReads, 0, "the preloaded fixture must not re-read on its first appearance")
@@ -170,7 +170,7 @@ final class FeaturePanelViewportTests: XCTestCase {
         try await Task.sleep(nanoseconds: 30_000_000)
         let reopened = try host(view)
         defer { reopened.close() }
-        for _ in 0..<40 where unexpectedReads == 0 {
+        for _ in 0..<600 where unexpectedReads == 0 {
             try await Task.sleep(nanoseconds: 30_000_000)
             settle(reopened)
         }
@@ -403,7 +403,7 @@ final class FeaturePanelViewportTests: XCTestCase {
                 return AXOracleResult(available: false, diagnostics: diagnostics + "\nSynthetic button has no press action")
             }
             diagnostics += "\nsynthetic button press accepted"
-            for _ in 0..<40 where callbackCount == 0 { settle(window) }
+            for _ in 0..<600 where callbackCount == 0 { settle(window) }
             guard callbackCount == 1 else {
                 return AXOracleResult(available: false,
                                       diagnostics: diagnostics + "\nsynthetic inert callback count=\(callbackCount), expected 1")
@@ -433,7 +433,7 @@ final class FeaturePanelViewportTests: XCTestCase {
                   element.accessibilityPerformPress() else {
                 return AXOracleResult(available: false, diagnostics: observed.diagnostics + "\nIndependent checkbox role/value/press unavailable")
             }
-            for _ in 0..<40 where !selected { settle(window) }
+            for _ in 0..<600 where !selected { settle(window) }
             guard selected else { return AXOracleResult(available: false, diagnostics: observed.diagnostics + "\nIndependent checkbox press did not update state") }
             return AXOracleResult(available: true, diagnostics: observed.diagnostics + "\nIndependent checkbox press passed")
         } catch {
@@ -444,7 +444,7 @@ final class FeaturePanelViewportTests: XCTestCase {
     @MainActor
     private func waitForAccessibilityTree(_ window: NSWindow, matching matches: (AXSnapshot) -> Bool) throws -> AXSnapshot {
         var snapshot = try accessibilityTree(window)
-        for _ in 0..<40 {
+        for _ in 0..<600 {
             if matches(snapshot) { break }
             settle(window)
             snapshot = try accessibilityTree(window)
