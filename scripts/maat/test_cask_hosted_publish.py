@@ -33,13 +33,20 @@ class HostedCaskPublish(unittest.TestCase):
                            check=True, capture_output=True, timeout=300)
             shim = root / 'sha256sum'  # Linux tool stand-in for a bare Mac.
             shim.write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+            sleeps = root / 'sleep'  # Counts the retry pauses without taking them.
+            sleeps.write_text('#!/bin/sh\necho "$1" >> slept\n')
+            sleeps.chmod(0o700)
             gh = root / 'gh'
+            # Like GitHub: the PUT answers --jq with the new commit, and a read takes
+            # either that commit as ?ref= or the default branch. Anything else fails.
             gh.write_text('''#!/bin/bash
+commit=cccccccccccccccccccccccccccccccccccccccc
+file=repos/SirsiMaster/homebrew-tools/contents/Casks/sirsi-pantheon.rb
 case "$*" in
   "release download"*) mkdir -p "${@: -1}"; printf dmg > "${@: -1}/SirsiPantheon-0.1.0-arm64.dmg" ;;
-  *"-X PUT"*) touch put ;;
-  *"--jq .sha") echo blob ;;
-  *"--jq .content") base64 < "${SERVED:-sirsi-pantheon.rb}" ;;
+  "api $file -X PUT "*"--jq .commit.sha") echo put >> put; echo $commit ;;
+  "api $file --jq .sha") echo blob ;;
+  "api $file?ref=$commit --jq .content" | "api $file --jq .content") base64 < "${SERVED:-sirsi-pantheon.rb}" ;;
   *) exit 9 ;;
 esac
 ''')
@@ -53,6 +60,7 @@ esac
 
             def run(cask, served=None, **changes):
                 (root / 'put').unlink(missing_ok=True)
+                (root / 'slept').unlink(missing_ok=True)
                 (root / 'sirsi-pantheon.rb').write_text(cask)
                 env = dict(PATH=directory + ':/usr/bin:/bin', RUNNER_TEMP=directory, GITHUB_REF_NAME='v0.1.0',
                            TAG_NAME='v0.1.0', VERSION='0.1.0', SHA256=dmg,
@@ -62,22 +70,36 @@ esac
                     (root / 'served.rb').write_text(served)
                     env['SERVED'] = 'served.rb'
                 for shell in shells:
-                    code = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell], cwd=root, env=env,
-                                          capture_output=True, text=True, timeout=30).returncode
-                    if code:
+                    done = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', shell], cwd=root, env=env,
+                                          capture_output=True, text=True, timeout=30)
+                    if done.returncode:
                         break
-                return code == 0, (root / 'put').exists()
+                puts = (root / 'put').read_text().count('put') if (root / 'put').exists() else 0
+                self.assertLessEqual(puts, 1)
+                return done.returncode == 0, puts == 1, done.stdout + done.stderr
+
+            def refused(reason, *args, **changes):
+                ok, put, output = run(*args, **changes)
+                self.assertEqual((ok, put), (False, False), output)
+                self.assertIn(reason, output)
 
             extra = good.replace('  app "Pantheon.app"\n', '  app "Pantheon.app"\n  system "id"\n')
             self.assertNotEqual(extra, good)
-            self.assertEqual(run(good), (True, True))
-            self.assertEqual(run(extra), (False, False))
-            self.assertEqual(run(good, CASK_SHA256='b' * 64), (False, False))
-            self.assertEqual(run(good, SHA256='b' * 64), (False, False))
-            self.assertEqual(run(good.replace(dmg, 'b' * 64), SHA256='b' * 64), (False, False))
-            self.assertEqual(run(good, GITHUB_REF_NAME='v0.1.1'), (False, False))
-            self.assertEqual(run(good, served=extra), (False, True))
-
+            ok, put, output = run(good)
+            self.assertEqual((ok, put), (True, True), output)
+            self.assertFalse((root / 'slept').exists())
+            # Each bad input is refused before any write, by the check meant for it.
+            refused('cask-check: cask bytes do not match', extra)
+            refused('sirsi-pantheon.rb: FAILED', good, CASK_SHA256='b' * 64)
+            refused('public DMG differs', good, SHA256='b' * 64)
+            refused('public DMG differs', good.replace(dmg, 'b' * 64), SHA256='b' * 64)
+            refused('cask version differs from tag', good, GITHUB_REF_NAME='v0.1.1')
+            # Written, but never served back correctly: refused by cask-check on every read.
+            ok, put, output = run(good, served=extra)
+            self.assertEqual((ok, put), (False, True), output)
+            self.assertIn('cask-check: cask bytes do not match', output)
+            self.assertIn('published cask still does not match', output)
+            self.assertEqual((root / 'slept').read_text().split(), ['10'] * 6)
 
 if __name__ == '__main__':
     unittest.main()

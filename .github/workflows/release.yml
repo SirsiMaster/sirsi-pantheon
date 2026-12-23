@@ -537,14 +537,27 @@ jobs:
           BLOB_SHA=$(gh api "repos/${REPO}/contents/${CASK_PATH}" --jq '.sha')
           CONTENT=$(base64 < sirsi-pantheon.rb | tr -d '\n')
 
-          gh api "repos/${REPO}/contents/${CASK_PATH}" \
+          # Written once. Everything after this only reads.
+          COMMIT_SHA=$(gh api "repos/${REPO}/contents/${CASK_PATH}" \
             -X PUT \
             -f message="chore: bump cask to v${VERSION}" \
             -f content="${CONTENT}" \
-            -f sha="${BLOB_SHA}"
+            -f sha="${BLOB_SHA}" \
+            --jq '.commit.sha')
+          [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'the cask write returned no commit' >&2; exit 1; }
 
-          gh api "repos/${REPO}/contents/${CASK_PATH}" --jq '.content' | base64 --decode > published-cask.rb
-          "$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" published-cask.rb
+          # A read right after the write can still return the old bytes, so try
+          # again for up to a minute. First the commit just made, then the
+          # branch users install from.
+          waits=0
+          for ref in "?ref=${COMMIT_SHA}" ""; do
+            until gh api "repos/${REPO}/contents/${CASK_PATH}${ref}" --jq '.content' | base64 --decode > published-cask.rb &&
+              "$RUNNER_TEMP/cask-check" "$VERSION" "$SHA256" published-cask.rb; do
+              (( waits < 6 )) || { echo "published cask still does not match: ${ref:-default branch}" >&2; exit 1; }
+              waits=$((waits + 1))
+              sleep 10
+            done
+          done
 
   publish-npm:
     name: Publish thoth-init to npm (OIDC)
