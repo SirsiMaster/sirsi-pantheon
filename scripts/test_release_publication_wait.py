@@ -218,11 +218,11 @@ gh_timed() {
         result = self.run_wait([running, *['FAIL'] * 6, done], rounds=20)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.calls, 7)
-        self.assertIn('STOP: release run 123 identity changed or conflicts', result.stderr)
+        self.assertIn('STOP: cannot read the release run from GitHub', result.stderr)
         result = self.run_wait([*['FAIL'] * 6, running], rounds=20)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.calls, 6)
-        self.assertIn('STOP: release run identity is conflicting or invalid', result.stderr)
+        self.assertIn('STOP: cannot read the release run from GitHub', result.stderr)
 
     def test_empty_reply_is_never_a_pass(self):
         result = self.run_wait([self.runs(self.run_entry()), '', self.runs(self.run_entry())])
