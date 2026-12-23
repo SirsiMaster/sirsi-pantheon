@@ -1,5 +1,6 @@
 """Pure route fixtures plus real ssh -G parsing; no network or model calls."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,6 +11,12 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location("fabric_endpoints", Path(__file__).with_name("fabric-endpoints.py"))
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
+
+TAILS = {"M5": "100.64.0.2", "M1": "100.64.0.1", "M5-Studio": "100.64.0.3"}
+FIXTURE = tempfile.TemporaryDirectory(prefix="fabric-peers-")
+policy.PEER_FILE = Path(FIXTURE.name) / "fleet-peers.json"
+policy.PEER_FILE.write_text(json.dumps({"peers": {k: {"hosts": [v, "peer.local"]} for k, v in TAILS.items()}}))
+policy.PEER_FILE.chmod(0o600)
 
 
 class EndpointPolicy(unittest.TestCase):
@@ -24,13 +31,13 @@ class EndpointPolicy(unittest.TestCase):
     def test_live_link_precedes_static_and_lan(self):
         with patch.object(policy, "live_links", return_value=["10.96.109.2"]), \
              patch.object(policy, "route_is_thunderbolt", return_value=True):
-            rows = list(policy.candidates("m5", "studio", lambda _: ["192.168.1.208"]))
+            rows = list(policy.candidates("m5", "studio", lambda _: ["10.0.0.3"]))
         self.assertEqual(rows[0], ("thunderbolt", "10.96.109.2", None))
         self.assertNotIn(("thunderbolt", "10.96.127.2", None), rows)
 
     def test_empty_live_view_preserves_relay_before_lan(self):
         with patch.object(policy, "live_links", return_value=[]):
-            rows = list(policy.candidates("m1", "m5", lambda _: ["192.168.1.183"]))
+            rows = list(policy.candidates("m1", "m5", lambda _: ["10.0.0.2"]))
         self.assertEqual(rows[0][0], "thunderbolt-relay")
         self.assertLess(next(i for i, row in enumerate(rows) if row[0] == "thunderbolt-relay"),
                         next(i for i, row in enumerate(rows) if row[0] == "lan"))
@@ -38,8 +45,8 @@ class EndpointPolicy(unittest.TestCase):
     def test_unproved_live_route_is_not_labeled_thunderbolt(self):
         with patch.object(policy, "live_links", return_value=["10.96.109.2"]), \
              patch.object(policy, "route_is_thunderbolt", return_value=False):
-            rows = list(policy.candidates("m5", "studio", lambda _: ["192.168.1.208"]))
-        self.assertEqual(rows[0], ("lan", "192.168.1.208", None))
+            rows = list(policy.candidates("m5", "studio", lambda _: ["10.0.0.3"]))
+        self.assertEqual(rows[0], ("lan", "10.0.0.3", None))
         self.assertNotIn(("thunderbolt", "10.96.109.2", None), rows)
 
     def test_link_metadata_failures_never_supply_links(self):
@@ -51,8 +58,8 @@ class EndpointPolicy(unittest.TestCase):
 
     def test_monitor_unavailable_mdns_thunderbolt_is_route_classified(self):
         with patch.object(policy, "route_is_thunderbolt", side_effect=lambda a: a == "10.96.109.2"):
-            rows = list(policy.candidates("m5", "studio", lambda _: ["10.96.109.2", "10.96.141.2", "192.168.1.208"]))
-        self.assertLess(rows.index(("thunderbolt", "10.96.109.2", None)), rows.index(("lan", "192.168.1.208", None)))
+            rows = list(policy.candidates("m5", "studio", lambda _: ["10.96.109.2", "10.96.141.2", "10.0.0.3"]))
+        self.assertLess(rows.index(("thunderbolt", "10.96.109.2", None)), rows.index(("lan", "10.0.0.3", None)))
         self.assertNotIn(("thunderbolt", "10.96.141.2", None), rows)
 
     def test_direct_mdns_precedes_relay(self):
@@ -89,7 +96,7 @@ class EndpointPolicy(unittest.TestCase):
         response = json.dumps({"local": "m5", "description": "Température 𓂀", "machines": {"m5": {"profile": {"links": [
             {"peer_host": "M5-Studio", "peer_ip": "10.96.109.2"},
             {"peer_host": "M1", "peer_ip": "10.96.178.2"},
-            {"peer_host": "M5-Studio", "peer_ip": "192.168.1.208"}]}}}}, ensure_ascii=False)
+            {"peer_host": "M5-Studio", "peer_ip": "10.0.0.3"}]}}}}, ensure_ascii=False)
         # Exercise the function itself, not the default setUp stub.
         self.monitor_patch.stop()
         with patch.object(policy, "metadata_output", return_value=response) as read:
@@ -199,15 +206,15 @@ class EndpointPolicy(unittest.TestCase):
             self.assertFalse(addr.startswith(("10.96.127.", "10.96.195.")), addr)
 
     def test_lan_fallback_all_six_pairs_and_mixed_mdns_classification(self):
-        answers = ["10.96.127.2", "169.254.2.3", "127.0.0.1", "100.87.95.88",
-                   "8.8.8.8", "::1", "fe80::1", "192.168.1.208", "192.168.1.208"]
+        answers = ["10.96.127.2", "169.254.2.3", "127.0.0.1", "100.64.0.3",
+                   "8.8.8.8", "::1", "fe80::1", "10.0.0.3", "10.0.0.3"]
         for origin in policy.PEERS:
             for target in policy.PEERS:
                 if origin == target:
                     continue
                 route = policy.select_endpoint(origin, target, None, resolve=lambda _: answers,
-                                               probe=lambda a, _: a == "192.168.1.208")
-                self.assertEqual(route, ("lan", "192.168.1.208", None))
+                                               probe=lambda a, _: a == "10.0.0.3")
+                self.assertEqual(route, ("lan", "10.0.0.3", None))
         self.assertFalse(policy.is_lan("10.96.178.2"))
 
     def test_tail_fallback_all_six_pairs(self):
@@ -216,13 +223,30 @@ class EndpointPolicy(unittest.TestCase):
                 if origin == target:
                     continue
                 result = policy.select_endpoint(origin, target, None,
-                                                resolve=lambda _: ["192.168.1.208"],
-                                                probe=lambda a, _: a == peer["tail"])
-                self.assertEqual(result, ("tailscale", peer["tail"], None))
+                                                resolve=lambda _: ["10.0.0.3"],
+                                                probe=lambda a, _: a == policy.tail_address(target))
+                self.assertEqual(result, ("tailscale", policy.tail_address(target), None))
 
     def test_unknown_origin_does_not_invent_tb_link(self):
         rows = list(policy.candidates(None, "m1", lambda _: []))
-        self.assertEqual(rows, [("tailscale", policy.PEERS["m1"]["tail"], None)])
+        self.assertEqual(rows, [("tailscale", policy.tail_address("m1"), None)])
+
+    def test_without_a_usable_peer_file_nothing_is_guessed(self):
+        good = policy.PEER_FILE
+        with tempfile.TemporaryDirectory() as root:
+            bad = Path(root) / "fleet-peers.json"
+            for content, mode in ((None, 0), (good.read_text(), 0o644), ("not-json", 0o600),
+                                  ('{"peers":{"M1":{"hosts":["peer.local"]}}}', 0o600)):
+                if content is not None:
+                    bad.write_text(content)
+                    bad.chmod(mode)
+                with self.subTest(content=content, mode=mode), patch.object(policy, "PEER_FILE", bad):
+                    with self.assertRaisesRegex(policy.PolicyError, "fleet-peers.json .*0600"):
+                        policy.tail_address("m1")
+                    with patch.object(policy, "metadata_output", side_effect=AssertionError("observed")), \
+                         patch.object(policy, "select_endpoint", side_effect=AssertionError("probed")):
+                        self.assertEqual(policy.main(["dispatch", "m1"]), 78)
+                        self.assertEqual(policy.main(["connect", "m1"]), 78)
 
     def test_total_outage_is_loud(self):
         with self.assertRaisesRegex(policy.PolicyError, "no reachable"):
@@ -239,9 +263,9 @@ class EndpointPolicy(unittest.TestCase):
     def test_relay_probe_timeout_falls_through_to_lan(self):
         timeout = subprocess.TimeoutExpired("ssh", 12)
         with patch.object(policy.subprocess, "run", side_effect=timeout):
-            result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["192.168.1.183"],
+            result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["10.0.0.2"],
                                             probe=lambda *_: True, relay_probe=policy.relay_reachable)
-        self.assertEqual(result, ("lan", "192.168.1.183", None))
+        self.assertEqual(result, ("lan", "10.0.0.2", None))
 
     def test_relay_probe_oserror_fails_closed(self):
         with patch.object(policy.subprocess, "run", side_effect=OSError("no ssh")):
@@ -249,9 +273,9 @@ class EndpointPolicy(unittest.TestCase):
                 policy.relay_reachable("10.96.178.2", "10.96.127.1", None)
 
     def test_relay_tcp_unavailable_can_fall_through(self):
-        result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["192.168.1.183"],
+        result = policy.select_endpoint("m1", "m5", None, resolve=lambda _: ["10.0.0.2"],
                                         probe=lambda *_: True, relay_probe=lambda *_: False)
-        self.assertEqual(result, ("lan", "192.168.1.183", None))
+        self.assertEqual(result, ("lan", "10.0.0.2", None))
 
     def test_proxy_is_used_for_probe_and_final_tunnel(self):
         proxy = "127.0.0.1:19001"
@@ -335,6 +359,15 @@ class EndpointPolicy(unittest.TestCase):
                                     text=True, capture_output=True, check=False, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("globalknownhostsfile /tmp/foreign-known-hosts", result.stdout)
+
+
+class PeerFileAdviceTest(unittest.TestCase):
+    def test_example_in_the_refusal_is_valid_json(self):
+        with patch.object(policy, "PEER_FILE", Path("/nonexistent/fleet-peers.json")):
+            with self.assertRaises(policy.PolicyError) as caught:
+                policy.tail_address("m1")
+        text = str(caught.exception)
+        self.assertIn("M1", json.loads(text[text.index("{"):text.rindex("}") + 1])["peers"])
 
 
 if __name__ == "__main__":

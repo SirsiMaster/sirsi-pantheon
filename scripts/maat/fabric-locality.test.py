@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,9 +11,13 @@ from unittest.mock import Mock, MagicMock, patch
 
 spec=importlib.util.spec_from_file_location('fabric_endpoints',Path(__file__).with_name('fabric-endpoints.py'))
 policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+FIXTURE=tempfile.TemporaryDirectory()
+policy.PEER_FILE=Path(FIXTURE.name)/"fleet-peers.json"
+policy.PEER_FILE.write_text(json.dumps({"peers":{m:{"hosts":["100.64.0.%d"%n]} for n,m in enumerate(("M1","M5","M5-Studio"),1)}}))
+policy.PEER_FILE.chmod(0o600)
 UUID='11111111-2222-4333-8444-555555555555'  # Synthetic fixture, not target enrollment.
 AGENT=SimpleNamespace(pw_uid=501,pw_name='thekryptodragon')
-ADDRESS=policy.PEERS['m5']['tail']
+ADDRESS=policy.tail_address("m5")
 INVENTORY=('lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n'
            '\tinet 127.0.0.1 netmask 0xff000000\n'
            '\tinet6 ::1 prefixlen 128\n'
@@ -34,7 +39,7 @@ class LocalityPolicy(unittest.TestCase):
         for target in ('m1','studio'):
             peer=policy.PEERS[target]
             account=SimpleNamespace(pw_uid=702,pw_name=peer['user'])
-            self.assertEqual(policy.locality(target,{peer['tail']:('en0',True,False)},UUID,702,702,account)[0],'local')
+            self.assertEqual(policy.locality(target,{policy.tail_address(target):('en0',True,False)},UUID,702,702,account)[0],'local')
             self.assertEqual(policy.locality(target,policy.parse_interfaces(INVENTORY),UUID,702,702,account)[0],'ssh')
 
     def test_no_names_substrings_loopback_down_or_uid_shortcut(self):

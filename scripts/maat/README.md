@@ -159,7 +159,11 @@ payload remain supported; no supplied command text runs in these fixtures.
 ### Scoped native worker transport
 
 Install `fabric-run.sh` as `~/.local/bin/sirsi-fabric-run` (0700), together with
-`fabric-endpoints.py` at `~/.local/bin/fabric-endpoints.py` (0700). Publish the
+`fabric-endpoints.py` at `~/.local/bin/fabric-endpoints.py` (0700). Tailnet
+addresses are read from the private peer file `~/.sirsi/fleet-peers.json` (your
+own file, mode 0600; `{"peers":{"<machine id>":{"dest":"user@alias",
+"alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}`, machine ids
+`M1`, `M5`, `M5-Studio`). Without it both commands refuse (exit 78). Publish the
 pair from the same reviewed source. This is an
 operator shell helper using macOS OpenSSH/netcat, not a new model or router
 store. Newly started declared Codex consumers select the `sirsi-router` named

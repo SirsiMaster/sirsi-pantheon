@@ -144,13 +144,13 @@ class TransportPlan(unittest.TestCase):
         self.assertIn('UserKnownHostsFile=', result.stdout)
         self.assertIn('.ssh/sirsi_known_hosts', result.stdout)
         self.assertIn('HostKeyAlgorithms=ssh-ed25519', result.stdout)
-        self.assertNotIn('HostKeyAlias=100.92.193.26', result.stdout)
+        self.assertNotIn('HostKeyAlias=100.64.0.2', result.stdout)
 
     def test_plan_has_no_selected_address_or_network_probe(self):
         result = self.run_plan('--transport', 'direct', host='studio')
         self.assertEqual(result.returncode, 0)
         self.assertIn('selection only inside admitted transport', result.stdout)
-        for address in ('10.96.127.2', '100.87.95.88', '192.168.1.208'):
+        for address in ('10.96.127.2', '100.64.0.3', '10.0.0.3'):
             self.assertNotIn(address, result.stdout)
 
     def test_nonloopback_proxy_fails_closed(self):

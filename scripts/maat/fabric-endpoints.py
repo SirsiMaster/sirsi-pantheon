@@ -15,14 +15,15 @@ import time
 from pathlib import Path
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 
 
 PEERS = {
-    "m5": {"user": "thekryptodragon", "local": "M5.local", "tail": "100.92.193.26"},
-    "m1": {"user": "sirsimasterdev", "local": "M1.local", "tail": "100.88.242.95"},
-    "studio": {"user": "sirsimasterdev", "local": "M5-Studio.local", "tail": "100.87.95.88"},
+    "m5": {"user": "thekryptodragon", "local": "M5.local", "id": "M5"},
+    "m1": {"user": "sirsimasterdev", "local": "M1.local", "id": "M1"},
+    "studio": {"user": "sirsimasterdev", "local": "M5-Studio.local", "id": "M5-Studio"},
 }
 # Surveyed directed links, not a fabricated direct M1--M5 Thunderbolt link.
 THUNDERBOLT = {
@@ -38,6 +39,32 @@ TB_RANGE = ipaddress.ip_network("10.96.0.0/16")
 
 class PolicyError(Exception):
     pass
+
+
+# Tailnet addresses are read from the private peer file, never written here.
+PEER_FILE = Path.home() / ".sirsi" / "fleet-peers.json"
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def tail_address(target):
+    """The target's tailnet address from the private peer file; there is no default."""
+    machine = PEERS[target]["id"]
+    try:
+        info = os.lstat(PEER_FILE)
+        if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.getuid():
+            for host in json.loads(PEER_FILE.read_text())["peers"][machine]["hosts"]:
+                try:
+                    address = ipaddress.ip_address(host)
+                except ValueError:
+                    continue
+                if address in TAILNET:
+                    return str(address)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    raise PolicyError(
+        "no tailnet address for %s: create ~/.sirsi/fleet-peers.json (your own file, mode 0600) as "
+        '{"peers":{"%s":{"dest":"user@alias","alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}'
+        % (machine, machine))
 
 
 class MetadataCleanupError(Exception):
@@ -165,7 +192,7 @@ def parse_native_uuid(text):
 
 def locality(target, interfaces, native_uuid, uid, euid, account):
     """Pure metadata classification. No ambient identity is authorization."""
-    endpoint = PEERS[target]['tail']
+    endpoint = tail_address(target)
     owner = interfaces.get(endpoint) if isinstance(interfaces, dict) else None
     if owner is None:
         return 'ssh', 'endpoint-not-local', None
@@ -218,6 +245,7 @@ def native_account(name):
 
 def dispatch(target):
     # No caller address, UUID, hostname, output pathname or grant parameter.
+    endpoint = tail_address(target)  # refuse before any observation
     uid, euid = os.getuid(), os.geteuid()
     native_uuid = parse_native_uuid(metadata_output(['/usr/sbin/ioreg','-rd1','-c','IOPlatformExpertDevice'],65536))
     try:
@@ -230,7 +258,7 @@ def dispatch(target):
     # authorization receipt nor a new store/signature. Parent PID is the shell
     # launcher, which exec replaces with the normal supervisor on the local path.
     print(json.dumps({'schema':'fabric-locality-observation/v1','decision':decision,
-                      'reason':reason,'target':target,'endpoint':PEERS[target]['tail'],
+                      'reason':reason,'target':target,'endpoint':endpoint,
                       'native_machine_id':native_uuid,'interface':interface,'uid':uid,'euid':euid,
                       'selector_pid':os.getpid(),'exec_parent_pid':os.getppid(),
                       'authority':'existing-native-executor-only'},sort_keys=True),file=sys.stderr)
@@ -384,7 +412,7 @@ def candidates(origin, target, resolve=resolve_lan, guard=lambda: None):
     lan = sorted({a for a in answers if is_lan(a)},
                  key=lambda a: int(ipaddress.ip_address(a)))
     yield from (("lan", a, None) for a in lan)
-    yield "tailscale", PEERS[target]["tail"], None
+    yield "tailscale", tail_address(target), None
 
 
 def nc_args(address, proxy=None, probe=False):
@@ -493,6 +521,7 @@ def main(argv=None):
             return 0  # rendering never probes or opens a connection
         if args.command == "dispatch":
             return dispatch(args.target)
+        tail_address(args.target)  # one clear refusal before any probe
         proxy = runtime_proxy(args.transport, os.environ)
         kind, address, via = select_endpoint(origin_host(), args.target, proxy)
         print("fabric candidate: " + args.target + " " + kind + " " + address +

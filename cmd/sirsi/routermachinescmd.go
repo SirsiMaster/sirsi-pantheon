@@ -16,7 +16,9 @@ var routerMachinesCmd = &cobra.Command{
 	Short: "List the Macs admitted to the fabric (machine registry; Ra admits by merging machines.json)",
 	Long: `Macs register with Ra like threads do. The record lives in .agents/idea-router/machines.json;
 admission is a merge to main, and 'sirsi router registry sync' pins this host to it. Consumers such as
-the Mercury run selector offer only machines listed here; discovery may find others, Ra admits.`,
+the Mercury run selector offer only machines listed here; discovery may find others, Ra admits.
+Addresses are not in that file: each Mac reads them from its own ~/.sirsi/fleet-peers.json (mode
+0600). Without it the machines are still listed, with the address columns empty.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, err := findRouterRoot()
@@ -26,6 +28,13 @@ the Mercury run selector offer only machines listed here; discovery may find oth
 		ms, err := router.LoadMachines(root)
 		if err != nil {
 			return err
+		}
+		// stderr, so --json output stays clean; the loader log line is below the CLI log level.
+		for _, m := range ms {
+			if m.Tailscale == "" && !m.Retired {
+				fmt.Fprintf(os.Stderr, "%s has no address here: %s\n", m.ID, router.PeerFileHint)
+				break
+			}
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
 			enc := json.NewEncoder(os.Stdout)
