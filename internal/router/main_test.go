@@ -32,6 +32,10 @@ func runRouterTestsWith(run func() int, mkdirTemp func(string, string) (string, 
 	// Dispatch-mechanics tests run every lane as granted; TestWorkerWithoutAnswerGrantHoldsDispatch
 	// installs the real registry probe.
 	setLaneGrantFn(func(string, string) bool { return true })
+	// LoadMachines must not read this Mac's private addresses into fixtures (the opt-in live ssh test may).
+	if os.Getenv("SIRSI_PEER_SSH_LIVE") == "" {
+		peerFleetPathFn = func() (string, error) { return filepath.Join(os.DevNull, peerFleetFileName), nil }
+	}
 
 	// Hermetic-store law (the #99/#151 host-state class, store-cutover edition):
 	// the host cutover marker ~/.sirsi/store-wake makes StoreWake() true for

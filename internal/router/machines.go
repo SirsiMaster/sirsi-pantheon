@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // Machine registry: Macs register with Ra the way threads do (owner 2026-10-16). One record per
@@ -60,7 +62,61 @@ func LoadMachines(routerRoot string) ([]Machine, error) {
 		}
 		return nil, fmt.Errorf("machine registry: %w", err)
 	}
-	return parseMachines(b)
+	ms, err := parseMachines(b)
+	if err != nil {
+		return nil, err
+	}
+	fillPrivateAddresses(ms)
+	return ms, nil
+}
+
+var fleetAddrLogged atomic.Bool
+
+// fillPrivateAddresses sets each Mac's addresses from the private peer file (loadPeerTargets), which
+// wins over machines.json: the repository is public. A host in the tailnet range is the Tailscale
+// address; a private address is the LAN one, and a .local name stands in only where LAN is empty.
+// A missing or invalid file leaves the records as they were read.
+func fillPrivateAddresses(ms []Machine) {
+	var targets map[string]peerTarget
+	path, err := peerFleetPathFn()
+	if err == nil {
+		targets, err = loadPeerTargets(path)
+	}
+	if err != nil {
+		if fleetAddrLogged.CompareAndSwap(false, true) {
+			log.Printf("machine registry: ~/.sirsi/%s missing or invalid, only addresses in machines.json are used: %v", peerFleetFileName, err)
+		}
+		return
+	}
+	for i := range ms {
+		var tail, lan, name string
+		for _, h := range targets[ms[i].ID].hosts {
+			a, perr := netip.ParseAddr(h)
+			switch {
+			case perr != nil:
+				if name == "" && strings.HasSuffix(h, ".local") {
+					name = h
+				}
+			case tailnetRange.Contains(a):
+				if tail == "" {
+					tail = h
+				}
+			case a.IsPrivate():
+				if lan == "" {
+					lan = h
+				}
+			}
+		}
+		if tail != "" {
+			ms[i].Tailscale = tail
+		}
+		switch {
+		case lan != "":
+			ms[i].LAN = lan
+		case ms[i].LAN == "":
+			ms[i].LAN = name
+		}
+	}
 }
 
 func parseMachines(b []byte) ([]Machine, error) {
@@ -115,7 +171,7 @@ func machineTailnetDomains(ms []Machine) (string, error) {
 		entries = append(entries, fmt.Sprintf("%q=\"allow\"", a.String()))
 	}
 	if len(entries) == 0 {
-		return "", errors.New("machine registry lists no tailscale addresses")
+		return "", fmt.Errorf("no machine has a tailscale address in machines.json or ~/.sirsi/%s", peerFleetFileName)
 	}
 	return strings.Join(entries, ","), nil
 }
