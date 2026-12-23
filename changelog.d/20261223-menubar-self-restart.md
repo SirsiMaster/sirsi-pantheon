@@ -1,2 +1,2 @@
 ### Changed
-- The menu bar app now notices, while idle, that an update replaced it. It does not restart itself yet.
+- After an update the menu bar app restarts itself at a quiet moment, without opening its window.

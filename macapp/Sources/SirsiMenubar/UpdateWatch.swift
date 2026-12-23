@@ -22,20 +22,53 @@ struct ExecutableIdentity: Equatable {
 }
 
 struct UpdateWatch {
+    static let settle: TimeInterval = 600
     let launched: ExecutableIdentity?
+    let launchedAt: TimeInterval
     private var previous: ExecutableIdentity?
-    private var fired = false
 
-    init(launched: ExecutableIdentity?) { self.launched = launched }
+    init(launched: ExecutableIdentity?, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.launched = launched
+        launchedAt = uptime
+    }
 
-    // True once: another file, seen unchanged on two checks in a row, while
-    // idle. A missing or half-written file never counts.
-    mutating func shouldRestart(now: ExecutableIdentity?, idle: Bool) -> Bool {
+    // Another file, seen unchanged on two checks in a row, while idle, and not
+    // in the first ten minutes. A missing or half-written file never counts.
+    mutating func shouldRestart(now: ExecutableIdentity?, idle: Bool,
+                                uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         let stable = now != nil && now == previous
         previous = now
-        guard !fired, stable, idle, let launched, now != launched else { return false }
-        fired = true
-        return true
+        guard stable, idle, uptime - launchedAt >= Self.settle, let launched else { return false }
+        return now != launched
+    }
+}
+
+// Exits with a failing status so launchd relaunches the job: both menu bar
+// plists restart after that, one of them not after a clean exit.
+enum SelfRestart {
+    static let labels: Set<String> = ["ai.sirsi.pantheon", "ai.sirsi.pantheon-menubar"]
+    static let status: Int32 = 75 // EX_TEMPFAIL
+    static var quietFlag: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Sirsi/Pantheon/menubar.quiet-start")
+    }
+
+    // A copy opened any other way has nothing to relaunch it, so it stays. No
+    // flag means no restart: the relaunch would take the owner's focus.
+    @MainActor static func perform(label: String?, flag: URL, idle: () -> Bool, exit: (Int32) -> Void) {
+        guard let label, labels.contains(label), (try? Data().write(to: flag)) != nil else { return }
+        guard idle() else {
+            try? FileManager.default.removeItem(at: flag)
+            return
+        }
+        exit(status)
+    }
+
+    // Consumes the flag. Only a fresh one keeps the window closed.
+    static func startsQuietly(flag: URL, now: Date = Date()) -> Bool {
+        guard let written = (try? FileManager.default.attributesOfItem(atPath: flag.path))?[.modificationDate] as? Date,
+              (try? FileManager.default.removeItem(at: flag)) != nil else { return false }
+        return now.timeIntervalSince(written) < UpdateWatch.settle
     }
 }
 
