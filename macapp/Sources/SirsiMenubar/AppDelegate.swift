@@ -262,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             && !NSApp.windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
             && !NSApp.windows.contains { $0.contentView.map(holdsTypedText) ?? false }
             && !engine.busy && !engine.scanInProgress && !hasChildProcess()
-            // After PR 1884 merges, add: && engine.ownerOutcomes.isEmpty
+            && engine.ownerOutcomes.isEmpty
             && !FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.sirsi/menubar-quarantine")
     }
 
