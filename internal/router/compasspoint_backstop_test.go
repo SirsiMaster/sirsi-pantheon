@@ -84,11 +84,21 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 			if err := os.WriteFile(root+"/machines.json", mb, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			ms, err := parseMachines(mb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			usePeerFixture(t, ms)
+			fillPrivateAddresses(ms)
+			domains, err := machineTailnetDomains(ms)
+			if err != nil {
+				t.Fatal(err)
+			}
 			c, reason := ResolveConsumer(cfg, root)
 			if c == nil {
 				t.Fatalf("backstop cannot resolve: %s", reason)
 			}
-			if cfg.Type == "codex" && !strings.Contains(strings.Join(c.Argv, "\n"), legacyLaneDomains) {
+			if cfg.Type == "codex" && !strings.Contains(strings.Join(c.Argv, "\n"), domains) {
 				t.Fatal("resolved argv must carry the registry-rendered allowlist")
 			}
 			cfg.Consumer = ConsumerConfig{}

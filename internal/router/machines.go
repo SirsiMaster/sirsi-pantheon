@@ -16,6 +16,7 @@ import (
 // Mac in .agents/idea-router/machines.json; admission is a merge to main, and a host reads the
 // origin-pinned snapshot that `registry sync` stores next to agents.json. Consumers (Mercury's
 // run selector) offer only registered machines; discovery may find others, Ra admits.
+// The checked-in records carry no addresses: those are read from the private peer file.
 
 // Machine is one admitted Mac.
 type Machine struct {
@@ -24,7 +25,7 @@ type Machine struct {
 	Chip        string `json:"chip,omitempty"`
 	MemoryGiB   int    `json:"memory_gib,omitempty"`
 	Tailscale   string `json:"tailscale,omitempty"`
-	LAN         string `json:"lan,omitempty"` // DHCP: observed at registration, may drift
+	LAN         string `json:"lan,omitempty"` // DHCP, may drift
 	MonitorPort int    `json:"monitor_port"`
 	// MachineIDSHA256 fingerprints the Mac's stable machine id (what thread rows carry); optional. The
 	// repository is public, so the id itself is never stored: see machineFingerprint.
@@ -72,8 +73,12 @@ func LoadMachines(routerRoot string) ([]Machine, error) {
 
 var fleetAddrLogged atomic.Bool
 
+// PeerFileHint says how to give a Mac its addresses; every missing-address message ends with it.
+const PeerFileHint = "create ~/.sirsi/" + peerFleetFileName + ` (your own file, mode 0600) as ` +
+	`{"peers":{"M1":{"dest":"user@alias","alias":"alias","hosts":["tailnet-address"]}}}, one entry per machine id`
+
 // fillPrivateAddresses sets each Mac's addresses from the private peer file (loadPeerTargets), which
-// wins over machines.json: the repository is public. A host in the tailnet range is the Tailscale
+// wins over anything in the registry: the repository is public. A host in the tailnet range is the Tailscale
 // address; a private address is the LAN one, and a .local name stands in only where LAN is empty.
 // A missing or invalid file leaves the records as they were read.
 func fillPrivateAddresses(ms []Machine) {
@@ -84,7 +89,7 @@ func fillPrivateAddresses(ms []Machine) {
 	}
 	if err != nil {
 		if fleetAddrLogged.CompareAndSwap(false, true) {
-			log.Printf("machine registry: ~/.sirsi/%s missing or invalid, only addresses in machines.json are used: %v", peerFleetFileName, err)
+			log.Printf("machine registry: no machine addresses (%v); %s", err, PeerFileHint)
 		}
 		return
 	}
@@ -171,7 +176,7 @@ func machineTailnetDomains(ms []Machine) (string, error) {
 		entries = append(entries, fmt.Sprintf("%q=\"allow\"", a.String()))
 	}
 	if len(entries) == 0 {
-		return "", fmt.Errorf("no machine has a tailscale address in machines.json or ~/.sirsi/%s", peerFleetFileName)
+		return "", fmt.Errorf("no machine has a tailscale address: %s", PeerFileHint)
 	}
 	return strings.Join(entries, ","), nil
 }

@@ -474,3 +474,9 @@ union of files and store rows, so neither a legacy writer nor a failed audit
 write can hide work. `sirsi router migrate` imports every existing item with
 zero-loss verification (idempotent). Files remain written and tracked until
 the owner-gated cutover at the end of the deprecation window.
+
+## Machine addresses
+
+`machines.json` lists the admitted Macs and holds no addresses. Each Mac reads them from its own
+private peer file, `~/.sirsi/fleet-peers.json` (mode 0600; the format is described in
+`scripts/maat/README.md`).
