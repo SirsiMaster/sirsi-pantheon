@@ -1,0 +1,1 @@
+- **docs(router):** Record the results of the one-lane pilot of the shared informer, including the run that missed its mark and what the pilot does not show. Refs: ADR-065.
