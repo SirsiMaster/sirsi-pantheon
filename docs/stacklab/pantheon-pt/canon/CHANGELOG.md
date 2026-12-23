@@ -1,5 +1,18 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-23 — v0.24.224 release candidate
+
+- The machine registry now reads each Mac's addresses from the private `~/.sirsi/fleet-peers.json`
+- Router: wake instructions tell lanes to answer with `sirsi router respond`.
+- A worker that keeps renewing its task lease is no longer stopped as stalled after 30 minutes.
+- Release: the release script waits long enough for a slow release.
+- Release train: a failed GitHub read no longer ends a release wait.
+- fix(menubar): your decision now reaches the lane that asked. It is sent from `owner`, then the item is dismissed, and a failure is shown as one.
+  "Mark handled" now uses `router dismiss` too: the router refused the old `router close` on items addressed to the owner.
+  A failed work handoff or ghost cleanup is no longer shown as a success.
+- Release build:
+- Release: the Homebrew Cask is prepared on the M1 and published from Linux.
+
 ## 2026-12-22 — v0.24.223 release candidate
 
 - v0.24.222 was tagged but never built or published; its changes ship in this release.

@@ -1,1 +1,0 @@
-- **Release build:** the macOS app job on the M1 may now run for 75 minutes instead of 30, because its runner can first wait up to 45 minutes for a measurement window to close.
