@@ -17,7 +17,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -170,6 +173,34 @@ var (
 	conflictMachine                                              string
 )
 
+// macOS runs background jobs at priority 4 and their children inherit it, so a
+// speed measured there is far too slow; open sessions run at 31 or more.
+func quietBackgroundWarning(regime schedule.Regime, priority func() (int, bool)) string {
+	if regime != schedule.RegimeQuiet {
+		return ""
+	}
+	pri, ok := priority()
+	if !ok || pri >= 20 {
+		return ""
+	}
+	return fmt.Sprintf("warning: this process runs in the macOS background class (priority %d); speed measurements from here are too slow, run them from an open session", pri)
+}
+
+// ownPriority asks ps: the priority in the kinfo_proc sysctl does not match it.
+func ownPriority() (int, bool) {
+	if runtime.GOOS != "darwin" {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-o", "pri=", "-p", strconv.Itoa(os.Getpid())).Output()
+	if err != nil {
+		return 0, false
+	}
+	pri, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	return pri, err == nil
+}
+
 var maatReserveCmd = &cobra.Command{
 	Use:   "reserve <resource> [<resource>...]",
 	Short: "Reserve a machine or rail for a measurement window (enforced admission, never a lockout)",
@@ -215,6 +246,9 @@ resources) or resource=PID (one). Multi-resource does not combine with
 			Regime: schedule.Regime(resRegime), Priority: resPriority,
 			Repro: resRepro, Start: start, EstEnd: resEstEnd, LeaseTTLSec: resLeaseTTL,
 			ExemptPID: pids[args[0]], Cores: resCores,
+		}
+		if w := quietBackgroundWarning(req.Regime, ownPriority); w != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), w)
 		}
 		if len(args) > 1 {
 			return reserveMulti(l, args, req, pids)

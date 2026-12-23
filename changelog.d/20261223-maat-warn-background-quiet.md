@@ -1,0 +1,1 @@
+- `sirsi maat reserve --regime quiet` now warns on stderr when it runs in the macOS background class, where speed measurements come out too slow. The reservation itself is unchanged.
