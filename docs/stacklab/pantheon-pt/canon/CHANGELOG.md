@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-23 — v0.24.226 release candidate
+
+- The menu bar app is reopened only after a crash or an update restart: Quit and `sirsi menubar quarantine` now keep it closed. Re-run `sirsi setup` to update an existing login item.
+- The relay no longer sends a write again when it cannot tell whether the first try arrived.
+
 ## 2026-12-23 — v0.24.225 release candidate
 
 - After an update the menu bar app restarts itself

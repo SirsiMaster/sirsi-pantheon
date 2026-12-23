@@ -6,6 +6,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.226] — 2026-12-23
+
+- The menu bar app is reopened only after a crash or an update restart: Quit and `sirsi menubar quarantine` now keep it closed. Re-run `sirsi setup` to update an existing login item.
+
+- **The relay no longer sends a write again when it cannot tell whether the first try arrived.**
+  Such a write could be applied twice. It is now reported as OUTCOME UNKNOWN and kept for checking,
+  both for new requests and for ones already waiting. A write that certainly never left is still
+  held and sent in order, and reads are retried as before.
+
 ## [0.24.225] — 2026-12-23
 
 - **After an update the menu bar app restarts itself** at a quiet moment, without opening its window.

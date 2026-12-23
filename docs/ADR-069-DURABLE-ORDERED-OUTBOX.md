@@ -135,3 +135,21 @@ What it does NOT do: deliver a held mutation after a longer outage. The lane's s
 - Cleanup: a held copy older than 24 h (its request was delivered by the relay's ordinary retry, which produces no notice, and is never sent) is deleted on the next save or re-send; `.done` after 24 h; `.refused`/`.expired`/`.claimed` after 7 days (a `.claimed` only if its `.json` is gone). Over 20 files per agent the cap evicts in this order, oldest first within each: held `.json`, then `.refused`/`.expired`, then `.done`, then `.claimed`; a `.claimed` is never evicted while its `.json` exists. A request over 1 MiB is not saved.
 - `SIRSI_UNDELIVERED_NOTICE=0` also disables the re-send: those callers (wake paths parsing output) cannot see its report. A command re-sends at most 5 copies and adds at most 20 s.
 - Duplicate protection: the idempotency key uses the service's hour bucket, so a re-send is swallowed (returned as `already present as item`) only if an identical message from the same sender was accepted in that same hour. The 401 means the first attempt was not accepted, so a re-send cannot double-deliver.
+
+## Conservative classification of a new forward attempt
+
+For both fresh writes and a new attempt of a held write, the relay uses a
+conservative pre-send classification before either re-dialing or retaining the
+request for retry. A DNS or dial cause nested inside a read/write operation, a
+joined error, or another ambiguous error is not proof that the complete attempt
+was unsent. It follows the existing outcome-unknown path, retains the envelope
+in non-retryable custody, and is not automatically replayed. Genuine pre-send
+failures retain the existing ordered hold behavior. Pure reads other than MaatRead
+keep their earlier classification and retries, because sending a read twice
+changes nothing.
+
+This change cannot establish whether a held request was already delivered by an
+older relay before the current attempt, and it does not introduce a durable
+per-lane frontier after an unknown item is parked. Older relay versions retain
+their existing classification. Rollout, historical custody and ordering require
+separate qualification; an isolated synthetic test is not deployed proof.

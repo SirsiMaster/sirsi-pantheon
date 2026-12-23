@@ -99,9 +99,9 @@ func TestLegacyQueuedMaatReadIsDiscardedOnRetry(t *testing.T) {
 	}
 }
 
-// Legacy queued reads retain their old ambiguous-error behavior on both wakes.
-// This demonstrates compatibility, not that replay of such errors is safe.
-func TestLegacyQueuedMaatReadAmbiguousErrorStaysHeldOnSecondWake(t *testing.T) {
+// A newly observed ambiguous error on an existing held mutation is parked,
+// not retried. This does not establish whether a previous relay sent it.
+func TestQueuedMutationAmbiguousErrorIsNotReplayed(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -110,7 +110,7 @@ func TestLegacyQueuedMaatReadAmbiguousErrorStaysHeldOnSecondWake(t *testing.T) {
 		{"joined_dial_and_unknown", errors.Join(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("fixture unreachable")}, errors.New("other outcome unknown"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if !neverReachedService(tc.err) || maatReadNeverReached(tc.err) {
+			if !neverReachedService(tc.err) || conservativeNeverReached(tc.err) {
 				t.Fatal("fixture does not demonstrate the legacy-to-conservative classification change")
 			}
 			root, lane := t.TempDir(), "fixture-lane"
@@ -136,20 +136,15 @@ func TestLegacyQueuedMaatReadAmbiguousErrorStaysHeldOnSecondWake(t *testing.T) {
 					calls++
 					return nil, tc.err
 				})}}
-			for wake := 1; wake <= 2; wake++ {
-				if got := rl.drainOutbox(context.Background(), lane); got != 2 || calls != 2*wake {
-					t.Fatalf("wake=%d remaining=%d calls=%d", wake, got, calls)
-				}
-				held, err := os.ReadFile(first)
-				if err != nil || !bytes.Equal(held, original) {
-					t.Fatalf("wake=%d original held envelope changed: %v", wake, err)
-				}
-				if _, err := os.Stat(later); err != nil {
-					t.Fatalf("wake=%d later entry lost: %v", wake, err)
-				}
-				if _, err := os.Stat(filepath.Join(root, lane, "failed", "001.json")); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("wake=%d legacy read unexpectedly parked: %v", wake, err)
-				}
+			if got := rl.drainOutbox(context.Background(), lane); got != 2 || calls != 1 {
+				t.Fatalf("remaining=%d calls=%d", got, calls)
+			}
+			parked, err := os.ReadFile(filepath.Join(root, lane, "failed", "001.json"))
+			if err != nil || !bytes.Equal(parked, original) {
+				t.Fatalf("original envelope not retained in failed custody: %v", err)
+			}
+			if _, err := os.Stat(later); err != nil {
+				t.Fatalf("later entry lost: %v", err)
 			}
 		})
 	}
