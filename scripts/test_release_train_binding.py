@@ -495,6 +495,10 @@ PR_NUMBER=42; BASE_SHA="$(printf 'b%.0s' {1..40})"
 PREP_BASE="$BASE_SHA"; QUALIFIER="$(cat "$TEST_ROOT/scripts/release-train-qualify.py")"
 die() { echo "STOP: $*" >&2; exit 1; }
 sleep() { :; }
+# On the M1 the segment primes the release module cache; accept only that exact call.
+bash() {
+  [ "$*" = "$ROOT/scripts/release-prime-modcache.sh $(printf 'c%.0s' {1..40})" ] || { echo "unexpected bash: $*" >&2; return 94; }
+}
 gh() {
   case "$*" in
     api*"/commits/cccccccccccccccccccccccccccccccccccccccc/check-runs"*) cat "$TEST_DIR/push-checks" ;;

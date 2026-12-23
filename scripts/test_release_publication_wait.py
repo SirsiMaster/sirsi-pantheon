@@ -205,6 +205,15 @@ gh_timed() {
                 self.assertEqual(result.calls, 1)
                 self.assertIn('reconcile', result.stderr)
 
+    def test_release_wait_outlasts_the_workflow_job_limits(self):
+        import re
+        train = Path(__file__).with_name("release-train.sh").read_text()
+        workflow = (Path(__file__).parent.parent / ".github/workflows/release.yml").read_text()
+        rounds = re.search(r"release_complete=0\n(?:#.*\n)*for _ in \$\(seq 1 (\d+)\); do", train)
+        limits = [int(m) for m in re.findall(r"(?m)^    timeout-minutes: (\d+)$", workflow)]
+        self.assertTrue(limits)
+        self.assertGreaterEqual(int(rounds.group(1)) * 10, sum(limits) * 60)
+
 
 if __name__ == "__main__":
     unittest.main()
