@@ -143,7 +143,10 @@ func menubarPlistContent(binPath string) string {
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
 	<key>StandardOutPath</key>
 	<string>/tmp/sirsi-menubar.log</string>
 	<key>StandardErrorPath</key>

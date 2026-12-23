@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -128,6 +129,24 @@ func TestMenubarPlistContent(t *testing.T) {
 	}
 	if !strings.Contains(out, `exec "/opt/space dir/sirsi-menubar"`) {
 		t.Errorf("plist must exec the quoted binary path:\n%s", out)
+	}
+}
+
+// Quit and quarantine exit 0 and must stay closed; a crash or an update
+// restart exits non-zero and must be reopened. Both writers of this plist say so.
+func TestMenubarPlistsRestartOnlyAfterFailure(t *testing.T) {
+	bundled, err := os.ReadFile("../../cmd/sirsi-menubar/bundle/ai.sirsi.pantheon.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := regexp.MustCompile(`<key>KeepAlive</key>\s*<dict>\s*<key>SuccessfulExit</key>\s*<false/>\s*</dict>`)
+	for writer, plist := range map[string]string{
+		"setup":  menubarPlistContent("/opt/sirsi-menubar"),
+		"bundle": string(bundled),
+	} {
+		if !want.MatchString(plist) {
+			t.Errorf("%s plist must set KeepAlive SuccessfulExit=false:\n%s", writer, plist)
+		}
 	}
 }
 
