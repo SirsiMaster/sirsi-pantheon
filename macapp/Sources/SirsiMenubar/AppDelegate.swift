@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let menuBridge = PantheonMenuBridge()
     private var refreshTimer: Timer?
     private var instanceLease: MenubarInstanceLease?
+    private let executablePath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    private lazy var updateWatch = UpdateWatch(launched: ExecutableIdentity(path: executablePath))
 
     @objc func chooseProject(_ sender: Any?) {
         showWorkspace(sender)
@@ -164,6 +166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         instanceLease = lease
+        _ = updateWatch // record the identity of what is running now
+        let quiet = SelfRestart.startsQuietly(flag: SelfRestart.quietFlag)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(handleOpenWorkspaceNotification(_:)), name: Self.openWorkspaceNotification, object: nil)
 
@@ -243,12 +247,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // A Pantheon launch opens its actual application workspace. The status
         // item remains available after the window is closed, but it is never
-        // the sole route into the product.
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        // the sole route into the product. After a self-restart it stays closed.
+        if quiet {
+            engine.workspaceVisible = false
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    // Closed means closed: a minimized or hidden window is still the owner's.
+    private var isIdle: Bool {
+        !NSApp.isHidden && NSApp.modalWindow == nil
+            && !NSApp.windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) }
+            && !NSApp.windows.contains { $0.contentView.map(holdsTypedText) ?? false }
+            && !engine.busy && !engine.scanInProgress && !hasChildProcess()
+            && engine.ownerOutcomes.isEmpty
+            && !FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.sirsi/menubar-quarantine")
     }
 
     @objc private func handleRefreshTimer(_ timer: Timer) {
+        // Before this tick starts its own reads, or it would never look idle.
+        if updateWatch.shouldRestart(now: ExecutableIdentity(path: executablePath), idle: isIdle) {
+            SelfRestart.perform(
+                label: ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"],
+                flag: SelfRestart.quietFlag,
+                idle: { isIdle }
+            ) { status in
+                let key = "CFBundleShortVersionString"
+                let old = Bundle.main.infoDictionary?[key] as? String ?? "unknown"
+                // Read from disk: Bundle still holds what was loaded at launch.
+                let new = NSDictionary(contentsOf: Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist"))?[key]
+                    as? String ?? "unknown"
+                Logger(subsystem: "ai.sirsi.pantheon", category: "lifecycle")
+                    .notice("Restarting for update: \(old, privacy: .public) -> \(new, privacy: .public)")
+                exit(status)
+            }
+        }
         engine.refresh()
         Task { @MainActor [weak self] in
             guard let self else { return }
