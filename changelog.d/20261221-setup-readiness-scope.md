@@ -1,0 +1,1 @@
+- Clarify that `sirsi setup` readiness covers required commands found on PATH and, on macOS, one system TCC-directory read probe; expose the platform-specific scope in `setup --json` without changing `ready`. Refs: PANTHEON_RULES.md.
