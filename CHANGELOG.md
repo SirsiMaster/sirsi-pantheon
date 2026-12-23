@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.227] — 2026-12-23
+
+- **The memory watcher no longer leaves a program frozen when it has to close it.** If it had paused
+  the program first, it now lets it run again before asking it to close, so it can actually exit.
+
+- **The dashboard and the memory watcher now restart themselves after an update.** When they run as
+  background services, `sirsi dashboard` and `sirsi hapi watch` notice within about a minute that a new
+  version is installed and start again on it. The watcher waits while it has a program paused, and the
+  dashboard waits for a command you started there. Ones you started in a terminal keep running.
+
 ## [0.24.226] — 2026-12-23
 
 - The menu bar app is reopened only after a crash or an update restart: Quit and `sirsi menubar quarantine` now keep it closed. Re-run `sirsi setup` to update an existing login item.
