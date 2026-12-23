@@ -1,6 +1,7 @@
 package router
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -265,5 +266,87 @@ func TestQuarantineUnquarantineRefusesForeignHostRecord(t *testing.T) {
 	}
 	if got := statusOf(t, root, "mac-thr").Status; got != ThreadStatusQuarantined {
 		t.Fatalf("record changed: %s", got)
+	}
+}
+
+// The "released" line follows the save: none when it fails, one when it lands,
+// including after a lost fence is retried. Covers every caller of releaseQuarantine.
+func TestQuarantineReleasedLineFollowsSave(t *testing.T) {
+	stubWatcher(t, false)
+	mk := func() *Thread {
+		x := quarThread("rel", "quarantined", time.Hour)
+		x.Surface, x.SessionID, x.MachineID, x.StartTime, x.PID = "claude", "sid-1", "m-1", "start-1", 4242
+		x.Watches = []string{x.AgentID}
+		x.Quarantine = &ThreadQuarantine{PriorStatus: ThreadStatusActive}
+		return x
+	}
+	register := func(edit func(*Thread)) func(string, func(string, *ThreadRegistry) error) error {
+		return func(root string, save func(string, *ThreadRegistry) error) error {
+			in := mk()
+			in.Status, in.Quarantine = "", nil
+			edit(in)
+			_, err := registerThreadRetry(root, in, LoadThreadRegistry, save)
+			return err
+		}
+	}
+	callers := map[string]func(string, func(string, *ThreadRegistry) error) error{
+		"unquarantine": func(root string, save func(string, *ThreadRegistry) error) error {
+			setSaveThreadRegistryFn(save)
+			defer setSaveThreadRegistryFn(nil)
+			_, err := UnquarantineThread(root, "rel")
+			return err
+		},
+		"heartbeat": func(root string, save func(string, *ThreadRegistry) error) error {
+			_, err := heartbeatWithRegistry(root, "rel", HeartbeatUpdate{}, loadThreadRegistryOne, save)
+			return err
+		},
+		"compatible register": register(func(in *Thread) { in.EnsureCompatible = true }),
+		"session register":    register(func(in *Thread) { in.ThreadID = "" }),
+		"pid register":        register(func(in *Thread) { in.ThreadID, in.SessionID = "", "" }),
+		"pinned register":     register(func(*Thread) {}),
+	}
+	for name, call := range callers {
+		for _, tc := range []struct {
+			save  string
+			errs  []error // returned by the first saves; later saves are real
+			lines int
+		}{
+			{"fails", []error{errors.New("disk full")}, 0},
+			{"lands", nil, 1},
+			{"lands after a lost fence", []error{ErrLostLifecycleFence}, 1},
+		} {
+			t.Run(name+"/"+tc.save, func(t *testing.T) {
+				th := mk()
+				if name == "pid register" {
+					th.SessionID = ""
+				}
+				root := writeThreads(t, th)
+				errs := tc.errs
+				save := func(root string, reg *ThreadRegistry) error {
+					if len(errs) > 0 {
+						err := errs[0]
+						errs = errs[1:]
+						return err
+					}
+					return SaveThreadRegistry(root, reg)
+				}
+				old := os.Stderr
+				r, w, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				os.Stderr = w
+				cerr := call(root, save)
+				w.Close()
+				os.Stderr = old
+				out, _ := io.ReadAll(r)
+				if (cerr != nil) != (tc.lines == 0) {
+					t.Fatalf("err = %v", cerr)
+				}
+				if got := strings.Count(string(out), "released from quarantine"); got != tc.lines {
+					t.Fatalf("released lines = %d, want %d: %q", got, tc.lines, out)
+				}
+			})
+		}
 	}
 }

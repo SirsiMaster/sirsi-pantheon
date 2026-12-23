@@ -957,11 +957,12 @@ func registerThreadRetry(root string, input *Thread, load func(string) (*ThreadR
 					return fmt.Errorf("registration target is occupied by a conflicting or retired binding")
 				}
 				if existing.Status == ThreadStatusQuarantined {
-					releaseQuarantine(existing, "proved alive")
+					announce := releaseQuarantine(existing, "proved alive")
 					existing.LastSeenAt = time.Now().UTC()
 					if err := save(root, reg); err != nil {
 						return err
 					}
+					announce()
 				}
 				copy := *existing
 				copy.Watches = append([]string(nil), existing.Watches...)
@@ -1099,7 +1100,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			//
 			// Found the live record for this session — renew the lease.
 			existing.LastSeenAt = now
-			releaseQuarantine(existing, "proved alive")
+			announce := releaseQuarantine(existing, "proved alive")
 			if existing.MachineID == "" {
 				existing.MachineID = t.MachineID
 			}
@@ -1143,6 +1144,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 			if err := save(routerRoot, reg); err != nil {
 				return existing, err
 			}
+			announce()
 			return existing, nil
 		}
 	}
@@ -1184,7 +1186,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 					continue
 				}
 				existing.LastSeenAt = now
-				releaseQuarantine(existing, "proved alive")
+				announce := releaseQuarantine(existing, "proved alive")
 				if existing.MachineID == "" {
 					existing.MachineID = t.MachineID // backfill legacy record in place
 				}
@@ -1223,6 +1225,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 				if err := save(routerRoot, reg); err != nil {
 					return existing, err
 				}
+				announce()
 				_ = id
 				return existing, nil
 			}
@@ -1251,8 +1254,9 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	if t.StartTime == "" {
 		t.StartTime = newStart
 	}
+	announce := func() {}
 	if prev := reg.Threads[t.ThreadID]; prev != nil && prev.Status == ThreadStatusQuarantined {
-		releaseQuarantine(prev, "proved alive") // pinned re-register of a parked thread: keep its start time
+		announce = releaseQuarantine(prev, "proved alive") // pinned re-register of a parked thread: keep its start time
 		if t.StartedAt.IsZero() {
 			t.StartedAt = prev.StartedAt
 		}
@@ -1272,6 +1276,7 @@ func registerThreadAttempt(routerRoot string, t *Thread, reg *ThreadRegistry, mi
 	if err := save(routerRoot, reg); err != nil {
 		return t, err
 	}
+	announce()
 	return t, nil
 }
 
@@ -1372,7 +1377,7 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 			return fmt.Errorf("thread %q is suspended and cannot heartbeat; run `sirsi thread resume --thread %s` to restore it", threadID, threadID)
 		}
 		cur.LastSeenAt = time.Now().UTC()
-		releaseQuarantine(cur, "proved alive")
+		announce := releaseQuarantine(cur, "proved alive")
 		if upd.Status != "" {
 			cur.Status = upd.Status
 		}
@@ -1390,6 +1395,7 @@ func heartbeatWithRegistry(routerRoot, threadID string, upd HeartbeatUpdate, loa
 		if err := save(routerRoot, reg); err != nil {
 			return err
 		}
+		announce()
 		t = cur
 		return nil
 	})
