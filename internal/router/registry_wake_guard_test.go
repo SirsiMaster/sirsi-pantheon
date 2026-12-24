@@ -194,6 +194,10 @@ func TestConsumerPromptCarriesThePermanentLoopContract(t *testing.T) {
 		if strings.Contains(p, "exit immediately and do nothing else") {
 			t.Errorf("%s: prompt still tells the agent to quit on an empty inbox", id)
 		}
+		// A bare `task list` prints every row; the output is cut and runnable rows are missed.
+		if strings.Contains(p, "task list") && !strings.Contains(p, "--claimable") {
+			t.Errorf("%s: prompt names `task list` without --claimable", id)
+		}
 		if msg := onePassViolation(id, p); msg != "" {
 			t.Errorf("%s: %s", id, msg)
 		}
