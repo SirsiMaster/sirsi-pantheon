@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.229] — 2026-12-23
+
+- A thread's "released from quarantine" line is now printed only after the release has been saved, and only once. Refs: PANTHEON_RULES.md.
+
+- `sirsi maat reserve --regime quiet` now warns on stderr when it runs in the macOS background class, where speed measurements come out too slow. The reservation itself is unchanged.
+
+- The pre-push gate now runs `go` without the hook's git variables, so a module download during a push can no longer fail the gate or re-initialise the pushed repository.
+
+- **docs(router):** Record the results of the one-lane pilot of the shared informer, including the run that missed its mark and what the pilot does not show. Refs: ADR-065.
+
 ## [0.24.228] — 2026-12-23
 
 - `sirsi router respond` on an item the router had auto-closed now records the real Result, with one line naming what auto-closed it; a second `respond` on it is refused. When an item was already closed by hand, `respond` says its first Result is kept. Recording the Result needs the router service updated; the new messages need the client updated. Refs: PANTHEON_RULES.md.

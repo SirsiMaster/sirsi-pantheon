@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-23 — v0.24.229 release candidate
+
+- A thread's "released from quarantine" line is now printed only after the release has been saved, and only once. Refs: PANTHEON_RULES.md.
+- `sirsi maat reserve --regime quiet` now warns on stderr when it runs in the macOS background class, where speed measurements come out too slow. The reservation itself is unchanged.
+- The pre-push gate now runs `go` without the hook's git variables, so a module download during a push can no longer fail the gate or re-initialise the pushed repository.
+- docs(router):
+
 ## 2026-12-23 — v0.24.228 release candidate
 
 - `sirsi router respond` on an item the router had auto-closed now records the real Result, with one line naming what auto-closed it; a second `respond` on it is refused. When an item was already closed by hand, `respond` says its first Result is kept. Recording the Result needs the router service updated; the new messages need the client updated. Refs: PANTHEON_RULES.md.

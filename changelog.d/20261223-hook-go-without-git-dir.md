@@ -1,1 +1,0 @@
-- The pre-push gate now runs `go` without the hook's git variables, so a module download during a push can no longer fail the gate or re-initialise the pushed repository.
