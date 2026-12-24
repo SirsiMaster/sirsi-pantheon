@@ -6,6 +6,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.232] — 2026-12-24
+
+- SQLite driver updated (modernc.org/sqlite 1.44.2 to 1.46.2, SQLite 3.51.2 to 3.51.3): fixes the upstream "WAL-reset" bug, which could rarely corrupt a WAL database written by two connections at once.
+
+- SQLite driver updated (modernc.org/sqlite 1.44.0 to 1.44.2, SQLite 3.51.1 to 3.51.2): opening and closing database connections at the same moment could deadlock the process for good.
+
+- `sirsi router task show <agent> <task-id>` prints one task's full record (`--json` for the same object `task list --json` gives). Before, reading one task meant printing the whole list. It is read-only and shows nothing `task list` does not.
+
+- When one `pr:` receipt is refused for a second task, the message now shows the line the PR description needs (`Task <id>: what was delivered`), and an edited-after-merge refusal says to use a later merged PR. `task complete` help and the ledger guide give the same form. The rule is unchanged.
+
+- A push behind a long pre-push gate no longer starts with a nearly expired GitHub token: the git credential path reuses a cached token only when it is under 5 minutes old (other calls still reuse up to 30 minutes). A gate longer than about 55 minutes still cannot push this way.
+
+- One builder worker prompt asked for the full task list before anything else; the output was long enough to be cut, and runnable tasks were missed. It now lists claimable tasks first, then open ones, and reads the full record of the selected task only.
+
 ## [0.24.231] — 2026-12-24
 
 - A new inbox item, or a task added by someone else, no longer restarts a running worker's stall clock. Before, every message sent to a stuck worker could keep it alive longer. Only the worker's own queue actions restart it.
