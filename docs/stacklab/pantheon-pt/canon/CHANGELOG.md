@@ -1,5 +1,11 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-24 — v0.24.231 release candidate
+
+- A new inbox item, or a task added by someone else, no longer restarts a running worker's stall clock. Before, every message sent to a stuck worker could keep it alive longer. Only the worker's own queue actions restart it.
+- `sirsi router task renew` now says when the agent has open inbox items (count, newest item, and the pull command), so a worker that is waiting for an answer sees it. With `--json` it is an `inbox` field. An empty or unreadable inbox prints nothing and never fails the renew.
+- One-pass workers are no longer stopped by the 30-minute stall rule in the middle of a long item: their prompt now has them hold one leased ledger task for an item that needs more than 20 minutes, and commit and push early.
+
 ## 2026-12-24 — v0.24.230 release candidate
 
 - Router workers started with `claude --print` no longer have background subagents stopped a few minutes after the parent's turn ends. Spawned consumers now get `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=7200000` (the two-hour worker limit). A value set in the agent config or the environment is kept.
