@@ -42,6 +42,19 @@ func submitRegistryFixture(t *testing.T) string {
 	return root
 }
 
+// chdirRegistryFixture keeps an in-process command test off the main checkout,
+// which router.FindRepoRoot prefers over the worktree under test.
+func chdirRegistryFixture(t *testing.T) {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		if key, _, _ := strings.Cut(entry, "="); strings.HasPrefix(key, "GIT_") {
+			t.Setenv(key, "") // registers the restore
+			_ = os.Unsetenv(key)
+		}
+	}
+	t.Chdir(submitRegistryFixture(t))
+}
+
 // A child must discover its fixture from cmd.Dir, never inherit Git routing or
 // a different provider's live session identity from the invoking shell.
 func submitFixtureEnv() []string {

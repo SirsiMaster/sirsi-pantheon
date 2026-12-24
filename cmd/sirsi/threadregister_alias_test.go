@@ -8,6 +8,7 @@ import (
 )
 
 func TestAttendedRegistrationUsesCurrentCodexThreadWhenIDsDiffer(t *testing.T) {
+	chdirRegistryFixture(t)
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_SESSION_ID", "parent-session")
 	t.Setenv("CODEX_THREAD_ID", "current-thread")

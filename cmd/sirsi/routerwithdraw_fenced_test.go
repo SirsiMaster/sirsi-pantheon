@@ -10,6 +10,7 @@ import (
 )
 
 func TestRouterTaskWithdrawWithFence(t *testing.T) {
+	chdirRegistryFixture(t)
 	db := filepath.Join(t.TempDir(), "router.db")
 	t.Setenv("SIRSI_ROUTER_DB", db)
 	s, err := routerstore.OpenPath(db)

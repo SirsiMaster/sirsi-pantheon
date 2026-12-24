@@ -17,6 +17,7 @@ import (
 // replaced. No dispatch server, store, registration, acknowledgement or network.
 func routerPullFixtureCommand(t *testing.T, read func(string) ([]work.Item, error), out, warnings io.Writer) *cobra.Command {
 	t.Helper()
+	chdirRegistryFixture(t) // pull prints the root's live same-id threads
 	oldJSON := JsonOutput
 	t.Cleanup(func() { JsonOutput = oldJSON })
 	root := &cobra.Command{Use: "fixture-sirsi", SilenceErrors: true, SilenceUsage: true}
