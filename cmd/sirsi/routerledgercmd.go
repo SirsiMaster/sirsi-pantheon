@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,8 +167,31 @@ var routerTaskRenewCmd = &cobra.Command{
 			return err
 		}
 		defer f.Close()
-		return f.Store().RenewTaskLease(args[0], args[1], taskLeaseToken, taskLeaseTTL)
+		if err := f.Store().RenewTaskLease(args[0], args[1], taskLeaseToken, taskLeaseTTL); err != nil {
+			return err
+		}
+		renewInboxNotice(cmd.OutOrStdout(), args[0], f.Inbox)
+		return nil
 	},
+}
+
+// renewInboxNotice tells a waiting worker that its inbox has open items: renew
+// is the one call it keeps making. Best effort, after the renew has succeeded:
+// an empty or unreadable inbox prints nothing.
+func renewInboxNotice(w io.Writer, agent string, inbox func(string) ([]work.Item, error)) {
+	items, err := inbox(agent)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	n := slices.MaxFunc(items, func(a, b work.Item) int { return strings.Compare(a.Opened, b.Opened) })
+	if JsonOutput {
+		_ = json.NewEncoder(w).Encode(map[string]any{"inbox": map[string]any{
+			"open": len(items), "newest": map[string]string{"id": n.ID, "from": n.From, "title": n.Title},
+		}})
+		return
+	}
+	fmt.Fprintf(w, "Inbox: %d open. Newest: %s from %s: %s. Read it now: sirsi router pull %s\n",
+		len(items), n.ID, n.From, strings.Join(strings.Fields(n.Title), " "), agent)
 }
 
 var routerTaskCompleteCmd = &cobra.Command{
