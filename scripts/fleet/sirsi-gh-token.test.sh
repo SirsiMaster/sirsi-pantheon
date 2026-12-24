@@ -49,6 +49,17 @@ printf '%s ghs_CACHED\n' "$(( $(date +%s) - 1900 ))" > "$T/.sirsi/cache/fleet-gh
 [ "$(sh "$S")" = ghs_FAKE ] || fail "1900s-old cache reused (under 30 min left)"
 echo "PASS: cache reused at 1700s, re-minted at 1900s"
 
+# --- git-credential wants a fresher token than a plain call: git reads it before the push gate ---
+cache_aged() { printf '%s ghs_CACHED\n' "$(( $(date +%s) - $1 ))" > "$T/.sirsi/cache/fleet-gh-token"; }
+cred() { printf 'protocol=https\nhost=github.com\n\n' | sh "$S" git-credential get | sed -n 's/^password=//p'; }
+cache_aged 600
+[ "$(sh "$S")" = ghs_CACHED ] || fail "plain call did not reuse a 10-min-old token"
+[ "$(cred)" = ghs_FAKE ] || fail "git-credential reused a 10-min-old token"
+cache_aged 120
+[ "$(sh "$S")" = ghs_CACHED ] || fail "plain call did not reuse a 2-min-old token"
+[ "$(cred)" = ghs_CACHED ] || fail "git-credential did not reuse a 2-min-old token"
+echo "PASS: git-credential re-mints after 300s, a plain call reuses until 1800s"
+
 # --- install.sh (fresh HOME so the earlier fixtures stay untouched) ---
 I="$here/install.sh"
 H=$(mktemp -d); trap 'rm -rf "$T" "$H"' EXIT
