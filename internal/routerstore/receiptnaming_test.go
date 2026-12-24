@@ -99,7 +99,7 @@ func TestSharedPRReceipt(t *testing.T) {
 		{"closes form", fakePR{merged: true, mergedAt: t0, body: "Closes task other-task, done."}, "other-task", ""},
 		{"sentence period", fakePR{merged: true, mergedAt: t0, body: "Task other-task."}, "other-task", ""},
 		{"unnamed", fakePR{merged: true, mergedAt: t0, body: body1421}, "unrelated", "already used by task lane/" + first},
-		{"id only in prose, no Task form", fakePR{merged: true, mergedAt: t0, body: "see other-task for context"}, "other-task", "already used by task"},
+		{"id only in prose, no Task form", fakePR{merged: true, mergedAt: t0, body: "see other-task for context"}, "other-task", `needs a line like "Task other-task: what was delivered"`},
 		{"id is a prefix of the named one", fakePR{merged: true, mergedAt: t0, body: "Task `foo-bar`"}, "foo", "already used by task"},
 		{"id is a suffix of the named one", fakePR{merged: true, mergedAt: t0, body: "Task `xfoo` and Task bar-foo"}, "foo", "already used by task"},
 		{"edited after merge", fakePR{merged: true, mergedAt: t0, lastEditedAt: tA, body: body1421}, "scoped-mint-cleanup-reporting", "edited at or after merge"},
