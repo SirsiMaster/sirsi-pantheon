@@ -17,7 +17,7 @@ if [ "${1:-}" = git-credential ]; then
     case "$l" in host=*) host=${l#host=} ;; esac
   done
   [ "$host" = github.com ] || exit 0
-  tok=$("$0") || exit 1
+  tok=$(SIRSI_FLEET_TOKEN_MAX_AGE=300 "$0") || exit 1
   printf 'username=x-access-token\npassword=%s\n' "$tok"
   exit 0
 fi
@@ -32,12 +32,14 @@ perms=$(ls -ld "$KEY_FILE" | cut -c2-10)
 [ "$perms" = "rw-------" ] || [ "$perms" = "r--------" ] || die "key file perms must be 0600 or tighter (got $perms): $KEY_FILE"
 
 now=$(date +%s)
-# Cache line: "<mint-epoch> <token>". Installation tokens live 3600s. git fetches its credential
-# BEFORE the pre-push hook runs, and the deep gate takes ~20 min (limits 900s suite + 1500s front
-# door), so reuse only while >=30 min remain (age < 1800s); a 10-min margin expired mid-push.
+# Cache line: "<mint-epoch> <token>". Installation tokens live 3600s. A plain call (gh) reuses one
+# younger than 1800s. git fetches its credential BEFORE the pre-push hook runs, so git-credential
+# above asks for one younger than 300s, leaving at least 55 min. A gate longer than about 55 min
+# cannot push over this route at all; use a faster host.
+MAX_AGE=${SIRSI_FLEET_TOKEN_MAX_AGE:-1800}
 if [ -f "$CACHE" ]; then
   read -r t tok < "$CACHE" || true
-  if [ -n "${tok:-}" ] && [ "$((now - t))" -lt 1800 ] 2>/dev/null; then
+  if [ -n "${tok:-}" ] && [ "$((now - t))" -lt "$MAX_AGE" ] 2>/dev/null; then
     printf '%s\n' "$tok"; exit 0
   fi
 fi
