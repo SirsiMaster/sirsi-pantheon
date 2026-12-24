@@ -618,7 +618,9 @@ var routerTaskListCmd = &cobra.Command{
 With either flag each task is one line: id, status, blocked_by ("-" if none;
 "claimable" under --claimable), subject cut to 120 characters. As text,
 --claimable prints at most 50 rows, then one line saying how many more there
-are; --json always lists all of them.`,
+are; --json always lists all of them.
+
+For one task's full record, use: sirsi router task show <agent> <task-id>`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		defer warnUndelivered(cmd)
 		agent := ""
@@ -662,6 +664,52 @@ are; --json always lists all of them.`,
 		}
 		return nil
 	},
+}
+
+// newTaskShowCommand prints one row of the same read `task list <agent>` makes,
+// so it reveals nothing list does not.
+func newTaskShowCommand() *cobra.Command {
+	var jsonOutput bool
+	cmd := &cobra.Command{
+		Use: "show <agent> <task-id>", Args: cobra.ExactArgs(2), Short: "Print one task's full record (read-only)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f, err := openTaskFacade()
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			tasks, err := f.Store().ListTasks(args[0])
+			if err != nil {
+				return err
+			}
+			i := slices.IndexFunc(tasks, func(t routerstore.Task) bool { return t.TaskID == args[1] })
+			if i < 0 {
+				return fmt.Errorf("no task %q on the task list of %q", args[1], args[0])
+			}
+			if jsonOutput {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(tasks[i])
+			}
+			writeTaskRecord(cmd.OutOrStdout(), tasks[i])
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Emit JSON")
+	return cmd
+}
+
+func writeTaskRecord(out io.Writer, t routerstore.Task) {
+	fmt.Fprintf(out, "id: %s\nagent: %s\nstatus: %s\nphase: %s\nresponsible_party: %s\nblocked_by: %s\nupdated: %s\n",
+		t.TaskID, t.Agent, t.Status, orDash(t.Phase), orDash(t.ResponsibleParty), orDash(t.BlockedBy), orDash(t.Updated))
+	for _, l := range t.Links {
+		fmt.Fprintf(out, "link: %s %s %s\n", l.Kind, l.URL, l.Label)
+	}
+	fmt.Fprintf(out, "subject: %s\n", t.Subject)
+	if t.Charter != nil && *t.Charter != "" {
+		fmt.Fprintf(out, "charter: %s\n", *t.Charter)
+	}
+	if t.Outline != nil && *t.Outline != "" {
+		fmt.Fprintf(out, "outline: %s\n", *t.Outline)
+	}
 }
 
 var routerDependCmd = &cobra.Command{
@@ -742,7 +790,7 @@ func init() {
 	routerTaskCancelCmd.Flags().StringVar(&taskLeaseReason, "reason", "", "Why this task is canceled (required)")
 	routerTaskCancelCmd.Flags().StringVar(&taskLeaseToken, "lease", "", "Live fenced task lease token")
 	routerTaskCmd.AddCommand(routerTaskCancelCmd)
-	routerTaskCmd.AddCommand(routerTaskAddCmd, routerTaskUpdateCmd, routerTaskListCmd, routerTaskClaimCmd, routerTaskClaimIDCmd, routerTaskRenewCmd, routerTaskCompleteCmd, routerTaskReleaseCmd, routerTaskReclaimExpiredCmd, routerTaskRecheckReceiptsCmd, routerTaskResetAttemptsCmd, routerTaskWhyCmd)
+	routerTaskCmd.AddCommand(routerTaskAddCmd, routerTaskUpdateCmd, routerTaskListCmd, routerTaskClaimCmd, routerTaskClaimIDCmd, routerTaskRenewCmd, routerTaskCompleteCmd, routerTaskReleaseCmd, routerTaskReclaimExpiredCmd, routerTaskRecheckReceiptsCmd, routerTaskResetAttemptsCmd, routerTaskWhyCmd, newTaskShowCommand())
 	routerCmd.AddCommand(routerLedgerCmd, routerTaskCmd, routerDependCmd)
 }
 

@@ -46,7 +46,12 @@ sirsi router task add claude-nexus sne-01 \
 sirsi router task update claude-nexus sne-01 --status done
 sirsi router task list claude-nexus
 sirsi router task list --json
+sirsi router task show claude-nexus sne-01
 ```
+
+`task show` prints one task's full record: status, phase, responsible party,
+dependency, links and the uncut subject. `--json` gives the same object as one
+element of `task list --json`. It reads only what `task list` reads.
 
 Statuses are `pending`, `in-progress`, `blocked`, and `done`.
 `responsible-party` accepts `self`, `codex`, `owner`, or an agent id. Use

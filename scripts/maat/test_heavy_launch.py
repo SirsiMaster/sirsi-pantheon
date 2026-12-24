@@ -134,6 +134,7 @@ class ShellWhitespaceTests(unittest.TestCase):
         # Classify inert command strings only; actual service authorization/fences remain separate.
         for call in (
             ' router task list claude-m5-compasspoint --json',
+            ' router task show claude-m5-compasspoint synthetic-task --json',
             ' router task why claude-m5-compasspoint synthetic-task --json',
             ' router task claim-id claude-m5-compasspoint synthetic-task --worker claude-m5-compasspoint --thread thr-synthetic-controller',
         ):
