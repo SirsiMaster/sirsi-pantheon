@@ -112,7 +112,8 @@ class ShellWhitespaceTests(unittest.TestCase):
         self.assertIn('task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}', claude)
         self.assertEqual(claude.count('--thread {{thread}}'), 2)
         self.assertNotIn('task claim {{agent}} --worker {{agent}} --thread {{thread}}', claude)
-        self.assertIn('task list {{agent}} --json', claude)
+        self.assertIn('task show {{agent}} <exact-task-id>', claude)
+        self.assertNotIn('task list {{agent}} --json', claude)
         self.assertIn('task why {{agent}} <exact-task-id> --json', claude)
         import re
         for sentence in re.split(r'(?<=[.;])\s', claude):

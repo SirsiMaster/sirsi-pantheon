@@ -44,7 +44,7 @@ func TestCompassPointBackstopsDeclareWorkingOwnQueueConsumers(t *testing.T) {
 				}
 				// The owner-directed builder reads exact task bodies and claims the selected task;
 				// coordination no longer consumes the entire implementation invocation.
-				for _, want := range []string{"OWNER-DIRECTED IMPLEMENTATION MODE", "Read project Thoth/canon first", "Use one standalone installed CLI command per control call", "task list {{agent}} --json", "task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}", "--timeout 7200", "Never pass the dispatcher binding to sirsi-maat-run", "Never run `router ledger {{agent}}`", "Contract independently decides per-ID acceptance"} {
+				for _, want := range []string{"OWNER-DIRECTED IMPLEMENTATION MODE", "Read project Thoth/canon first", "Use one standalone installed CLI command per control call", "task show {{agent}} <exact-task-id>", "task claim-id {{agent}} <exact-task-id> --worker {{agent}} --thread {{thread}}", "--timeout 7200", "Never pass the dispatcher binding to sirsi-maat-run", "Never run `router ledger {{agent}}`", "Contract independently decides per-ID acceptance"} {
 					if !strings.Contains(cfg.Consumer.Prompt, want) {
 						t.Fatalf("implementation contract missing %q", want)
 					}
@@ -144,7 +144,7 @@ func TestCompassPointImplementationConsumerResolution(t *testing.T) {
 	if c.Argv[0] != "env" || c.Argv[len(c.Argv)-1] == "" || strings.Contains(c.Argv[len(c.Argv)-1], "{{agent}}") {
 		t.Fatal("resolution did not bind implementation lane")
 	}
-	if !strings.Contains(c.Argv[len(c.Argv)-1], "task list claude-m5-compasspoint --json") {
+	if !strings.Contains(c.Argv[len(c.Argv)-1], "task show claude-m5-compasspoint <exact-task-id>") {
 		t.Fatal("actual resolved own-task read missing")
 	}
 	if !strings.Contains(c.Argv[len(c.Argv)-1], "task resume-claim claude-m5-compasspoint <exact-task-id>") {
