@@ -265,7 +265,8 @@ func noteIncompleteQueueRead(run *consumerRun, queueErr error) {
 //
 // Task-lease renewals (renewed: the newest one at or after since, zero if none;
 // nil = none) show life, not work (ADR-057): one inside the threshold holds off
-// the kill, but only until wakeLoopRenewalCap after the last durable change.
+// the kill, but only until wakeLoopRenewalCap after the run's last durable
+// action. New items and newly added tasks do not restart that clock (observe).
 // They never touch progressMark or acted, so exit scoring does not see them. A
 // failed renewal read counts as none.
 //
@@ -278,11 +279,11 @@ func applyConsumerStall(prefix string, run *consumerRun, items []work.Item, tloa
 	if run == nil || queueErr != nil || !run.running() {
 		return ""
 	}
-	run.observe(items, tload)
-	mark := inboxMark(items) + taskMark(tload)
+	moved := run.observe(items, tload)
+	run.progressMark = inboxMark(items) + taskMark(tload)
 	switch {
-	case run.progressAt.IsZero() || mark != run.progressMark:
-		run.progressMark, run.progressAt = mark, now
+	case run.progressAt.IsZero() || moved:
+		run.progressAt = now
 	case !run.stalled && now.Sub(run.progressAt) >= threshold &&
 		(now.Sub(run.renewedAt) >= threshold || now.Sub(run.progressAt) >= wakeLoopRenewalCap):
 		// Read only here, so a healthy consumer costs no extra store call.

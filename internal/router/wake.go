@@ -765,8 +765,9 @@ type consumerRun struct {
 	// Stall gate for a RUNNING consumer (SHA 2026-09-14: claude-io's consumer
 	// sat in `Ss` for 40+ min on open HTTPS connections, never claimed, acked
 	// or closed anything, and the green wake-loop held the slot against its
-	// own inbox). progressMark is the inbox fingerprint (ids + acked_at) last
-	// seen changing; progressAt is when. stalled latches the one-time kill.
+	// own inbox). progressMark is the last queue fingerprint seen; progressAt is
+	// when the run last moved the queue (see observe), not when the fingerprint
+	// last changed. stalled latches the one-time kill.
 	progressMark string
 	progressAt   time.Time
 	stalled      bool
@@ -776,9 +777,10 @@ type consumerRun struct {
 	// could see closed or newly acknowledged, or a task lease claimed. Scoring counts it
 	// as progress, so a lane working long multi-dispatch tasks is not quarantined for an
 	// unchanged inbox depth. Arrivals never set it. seen/seenLeased are the last snapshot.
-	acted      bool
-	seen       map[string]string
-	seenLeased int
+	acted          bool
+	seen           map[string]string
+	seenLeased     int
+	seenActionable int
 
 	// ledgerBase is the lane's own ledger at dispatch. At exit, work finished in between
 	// (a task completed, a yield with evidence) is credited via ledgerWorkDone, because
@@ -798,9 +800,12 @@ func publishWakeHeartbeat(ctx context.Context, binding wakeLaneBinding, update H
 	return err
 }
 
-// observe compares the inbox and task load with the previous snapshot and latches acted
-// on a close (id gone), a new acknowledgement, or more leased tasks.
-func (r *consumerRun) observe(items []work.Item, tl TaskLoad) {
+// observe compares the inbox and task load with the previous snapshot. It latches acted
+// on a close (id gone), a new acknowledgement, or more leased tasks, and reports whether
+// the queue moved for the stall clock: an item seen before is gone or its AckedAt changed,
+// the leased count changed, or actionable tasks dropped. An arriving item, or a task
+// somebody else added, is not movement.
+func (r *consumerRun) observe(items []work.Item, tl TaskLoad) (moved bool) {
 	cur := make(map[string]string, len(items))
 	for _, it := range items {
 		cur[it.ID] = it.AckedAt
@@ -809,32 +814,33 @@ func (r *consumerRun) observe(items []work.Item, tl TaskLoad) {
 		if tl.Leased > r.seenLeased {
 			r.acted = true
 		}
+		moved = tl.Leased != r.seenLeased || tl.Actionable < r.seenActionable
 		for id, ack := range r.seen {
-			if now, ok := cur[id]; !ok || (ack == "" && now != "") {
+			now, ok := cur[id]
+			if !ok || (ack == "" && now != "") {
 				r.acted = true
 			}
+			moved = moved || !ok || now != ack
 		}
 	}
-	r.seen, r.seenLeased = cur, tl.Leased
+	r.seen, r.seenLeased, r.seenActionable = cur, tl.Leased, tl.Actionable
+	return moved
 }
 
 // wakeLoopConsumerStall bounds how long a running consumer may hold the
-// dispatch slot with NO durable router action visible in its inbox — no item
-// claimed/closed, none acknowledged. Liveness (#636 C1 scores only FINISHED
-// consumers) cannot see a blocked `claude --print`; this can. A var so the
-// test can shorten it.
-//
-// ponytail: the fingerprint also changes on an ARRIVAL, which resets the clock
-// in the consumer's favor; replace with the ledger's last durable action per
-// consumer if arrivals ever mask a real stall.
+// dispatch slot with NO durable router action visible in its queue — no item
+// claimed/closed, none acknowledged, no task claimed or finished. Work arriving
+// for it does not count. Liveness (#636 C1 scores only FINISHED consumers)
+// cannot see a blocked `claude --print`; this can. A var so the test can
+// shorten it.
 var wakeLoopConsumerStall = 30 * time.Minute
 
 // wakeLoopRenewalCap bounds how long task-lease renewals alone can hold off the
-// stall kill, counted from the last durable change.
+// stall kill, counted from the run's last durable action.
 var wakeLoopRenewalCap = 2 * time.Hour
 
-// inboxMark fingerprints the open inbox: a change means a durable router action
-// landed (close removes an id, acknowledge stamps acked_at) or an item arrived.
+// inboxMark fingerprints the open inbox (ids + acked_at). A changed mark is not
+// by itself progress — an arrival changes it too; observe decides that.
 func inboxMark(items []work.Item) string {
 	parts := make([]string, 0, len(items))
 	for _, it := range items {
