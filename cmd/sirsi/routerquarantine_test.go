@@ -11,6 +11,7 @@ import (
 // The --agent flags must never change what the bare command does, and a
 // lane-shaped mistake must never stand the whole fabric down.
 func TestRouterQuarantineCommandScope(t *testing.T) {
+	chdirRegistryFixture(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cmd := routerQuarantineCmd

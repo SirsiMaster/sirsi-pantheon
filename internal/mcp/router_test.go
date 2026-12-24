@@ -49,6 +49,7 @@ func TestHandleRouterNotify_MissingArgs(t *testing.T) {
 }
 
 func TestHandleRouterNotify_InvalidTarget(t *testing.T) {
+	setupRouterRepoRoot(t)
 	t.Setenv("SIRSI_ROUTER_NOTIFY", "1")
 
 	result, err := handleRouterNotify(map[string]interface{}{

@@ -331,6 +331,8 @@ func TestHandleRouterWait_EmptyInboxReturnsClearNote(t *testing.T) {
 }
 
 func TestRouterHandlers_NoRouterFound(t *testing.T) {
+	clearGitEnv(t)
+	sandboxHome(t) // or the persisted repo marker finds the main checkout and this skips
 	t.Chdir(t.TempDir())
 	if root, err := router.FindRepoRoot(); err == nil {
 		t.Skipf("environment resolves a live router at %s; skipping no-router error-path test", root)
