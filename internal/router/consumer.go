@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,21 @@ func capGOMAXPROCS(env []string, cfgEnv map[string]string) []string {
 		return env
 	}
 	return setEnv(env, EnvGOMAXPROCS, strconv.Itoa(consumerGOMAXPROCS))
+}
+
+// EnvPrintBGWaitCeiling is how long `claude --print` waits, after its last turn,
+// for background tasks before it stops them. Its own default is short enough to
+// cut a worker's subagent mid-job.
+const EnvPrintBGWaitCeiling = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
+
+// defaultPrintBGWait sets that ceiling to wakeLoopRenewalCap, the longest a
+// worker is held without a durable change. A value already in env (the lane's
+// or the host's) wins, "0" (wait indefinitely) included.
+func defaultPrintBGWait(env []string) []string {
+	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, EnvPrintBGWaitCeiling+"=") }) {
+		return env
+	}
+	return setEnv(env, EnvPrintBGWaitCeiling, strconv.FormatInt(wakeLoopRenewalCap.Milliseconds(), 10))
 }
 
 // setEnv sets key=value in env, replacing any existing entry for key rather
@@ -290,6 +306,7 @@ func ResolveConsumer(cfg AgentConfig, routerRoot string) (*ResolvedConsumer, str
 		env = setEnv(env, k, rebaseForeignHome(v))
 	}
 	env = capGOMAXPROCS(env, cfg.Env)
+	env = defaultPrintBGWait(env)
 
 	// A declared cwd that does not exist is WORSE than no consumer at all.
 	// RunWakeLoop would persist ConsumerCapable=true, every cmd.Start would fail

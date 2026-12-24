@@ -72,3 +72,39 @@ func TestResolveConsumerRespectsExplicitGOMAXPROCS(t *testing.T) {
 		t.Fatalf("GOMAXPROCS = %q, want operator override 8", got)
 	}
 }
+
+// The print-mode background wait is defaulted, and an explicit value from the
+// agent config or the environment is kept.
+func TestResolveConsumerPrintBGWaitCeiling(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "consumer.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntrue\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, host, cfg, want string }{
+		{"default", "", "", "7200000"},
+		{"agent config", "", "15000", "15000"},
+		{"environment", "0", "", "0"},
+		{"config over environment", "0", "15000", "15000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvPrintBGWaitCeiling, tc.host) // restores the host value afterwards
+			if tc.host == "" {
+				os.Unsetenv(EnvPrintBGWaitCeiling)
+			}
+			cfg := AgentConfig{ID: "worker-agent", Consumer: ConsumerConfig{
+				Command: []string{script, "--agent", consumerAgentPlaceholder},
+			}}
+			if tc.cfg != "" {
+				cfg.Env = map[string]string{EnvPrintBGWaitCeiling: tc.cfg}
+			}
+			rc, why := ResolveConsumer(cfg, dir)
+			if rc == nil {
+				t.Fatalf("ResolveConsumer refused: %s", why)
+			}
+			if got, _ := findEnv(rc.Env, EnvPrintBGWaitCeiling); got != tc.want {
+				t.Fatalf("%s = %q, want %q", EnvPrintBGWaitCeiling, got, tc.want)
+			}
+		})
+	}
+}
