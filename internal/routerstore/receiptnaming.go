@@ -110,11 +110,11 @@ func (g *githubVerifier) PRNamesTask(ctx context.Context, value, taskID string) 
 			return errors.New("PR edit time unavailable")
 		}
 		if !edited.Before(merged) {
-			return errors.New("PR description was edited at or after merge")
+			return errors.New("PR description was edited at or after merge; use a later merged PR that names the task")
 		}
 	}
 	if !bodyNamesTask(pr.Body, taskID) {
-		return fmt.Errorf("PR description does not name task %s", taskID)
+		return fmt.Errorf("PR description does not name task %[1]s: before the merge it needs a line like \"Task %[1]s: what was delivered\"", taskID)
 	}
 	return nil
 }

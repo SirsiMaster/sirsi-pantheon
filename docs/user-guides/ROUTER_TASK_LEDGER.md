@@ -140,8 +140,9 @@ sirsi router task complete <agent> <task-id> --lease <token> --receipt pr:SirsiM
   `Task `<id>``, `Task <id>` or `Closes task <id>` (whole id, any case for the
   word "task"; `foo` does not match `foo-bar` or `xfoo`). A description edited
   at or after the merge, or metadata the router cannot read, refuses with the
-  usual "already used" message. `ci:`, `tag:` and `maat:` receipts stay
-  single-use.
+  usual "already used" message. Write one line per task before the merge, such
+  as `Task <id>: what was delivered`; a list like `- <id>: text` does not count.
+  `ci:`, `tag:` and `maat:` receipts stay single-use.
 - **Ma'at exit outcome.** A release only carries an exit status when it is made
   with `sirsi maat release <id> --exit-code N`. Until the launcher
   (`sirsi-maat-run`) passes it, `maat:` receipts are refused as unverifiable.

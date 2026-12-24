@@ -775,7 +775,7 @@ func init() {
 		c.Flags().StringVar(&taskLeaseToken, "lease", "", "Fenced task lease token (required)")
 	}
 	routerTaskRenewCmd.Flags().DurationVar(&taskLeaseTTL, "ttl", 10*time.Minute, "Lease duration")
-	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "receipt", "", "Completion receipt the router verifies: pr:owner/repo#N | ci:owner/repo#RUN@SHA | tag:owner/repo@TAG | maat:RESERVATION-ID | router:ITEM-ID (a delivered `router respond` answer from you, for read-only reviews) (required)")
+	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "receipt", "", "Completion receipt the router verifies: pr:owner/repo#N | ci:owner/repo#RUN@SHA | tag:owner/repo@TAG | maat:RESERVATION-ID | router:ITEM-ID (a delivered `router respond` answer from you, for read-only reviews). One pr: receipt covers more tasks only if the PR description had, before the merge, a line like \"Task <id>: what was delivered\" for each (required)")
 	routerTaskCompleteCmd.Flags().StringVar(&taskLeaseResult, "result-ref", "", "Deprecated alias of --receipt; free text is refused")
 	_ = routerTaskCompleteCmd.Flags().MarkDeprecated("result-ref", "use --receipt; only a verifiable receipt completes a task")
 	routerTaskRecheckReceiptsCmd.Flags().DurationVar(&taskRecheckOlderThan, "older-than", 24*time.Hour, "Re-verify receipts last checked longer ago than this")
