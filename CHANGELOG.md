@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.230] — 2026-12-24
+
+- Router workers started with `claude --print` no longer have background subagents stopped a few minutes after the parent's turn ends. Spawned consumers now get `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=7200000` (the two-hour worker limit). A value set in the agent config or the environment is kept.
+
 ## [0.24.229] — 2026-12-23
 
 - A thread's "released from quarantine" line is now printed only after the release has been saved, and only once. Refs: PANTHEON_RULES.md.
