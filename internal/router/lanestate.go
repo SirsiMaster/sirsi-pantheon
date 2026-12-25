@@ -41,6 +41,8 @@ type LaneState struct {
 	// current quota verdict or subsequent consumer outcomes. It is not an exit result.
 	AdoptedExitObservedAt time.Time `json:"adopted_exit_observed_at,omitempty"`
 	PublishedAt           time.Time `json:"published_at,omitempty"`
+	// AskedSince: a session of this lane has had a question card on screen since then.
+	AskedSince time.Time `json:"asked_since,omitempty"`
 }
 
 // ClassifyConsumerFailure turns a failed consumer's tail output into one of the
@@ -104,6 +106,8 @@ type PingResult struct {
 	ReportSummary string `json:"report_summary,omitempty"`
 	// WorkerQuarantineScope describes the selected worker's own report, not job admission.
 	WorkerQuarantineScope string `json:"worker_quarantine_scope,omitempty"`
+	// Waiting is the lane state text while a session waits on a question card.
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // idleSession describes a registered interactive session whose heartbeat is stale. Say only what
@@ -129,7 +133,7 @@ func attendedSurface(surface string) bool {
 // spawn, no network. A static "launch job installed + heartbeat fresh" is NOT
 // enough for WAKEABLE — the loop must also declare a working consumer.
 func PingLane(reg *ThreadRegistry, cfg AgentConfig, agentID string, now time.Time) PingResult {
-	res := PingResult{Agent: agentID}
+	res := PingResult{Agent: agentID, Waiting: waitingLabel(reg, agentID, now)}
 	var worker, attended, stale, idle *Thread
 	for _, t := range reg.SortedThreads() {
 		watches := t.AgentID == agentID

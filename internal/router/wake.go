@@ -1394,6 +1394,7 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 		return fmt.Errorf("provider quota persistence unavailable; dispatch held: %w", err)
 	}
 	lane := LaneState{ConsumerDeclared: capable}
+	var asked askWatch
 	// launchd keeps the process image loaded even after the installed pathname
 	// changes. Observe that stable name and yield only at a consumer boundary;
 	// KeepAlive then executes the installed generation. Never kill its work.
@@ -1529,6 +1530,7 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 			lane.LastDetail = ""
 		}
 		lane.Hold, lane.HoldUntil, lane.QuarantineScope = currentHoldWith(routerRoot, agentID, fruitless, nextDispatchAllowed, holdAttended)
+		lane.AskedSince = asked.look(laneBinding, time.Now())
 		if herr := publishWakeHeartbeat(ctx, laneBinding, HeartbeatUpdate{
 			Status: status, LastError: &lastError, Lane: &lane,
 			ExpectedPID: os.Getpid(), ExpectedStart: thr.StartTime,

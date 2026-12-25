@@ -166,6 +166,7 @@ type Item struct {
 
 type Lane struct {
 	State           string         `json:"state,omitempty"`
+	WaitingLabel    string         `json:"waiting_label,omitempty"`
 	Role            string         `json:"role,omitempty"`
 	TaskOpen        int            `json:"open_tasks"`
 	Active          int            `json:"active"`

@@ -84,6 +84,7 @@ needs a long-lived process to hold the baseline. Use the Horus board for that.`,
 			for i, l := range out.Lanes {
 				r := reach[l.Agent]
 				out.Lanes[i].Verdict = r.Verdict
+				out.Lanes[i].WaitingLabel = r.Waiting
 				out.Lanes[i].Reason = ledger.FabricLaneReason(l.State, r, nil)
 			}
 		}
@@ -101,6 +102,9 @@ needs a long-lived process to hold the baseline. Use the Horus board for that.`,
 		fmt.Printf("  STALLED / BLOCKED        %d   (%d stalled · %d blocked · %d idle lanes)\n\n", s.Stalled+s.Blocked, s.Stalled, s.Blocked, s.IdleLanes)
 		for _, l := range out.Lanes {
 			state := laneLabel(l.State)
+			if l.WaitingLabel != "" {
+				state = l.WaitingLabel
+			}
 			line := fmt.Sprintf("  %-26s %-24s %d open", l.Agent, state, l.Open)
 			if l.Inbox > 0 {
 				line += fmt.Sprintf(" · %d inbox", l.Inbox)

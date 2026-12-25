@@ -69,6 +69,7 @@ type FabricLane struct {
 	ReachDetail  string `json:"reach_detail,omitempty"`
 	Registry     string `json:"registry,omitempty"` // declared | alias:<successor> | undeclared
 	Reason       string `json:"reason,omitempty"`
+	WaitingLabel string `json:"waiting_label,omitempty"` // replaces StateLabel; State is unchanged
 }
 
 // FabricReach is one lane's reachability evidence, captured by ReadFabric.
@@ -76,6 +77,7 @@ type FabricReach struct {
 	Verdict  string
 	Detail   string
 	Registry string
+	Waiting  string // lane state text while a session waits on a question card
 }
 
 type FabricHealth struct {
@@ -192,6 +194,9 @@ func fabricFromFacts(s Snapshot, ns *router.NodeStatus, build string, evidence F
 		if r, ok := evidence.Reach[a.AgentID]; ok {
 			lane.ReachVerdict, lane.ReachDetail, lane.Registry = r.Verdict, r.Detail, r.Registry
 			lane.Reason = FabricLaneReason(lane.State, r, lane.Runtime)
+			if r.Waiting != "" {
+				lane.StateLabel, lane.WaitingLabel = r.Waiting, r.Waiting
+			}
 		}
 		b.Lanes = append(b.Lanes, lane)
 	}
