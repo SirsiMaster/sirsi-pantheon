@@ -834,7 +834,7 @@ class ShortBorrowTests(unittest.TestCase):
 
         def wait_terminal(child, timeout):
             if clock.now + timeout < child.finish:
-                clock.advance(timeout)
+                clock.advance(max(timeout, 0.001))  # a rounding-sized step would never move the fake clock
                 raise subprocess.TimeoutExpired('fixture', timeout)
             clock.now = child.finish
             return 0
