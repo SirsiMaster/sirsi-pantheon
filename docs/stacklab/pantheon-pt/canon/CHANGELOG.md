@@ -1,5 +1,10 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-24 — v0.24.233 release candidate
+
+- The builder worker prompt reads the one selected task with `router task show` instead of printing the whole task list.
+- The run supervisor no longer borrows a leftover booking that ends before the run's time budget: it asks for its own, and borrows only if none is granted. Before, such a run was stopped after about four minutes. A borrowed run that stops this way now says the booking was borrowed and not renewed.
+
 ## 2026-12-24 — v0.24.232 release candidate
 
 - SQLite driver updated (modernc.org/sqlite 1.44.2 to 1.46.2, SQLite 3.51.2 to 3.51.3): fixes the upstream "WAL-reset" bug, which could rarely corrupt a WAL database written by two connections at once.
