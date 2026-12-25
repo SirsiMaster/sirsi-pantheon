@@ -1,5 +1,9 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-25 — v0.24.235 release candidate
+
+- On macOS 27.3.1 the run wrapper refused every run started over SSH: `proc_pidinfo` now denies reading another user's process, such as the root `sshd-session` above the run. Identity reads fall back to `sysctl KERN_PROC_PID` on that denial only; the signalling path is unchanged.
+
 ## 2026-12-25 — v0.24.234 release candidate
 
 - A lane whose session has had a question card on screen for more than five minutes and less than a day now reads "WAITING FOR AN ANSWER ON SCREEN since HH:MM" in `router fleet`, `router ping --json` and the boards, and one notice is sent per card. Only the fact, the lane and the time are reported; no transcript text leaves the machine.
