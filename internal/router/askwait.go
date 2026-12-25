@@ -6,7 +6,7 @@ package router
 // the time ever leave: the transcript types below have no field for any text.
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +14,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -22,14 +21,14 @@ import (
 )
 
 const (
-	askWaitAfter  = 5 * time.Minute
-	askCheckEvery = time.Minute
-	askTailBytes  = 1 << 20
+	askWaitAfter = 5 * time.Minute
+	// An older card was left on screen by an app that has since been closed.
+	askForgetAfter = 24 * time.Hour
+	askCheckEvery  = time.Minute
+	askTailBytes   = 1 << 20
 	// routerAuthority receives the notice.
 	routerAuthority = "ra"
 )
-
-var askSessionID = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // pendingAsk returns the id and time of a question card that is still on screen
 // according to the last askTailBytes of the transcript. Anything unreadable or
@@ -47,10 +46,12 @@ func pendingAsk(path string) (id string, since time.Time) {
 	if _, err := f.Seek(max(0, info.Size()-askTailBytes), io.SeekStart); err != nil {
 		return "", time.Time{}
 	}
+	tail, err := io.ReadAll(io.LimitReader(f, askTailBytes))
+	if err != nil || !bytes.Contains(tail, []byte("AskUserQuestion")) {
+		return "", time.Time{}
+	}
 	var message string // the assistant message that holds the card
-	lines := bufio.NewScanner(io.LimitReader(f, askTailBytes))
-	lines.Buffer(nil, askTailBytes+1)
-	for lines.Scan() {
+	for _, raw := range bytes.Split(tail, []byte("\n")) {
 		var line struct {
 			Type      string    `json:"type"`
 			Sidechain bool      `json:"isSidechain"`
@@ -60,7 +61,7 @@ func pendingAsk(path string) (id string, since time.Time) {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(lines.Bytes(), &line) != nil || line.Sidechain {
+		if json.Unmarshal(raw, &line) != nil || line.Sidechain {
 			continue
 		}
 		if line.Type == "assistant" && line.Message.ID != message {
@@ -77,23 +78,71 @@ func pendingAsk(path string) (id string, since time.Time) {
 		}
 		for _, b := range blocks {
 			switch {
-			case b.Type == "tool_use" && b.Name == "AskUserQuestion":
+			case line.Type == "assistant" && b.Type == "tool_use" && b.Name == "AskUserQuestion":
 				id, since, message = b.ID, line.Timestamp, line.Message.ID
 			case b.Type == "tool_result" && b.ToolUseID == id:
 				id = ""
 			}
 		}
 	}
-	if lines.Err() != nil || id == "" || since.IsZero() {
+	if id == "" || since.IsZero() {
 		return "", time.Time{}
 	}
 	return id, since
 }
 
+type askCardSeen struct {
+	id    string
+	since time.Time
+}
+
+// waitingCards returns, by session id, the cards that this Mac's transcripts
+// have had on screen long enough to report. The transcript, not the thread
+// registry, says whether a session is still there.
+func waitingCards(home string, now time.Time) map[string]askCardSeen {
+	paths, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", "*.jsonl"))
+	out := map[string]askCardSeen{}
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || now.Sub(info.ModTime()) >= askForgetAfter {
+			continue
+		}
+		id, since := pendingAsk(path)
+		if age := now.Sub(since); id == "" || age <= askWaitAfter || age >= askForgetAfter {
+			continue
+		}
+		session := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		if seen, ok := out[session]; !ok || since.After(seen.since) {
+			out[session] = askCardSeen{id, since}
+		}
+	}
+	return out
+}
+
+// laneSessions says which of the sessions were ever registered for agentID on
+// this machine, whatever became of the registration. A quarantined one is not.
+func laneSessions(reg *ThreadRegistry, agentID string, sessions map[string]askCardSeen) map[string]bool {
+	mine, parked := map[string]bool{}, map[string]bool{}
+	for session := range sessions {
+		mine[session] = false
+	}
+	for _, t := range reg.SortedThreads() {
+		if _, ok := sessions[t.SessionID]; !ok || t.AgentID != agentID || t.Surface != surfaceClaude || !SameMachine(t.MachineID, MachineID()) {
+			continue
+		}
+		if t.Status == ThreadStatusQuarantined {
+			parked[t.SessionID] = true
+		}
+		mine[t.SessionID] = !parked[t.SessionID]
+	}
+	return mine
+}
+
 // askWatch is one wake loop's view of its lane's question cards.
 type askWatch struct {
 	checked time.Time
-	since   time.Time // oldest card waiting longer than askWaitAfter; zero if none
+	since   time.Time       // oldest reportable card; zero if none
+	mine    map[string]bool // sessions with a card, and whether they are this lane's
 }
 
 // look refreshes the view at most once a minute, sends one notice per card and
@@ -103,35 +152,42 @@ func (w *askWatch) look(b wakeLaneBinding, now time.Time) time.Time {
 		return w.since
 	}
 	w.checked, w.since = now, time.Time{}
-	var reg *ThreadRegistry
-	var err error
-	if b.store == nil {
-		reg, err = LoadLiveThreadRegistry(b.root)
-	} else {
-		reg, err = loadThreadRegistryStoreContextWithImport(context.Background(), b.root, b.store, false)
-	}
-	home, herr := os.UserHomeDir()
-	if err != nil || herr != nil {
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return w.since
 	}
-	for _, t := range reg.SortedThreads() {
-		if t.AgentID != b.thread.AgentID || t.Surface != surfaceClaude || t.Status.IsTerminal() || t.Status.IsParked() ||
-			!askSessionID.MatchString(t.SessionID) || !SameMachine(t.MachineID, MachineID()) ||
-			(t.PID > 0 && t.StartTime != "" && PIDStartTimeOf(t.PID) != t.StartTime) {
+	cards := waitingCards(home, now)
+	if len(cards) == 0 {
+		w.mine = nil
+		return w.since
+	}
+	// The whole registry history is large, so it is read only when a session
+	// has a card that has not been looked up yet.
+	for session := range cards {
+		if _, known := w.mine[session]; known {
 			continue
 		}
-		found, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", t.SessionID+".jsonl"))
-		for _, path := range found {
-			id, since := pendingAsk(path)
-			if id == "" || now.Sub(since) <= askWaitAfter {
-				continue
-			}
-			if w.since.IsZero() || since.Before(w.since) {
-				w.since = since
-			}
-			if err := notifyAsk(b, id, since); err != nil {
-				log.Printf("wake-loop %s: question-card notice not sent: %v", b.thread.AgentID, err)
-			}
+		var reg *ThreadRegistry
+		if b.store == nil {
+			reg, err = LoadThreadRegistryReadOnly(b.root)
+		} else {
+			reg, err = loadThreadRegistryStoreContextWithImport(context.Background(), b.root, b.store, false)
+		}
+		if err != nil {
+			return w.since
+		}
+		w.mine = laneSessions(reg, b.thread.AgentID, cards)
+		break
+	}
+	for session, card := range cards {
+		if !w.mine[session] {
+			continue
+		}
+		if w.since.IsZero() || card.since.Before(w.since) {
+			w.since = card.since
+		}
+		if err := notifyAsk(b, card.id, card.since); err != nil {
+			log.Printf("wake-loop %s: question-card notice not sent: %v", b.thread.AgentID, err)
 		}
 	}
 	return w.since

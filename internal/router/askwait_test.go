@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -37,17 +38,19 @@ func TestPendingAsk(t *testing.T) {
 	sidecar := strings.Replace(askCard("m9", "side", at), `{"type":"assistant"`, `{"isSidechain":true,"type":"assistant"`, 1)
 	filler := func(n int) string { return `{"type":"x","pad":"` + strings.Repeat("a", n) + `"}` + "\n" }
 	for name, tc := range map[string]struct{ body, want string }{
-		"on screen":                {card, "card1"},
-		"text in the same turn":    {card + askLine("m1", at, `{"type":"text","text":"x"}`), "card1"},
-		"answered":                 {card + askAnswer("card1", at), ""},
-		"newest is answered":       {card + askAnswer("card1", at) + askCard("m2", "card2", at) + askAnswer("card2", at), ""},
-		"newest is open":           {card + askAnswer("card1", at) + askCard("m2", "card2", at), "card2"},
-		"conversation moved on":    {card + askLine("m2", at, `{"type":"text","text":"x"}`), ""},
-		"subagent card":            {sidecar, ""},
-		"other format":             {"AskUserQuestion tool_use\n[1,2]\n{\"role\":\"assistant\"}\n", ""},
-		"half written last line":   {card[:len(card)-20], ""},
-		"after a long history":     {filler(askTailBytes/2) + filler(askTailBytes/2) + card, "card1"},
-		"card older than the tail": {card + filler(askTailBytes), ""},
+		"on screen": {card, "card1"},
+		// Claude also logs request records that repeat the card without a time.
+		"card repeated in a request record": {card + `{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"card1","name":"AskUserQuestion"}]}}` + "\n", "card1"},
+		"text in the same turn":             {card + askLine("m1", at, `{"type":"text","text":"x"}`), "card1"},
+		"answered":                          {card + askAnswer("card1", at), ""},
+		"newest is answered":                {card + askAnswer("card1", at) + askCard("m2", "card2", at) + askAnswer("card2", at), ""},
+		"newest is open":                    {card + askAnswer("card1", at) + askCard("m2", "card2", at), "card2"},
+		"conversation moved on":             {card + askLine("m2", at, `{"type":"text","text":"x"}`), ""},
+		"subagent card":                     {sidecar, ""},
+		"other format":                      {"AskUserQuestion tool_use\n[1,2]\n{\"role\":\"assistant\"}\n", ""},
+		"half written last line":            {card[:len(card)-20], ""},
+		"after a long history":              {filler(askTailBytes/2) + filler(askTailBytes/2) + card, "card1"},
+		"card older than the tail":          {card + filler(askTailBytes), ""},
 	} {
 		path := filepath.Join(t.TempDir(), "s.jsonl")
 		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
@@ -65,9 +68,13 @@ func TestPendingAsk(t *testing.T) {
 	}
 }
 
-func TestAskWatchNoticesOncePerCardAndLeaksNothing(t *testing.T) {
+// askFixture is a store-backed router with two lanes and an empty transcript home.
+func askFixture(t *testing.T) (root string, write func(session, body string), notices func() int) {
+	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("SIRSI_AGENT_ID", "")
+	t.Setenv("SIRSI_THREAD_ID", "")
 	t.Setenv(routercfg.StoreWakeEnv, "1")
 	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(root, "router.db"))
 	lane := func(id string) string {
@@ -76,22 +83,16 @@ func TestAskWatchNoticesOncePerCardAndLeaksNothing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "agents.json"), []byte(`{"agents":{`+lane("lane-a")+`,`+lane(routerAuthority)+`}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
 	project := filepath.Join(home, ".claude", "projects", "p")
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write := func(session, body string) {
+	write = func(session, body string) {
 		if err := os.WriteFile(filepath.Join(project, session+".jsonl"), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, agent := range []string{"lane-a", routerAuthority} {
-		if _, err := RegisterThread(root, &Thread{ThreadID: NewThreadID(), AgentID: agent, Surface: surfaceClaude, SessionID: "sess-" + agent, Status: ThreadStatusActive}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	notices := func() int {
+	notices = func() int {
 		f, err := dispatch.OpenRoot(root)
 		if err != nil {
 			t.Fatal(err)
@@ -102,6 +103,31 @@ func TestAskWatchNoticesOncePerCardAndLeaksNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		return len(items)
+	}
+	return root, write, notices
+}
+
+// registerAsk writes one claude registration as is, without the
+// one-record-per-session reuse that RegisterThread applies.
+func registerAsk(t *testing.T, root, agent, session, machine string, status ThreadStatus) {
+	t.Helper()
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewThreadID()
+	reg.Threads[id] = &Thread{ThreadID: id, AgentID: agent, Surface: surfaceClaude, SessionID: session, MachineID: machine,
+		Status: status, PID: 999999, StartTime: "long gone", LastSeenAt: time.Now().AddDate(0, -3, 0)}
+	if err := SaveThreadRegistry(root, reg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAskWatchNoticesOncePerCardAndLeaksNothing(t *testing.T) {
+	root, write, notices := askFixture(t)
+	now := time.Now().UTC()
+	for _, agent := range []string{"lane-a", routerAuthority} {
+		registerAsk(t, root, agent, "sess-"+agent, "", ThreadStatusActive)
 	}
 	binding := func(agent string) wakeLaneBinding {
 		return wakeLaneBinding{root: root, thread: Thread{AgentID: agent}}
@@ -144,6 +170,60 @@ func TestAskWatchNoticesOncePerCardAndLeaksNothing(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAskWatchGoesByTheTranscriptNotTheRegistration(t *testing.T) {
+	root, write, notices := askFixture(t)
+	now := time.Now().UTC()
+	asked := now.Add(-10 * time.Minute).Truncate(time.Second)
+	look := func() time.Time {
+		var w askWatch
+		return w.look(wakeLaneBinding{root: root, thread: Thread{AgentID: "lane-a"}}, now)
+	}
+	for _, s := range []string{"other-agent", "other-machine", "parked"} {
+		write(s, askCard("m1", "card-"+s, asked))
+	}
+	write("day-old", askCard("m1", "card-day-old", now.Add(-25*time.Hour)))
+	registerAsk(t, root, routerAuthority, "other-agent", "", ThreadStatusSuspended)
+	registerAsk(t, root, "lane-a", "other-machine", "someone-else", ThreadStatusSuspended)
+	registerAsk(t, root, "lane-a", "parked", "", ThreadStatusQuarantined)
+	registerAsk(t, root, "lane-a", "parked", "", ThreadStatusSuspended)
+	registerAsk(t, root, "lane-a", "day-old", "", ThreadStatusSuspended)
+	if got := look(); !got.IsZero() || notices() != 0 {
+		t.Fatalf("claimed %v with %d notices", got, notices())
+	}
+	write("resting", askCard("m1", "card-resting", asked))
+	for _, status := range []ThreadStatus{ThreadStatusSuspended, ThreadStatusSuspended, ThreadStatusReaped, ThreadStatusClosed} {
+		registerAsk(t, root, "lane-a", "resting", "", status)
+	}
+	if got := look(); !got.Equal(asked) || notices() != 1 {
+		t.Fatalf("since %v want %v, %d notices", got, asked, notices())
+	}
+}
+
+func TestWakeLoopPublishesAWaitingCard(t *testing.T) {
+	root, write, notices := askFixture(t)
+	asked := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	write("resting", askCard("m1", "card1", asked))
+	registerAsk(t, root, "lane-a", "resting", "", ThreadStatusSuspended)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // one tick: register, look, heartbeat, close
+	if err := RunWakeLoop(ctx, root, "lane-a", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got time.Time
+	for _, thr := range reg.Threads {
+		if thr.Surface == surfaceWorker && thr.Lane != nil {
+			got = thr.Lane.AskedSince
+		}
+	}
+	if !got.Equal(asked) || notices() != 1 {
+		t.Fatalf("published %v want %v, %d notices", got, asked, notices())
 	}
 }
 
