@@ -1574,6 +1574,12 @@ class Native:
                 self.deadline = prior_deadline
 
 
+def lease_remaining(row):
+    """Seconds a row's own stamp still proves: its TTL less the heartbeat's age."""
+    stamp = dt.datetime.fromisoformat(row['heartbeat_at'].replace('Z', '+00:00'))
+    return row['lease_ttl_sec'] - max(0, (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds())
+
+
 class ProvenLease:
     """Only a confirmed mutation can advance our monotonic validity bound."""
     FIELDS = ('id', 'resource', 'holder', 'work', 'exempt_pid', 'share', 'regime',
@@ -1583,6 +1589,7 @@ class ProvenLease:
         self.scope = {key: row.get(key) for key in self.FIELDS}
         self.resource, self.agent, self.work = resource, agent, work
         self.cpu_cores = cpu_cores
+        self.borrowed = not owned
         if owned and row.get('exempt_pid') != os.getpid():
             raise Refused('Own admission executor does not match this supervisor')
         self.confirm(row, started)
@@ -1595,10 +1602,9 @@ class ProvenLease:
     def confirm(self, row, started):
         self.check(row)
         stamp = dt.datetime.fromisoformat(row['heartbeat_at'].replace('Z', '+00:00'))
-        age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
         # Anchor BEFORE the request, not at response receipt. Timestamp age also
         # discounts pre-existing/rounded heartbeats; readback never calls confirm.
-        self.deadline = started + row['lease_ttl_sec'] - max(0, age)
+        self.deadline = started + lease_remaining(row)
         if time.monotonic() >= self.deadline:
             raise Refused('Confirmed lease already exhausted')
         try:
@@ -1821,7 +1827,8 @@ def check_deadlines(execution_deadline, lease, started, timeout, record):
                       'lease renewal does not extend the configured run budget')
     if now >= lease.deadline:
         record['stop_cause'] = 'proven_lease_expired'
-        raise Refused('Proven admission deadline exceeded; no confirmed renewal remains')
+        raise Refused('Proven admission deadline exceeded; no confirmed renewal remains' +
+                      ('; the booking was borrowed and this run does not renew it' if lease.borrowed else ''))
 
 
 def refusal_details(reply):
@@ -1889,28 +1896,51 @@ def supervise(command, resource, agent, thread, work, timeout, backend, record):
         # A loaded caller without a new executor must also ask the scheduler
         # when its lookup names another grant. A foreign CPU row is not a
         # scheduler denial, and must never be borrowed as model admission.
-        if (fresh_executor or regime == 'quiet' or row is None or
+        # A borrowed row is never renewed by this run, so one that ends before
+        # the run budget asks for an own grant and is only the fallback.
+        fallback = None
+        if (regime != 'quiet' and valid(row, resource, agent, work, cpu_cores, regime)
+                and lease_remaining(row) < timeout):
+            fallback, looked_at = row, confirmed_at
+        if (fallback or fresh_executor or regime == 'quiet' or row is None or
                 ((cpu_cores or regime == 'loaded') and not valid(row, resource, agent, work, cpu_cores, regime))):
-            reservation_requested = True
-            confirmed_at = time.monotonic()
-            reply = backend.reserve(resource, agent, work)
-            reservation_replied = True
-            if not isinstance(reply, dict):
-                raise Refused('Reservation reply is not an object')
-            record['admission_decision'] = refusal_details(reply)
-            if 'granted' in reply:
-                if reply['granted'] is not True:
-                    raise Refused('Reservation was not granted: '+json.dumps(record['admission_decision'], sort_keys=True))
-                row = reply.get('reservation')
-            else:
-                row = reply
-            # Release only a newly acquired reservation explicitly bound to us.
-            if isinstance(row, dict) and row.get('holder') == agent and row.get('resource') == resource and isinstance(row.get('id'), str) and row['id']:
-                owned = row['id']
-                if isinstance(backend, Native):
-                    backend.owned_admission = owned
-                    backend.release_scope = {key: row.get(key) for key in
-                                             ('id', 'resource', 'holder', 'work', 'exempt_pid')}
+            try:
+                reservation_requested = True
+                confirmed_at = time.monotonic()
+                reply = backend.reserve(resource, agent, work)
+                reservation_replied = True
+                if not isinstance(reply, dict):
+                    raise Refused('Reservation reply is not an object')
+                record['admission_decision'] = refusal_details(reply)
+                if 'granted' in reply:
+                    if reply['granted'] is not True:
+                        raise Refused('Reservation was not granted: '+json.dumps(record['admission_decision'], sort_keys=True))
+                    row = reply.get('reservation')
+                else:
+                    row = reply
+                # Release only a newly acquired reservation explicitly bound to us.
+                if isinstance(row, dict) and row.get('holder') == agent and row.get('resource') == resource and isinstance(row.get('id'), str) and row['id']:
+                    if fallback and not valid(row, resource, agent, work, cpu_cores, regime):
+                        # A grant too small for this run: hand it back, keep the fallback.
+                        try:
+                            backend.release(row['id'])
+                        except Exception as error:  # it expires on its own TTL
+                            record['unused_grant_release_error'] = str(error)
+                        raise Refused('Own reservation is insufficient for this run')
+                    owned = row['id']
+                    if isinstance(backend, Native):
+                        backend.owned_admission = owned
+                        backend.release_scope = {key: row.get(key) for key in
+                                                 ('id', 'resource', 'holder', 'work', 'exempt_pid')}
+                if fallback and not owned:
+                    raise Refused('Own reservation was not granted')
+            except TransientTransport:
+                raise  # outcome unknown: no fallback, no second reservation
+            except Refused:
+                if not fallback:
+                    raise
+                reservation_replied = True
+                row, confirmed_at = fallback, looked_at
         if not valid(row, resource, agent, work, cpu_cores, regime):
             raise Refused('Fresh exact host/holder/work sufficient admission required: '+
                           json.dumps(record.get('admission_decision', refusal_details({'reservation': row})), sort_keys=True))
