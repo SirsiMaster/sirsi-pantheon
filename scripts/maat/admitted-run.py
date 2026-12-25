@@ -113,16 +113,50 @@ def native_process_info(pid, include_zombies=False):
     size = ctypes.sizeof(row)
     # XNU's BSD-info arg=1 explicitly includes the zombie table. Group cleanup
     # needs its unreaped anchor; ordinary live identity reads retain arg=0.
+    ctypes.set_errno(0)
     read = lookup(pid, 3, int(include_zombies), ctypes.byref(row), size)
     if read != size or row.pid != pid or row.start_sec <= 0:
-        raise Refused('Kernel process identity unavailable or changed for PID '+str(pid))
+        refusal = Refused('Kernel process identity unavailable or changed for PID '+str(pid))
+        refusal.denied = read == 0 and ctypes.get_errno() == errno.EPERM
+        raise refusal
     return row
 
 
 def process_identity(pid):
     """Read kernel identity without spawning ps or trusting a cached PID."""
-    row = native_process_info(pid)
+    try:
+        row = native_process_info(pid)
+    except Refused as refusal:
+        if not getattr(refusal, 'denied', False):
+            raise
+        row = _kinfo_identity(pid, refusal)
     return row.ppid, _process_start(row)
+
+
+def _kinfo_identity(pid, refusal):
+    """Parent and start of another user's process, for identity only.
+
+    macOS 27.3.1 denies proc_pidinfo there (a root sshd sits above every run
+    started over SSH); sysctl KERN_PROC_PID, which the Go side reads, still
+    answers. Never use this to pick a process to signal.
+    """
+    library = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+    lookup = library.sysctl
+    lookup.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                       ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    lookup.restype = ctypes.c_int
+    mib = (ctypes.c_int*4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+    kinfo = ctypes.create_string_buffer(648)  # struct kinfo_proc
+    size = ctypes.c_size_t(len(kinfo))
+    failed = lookup(mib, 4, kinfo, ctypes.byref(size), None, 0)
+    field = lambda offset, width: int.from_bytes(kinfo.raw[offset:offset+width], sys.byteorder, signed=True)
+    row = _BSDInfo()
+    row.pid, row.ppid = field(40, 4), field(560, 4)
+    start = field(0, 8)  # p_starttime seconds
+    if failed or size.value != len(kinfo) or row.pid != pid or start <= 0:
+        raise refusal
+    row.start_sec = start
+    return row
 
 
 def _process_start(row):
