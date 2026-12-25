@@ -407,7 +407,7 @@ function viewFleet(){
    const CLR={WORKING:'var(--ok)',ASSIGNED:'var(--ok)',IDLE_WITH_WORK:'var(--warn)',
               BLOCKED:'var(--warn)',UNROUTABLE:'var(--err)',COMPLETE:'var(--dim)'};
    st.style.color=CLR[l.state]||'var(--err)';
-   st.textContent=LBL[l.state]||('unknown state: '+l.state);
+   st.textContent=l.waiting_label||LBL[l.state]||('unknown state: '+l.state);
    const cts=document.createElement('span');cts.className='t-col';cts.style.flex='1';cts.style.color='var(--dim)';
    let parts=[l.open+' open'];
    if(l.inbox)parts.push(l.inbox+' inbox');

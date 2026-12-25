@@ -64,7 +64,7 @@ func TestFabricFromAttachesReasonFromReach(t *testing.T) {
 			"gone": {Agent: "gone", Classification: routerstore.LaneUnroutable},
 			"ok":   {Agent: "ok", Classification: routerstore.LaneComplete},
 		},
-		Reach: map[string]FabricReach{"gone": {Registry: RegistryUndeclared}, "ok": {Registry: RegistryDeclared, Verdict: router.VerdictLive}},
+		Reach: map[string]FabricReach{"gone": {Registry: RegistryUndeclared}, "ok": {Registry: RegistryDeclared, Verdict: router.VerdictLive, Waiting: "waiting"}},
 	}
 	b := FabricFrom(snap, nil, "t", ev)
 	for _, l := range b.Lanes {
@@ -74,7 +74,7 @@ func TestFabricFromAttachesReasonFromReach(t *testing.T) {
 				t.Fatalf("gone lane: %+v", l)
 			}
 		case "ok":
-			if l.Reason != "" || l.ReachVerdict != router.VerdictLive {
+			if l.Reason != "" || l.ReachVerdict != router.VerdictLive || l.StateLabel != "waiting" || l.WaitingLabel != "waiting" || l.State != routerstore.LaneComplete {
 				t.Fatalf("ok lane: %+v", l)
 			}
 		}

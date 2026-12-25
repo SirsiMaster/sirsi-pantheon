@@ -77,9 +77,11 @@ type FleetLane struct {
 	// Reason says in plain English why a non-working lane is not working, and
 	// Verdict is the router ping verdict behind it. Both are explanation only:
 	// State is never derived from them.
-	Reason    string `json:"reason,omitempty"`
-	Verdict   string `json:"verdict,omitempty"`
-	touchedAt time.Time
+	Reason  string `json:"reason,omitempty"`
+	Verdict string `json:"verdict,omitempty"`
+	// WaitingLabel is shown instead of the state text; State is unchanged.
+	WaitingLabel string `json:"waiting_label,omitempty"`
+	touchedAt    time.Time
 	// startedAt is the newest update on an in-progress or done row; it alone
 	// feeds supervision.Classify (touchedAt is display and sort only).
 	startedAt time.Time

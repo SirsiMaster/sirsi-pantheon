@@ -1444,7 +1444,7 @@
             .map(
               (l) => `<div class="lane-row ${laneBucket(l.state)}">
         <span class="lname" style="${l.state === "WORKING" ? "" : "color:var(--muted)"}">${esc(l.agent)}</span>
-        <span class="lstate" style="color:${l.col}">${esc(l.state)}</span>
+        <span class="lstate" style="color:${l.col}">${esc(l.waiting_label || l.state)}</span>
         <span class="ldetail">${l.open == null ? 'Unknown' : l.open} open tasks${l.act ? ` · ${l.act} active` : ""}${l.st ? ` · ${l.st} stalled` : ""}${l.bl ? ` · ${l.bl} blocked` : ""}${l.touch ? ` · last ledger update ${esc(l.touch)}` : ""}</span>
       </div>`,
             )

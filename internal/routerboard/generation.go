@@ -76,7 +76,7 @@ func FromGeneration(generation *ledger.FabricGeneration, uiBuild string) (Payloa
 		case "IDLE_WITH_WORK", "BLOCKED", "UNROUTABLE", "COMPLETE":
 			activity = "quiet"
 		}
-		lane := Lane{Agent: a.AgentID, Type: kind, WakeState: wake, Activity: activity, State: c.State, Role: c.Role, TaskOpen: c.Open, Active: c.Active, Stalled: c.Stalled, BlockedTasks: c.Blocked,
+		lane := Lane{Agent: a.AgentID, Type: kind, WakeState: wake, Activity: activity, State: c.State, WaitingLabel: c.WaitingLabel, Role: c.Role, TaskOpen: c.Open, Active: c.Active, Stalled: c.Stalled, BlockedTasks: c.Blocked,
 			OpenItems: f.Inbox, Items: []Item{}, TasksTotal: f.Total, Counts: f.Counts, UnblockedOpen: f.Unblocked,
 			IdleWithWork: c.State == "IDLE_WITH_WORK", Registered: Registered{Router: c.Registered.Router, Thread: c.Registered.Thread, Ledger: c.Registered.Ledger}, LastTouch: f.LastTouch, Tasks: []rawTask{}, Consumer: consumers[a.AgentID]}
 		lane.RegisteredKnown = v.Read.Node != nil

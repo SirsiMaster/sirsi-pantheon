@@ -28,7 +28,7 @@ func fabricReachFor(agent string, reg *router.Registry, reach map[string]router.
 	if reg != nil {
 		if _, ok := reg.Agents[agent]; ok {
 			r := reach[agent] // zero value for services/humans: no verdict
-			return FabricReach{Verdict: r.Verdict, Detail: r.Detail, Registry: RegistryDeclared}
+			return FabricReach{Verdict: r.Verdict, Detail: r.Detail, Registry: RegistryDeclared, Waiting: r.Waiting}
 		}
 	}
 	if succ, ok := aliases[agent]; ok && succ != "" {
