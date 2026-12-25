@@ -82,6 +82,10 @@ re-checks the private modules before it reserves a draft
 (`scripts/release-check-modcache.sh`); a miss fails there with one line naming the module.
 Only the first attempt builds, so a failed first attempt burns the version number.
 
+**The screen of the signing Mac must be unlocked until the last ticket is stapled.** The notary profile
+is readable only then; with a locked screen `notarytool` reports "No Keychain password item found", the
+build fails and the version is used up. `ioreg -n Root -d1 | grep IOConsoleLocked` must say `No`.
+
 ## Verifying a release locally
 
 After the successful existing commercial build/sign/notary route, the workflow
