@@ -907,6 +907,66 @@ class KernelIdentityTests(unittest.TestCase):
                 with self.assertRaises(runner.Refused):
                     runner.process_identity(42)
 
+    def denied_libraries(self, count=0, code=runner.errno.EPERM, pid=42, size=648, start=100, result=0):
+        """proc_pidinfo fails with code; sysctl answers with this kinfo_proc."""
+        def pidinfo(*args):
+            runner.ctypes.set_errno(code)
+            return count
+        def sysctl(mib, depth, buffer, length, new, new_length):
+            self.assertEqual((list(mib), depth), ([1, 14, 1, 42], 4))
+            for offset, value, width in [(0, start, 8), (40, pid, 4), (560, 7, 4)]:
+                runner.ctypes.memmove(runner.ctypes.addressof(buffer)+offset,
+                                      value.to_bytes(width, sys.byteorder), width)
+            length._obj.value = size
+            return result
+        library = mock.Mock()
+        library.proc_pidinfo.side_effect = pidinfo
+        library.sysctl.side_effect = sysctl
+        return library
+
+    def under(self, library):
+        return mock.patch.multiple(runner.ctypes, CDLL=mock.Mock(return_value=library)), \
+            mock.patch.object(runner.sys, 'platform', 'darwin')
+
+    def test_denied_read_of_another_users_process_uses_kinfo(self):
+        cdll, platform = self.under(self.denied_libraries())
+        with cdll, platform:
+            parent, start = runner.process_identity(42)
+        row = runner._BSDInfo()
+        row.start_sec = 100
+        self.assertEqual((parent, start), (7, runner._process_start(row)))
+
+    def test_bad_kinfo_after_denial_refuses(self):
+        for bad in [dict(pid=43), dict(size=0), dict(size=640), dict(start=0), dict(result=-1)]:
+            cdll, platform = self.under(self.denied_libraries(**bad))
+            with self.subTest(bad), cdll, platform:
+                with self.assertRaisesRegex(runner.Refused, 'identity unavailable or changed for PID 42'):
+                    runner.process_identity(42)
+
+    def test_only_a_denial_reaches_sysctl(self):
+        for count, code in [(0, runner.errno.ESRCH), (0, 0), (1, runner.errno.EPERM)]:
+            library = self.denied_libraries(count=count, code=code)
+            cdll, platform = self.under(library)
+            with self.subTest(count=count, code=code), cdll, platform:
+                with self.assertRaises(runner.Refused):
+                    runner.process_identity(42)
+                library.sysctl.assert_not_called()
+
+    def test_signalling_read_stays_strict_on_denial(self):
+        library = self.denied_libraries()
+        cdll, platform = self.under(library)
+        with cdll, platform:
+            for zombies in (False, True):
+                with self.assertRaises(runner.Refused):
+                    runner.native_process_info(42, include_zombies=zombies)
+        library.sysctl.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin kernel integration')
+    def test_live_both_reads_give_the_same_identity(self):
+        fallback = runner._kinfo_identity(os.getpid(), runner.Refused('live read failed'))
+        self.assertEqual((fallback.ppid, runner._process_start(fallback)),
+                         runner.process_identity(os.getpid()))
+
     def row(self, **changes):
         row = dict(thread_id='thread', agent_id='lane', status='active',
                    pid=os.getpid(), start_time='fixture')
