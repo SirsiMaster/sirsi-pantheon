@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.234] — 2026-12-25
+
+- A lane whose session has had a question card on screen for more than five minutes and less than a day now reads "WAITING FOR AN ANSWER ON SCREEN since HH:MM" in `router fleet`, `router ping --json` and the boards, and one notice is sent per card. Only the fact, the lane and the time are reported; no transcript text leaves the machine.
+
 ## [0.24.233] — 2026-12-24
 
 - The builder worker prompt reads the one selected task with `router task show` instead of printing the whole task list.
