@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.236] — 2026-12-25
+
+- 0.24.235 was not published: the screen of the signing Mac was locked, and the notary profile is readable only while it is unlocked. This version carries its fix. `docs/RELEASE_SIGNING.md` now says what to check before tagging.
+
 ## [0.24.235] — 2026-12-25
 
 - On macOS 27.3.1 the run wrapper refused every run started over SSH: `proc_pidinfo` now denies reading another user's process, such as the root `sshd-session` above the run. Identity reads fall back to `sysctl KERN_PROC_PID` on that denial only; the signalling path is unchanged.
