@@ -808,6 +808,89 @@ class SupervisorTests(unittest.TestCase):
                 native.registered('lane', 'thread')
 
 
+class ShortBorrowTests(unittest.TestCase):
+    """A found booking that ends before the run budget is not silently borrowed."""
+
+    class Leftover(Backend):
+        def __init__(self, left=201, answer=None):
+            stamp = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=240 - left)
+            super().__init__(admission(id='leftover', heartbeat_at=stamp.isoformat(), lease_ttl_sec=240))
+            self.answer, self.renewed = answer, []
+        def reserve(self, resource, agent, work):
+            self.reserve_calls += 1
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            if self.answer is not None:
+                return self.answer
+            self.row = admission(id='own', lease_ttl_sec=240)
+            return dict(granted=True, reservation=self.row)
+        def heartbeat(self, identity):
+            self.renewed.append(identity)
+            self.row = dict(self.row, heartbeat_at=dt.datetime.now(dt.timezone.utc).isoformat())
+            return self.row
+
+    def run_case(self, backend, finish=500, timeout=1900):
+        clock, record = Clock(), {}
+
+        def wait_terminal(child, timeout):
+            if clock.now + timeout < child.finish:
+                clock.advance(timeout)
+                raise subprocess.TimeoutExpired('fixture', timeout)
+            clock.now = child.finish
+            return 0
+
+        with mock.patch.object(runner.time, 'monotonic', clock.monotonic), \
+                mock.patch.object(runner.subprocess, 'Popen', return_value=FakeChild(clock, finish)), \
+                mock.patch.object(runner, 'fabric_bind_child', side_effect=bind_fake_fabric_child), \
+                mock.patch.object(runner, 'release_fabric_child'), \
+                mock.patch.object(runner, 'fabric_child_terminal', side_effect=lambda child: child.terminal_status()), \
+                mock.patch.object(runner, 'fabric_wait_terminal', side_effect=wait_terminal), \
+                mock.patch.object(runner, 'stop'):
+            code = runner.supervise(['fixture'], 'm5', 'lane', 'thread', 'work', timeout, backend, record)
+        return code, record
+
+    def test_short_leftover_gets_own_booking_renewed_past_its_ttl(self):
+        backend = self.Leftover()
+        code, record = self.run_case(backend)
+        self.assertEqual((code, record.get('borrowed')), (0, False), record)
+        self.assertEqual(record['execution_elapsed_sec'], 500)
+        self.assertEqual((backend.reserve_calls, set(backend.renewed), backend.released), (1, {'own'}, ['own']))
+
+    def test_row_outlasting_the_budget_is_borrowed_without_a_reserve(self):
+        backend = self.Leftover()
+        code, record = self.run_case(backend, finish=50, timeout=100)
+        self.assertEqual((code, record['borrowed']), (0, True), record)
+        self.assertEqual((backend.reserve_calls, backend.released), (0, []))
+
+    def test_no_usable_own_grant_falls_back_to_the_borrowed_row(self):
+        small = admission(id='small', share='floor', cores=1, regime='build')
+        cases = [(runner.Refused('a waiting lane goes first'), []),
+                 (dict(granted=False), []),
+                 (dict(granted=True, reservation=small), ['small'])]
+        for answer, released in cases:
+            with self.subTest(answer=answer):
+                backend = self.Leftover(answer=answer)
+                code, record = self.run_case(backend, finish=100)
+                self.assertEqual((code, record.get('borrowed'), record.get('admission')), (0, True, 'leftover'), record)
+                self.assertNotIn('cleanup_debt', record)
+                self.assertEqual((backend.reserve_calls, backend.released), (1, released))
+
+    def test_uncertain_reserve_neither_falls_back_nor_retries(self):
+        for error in (runner.TransientTransport('OUTCOME UNKNOWN'), subprocess.TimeoutExpired('reserve', 60)):
+            with self.subTest(error=error):
+                backend = self.Leftover(answer=error)
+                code, record = self.run_case(backend)
+                self.assertEqual((code, backend.reserve_calls), (78, 1), record)
+                self.assertTrue(record['reservation_outcome_unconfirmed'])
+                self.assertNotIn('admission', record)
+
+    def test_borrowed_stop_says_the_booking_was_borrowed(self):
+        code, record = self.run_case(self.Leftover(answer=dict(granted=False)))
+        self.assertEqual((code, record['stop_cause']), (78, 'proven_lease_expired'), record)
+        self.assertTrue(record['reason'].startswith(
+            'Proven admission deadline exceeded; no confirmed renewal remains; the booking was borrowed'))
+
+
 class KernelIdentityTests(unittest.TestCase):
     def test_short_and_mismatched_kernel_reads_refuse(self):
         ctypes_size = runner.ctypes.sizeof(runner._BSDInfo)
