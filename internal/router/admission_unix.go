@@ -7,13 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
-// lockConsumerAdmission blocks until it holds an exclusive flock(2) on path,
-// creating the file (and its parent dir) if needed. Blocking, not LOCK_NB: a
-// second admission caller should WAIT for the first and then adopt what it
-// dispatched, never bail out. The returned func releases the lock and closes
-// the fd; call it exactly once.
+// A slow peer must not pin a dispatcher indefinitely. Wait long enough
+// for ordinary simultaneous arrivals to adopt the first caller's marker.
 func lockConsumerAdmission(path string) (unlock func(), err error) {
 	if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
 		return nil, fmt.Errorf("create admission lock dir: %w", mkErr)
@@ -34,12 +32,36 @@ func flockAdmission(path string, createFlag int) (unlock func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open admission lock %s: %w", path, err)
 	}
-	if flockErr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); flockErr != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("flock admission lock %s: %w", path, flockErr)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK {
+			_ = f.Close()
+			return nil, fmt.Errorf("admission lock unavailable %s: %w", path, err)
+		}
+		if time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("%w: timed out acquiring %s: %w", errSlotsBusy, path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	return func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}, nil
+}
+
+// Release by close only. The inherited fd keeps the lock across a parent
+// crash until the child records its PID and closes fd 3 before exec.
+func holdPending(f *os.File) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err == syscall.EWOULDBLOCK {
+			return errSlotsBusy
+		}
+		return fmt.Errorf("lock pending consumer: %w", err)
+	}
+	return nil
 }

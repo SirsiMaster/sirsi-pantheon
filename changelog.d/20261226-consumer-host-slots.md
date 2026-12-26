@@ -1,0 +1,1 @@
+- Recheck worker capacity under a shared host lock before launching from either dispatcher. A pending start holds its place across a restart. The existing shared reviewer allowance still applies. Refs: ADR-065, ADR-024.
