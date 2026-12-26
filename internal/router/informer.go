@@ -454,6 +454,10 @@ func (l *informerLane) pass(now time.Time) {
 	}
 
 	run, adopted, err := admitConsumer(l.routerRoot, l.agentID, rc)
+	if errors.Is(err, errSlotsBusy) {
+		log.Printf("informer %s: dispatch held: %v; will retry", l.agentID, err)
+		return
+	}
 	if err != nil {
 		l.next = now.Add(dispatchFailureBackoff)
 		log.Printf("informer %s: admission failed (depth %d): %v", l.agentID, depth, err)

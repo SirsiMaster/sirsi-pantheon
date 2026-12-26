@@ -8,7 +8,7 @@
 //     a consumer may be dispatched this pass. The first informer cut checked only
 //     some of these gates; that gap is why they are a single function.
 //  2. admitConsumer — adopt-or-spawn plus the pidfile marker write as one
-//     critical section under a per-agent flock, so two dispatchers racing on the
+//     critical section under a per-agent and host locks, so two dispatchers racing on the
 //     same agent produce exactly one consumer.
 package router
 
@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -349,8 +350,13 @@ func consumerAdmissionLockPath(routerRoot, agentID string) string {
 func adoptRunningConsumer(routerRoot, agentID string) *consumerRun {
 	if unlock, err := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID)); err == nil {
 		defer unlock()
+		return adoptRunningConsumerLocked(routerRoot, agentID)
+	} else {
+		log.Printf("router: %s: inspect existing marker read-only while admission is unavailable: %v", agentID, err)
 	}
-	return adoptRunningConsumerLocked(routerRoot, agentID)
+	// Startup only observes. Every launch must acquire both locks and
+	// repeat adoption even if a peer has not yet published its PID.
+	return inspectConsumerMarker(routerRoot, agentID, false)
 }
 
 // adoptRunningConsumerLocked reads the durable marker and, if the recorded PID
@@ -359,6 +365,10 @@ func adoptRunningConsumer(routerRoot, agentID string) *consumerRun {
 // (process gone) is cleaned up so it never misreports again. The caller MUST
 // hold the admission flock; this performs no locking.
 func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
+	return inspectConsumerMarker(routerRoot, agentID, true)
+}
+
+func inspectConsumerMarker(routerRoot, agentID string, cleanup bool) *consumerRun {
 	data, err := os.ReadFile(consumerPIDFilePath(routerRoot, agentID))
 	if err != nil {
 		return nil
@@ -366,7 +376,9 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
 	lines := strings.SplitN(strings.TrimSpace(string(data)), "\n", 2)
 	pid, perr := strconv.Atoi(strings.TrimSpace(lines[0]))
 	if perr != nil || pid < minAgentPID {
-		clearConsumerPIDFile(routerRoot, agentID)
+		if cleanup {
+			clearConsumerPIDFile(routerRoot, agentID)
+		}
 		return nil
 	}
 	startedAt := ""
@@ -374,46 +386,56 @@ func adoptRunningConsumerLocked(routerRoot, agentID string) *consumerRun {
 		startedAt = strings.TrimSpace(lines[1])
 	}
 	if DeadByOSTruth(PIDStateOf(pid, startedAt)) {
-		clearConsumerPIDFile(routerRoot, agentID)
+		if cleanup {
+			clearConsumerPIDFile(routerRoot, agentID)
+		}
 		return nil
 	}
 	noteOwnConsumer(pid, startedAt)
 	return &consumerRun{pid: pid, startedAt: startedAt}
 }
 
-// admitConsumer is the ONE spawn path for every dispatcher — the wake loop and
-// the informer alike: it holds a blocking per-agent flock across
-// adopt-or-spawn and the marker publish, so a second caller always blocks until
-// the first has either adopted or spawned-and-recorded, then re-checks under
-// the same lock. adopted=true means a live consumer was found rather than
-// spawned; callers treat its depthAtDispatch as unknown (-1).
-//
-// Publishing the marker is fail-closed: a live, unrecorded consumer is
-// indistinguishable from "nothing running" to the next admission. If the write
-// fails the fresh spawn is rolled back (SIGTERM, SIGKILL after the grace) and
-// admitConsumer waits for the child to be reaped BEFORE releasing the lock, so
-// no other caller can admit a second unrecorded consumer in the meantime.
-//
-// admitConsumer does not evaluate dispatch gates; call dispatchGatesOpen first.
+// Both dispatchers enter here. Take the lane lock first, so waiting on a
+// legacy dispatcher never stalls the other lanes. No store calls under flock.
+// The earlier dispatch gate is advisory: only the serialized recount admits.
 func admitConsumer(routerRoot, agentID string, rc *ResolvedConsumer) (run *consumerRun, adopted bool, err error) {
+	limit := maxConcurrentConsumers()
+	if consumerHasReservedSlot(routerRoot, agentID) {
+		limit++
+	}
 	unlock, lerr := consumerAdmissionLock(consumerAdmissionLockPath(routerRoot, agentID))
 	if lerr != nil {
 		return nil, false, fmt.Errorf("admission lock: %w", lerr)
 	}
 	defer unlock()
 
+	releaseHost, lockErr := consumerAdmissionLock(filepath.Join(routerRoot, "wake-host.lock"))
+	if lockErr != nil {
+		return nil, false, fmt.Errorf("host admission held: %w", lockErr)
+	}
+	defer func() {
+		if releaseHost != nil {
+			releaseHost()
+		}
+	}()
 	if existing := adoptRunningConsumerLocked(routerRoot, agentID); existing != nil {
 		return existing, true, nil
 	}
-	if admitAfterAdoptMiss != nil {
-		admitAfterAdoptMiss()
+	slot, slotErr := reserveConsumerSlot(routerRoot, agentID, limit)
+	if slotErr != nil {
+		return nil, false, slotErr
 	}
-	run, err = dispatchConsumer(rc)
+	defer slot.close()
+	run, err = startConsumer(rc, slot.file)
 	if err != nil {
 		return nil, false, err
 	}
 	startedAt := getPIDStartFn()(run.pid)
 	if werr := writeConsumerPIDFile(routerRoot, agentID, run.pid, startedAt); werr != nil {
+		// The reservation still counts this child during rollback. Keep
+		// the lane lock for adoption, but free the other lanes immediately.
+		releaseHost()
+		releaseHost = nil
 		if terr := terminateConsumer(run.pid, startedAt, true); terr != nil {
 			log.Printf("router: rollback SIGTERM for %s pid %d failed: %v", agentID, run.pid, terr)
 		}

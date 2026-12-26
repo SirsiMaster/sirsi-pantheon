@@ -1,10 +1,15 @@
 package routerstore
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -270,5 +275,122 @@ func TestTaskYieldAuditFailureRollsBack(t *testing.T) {
 	e, err := s.TaskEligibility("ra", "audit")
 	if err != nil || !e.LeaseHeld || e.Attempts != 1 {
 		t.Fatal("refund escaped rollback", e, err)
+	}
+}
+
+// Exercise the signed client, file relay and HTTP handler together. A
+// deterministic refusal has one final response, even to an older caller
+// that knows only the message. A storage fault still has unknown outcome.
+func TestTaskYieldThroughRelay(t *testing.T) {
+	s := newTestStore(t)
+	const agent = "fixture"
+	h, err := Handler(s, ServerOptions{Token: "fixture", RuleOfRa: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	statuses := make(chan int, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/call/YieldTaskLease" {
+			h.ServeHTTP(w, r)
+			return
+		}
+		calls.Add(1)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		statuses <- rec.Code
+		// Preserve the negotiated encoding through the actual relay.
+		for key, values := range rec.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	relay := &Relay{Spool: dir, Base: srv.URL, Token: "fixture", Log: discardLog()}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- relay.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if e := <-stopped; e != nil && !errors.Is(e, context.Canceled) {
+			t.Error(e)
+		}
+	})
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SIRSI_AGENT_ID", agent)
+	t.Setenv("SIRSI_THREAD_ID", "fixture-thread")
+	client := NewRemoteStore("spool://"+dir, "")
+	defer client.Close()
+	for _, tc := range []struct {
+		id, prior, kind, dependency, evidence string
+		attempts, code                        int
+		want                                  error
+	}{
+		{"new", "", "external-wait", "await", "receipt", 1, 200, nil},
+		{"equal", "await", "external-wait", " await ", "receipt", 1, 200, nil},
+		{"clean", "await", "clean", "", "receipt", 1, 200, nil},
+		{"different", "private-old", "external-wait", "private-next", "receipt", 1, 409, ErrTaskYieldRefused},
+		{"no-credit", "", "clean", "", "receipt", 0, 409, ErrTaskYieldRefused},
+		{"absent", "await", "external-wait", " ", "receipt", 1, 400, ErrInvalidInput},
+		{"extra", "", "clean", "input", "receipt", 1, 400, ErrInvalidInput},
+		{"invalid", "", "other", "", "receipt", 1, 400, ErrInvalidInput},
+		{"missing-evidence", "", "clean", "", " ", 1, 400, ErrInvalidInput},
+		{"oversized", "", "external-wait", strings.Repeat("y", 4097), "receipt", 1, 400, ErrInvalidInput},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if err := s.AddTask(Task{Agent: agent, TaskID: tc.id, Subject: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			claim, err := client.ClaimTask(agent, tc.id, "worker", "fixture-thread", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.exec("UPDATE tasks SET blocked_by=?,attempts=? WHERE agent=? AND task_id=?", tc.prior, tc.attempts, agent, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.TaskEligibility(agent, tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prior, err := s.GetTask(agent, tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := calls.Load()
+			err = client.YieldTaskLease(agent, tc.id, claim.Token, tc.kind, tc.evidence, tc.dependency)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			select {
+			case code := <-statuses:
+				if code != tc.code || calls.Load() != n+1 {
+					t.Fatalf("status %d, calls %d", code, calls.Load()-n)
+				}
+			default:
+				t.Fatal("no response")
+			}
+			after, e := s.TaskEligibility(agent, tc.id)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if tc.want == nil {
+				if after.LeaseHeld || after.Attempts != 0 || after.BlockedBy != "await" {
+					t.Fatalf("release did not preserve intended wait: %+v", after)
+				}
+				return
+			}
+			row, e := s.GetTask(agent, tc.id)
+			if e != nil || !reflect.DeepEqual(prior, row) || !reflect.DeepEqual(before, after) {
+				t.Fatalf("refusal changed task or claim: %v", e)
+			}
+			if tc.id == "different" && (!strings.Contains(err.Error(), "--disposition clean") || strings.Contains(err.Error(), "private-")) {
+				t.Fatalf("missing remediation or exposed dependency: %v", err)
+			}
+			if e := client.RenewTaskLease(agent, tc.id, claim.Token, time.Minute); e != nil {
+				t.Fatalf("original lease no longer usable: %v", e)
+			}
+		})
 	}
 }

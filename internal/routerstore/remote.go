@@ -44,6 +44,8 @@ import (
 // TestSentinelsRoundTrip pins the list.
 var sentinelErrors = map[string]error{
 	"ErrTaskResumeInput":      ErrTaskResumeInput,
+	"ErrInvalidInput":         ErrInvalidInput,
+	"ErrTaskYieldRefused":     ErrTaskYieldRefused,
 	"ErrTaskResumeRefused":    ErrTaskResumeRefused,
 	"ErrNotComplete":          ErrNotComplete,
 	"ErrBreakerOpen":          ErrBreakerOpen,

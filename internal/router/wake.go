@@ -1143,6 +1143,10 @@ func loginShellArgv(argv []string) []string {
 // handle it needs to know whether the work is still in flight. cmd.Wait also
 // reaps the child, so repeated dispatch cannot accumulate zombies.
 func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
+	return startConsumer(rc, nil)
+}
+
+func startConsumer(rc *ResolvedConsumer, slot *os.File) (*consumerRun, error) {
 	if rc.Resident {
 		return nil, fmt.Errorf("resident consumer is external and must not be spawned")
 	}
@@ -1151,6 +1155,15 @@ func dispatchConsumer(rc *ResolvedConsumer) (*consumerRun, error) {
 		spawn = loginShellArgv(spawn)
 	}
 	cmd := exec.Command(spawn[0], spawn[1:]...)
+	if slot != nil {
+		if cmd.Err != nil {
+			return nil, cmd.Err
+		}
+		// The launcher records its own PID before becoming the consumer.
+		// Pass only positional arguments and close the receipt before exec.
+		cmd = exec.Command("/bin/sh", append([]string{"-c", `printf '%s\n' "$$" >&3 || exit 125; exec 3>&-; exec "$@"`, "dispatch", cmd.Path}, spawn[1:]...)...)
+		cmd.ExtraFiles = []*os.File{slot}
+	}
 	cmd.Dir = rc.Cwd
 	cmd.Env = rc.Env
 	cmd.SysProcAttr = detachedSysProcAttr()
@@ -1841,7 +1854,9 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 			// duplicated. A lock or marker-publish failure takes the
 			// start-failure path below.
 			next, adopted, derr := admitConsumer(routerRoot, agentID, consumer)
-			if derr != nil {
+			if errors.Is(derr, errSlotsBusy) {
+				log.Printf("wake-loop %s: dispatch held: %v; will retry", agentID, derr)
+			} else if derr != nil {
 				// A command that fails to START will fail identically next tick, so
 				// hold the slot for one retry window rather than tight-looping. This
 				// is the only place a timer is still the right instrument: there is no

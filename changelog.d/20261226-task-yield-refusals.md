@@ -1,0 +1,1 @@
+- Report a conflicting dependency or exhausted refund as a final conflict on task release. Malformed yield requests now return a client input error. Storage and transport failures retain their unknown-outcome handling. Refs: ADR-057, ADR-062.
