@@ -81,6 +81,10 @@ def require_job_safe_command(argv, depth=0):
                             require_job_safe_command(segment, depth + 1)
                     segment = []
                 else:
+                    # Grouping and control words introduce a command only at
+                    # the start of a segment. Preserve them as arguments elsewhere.
+                    if not segment and token in ('{', 'then', 'do', 'else', '!'):
+                        continue
                     segment.append(token)
 
 
