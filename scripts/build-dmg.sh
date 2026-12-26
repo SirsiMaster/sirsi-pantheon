@@ -146,10 +146,12 @@ cp "${PROJECT_ROOT}/macapp/.build/release/SirsiMenubar" "${BUILD_DIR}/sirsi-menu
 echo "Compiling sirsi CLI..."
 # The macOS CLI links the native vitals surface; disabling CGO here produces a
 # binary that cannot compile the same product that `make build` validates.
-MACOS_CLI_CACHE=$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX)
-echo "Retaining isolated CLI build cache: $MACOS_CLI_CACHE"
-GOCACHE="$MACOS_CLI_CACHE" MACOSX_DEPLOYMENT_TARGET=13.0 \
-CGO_ENABLED=1 GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${BUILD_DIR}/sirsi" ./cmd/sirsi/
+(
+    MACOS_CLI_CACHE=$(/usr/bin/mktemp -d /private/tmp/pantheon-go-macos13.XXXXXXXX)
+    trap '/bin/rm -r "${MACOS_CLI_CACHE:?}"' EXIT
+    GOCACHE="$MACOS_CLI_CACHE" MACOSX_DEPLOYMENT_TARGET=13.0 \
+    CGO_ENABLED=1 GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${BUILD_DIR}/sirsi" ./cmd/sirsi/
+)
 
 # --- Assemble the .app bundle ---
 echo "Assembling ${APP_NAME}..."
@@ -372,7 +374,13 @@ fi
 (
     mountpoint=$(/usr/bin/mktemp -d /private/tmp/pantheon-final-dmg.XXXXXXXX)
     attached=0
-    cleanup_mount() { if [[ "$attached" == 1 ]]; then /usr/bin/hdiutil detach "$mountpoint" >/dev/null; fi; }
+    cleanup_mount() {
+        if [[ "$attached" == 1 ]]; then
+            /usr/bin/hdiutil detach "$mountpoint" >/dev/null || return 1
+        fi
+        # hdiutil can remove the mountpoint itself. Only remove an empty directory.
+        if [[ -d "$mountpoint" ]]; then /bin/rmdir "$mountpoint"; fi
+    }
     trap cleanup_mount EXIT
     /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint "$mountpoint" "$DMG_PATH" >/dev/null
     attached=1
