@@ -1161,6 +1161,10 @@ func (s *server) recordTaskLeaseEvent(taskID, agent, op string, caller Session, 
 }
 
 func (s *server) writeCallErr(w http.ResponseWriter, method string, err error) {
+	if method == "YieldTaskLease" && errors.Is(err, ErrTaskYieldRefused) {
+		writeErr(w, http.StatusConflict, "ErrTaskYieldRefused", err.Error())
+		return
+	}
 	if method == "ResumeTaskClaim" && errors.Is(err, ErrTaskResumeInput) {
 		writeErr(w, http.StatusBadRequest, "ErrTaskResumeInput", err.Error())
 		return

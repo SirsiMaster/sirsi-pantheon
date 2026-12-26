@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// ErrTaskYieldRefused means the live claim cannot make the requested
+// transition. The transaction returned before changing the row or its lease.
+var ErrTaskYieldRefused = errors.New("task yield refused")
+
 // MaxRefundedYields bounds consecutive refunded yields per task (Ra decision,
 // 2026-11-25). The count lives in task_lease_log, no schema change.
 const MaxRefundedYields = 3
@@ -20,15 +24,15 @@ const MaxRefundedYields = 3
 // it never clears or replaces someone else's established dependency.
 func (s *SQLiteStore) YieldTaskLease(agent, taskID, token, disposition, evidenceRef, dependency string) error {
 	if disposition != "clean" && disposition != "external-wait" {
-		return fmt.Errorf("task yield: disposition must be clean or external-wait")
+		return fmt.Errorf("%w: task yield: disposition must be clean or external-wait", ErrInvalidInput)
 	}
 	evidenceRef = strings.TrimSpace(evidenceRef)
 	dependency = strings.TrimSpace(dependency)
 	if evidenceRef == "" || len(evidenceRef) > 4096 || len(dependency) > 4096 {
-		return fmt.Errorf("task yield: bounded evidence reference required")
+		return fmt.Errorf("%w: task yield: bounded evidence reference required", ErrInvalidInput)
 	}
 	if disposition == "clean" && dependency != "" || disposition == "external-wait" && dependency == "" {
-		return fmt.Errorf("task yield: external-wait requires dependency; clean cannot supply one")
+		return fmt.Errorf("%w: task yield: external-wait requires dependency; clean cannot supply one", ErrInvalidInput)
 	}
 	return s.retryWrite(func() error {
 		now := s.clock().UTC()
@@ -47,12 +51,12 @@ func (s *SQLiteStore) YieldTaskLease(agent, taskID, token, disposition, evidence
 			return err
 		}
 		if attempts < 1 {
-			return fmt.Errorf("task yield: current claim has no refundable attempt")
+			return fmt.Errorf("%w: this claim has no refundable attempt. Nothing changed.", ErrTaskYieldRefused)
 		}
 		observedBlocked := blocked
 		if dependency != "" {
 			if blocked != "" && blocked != dependency {
-				return fmt.Errorf("task yield: existing dependency differs")
+				return fmt.Errorf("%w: this task already waits for something else. Nothing changed. Use --disposition clean to keep the existing wait.", ErrTaskYieldRefused)
 			}
 			blocked = dependency
 		}
