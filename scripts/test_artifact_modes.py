@@ -38,6 +38,35 @@ class ArtifactModesTests(unittest.TestCase):
                 self.assertIn(signing, source)
                 self.assertLess(source.index(copy), source.index(signing))
 
+    def test_cli_build_cache_lifetime(self):
+        repo = Path(__file__).resolve().parent.parent
+        compiler = self.root / "go"
+        compiler.write_text('#!/bin/sh\nset -e\ntouch "$GOCACHE/artifact" "$SCRATCH/../ran"\nexit "$BUILD_STATUS"\n')
+        compiler.chmod(0o700)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        for builder in ("Makefile", "macapp/build-app.sh", "scripts/build-dmg.sh"):
+            source = (repo / builder).read_text()
+            if builder == "Makefile":
+                recipe = source.split("bundle-dev: build-menubar\n", 1)[1].split("\n\t@python3", 1)[0]
+                block = "build:\n" + recipe
+                command = ["make", "-f", "-"]
+            else:
+                block = source.split("\n(\n    MACOS_CLI_CACHE=", 1)[1].split("\n)", 1)[0]
+                block = "MACOS_CLI_CACHE=" + block
+                command = ["/bin/bash", "-eu"]
+            scratch_var = "$$SCRATCH" if builder == "Makefile" else "$SCRATCH"
+            block = block.replace("/private/tmp/", f'"{scratch_var}"/')
+            for status in (0, 7):
+                with self.subTest(builder=builder, status=status):
+                    env = dict(os.environ, PATH=f"{self.root}:/usr/bin:/bin", PROJECT_ROOT=str(repo),
+                               ARCH="arm64", BUILD_DIR=".", CLI_BIN="cli", GO_LDFLAGS="",
+                               SCRATCH=str(scratch), BUILD_STATUS=str(status))
+                    result = subprocess.run(command, input=block + "\n", text=True, env=env, capture_output=True)
+                    self.assertEqual(result.returncode == 0, status == 0, result.stderr)
+                    (self.root / "ran").unlink()
+                    self.assertEqual(list(scratch.iterdir()), [])
+
     def test_public_app_minimum_matches_swift_deployment_target_and_builders(self):
         repo = Path(__file__).resolve().parent.parent
         package = (repo / "macapp/Package.swift").read_text()

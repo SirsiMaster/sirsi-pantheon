@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+- macOS app builds remove their isolated Go cache after compilation. Final DMG verification removes its empty mount directory after detaching.
+
 ## [0.24.236] — 2026-12-25
 
 - 0.24.235 was not published: the screen of the signing Mac was locked, and the notary profile is readable only while it is unlocked. This version carries its fix. `docs/RELEASE_SIGNING.md` now says what to check before tagging.
