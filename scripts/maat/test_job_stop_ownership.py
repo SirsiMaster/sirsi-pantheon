@@ -23,6 +23,23 @@ class StopOwnership(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(runner.Refused):
                 runner.require_job_safe_command(argv)
 
+    def test_shell_command_positions_refuse_signals(self):
+        for body in ('stop_all(){ kill "$pid"; }', '(kill "$pid")',
+                     'if true; then kill "$pid"; fi',
+                     'while true; do kill "$pid"; done',
+                     'if false; then :; else kill "$pid"; fi',
+                     'true && kill "$pid"', 'false || kill "$pid"',
+                     'echo ready | kill "$pid"', '! kill "$pid"'):
+            with self.subTest(body=body), self.assertRaisesRegex(
+                    runner.Refused, 'does not authorize process signals'):
+                runner.require_job_safe_command(['bash', '-c', body])
+
+    def test_shell_arguments_and_signal_queries_are_allowed(self):
+        for body in ('echo { kill', 'printf "%s" then do else ! kill',
+                     'stop_all(){ kill -l; }', 'if true; then echo kill; fi'):
+            with self.subTest(body=body):
+                runner.require_job_safe_command(['bash', '-c', body])
+
     def test_reads_models_and_signal_names_are_not_stops(self):
         for argv in (["python", "distill.py", "trainstream"],
                      ["pgrep", "-fl", "train"], ["kill", "-l"],
