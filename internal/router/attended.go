@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
@@ -73,14 +74,45 @@ func IsAttendedSurface(surface string) bool {
 // signal that anything is wrong. This is now the same fail-closed direction as
 // AgentArmed: an unreadable authority must surface as absence, never presence.
 func AttendedSessionLive(routerRoot, agentID string) bool {
+	// A wake loop asks this on every pass, and the live list is hundreds of
+	// kilobytes. Reread only the one thread that last answered yes, and judge
+	// that fresh row by the same rule; any other answer reads the whole list.
+	key := routerRoot + "\x00" + agentID
+	if id, ok := attendedSeen.Load(key); ok && routercfg.StoreWake() {
+		if reg, err := loadThreadRow(id.(string)); err == nil && attendedBy(reg, agentID) != nil {
+			return true
+		}
+		attendedSeen.Delete(key)
+	}
 	reg, err := LoadLiveThreadRegistry(routerRoot)
 	if err != nil {
 		return false
 	}
-	return attendedThreadLive(reg, agentID)
+	t := attendedBy(reg, agentID)
+	if t != nil && t.ThreadID != "" {
+		attendedSeen.Store(key, t.ThreadID)
+	}
+	return t != nil
+}
+
+// attendedSeen maps root+agent to the thread id that last proved it attended.
+var attendedSeen sync.Map
+
+func loadThreadRow(threadID string) (*ThreadRegistry, error) {
+	store, err := routerstore.ResolveReadOnlyLocal()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	return loadThreadRegistryOneStore(store, threadID)
 }
 
 func attendedThreadLive(reg *ThreadRegistry, agentID string) bool {
+	return attendedBy(reg, agentID) != nil
+}
+
+// attendedBy returns a thread in reg that makes agentID attended, or nil.
+func attendedBy(reg *ThreadRegistry, agentID string) *Thread {
 	now := time.Now().UTC()
 	for _, t := range reg.SortedThreads() {
 		if t == nil || t.AgentID != agentID {
@@ -90,10 +122,10 @@ func attendedThreadLive(reg *ThreadRegistry, agentID string) bool {
 			continue
 		}
 		if IsAttendedSurface(t.Surface) && !t.IsStale(now, DefaultThreadStaleAfter) && !isOwnConsumerRecord(t) {
-			return true
+			return t
 		}
 	}
-	return false
+	return nil
 }
 
 // A one-shot `codex exec` consumer registers its own session (it needs the record

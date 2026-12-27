@@ -96,10 +96,21 @@ type askCardSeen struct {
 	since time.Time
 }
 
+// tailRead is what one transcript said when it last had this size and time.
+type tailRead struct {
+	size  int64
+	mod   time.Time
+	id    string
+	since time.Time
+}
+
 // waitingCards returns, by session id, the cards that this Mac's transcripts
 // have had on screen long enough to report. The transcript, not the thread
 // registry, says whether a session is still there.
-func waitingCards(home string, now time.Time) map[string]askCardSeen {
+// read carries each transcript's answer between calls: only a changed file is
+// read again. Parsing every recent one on every pass was most of a wake loop's
+// CPU and memory.
+func waitingCards(home string, now time.Time, read map[string]tailRead) map[string]askCardSeen {
 	paths, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", "*.jsonl"))
 	out := map[string]askCardSeen{}
 	for _, path := range paths {
@@ -107,7 +118,13 @@ func waitingCards(home string, now time.Time) map[string]askCardSeen {
 		if err != nil || now.Sub(info.ModTime()) >= askForgetAfter {
 			continue
 		}
-		id, since := pendingAsk(path)
+		r, ok := read[path]
+		if !ok || r.size != info.Size() || !r.mod.Equal(info.ModTime()) {
+			r = tailRead{size: info.Size(), mod: info.ModTime()}
+			r.id, r.since = pendingAsk(path)
+			read[path] = r
+		}
+		id, since := r.id, r.since
 		if age := now.Sub(since); id == "" || age <= askWaitAfter || age >= askForgetAfter {
 			continue
 		}
@@ -143,6 +160,7 @@ type askWatch struct {
 	checked time.Time
 	since   time.Time       // oldest reportable card; zero if none
 	mine    map[string]bool // sessions with a card, and whether they are this lane's
+	read    map[string]tailRead
 }
 
 // look refreshes the view at most once a minute, sends one notice per card and
@@ -156,7 +174,10 @@ func (w *askWatch) look(b wakeLaneBinding, now time.Time) time.Time {
 	if err != nil {
 		return w.since
 	}
-	cards := waitingCards(home, now)
+	if w.read == nil {
+		w.read = map[string]tailRead{}
+	}
+	cards := waitingCards(home, now, w.read)
 	if len(cards) == 0 {
 		w.mine = nil
 		return w.since

@@ -25,13 +25,6 @@ PEERS = {
     "m1": {"user": "sirsimasterdev", "local": "M1.local", "id": "M1"},
     "studio": {"user": "sirsimasterdev", "local": "M5-Studio.local", "id": "M5-Studio"},
 }
-# Surveyed directed links, not a fabricated direct M1--M5 Thunderbolt link.
-THUNDERBOLT = {
-    ("m5", "studio"): ("10.96.161.2", "10.96.154.2", "10.96.142.2"),
-    ("studio", "m5"): ("10.96.161.1", "10.96.154.1", "10.96.142.1"),
-    ("m1", "studio"): ("10.96.178.2",),
-    ("studio", "m1"): ("10.96.178.1",),
-}
 PRIVATE_LAN = tuple(ipaddress.ip_network(n) for n in
                     ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 TB_RANGE = ipaddress.ip_network("10.96.0.0/16")
@@ -41,30 +34,100 @@ class PolicyError(Exception):
     pass
 
 
-# Tailnet addresses are read from the private peer file, never written here.
+# Peer addresses come from Tailscale, then the private peer file. None are written here.
 PEER_FILE = Path.home() / ".sirsi" / "fleet-peers.json"
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+TAILSCALE_CLIS = ("/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                  "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale")
+_NOTED = set()
 
 
-def tail_address(target):
-    """The target's tailnet address from the private peer file; there is no default."""
-    machine = PEERS[target]["id"]
+def note(message):
+    if message not in _NOTED:
+        _NOTED.add(message)
+        print("fabric endpoints: " + message, file=sys.stderr)
+
+
+def discover(machine):
+    """(tailnet address, None) from this Mac's Tailscale status by host name, else (None, why)."""
+    for cli in TAILSCALE_CLIS:
+        # The macOS app binary needs the explicit CLI selector under a minimal environment.
+        text = metadata_output([cli, "status", "--json"], 1048576, encoding="utf-8",
+                               extra_env={"TAILSCALE_BE_CLI": "1"})
+        if text is not None:
+            break
+    else:
+        return None, "Tailscale status unavailable"
+    try:
+        status = json.loads(text)
+        if status["BackendState"] != "Running":
+            return None, "Tailscale is not running"
+        named = [row for row in (status["Self"], *(status.get("Peer") or {}).values())
+                 if str(row["HostName"]).lower() == machine.lower()]
+        if len(named) != 1:
+            return None, "%d Tailscale devices are named %s" % (len(named), machine)
+        for value in named[0]["TailscaleIPs"]:
+            address = ipaddress.ip_address(value)
+            if address in TAILNET:
+                return str(address), None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None, "Tailscale status is malformed"
+    return None, "Tailscale lists no tailnet address for " + machine
+
+
+def registry():
+    """The private peer file's peers; {} when it is absent or not safely our own."""
     try:
         info = os.lstat(PEER_FILE)
         if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.getuid():
-            for host in json.loads(PEER_FILE.read_text())["peers"][machine]["hosts"]:
-                try:
-                    address = ipaddress.ip_address(host)
-                except ValueError:
-                    continue
-                if address in TAILNET:
-                    return str(address)
+            peers = json.loads(PEER_FILE.read_text())["peers"]
+            if isinstance(peers, dict):
+                return peers
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    return {}
+
+
+def tail_address(target):
+    """Discovery first, then the registry; there is no default."""
+    machine = PEERS[target]["id"]
+    found, problem = discover(machine)
+    listed = None
+    try:
+        for host in registry()[machine]["hosts"]:
+            try:
+                address = ipaddress.ip_address(host)
+            except ValueError:
+                continue
+            if address in TAILNET:
+                listed = str(address)
+                break
+    except (KeyError, TypeError):
+        pass
+    if found:
+        if listed and listed != found:
+            note("Tailscale and the registry disagree on %s; using Tailscale" % machine)
+        return found
+    if listed:
+        note("%s; using the registry address for %s" % (problem, machine))
+        return listed
     raise PolicyError(
-        "no tailnet address for %s: create ~/.sirsi/fleet-peers.json (your own file, mode 0600) as "
+        "no tailnet address for %s: %s, and no usable entry; create ~/.sirsi/fleet-peers.json "
+        "(your own file, mode 0600) as "
         '{"peers":{"%s":{"dest":"user@alias","alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}'
-        % (machine, machine))
+        % (machine, problem, machine))
+
+
+def thunderbolt(origin, target):
+    """Direct links from the registry, peers.<target>.links.<origin>; none listed means none."""
+    try:
+        values = registry()[PEERS[target]["id"]]["links"][PEERS[origin]["id"]]
+        rows = [ipaddress.ip_address(value) for value in values]
+    except (KeyError, TypeError, ValueError):
+        return ()
+    if len(rows) > 4 or not all(row.version == 4 and row in TB_RANGE for row in rows):
+        return ()
+    return tuple(str(row) for row in rows)
 
 
 class MetadataCleanupError(Exception):
@@ -80,12 +143,12 @@ _INET = re.compile(r'inet ([0-9.]+)(?: --> ([0-9.]+))? netmask (0x[0-9a-fA-F]{1,
 _FLAGS = frozenset(('UP','BROADCAST','DEBUG','LOOPBACK','POINTOPOINT','NOTRAILERS','RUNNING','NOARP','PROMISC','ALLMULTI','OACTIVE','SIMPLEX','LINK0','LINK1','LINK2','MULTICAST','SMART'))
 
 
-def metadata_output(argv, limit, encoding='ascii'):
+def metadata_output(argv, limit, encoding='ascii', extra_env=None):
     """Bounded fixed native metadata child; never DNS, a socket or a shell."""
     process = None
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LC_ALL':'C','LANG':'C'})
+                                   stderr=subprocess.DEVNULL, env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','LC_ALL':'C','LANG':'C', **(extra_env or {})})
         deadline = time.monotonic() + 3
         data = bytearray()
         with selectors.DefaultSelector() as ready:
@@ -245,7 +308,7 @@ def native_account(name):
 
 def dispatch(target):
     # No caller address, UUID, hostname, output pathname or grant parameter.
-    endpoint = tail_address(target)  # refuse before any observation
+    endpoint = tail_address(target)  # refuse before any local observation
     uid, euid = os.getuid(), os.geteuid()
     native_uuid = parse_native_uuid(metadata_output(['/usr/sbin/ioreg','-rd1','-c','IOPlatformExpertDevice'],65536))
     try:
@@ -380,7 +443,7 @@ def candidates(origin, target, resolve=resolve_lan, guard=lambda: None):
                 yield rows[-1]
             guard()
     else:
-        rows = [("thunderbolt", a, None) for a in THUNDERBOLT.get((origin, target), ())]
+        rows = [("thunderbolt", a, None) for a in thunderbolt(origin, target)]
     if live is None:
         yield from rows
     guard()
@@ -407,8 +470,8 @@ def candidates(origin, target, resolve=resolve_lan, guard=lambda: None):
     if origin in ("m1", "m5") and target in ("m1", "m5") and origin != target:
         # Existing authenticated SSH forwarding, not a new network bridge.
         yield from (("thunderbolt-relay", far, via)
-                    for via in THUNDERBOLT[(origin, "studio")]
-                    for far in THUNDERBOLT[("studio", target)])
+                    for via in thunderbolt(origin, "studio")
+                    for far in thunderbolt("studio", target))
     lan = sorted({a for a in answers if is_lan(a)},
                  key=lambda a: int(ipaddress.ip_address(a)))
     yield from (("lan", a, None) for a in lan)

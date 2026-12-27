@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"net/http"
@@ -636,6 +637,14 @@ func armedAgents(threadReg *ThreadRegistry, now time.Time) map[string]bool {
 		armed[t.AgentID] = true
 	}
 	return armed
+}
+
+// tickOffset is a lane's fixed delay between its first pass and its second,
+// in (0, interval]: never later than the normal cadence.
+func tickOffset(agentID string, interval time.Duration) time.Duration {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(agentID))
+	return time.Duration(h.Sum64()%uint64(interval)) + 1
 }
 
 // DefaultWakeLoopInterval is the pull-loop heartbeat cadence (A27 bounded ≥60s).
@@ -1426,7 +1435,8 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 		return imageErr
 	}
 
-	tick := time.NewTicker(interval)
+	// Loops restarted together would otherwise all wake in the same second.
+	tick := time.NewTicker(tickOffset(agentID, interval))
 	defer tick.Stop()
 	// Default-OFF event-driven early wake (A27): nil unless SIRSI_WAKE_EVENT_TICK=1.
 	// It only shortens the final wait below; the ticker stays as the fallback.
@@ -1475,7 +1485,10 @@ func runWakeController(ctx context.Context, laneBinding wakeLaneBinding, interva
 				agentID, adopted.pid)
 		}
 	}
-	for {
+	for pass := 0; ; pass++ {
+		if pass == 1 {
+			tick.Reset(interval)
+		}
 		// Surface the inbox depth into the heartbeat status; the worker surface's
 		// own logic processes the items — this loop only proves liveness + watches.
 		//

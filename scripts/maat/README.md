@@ -159,11 +159,16 @@ payload remain supported; no supplied command text runs in these fixtures.
 ### Scoped native worker transport
 
 Install `fabric-run.sh` as `~/.local/bin/sirsi-fabric-run` (0700), together with
-`fabric-endpoints.py` at `~/.local/bin/fabric-endpoints.py` (0700). Tailnet
-addresses are read from the private peer file `~/.sirsi/fleet-peers.json` (your
-own file, mode 0600; `{"peers":{"<machine id>":{"dest":"user@alias",
-"alias":"alias","hosts":["<tailnet address>","<name>.local"]}}}`, machine ids
-`M1`, `M5`, `M5-Studio`). Without it both commands refuse (exit 78). Publish the
+`fabric-endpoints.py` at `~/.local/bin/fabric-endpoints.py` (0700). A peer's
+tailnet address comes from this Mac's `tailscale status` (the one device whose
+host name is the machine id), then from the private peer file
+`~/.sirsi/fleet-peers.json` (your own file, mode 0600;
+`{"peers":{"<machine id>":{"dest":"user@alias","alias":"alias",
+"hosts":["<tailnet address>","<name>.local"],
+"links":{"<origin machine id>":["<direct link address of this peer>"]}}}}`,
+machine ids `M1`, `M5`, `M5-Studio`). The selector says when the two disagree or
+when it falls back to the file. With neither, both commands refuse (exit 78).
+Publish the
 pair from the same reviewed source. This is an
 operator shell helper using macOS OpenSSH/netcat, not a new model or router
 store. Newly started declared Codex consumers select the `sirsi-router` named
@@ -207,7 +212,8 @@ canonical router; no router database is copied.
 The endpoint policy is in `fabric-endpoints.py`. When local link-monitor
 metadata is available, it supplies current direct Thunderbolt candidates whose
 local route uses a Thunderbolt port or Thunderbolt Bridge. When metadata is unavailable,
-the policy tries surveyed direct Thunderbolt. It also classifies direct addresses
+the policy tries the direct links listed in the peer file (`links`). Without them
+there is no surveyed direct or relay candidate. It also classifies direct addresses
 discovered via mDNS before trying the existing pinned Studio SSH-forwarding
 path for M1↔M5, followed by RFC1918 LAN and Tailscale. Local metadata and route classification
 do not prove peer identity or successful traffic, and the local route does not

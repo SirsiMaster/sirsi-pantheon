@@ -15,6 +15,8 @@ FIXTURE=tempfile.TemporaryDirectory()
 policy.PEER_FILE=Path(FIXTURE.name)/"fleet-peers.json"
 policy.PEER_FILE.write_text(json.dumps({"peers":{m:{"hosts":["100.64.0.%d"%n]} for n,m in enumerate(("M1","M5","M5-Studio"),1)}}))
 policy.PEER_FILE.chmod(0o600)
+# Hermetic: never ask this Mac's Tailscale; discovery agrees with the registry.
+policy.discover=lambda machine:({m:"100.64.0.%d"%n for n,m in enumerate(("M1","M5","M5-Studio"),1)}[machine],None)
 UUID='11111111-2222-4333-8444-555555555555'  # Synthetic fixture, not target enrollment.
 AGENT=SimpleNamespace(pw_uid=501,pw_name='thekryptodragon')
 ADDRESS=policy.tail_address("m5")

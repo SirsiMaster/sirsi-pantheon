@@ -35,50 +35,64 @@ func lifecycleGrant(reg *router.Registry, actor, label string) error {
 }
 
 func authorizeLifecycle(ctx context.Context, label string) error {
-	return authorizeLifecycleWithReader(ctx, label, func(ctx context.Context, repo, actor, tid string) (routerstore.ThreadRecord, error) {
-		f, err := dispatch.Open(repo)
-		if err != nil {
-			return routerstore.ThreadRecord{}, err
-		}
-		defer f.Close()
-		if _, ok := f.Store().(*routerstore.RemoteStore); !ok {
-			return routerstore.ThreadRecord{}, fmt.Errorf("service lifecycle: canonical remote router required")
-		}
-		r, ok := f.Store().(lifecycleThreadReader)
-		if !ok {
-			return routerstore.ThreadRecord{}, fmt.Errorf("service lifecycle: compatible bounded own-thread RPC required; no global-list fallback")
-		}
-		return r.GetThreadRecord(tid)
-	})
+	return authorizeLifecycleWithReader(ctx, label, readOwnThread)
 }
 
-func authorizeLifecycleWithReader(ctx context.Context, label string, read func(context.Context, string, string, string) (routerstore.ThreadRecord, error)) error {
+type ownThreadReader = func(context.Context, string, string, string) (routerstore.ThreadRecord, error)
+
+func readOwnThread(ctx context.Context, repo, actor, tid string) (routerstore.ThreadRecord, error) {
+	f, err := dispatch.Open(repo)
+	if err != nil {
+		return routerstore.ThreadRecord{}, err
+	}
+	defer f.Close()
+	if _, ok := f.Store().(*routerstore.RemoteStore); !ok {
+		return routerstore.ThreadRecord{}, fmt.Errorf("service lifecycle: canonical remote router required")
+	}
+	r, ok := f.Store().(lifecycleThreadReader)
+	if !ok {
+		return routerstore.ThreadRecord{}, fmt.Errorf("service lifecycle: compatible bounded own-thread RPC required; no global-list fallback")
+	}
+	return r.GetThreadRecord(tid)
+}
+
+func authorizeLifecycleWithReader(ctx context.Context, label string, read ownThreadReader) error {
+	_, err := authorizeOwnThread(ctx, func(reg *router.Registry, _, actor string) error {
+		return lifecycleGrant(reg, actor, label)
+	}, read)
+	return err
+}
+
+// authorizeOwnThread proves the caller is the running thread of an agent the
+// grant accepts, and returns that agent.
+func authorizeOwnThread(ctx context.Context, grant func(reg *router.Registry, routerRoot, actor string) error, read ownThreadReader) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
 	actor, tid := strings.TrimSpace(os.Getenv("SIRSI_AGENT_ID")), strings.TrimSpace(os.Getenv("SIRSI_THREAD_ID"))
 	if actor == "" || tid == "" {
-		return fmt.Errorf("service lifecycle: current registered actor and thread required")
+		return "", fmt.Errorf("service lifecycle: current registered actor and thread required")
 	}
 	if other := os.Getenv("SIRSI_ROUTER_AGENT"); other != "" && other != actor {
-		return fmt.Errorf("service lifecycle: conflicting router actor")
+		return "", fmt.Errorf("service lifecycle: conflicting router actor")
 	}
 	repo, err := router.FindRepoRoot()
 	if err != nil {
-		return err
+		return "", err
 	}
-	reg, err := router.LoadRegistry(filepath.Join(repo, ".agents", "idea-router"))
+	routerRoot := filepath.Join(repo, ".agents", "idea-router")
+	reg, err := router.LoadRegistry(routerRoot)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err = lifecycleGrant(reg, actor, label); err != nil {
-		return err
+	if err = grant(reg, routerRoot, actor); err != nil {
+		return "", err
 	}
 	record, err := read(ctx, repo, actor, tid)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return sharedGemmaActorThread(actor, tid, router.MachineID(), []routerstore.ThreadRecord{record}, func(t router.Thread) bool {
+	return actor, sharedGemmaActorThread(actor, tid, router.MachineID(), []routerstore.ThreadRecord{record}, func(t router.Thread) bool {
 		return sharedGemmaRuntimeOwned(t, os.Getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE"), sharedGemmaAncestor, resolveAnchorPID, router.PIDStartTimeOf)
 	})
 }
