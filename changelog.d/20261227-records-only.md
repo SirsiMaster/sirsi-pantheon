@@ -1,0 +1,1 @@
+- The standalone records check accepts historical release URL and merge commit fields and runs without a lane checkout. Refs: docs/user-guides/release-publication.md.

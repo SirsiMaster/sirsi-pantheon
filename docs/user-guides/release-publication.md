@@ -146,8 +146,10 @@ Classification remains platform foundation; no whole-product GA claim.
 Run `python3 -B scripts/maat/release_controls.py /path/to/private.json`
 from a trusted publisher checkout, after signing and before promotion.
 Run each control separately with `--control records`, `--control checkin`
-or `--control leftovers`. During comparison, capture stdout and the status
-in the ordinary release log and leave the manual decision with the reviewer.
+or `--control leftovers`. For `--control records`, supply the
+lane name, registry checkout, signed file and both release identities.
+Only checkin and leftovers need the lane checkout. During comparison,
+capture stdout and the status in the ordinary release log and leave the manual decision with the reviewer.
 A report of 0 means clear or an explicitly reported repair, 1 means review
 required and 2 means the configuration or local registration was unreadable.
 Treat any other exit as incomplete. Keep the existing ancestry and signing
@@ -187,8 +189,10 @@ placeholder identities and an empty census. Replace all sample values.
 
 1. Both release records must be linked by the wing's
    `provenance.receipt_links` at the registry's `origin/main`. Each record
-   needs a release tag URL, exact source or commit in backticks, and one SHA-256
-   for the named file in the last table column or the package bullet.
+   needs a release tag link or bare HTTPS URL on a `- Release URL:` line,
+   the exact source or commit in backticks (including `- Merge commit:`),
+   and one SHA-256 for the named file in the last table column or the
+   package bullet.
    The check reads the candidate bytes. Verify signing separately.
 2. The local registry at `~/.sirsi/registry/agents.json` supplies the lane's
    checkout via `agents[lane].cwd`. A missing entry is unverified. Set
