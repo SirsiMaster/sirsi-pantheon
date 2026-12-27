@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -162,6 +163,14 @@ func runThothCompact(cmd *cobra.Command, args []string) error {
 	}
 
 	output.Header("Thoth Compact")
+	if strings.TrimSpace(summary) == "" {
+		return fmt.Errorf("thoth compact: summary required")
+	}
+	summary = thoth.SanitizeSummary(summary)
+	if strings.TrimSpace(summary) == "" {
+		output.Success("No session decisions to save.")
+		return nil
+	}
 
 	compactOpts := thothCompactOptions(cmd, repoRoot, summary, thothCompactMaxAge, thothCompactMaxKeep)
 
