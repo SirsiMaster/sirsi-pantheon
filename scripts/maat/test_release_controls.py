@@ -76,6 +76,40 @@ class Controls(unittest.TestCase):
         self.pin(self.links)
         self.assertIn("receipt missing or unreadable", self.check()[0])
 
+    def test_historical_receipt_identity(self):
+        release = self.config["previous"]
+        path = self.registry / release["receipt"]
+        header = (f"- Merge commit: `{release['commit']}`\n"
+                  f"- Release metadata commit: `{'a' * 40}`\n"
+                  f"- Release URL: https://example.org/releases/tag/{release['tag']}\n")
+        table = f"| `bundle.pkg` | `{release['sha256']}` |\n"
+        for identity, reason in [
+            (header, None),
+            (header.replace("v1.0", "v1.01"), "release tag mismatch"),
+            (header.replace(release["commit"], "b" * 40), "source commit mismatch"),
+            (header.replace("- Merge commit:", "- Other commit:"), "source commit mismatch"),
+        ]:
+            with self.subTest(reason=reason):
+                path.write_text(identity + table)
+                self.commit(self.registry)
+                report = gate.evaluate(self.config, self.now, "records")
+                if reason:
+                    self.assertIn(reason, report[0])
+                else:
+                    self.assertEqual(report, [])
+
+    def test_records_without_lane_checkout(self):
+        config = self.root / "local.json"
+        self.config.pop("repo")
+        config.write_text(json.dumps(self.config))
+        with patch.object(sys, "argv", ["check", str(config), "--control", "records"]), \
+                patch.object(gate, "lane_repo") as lookup, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gate.main(), 0)
+            self.pin(self.links[1:])
+            self.assertEqual(gate.main(), 1)
+            lookup.assert_not_called()
+
     def test_wrong_file_bytes(self):
         Path(self.config["artifact"]).write_bytes(b"different")
         self.assertIn("signed file checksum mismatch", self.check()[0])

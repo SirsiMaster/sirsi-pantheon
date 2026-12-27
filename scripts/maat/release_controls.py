@@ -73,9 +73,11 @@ def verify_receipt(registry, revision, links, release, checksum):
             "invalid release identity")
     # Limit identity to the header. A later link to an older release is incidental.
     identity = re.split(r"(?m)^\||^- Package ", record, maxsplit=1)[0]
-    require(re.search(r"/releases/tag/" + re.escape(tag) + r"\)", identity),
+    tag_path = r"/releases/tag/" + re.escape(tag)
+    require(re.search(tag_path + r"\)", identity)
+            or re.search(r"(?m)^- Release URL: https://\S+" + tag_path + r"[ \t]*$", identity),
             "release tag mismatch")
-    require(re.search(r"(?i)(?:source|commit)\s+\x60" + commit + r"\x60", identity),
+    require(re.search(r"(?im)(?:source|commit|^- Merge commit:)\s+`" + commit + r"`", identity),
             "source commit mismatch")
     hashes = []
     for row in record.splitlines():
@@ -283,7 +285,8 @@ def main():
     try:
         config = json.loads(args.config.read_text())
         require(isinstance(config["lane"], str) and config["lane"].strip(), "missing lane")
-        config["repo"] = lane_repo(config["lane"])
+        if args.control != "records":
+            config["repo"] = lane_repo(config["lane"])
         config.setdefault("main_ref", "refs/remotes/origin/main")
         now = datetime.now(timezone.utc)
         report = evaluate(config, now, args.control)
