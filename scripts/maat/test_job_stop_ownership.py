@@ -23,6 +23,13 @@ class StopOwnership(unittest.TestCase):
             with self.subTest(argv=argv), self.assertRaises(runner.Refused):
                 runner.require_job_safe_command(argv)
 
+    def test_retiring_one_owned_service_opens_no_stop_front_door(self):
+        for argv in (["launchctl", "bootout", "gui/501/com.example.probe"],
+                     ["bash", "-c", "launchctl bootout gui/501/com.example.probe"]):
+            with self.subTest(argv=argv), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(argv)
+        runner.require_job_safe_command(["sirsi", "maat", "repair", "retire-service", "com.example.probe"])
+
     def test_shell_command_positions_refuse_signals(self):
         for body in ('stop_all(){ kill "$pid"; }', '(kill "$pid")',
                      'if true; then kill "$pid"; fi',

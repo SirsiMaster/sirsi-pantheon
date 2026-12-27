@@ -12,6 +12,7 @@ package main
 // change.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -429,9 +431,37 @@ var maatStatusCmd = &cobra.Command{
 	},
 }
 
+// everyHolder lists the live holders of a held resource, quiet and full
+// reservations first, then newest first. If the list cannot be read (an older
+// router service), it answers with the primary holder and says so.
+func everyHolder(l *schedule.Ledger, resource string, primary schedule.Reservation) ([]schedule.Reservation, string) {
+	holders, err := l.LiveHolders(resource)
+	note := ""
+	if err != nil {
+		note = fmt.Sprintf("only one holder shown, others may be live: %v", err)
+	}
+	if err != nil || len(holders) == 0 {
+		return []schedule.Reservation{primary}, note
+	}
+	shared := func(r schedule.Reservation) int {
+		if r.Share == schedule.ShareFloor && r.Regime != schedule.RegimeQuiet {
+			return 1
+		}
+		return 0
+	}
+	started := func(r schedule.Reservation) time.Time {
+		t, _ := time.Parse(time.RFC3339, r.Start)
+		return t
+	}
+	slices.SortStableFunc(holders, func(a, b schedule.Reservation) int {
+		return cmp.Or(cmp.Compare(shared(a), shared(b)), started(b).Compare(started(a)))
+	})
+	return holders, ""
+}
+
 var maatWhoCmd = &cobra.Command{
 	Use:   "who-is-on <resource>",
-	Short: "Show the current live holder of a resource",
+	Short: "Show every current live holder of a resource",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		l, err := maatLedger()
@@ -442,10 +472,10 @@ var maatWhoCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if maatJSON {
-			return emitJSON(who)
-		}
 		if who == nil {
+			if maatJSON {
+				return emitJSON(who)
+			}
 			fmt.Printf("𓆄 %s has no reservation\n", args[0])
 			// A35: the ledger only knows who asked. Say what is actually running.
 			if actors, aerr := schedule.LiveActivity(args[0]); aerr == nil && len(actors) > 0 {
@@ -460,7 +490,21 @@ var maatWhoCmd = &cobra.Command{
 			}
 			return nil
 		}
-		fmt.Printf("𓆄 %s: %s (%s, %s) until %s\n", args[0], who.Holder, who.Regime, who.Work, orNow(who.EstEnd))
+		holders, note := everyHolder(l, args[0], *who)
+		if maatJSON {
+			// The primary holder's fields stay at the top level: wrappers read them.
+			return emitJSON(struct {
+				schedule.Reservation
+				Holders []schedule.Reservation `json:"holders"`
+				Note    string                 `json:"holders_note,omitempty"`
+			}{*who, holders, note})
+		}
+		for _, h := range holders {
+			fmt.Printf("𓆄 %s: %s (%s, %s) until %s\n", args[0], h.Holder, h.Regime, h.Work, orNow(h.EstEnd))
+		}
+		if note != "" {
+			fmt.Println("  ⚠ " + note)
+		}
 		return nil
 	},
 }

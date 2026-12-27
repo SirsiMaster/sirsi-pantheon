@@ -80,6 +80,10 @@ type AgentConfig struct {
 	// permits arbitrary launchd labels, elevation, or another lane's runtime.
 	LifecycleServices []string `json:"lifecycle_services,omitempty"`
 
+	// RetireServices lists the exact launchd labels this agent owns and may
+	// retire itself (`sirsi maat repair retire-service`). No patterns.
+	RetireServices []string `json:"retire_services,omitempty"`
+
 	// extra preserves JSON fields not known to this version of AgentConfig so a
 	// LoadRegistry→SaveRegistry round-trip never silently erases metadata the
 	// struct does not model. "consumer" was the original motivating example and

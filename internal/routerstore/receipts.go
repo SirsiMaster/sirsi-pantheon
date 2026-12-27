@@ -3,7 +3,8 @@ package routerstore
 // receipts.go — a ledger task reaches `done` only on a receipt the router
 // verifies itself (owner decision 2026-11-02, "Router-checked receipt").
 //
-//	pr:owner/repo#N             GitHub says merged; merge commit is on the default branch
+//	pr:owner/repo#N             GitHub says merged; merge commit is on the default branch, or on the
+//	                            repo's one release line in SIRSI_ROUTER_RELEASE_LINES
 //	ci:owner/repo#RUN@SHA       the Actions run concluded success on exactly SHA
 //	tag:owner/repo@TAG          the tag exists on origin; its commit has a passing CI check
 //	maat:RESERVATION-ID         the router's own Ma'at ledger records that a host-token
@@ -29,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -283,10 +285,44 @@ type githubVerifier struct {
 	token string
 	base  string
 	http  *http.Client
+	lines map[string]string // lower-case owner/repo -> its release line branch
 }
 
 func newGitHubVerifier(token string) *githubVerifier {
-	return &githubVerifier{token: strings.TrimSpace(token), base: "https://api.github.com", http: &http.Client{Timeout: 15 * time.Second}}
+	return &githubVerifier{token: strings.TrimSpace(token), base: "https://api.github.com", http: &http.Client{Timeout: 15 * time.Second},
+		lines: parseReleaseLines(os.Getenv("SIRSI_ROUTER_RELEASE_LINES"))}
+}
+
+var (
+	reReleaseRepo   = regexp.MustCompile(`^` + reRepo + `$`)
+	reReleaseBranch = regexp.MustCompile(`^[A-Za-z0-9._/+-]+$`)
+)
+
+// parseReleaseLines reads "owner/repo=branch,owner/repo=branch". A malformed
+// entry, or a repo listed with two different branches, grants nothing.
+func parseReleaseLines(raw string) map[string]string {
+	lines, conflict := map[string]string{}, map[string]bool{}
+	for _, entry := range strings.Split(raw, ",") {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+		repo, branch, _ := strings.Cut(entry, "=")
+		if !reReleaseRepo.MatchString(repo) || !cleanSegments(repo) ||
+			!reReleaseBranch.MatchString(branch) || !cleanSegments(branch) || strings.Contains(branch, "..") {
+			log.Printf("routerstore: SIRSI_ROUTER_RELEASE_LINES: ignoring malformed entry %q (want owner/repo=branch)", entry)
+			continue
+		}
+		key := strings.ToLower(repo)
+		if prev, ok := lines[key]; ok && prev != branch {
+			conflict[key] = true
+		}
+		lines[key] = branch
+	}
+	for key := range conflict {
+		log.Printf("routerstore: SIRSI_ROUTER_RELEASE_LINES: ignoring %s, listed with two branches", key)
+		delete(lines, key)
+	}
+	return lines
 }
 
 // get decodes one API object. 404/422 → errReceiptNotFound; no token,
@@ -318,23 +354,44 @@ func (g *githubVerifier) get(ctx context.Context, path string, out any) error {
 	return nil
 }
 
-// onDefaultBranch: sha is the default branch head or an ancestor of it.
-func (g *githubVerifier) onDefaultBranch(ctx context.Context, repo, sha string) error {
+// released: sha is on the default branch, or else on the repo's release line.
+// Only a definite "not on the default branch" looks at the line.
+func (g *githubVerifier) released(ctx context.Context, repo, sha string) error {
 	var meta struct {
 		DefaultBranch string `json:"default_branch"`
 	}
 	if err := g.get(ctx, "/repos/"+repo, &meta); err != nil {
 		return err
 	}
+	err := g.onBranch(ctx, repo, meta.DefaultBranch, sha)
+	line := g.lines[strings.ToLower(repo)]
+	if line == "" || !errors.Is(err, ErrReceiptInvalid) || errors.Is(err, errReceiptNotFound) {
+		return err
+	}
+	switch lerr := g.onBranch(ctx, repo, line, sha); {
+	case lerr == nil:
+		return nil
+	case errors.Is(lerr, errReceiptNotFound):
+		// Still "not found", so a re-check never reopens a task over a setting.
+		return fmt.Errorf("%w: %s is not on %s/%s, and the release line %q set for it in SIRSI_ROUTER_RELEASE_LINES does not exist there", errReceiptNotFound, sha, repo, meta.DefaultBranch, line)
+	case errors.Is(lerr, ErrReceiptInvalid):
+		return fmt.Errorf("%w, nor on its release line %s", err, line)
+	default:
+		return lerr
+	}
+}
+
+// onBranch: sha is the branch head or an ancestor of it.
+func (g *githubVerifier) onBranch(ctx context.Context, repo, branch, sha string) error {
 	var cmp struct {
 		Status string `json:"status"`
 	}
-	if err := g.get(ctx, "/repos/"+repo+"/compare/"+url.PathEscape(meta.DefaultBranch)+"..."+sha, &cmp); err != nil {
+	if err := g.get(ctx, "/repos/"+repo+"/compare/"+url.PathEscape(branch)+"..."+sha, &cmp); err != nil {
 		return err
 	}
 	// compare base...head: "behind"/"identical" means sha is already contained in base.
 	if cmp.Status != "behind" && cmp.Status != "identical" {
-		return fmt.Errorf("%w: %s is not on %s/%s (compare %s)", ErrReceiptInvalid, sha, repo, meta.DefaultBranch, cmp.Status)
+		return fmt.Errorf("%w: %s is not on %s/%s (compare %s)", ErrReceiptInvalid, sha, repo, branch, cmp.Status)
 	}
 	return nil
 }
@@ -356,7 +413,7 @@ func (g *githubVerifier) Verify(ctx context.Context, kind, value string) error {
 		if !pr.Merged || pr.MergeCommitSHA == "" {
 			return fmt.Errorf("%w: %s is not merged", ErrReceiptInvalid, value)
 		}
-		return g.onDefaultBranch(ctx, m[1], pr.MergeCommitSHA)
+		return g.released(ctx, m[1], pr.MergeCommitSHA)
 	case "ci":
 		m := reCI.FindStringSubmatch(value)
 		var run struct {

@@ -150,6 +150,9 @@ sirsi router task complete <agent> <task-id> --lease <token> --receipt pr:SirsiM
   stays not-done and the error says the receipt is unverifiable. The service
   reads a read-only GitHub token from `SIRSI_ROUTER_GITHUB_TOKEN`; the owner
   provisions it into Secret Manager. Agents never create tokens.
+- **Release lines.** For a repository that also delivers on a long-lived branch, set
+  `SIRSI_ROUTER_RELEASE_LINES=owner/repo=branch,owner/repo=branch` on the service (one branch per repository): a
+  `pr:` receipt then counts when the merge commit is on the default branch or on that branch. `ci:` and `tag:` are unchanged.
 - **Re-checked.** `sirsi router task recheck-receipts [--older-than 24h]` (and the
   supervisor's `receipt-recheck` duty, every 6 hours) re-verifies PR, CI and tag
   receipts. Only a receipt positively proven false reopens its task to `pending`
