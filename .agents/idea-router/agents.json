@@ -1107,6 +1107,7 @@
       "id": "claude-apollo-m5-rail",
       "worker_answers": true,
       "lifecycle_services": ["ai.sirsi.apollo.observer", "ai.sirsi.apollo-chat", "ai.sirsi.gemma-broker"],
+      "retire_services": ["ai.sirsi.apollo.drafter-d4-gen", "ai.sirsi.drafter-corpus-sweep", "ai.sirsi.drafter-corpus", "ai.sirsi.drafter-corpus-starter", "ai.sirsi.apollo.service-fixtest"],
       "type": "claude",
       "command": [
         "claude",
