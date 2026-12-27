@@ -353,5 +353,13 @@ class ReleaseAdmissionContract(unittest.TestCase):
                     self.assertIn('<' + verb + '>', result.stdout)
 
 
+def load_tests(loader, tests, pattern):
+    # The existing admission job selects this module by its exact filename.
+    if pattern == "test_release_admission.py":
+        from test_release_controls import Controls
+        tests.addTests(loader.loadTestsFromTestCase(Controls))
+    return tests
+
+
 if __name__ == '__main__':
     unittest.main()

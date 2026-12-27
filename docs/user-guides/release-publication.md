@@ -140,3 +140,74 @@ of the required Test job.
 The source plan and original135 failure are recorded in
 `docs/stacklab/pantheon-pt/canon/PUBLISHER_CREATED_ID_CORRECTION_20261024.md`.
 Classification remains platform foundation; no whole-product GA claim.
+
+## Read-only checks before publication
+
+Run `python3 -B scripts/maat/release_controls.py /path/to/private.json`
+from a trusted publisher checkout, after signing and before promotion.
+Run each control separately with `--control records`, `--control checkin`
+or `--control leftovers`. During comparison, capture stdout and the status
+in the ordinary release log and leave the manual decision with the reviewer.
+A report of 0 means clear or an explicitly reported repair, 1 means review
+required and 2 means the configuration or local registration was unreadable.
+Treat any other exit as incomplete. Keep the existing ancestry and signing
+checks on each attempt. The report itself cannot publish, clean up or stop jobs.
+
+The operator updates the remote-tracking refs beforehand and supplies the
+actual previous published release from release history, its previously verified
+asset digest, and the candidate identity from the build. Keep the inputs local
+and outside the candidate's control. For example, the following template uses
+placeholder identities and an empty census. Replace all sample values.
+
+```json
+{
+  "lane": "sample",
+  "product": "example",
+  "registry": "/path/to/registry",
+  "wing": "wings/example.json",
+  "artifact": "/path/to/signed/bundle.pkg",
+  "current": {
+    "tag": "v1.1", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "asset": "bundle.pkg", "receipt": "docs/releases/1.1.md"
+  },
+  "previous": {
+    "tag": "v1.0", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "asset": "bundle.pkg", "receipt": "docs/releases/1.0.md",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "inventory": {
+    "observed_at": "2026-12-27T00:00:00Z",
+    "worktrees": [], "branches": [], "jobs": [], "directories": []
+  }
+}
+```
+
+1. Both release records must be linked by the wing's
+   `provenance.receipt_links` at the registry's `origin/main`. Each record
+   needs a release tag URL, exact source or commit in backticks, and one SHA-256
+   for the named file in the last table column or the package bullet.
+   The check reads the candidate bytes. Verify signing separately.
+2. The local registry at `~/.sirsi/registry/agents.json` supplies the lane's
+   checkout via `agents[lane].cwd`. A missing entry is unverified. Set
+   `main_ref` for a different integration branch (default
+   `refs/remotes/origin/main`). A dated decision in the Session Decisions
+   section of committed `.thoth/memory.yaml` must name the previous tag and
+   explain the outcome. Its introducing commit must descend from the release.
+3. Supply a complete inventory from the preceding hour, including empty lists.
+   Use absolute paths for worktrees and development directories, local branch
+   names and job labels. Each row has `name`, `owner` and `since` (first
+   observation of the unresolved condition, ISO 8601 with offset). Include
+   `has_pr` for branches and `failing` for repeatedly failing jobs, both
+   booleans. Inventory comes from the operator's host and PR readbacks.
+   Local Git checks dirty and unpushed work and unmerged branches. A nonempty
+   result.json or summary.json marks a completed directory. Unknown ownership
+   is advisory. Missing evidence needs review. After seven days finish the
+   work or supply `decision` of `dropped` with `reason`, or `kept` with
+   `reason` and a future `until`. The report never applies dispositions.
+
+For an urgent repair set `approval` to the router decision ID. The check
+reads the open decision from the router, verifies the coordinator and exact
+recipient, and expects title `URGENT-REPAIR <product> <tag>`. Supply one
+line each for `Reason:`, `Open points:` and `End time:` with an explicit
+timezone. The deadline is at most 24 hours after opening. Retain the findings
+in the release receipt for follow-up even when approved.
