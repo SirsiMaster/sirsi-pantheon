@@ -153,6 +153,8 @@ required and 2 means the configuration or local registration was unreadable.
 Treat any other exit as incomplete. Keep the existing ancestry and signing
 checks on each attempt. The report itself cannot publish, clean up or stop jobs.
 
+The check compares each tracking commit with the advertised branch via
+`git ls-remote`. An unreachable or different tip leaves the check incomplete.
 The operator updates the remote-tracking refs beforehand and supplies the
 actual previous published release from release history, its previously verified
 asset digest, and the candidate identity from the build. Keep the inputs local
@@ -162,6 +164,7 @@ placeholder identities and an empty census. Replace all sample values.
 ```json
 {
   "lane": "sample",
+  "main_ref": "refs/remotes/origin/integration",
   "product": "example",
   "registry": "/path/to/registry",
   "wing": "wings/example.json",
@@ -201,7 +204,9 @@ placeholder identities and an empty census. Replace all sample values.
    booleans. Inventory comes from the operator's host and PR readbacks.
    Local Git checks dirty and unpushed work and unmerged branches. A nonempty
    result.json or summary.json marks a completed directory. Unknown ownership
-   is advisory. Missing evidence needs review. After seven days finish the
+   is advisory. An unlisted local branch appears as unknown owner and does
+   not block, so the operator must assign it before accepting the verdict.
+   Missing evidence needs review. After seven days finish the
    work or supply `decision` of `dropped` with `reason`, or `kept` with
    `reason` and a future `until`. The report never applies dispositions.
 

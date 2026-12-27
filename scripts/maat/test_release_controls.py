@@ -24,6 +24,7 @@ class Controls(unittest.TestCase):
         for repo in [self.repo, self.registry]:
             repo.mkdir()
             gate.git(repo, "init", "-b", "main")
+            gate.git(repo, "remote", "add", "origin", str(repo))
             gate.git(repo, "config", "user.name", "Fixture")
             gate.git(repo, "config", "user.email", "fixture@example.invalid")
         self.memory = self.repo / ".thoth/memory.yaml"
@@ -174,6 +175,29 @@ class Controls(unittest.TestCase):
                              (self.now + timedelta(hours=25)).isoformat()))
             with self.assertRaisesRegex(ValueError, "outside approval window"):
                 gate.urgent(self.config, self.now)
+
+    def test_stale_and_unreachable_tracking_refs(self):
+        gate.git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD^")
+        self.pin(self.links[1:])
+        gate.git(self.registry, "update-ref", "refs/remotes/origin/main", "HEAD^")
+        results = self.check()
+        self.assertEqual(len(results), 3)
+        self.assertTrue(all("stale refs/remotes/origin/main" in line for line in results))
+        gate.git(self.registry, "remote", "set-url", "origin", str(self.root / "absent"))
+        self.assertIn("origin unreachable", self.check()[0])
+
+    def test_alternative_branch_and_unknown_count(self):
+        gate.git(self.repo, "branch", "integration", "HEAD")
+        gate.git(self.repo, "update-ref", "refs/remotes/origin/integration", "HEAD")
+        self.config["main_ref"] = "refs/remotes/origin/integration"
+        self.config["inventory"]["worktrees"] = []
+        config = self.root / "local.json"
+        config.write_text(json.dumps(self.config))
+        with patch.object(sys, "argv", ["check", str(config)]), \
+                patch.object(gate, "lane_repo", return_value=str(self.repo)), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(gate.main(), 0)
+        self.assertIn("Clear (unknown owners: 1)", output.getvalue())
 
     def test_cli_reports_every_control(self):
         config = self.root / "local.json"

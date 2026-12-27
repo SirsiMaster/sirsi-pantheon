@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -14,8 +15,25 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.S
 def git(repo, *args):
     return subprocess.run(
         ["git", "--no-optional-locks", "-C", repo, *args],
-        check=True, capture_output=True, text=True, timeout=30
+        check=True, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     ).stdout.rstrip("\n")
+
+
+def fresh_commit(repo, ref):
+    prefix = "refs/remotes/origin/"
+    require(ref.startswith(prefix), "expected an origin tracking ref")
+    branch = "refs/heads/" + ref[len(prefix):]
+    git(repo, "check-ref-format", branch)
+    local = git(repo, "rev-parse", "--verify", ref + "^{commit}")
+    try:
+        rows = git(repo, "ls-remote", "--refs", "origin", branch).splitlines()
+    except ERRORS as exc:
+        raise ValueError(f"origin unreachable for {branch} ({error(exc)})") from exc
+    heads = [row.partition("\t")[0] for row in rows if row.partition("\t")[2] == branch]
+    require(len(heads) == 1, f"missing or ambiguous remote branch {branch}")
+    require(heads[0] == local, f"stale {ref}: local {local}, remote {heads[0]}")
+    return local
 
 
 def read(repo, revision, path):
@@ -73,7 +91,7 @@ def verify_receipt(registry, revision, links, release, checksum):
 
 def records(config, report):
     registry = config["registry"]
-    revision = git(registry, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    revision = fresh_commit(registry, "refs/remotes/origin/main")
     try:
         wing = json.loads(read(registry, revision, config["wing"]))
     except ERRORS as exc:
@@ -96,7 +114,7 @@ def records(config, report):
 
 def checkin(config, report):
     repo = config["repo"]
-    main = git(repo, "rev-parse", "--verify", config["main_ref"] + "^{commit}")
+    main = fresh_commit(repo, config["main_ref"])
     previous = config["previous"]
     require(re.fullmatch("[a-f0-9]{40}", previous["commit"]), "invalid previous commit")
     git(repo, "merge-base", "--is-ancestor", previous["commit"], main)
@@ -135,6 +153,7 @@ def discover(repo, kind, main):
 
 
 def leftovers(config, report, now):
+    main = fresh_commit(config["repo"], config["main_ref"])
     census = config["inventory"]
     age = now - timestamp(census["observed_at"])
     require(timedelta(0) <= age <= timedelta(hours=1), "stale or future inventory")
@@ -145,19 +164,19 @@ def leftovers(config, report, now):
             continue
         if kind in ("worktrees", "branches"):
             try:
-                observed = discover(config["repo"], kind, config["main_ref"])
+                observed = discover(config["repo"], kind, main)
                 for name in sorted(observed - {item["name"] for item in items}):
                     report.append(f"unknown owner: {kind} {name}")
             except ERRORS as exc:
                 report.append(f"{kind}: not checked ({error(exc)})")
         for item in items:
             try:
-                inspect(kind, item, config, report, now)
+                inspect(kind, item, config, report, now, main)
             except ERRORS as exc:
                 report.append(f"{kind}: not checked ({error(exc)})")
 
 
-def inspect(kind, item, config, report, now):
+def inspect(kind, item, config, report, now, main):
     name = item["name"]
     require(isinstance(name, str) and name.isprintable() and name.strip(), "invalid item name")
     owner = item.get("owner")
@@ -176,7 +195,7 @@ def inspect(kind, item, config, report, now):
             return
     elif kind == "branches":
         pending = git(config["repo"], "rev-list", "--max-count=1", "refs/heads/" + name,
-                      "--not", config["main_ref"])
+                      "--not", main)
         if not pending or item["has_pr"] is True:
             return
         require(item["has_pr"] is False, "PR status unavailable")
@@ -273,15 +292,17 @@ def main():
         return 2
     for line in report:
         print(line)
-    blocked = any(not line.startswith("unknown owner:") for line in report)
+    unknown = sum(line.startswith("unknown owner:") for line in report)
+    blocked = len(report) > unknown
     if config.get("approval") and blocked:
         try:
-            print(urgent(config, now))
+            print(f"{urgent(config, now)} (unknown owners: {unknown})")
             return 0
         except ERRORS as exc:
             print(f"repair not checked or invalid ({error(exc)})")
             blocked = True
-    print("Review required" if blocked else "Clear")
+    verdict = "Review required" if blocked else "Clear"
+    print(f"{verdict} (unknown owners: {unknown})")
     return int(blocked)
 
 
