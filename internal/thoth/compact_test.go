@@ -256,6 +256,49 @@ func TestCompact_IdempotentSection(t *testing.T) {
 	}
 }
 
+func TestCompactHookSummary(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".thoth")
+	router := filepath.Join(root, ".agents", "idea-router")
+	for _, path := range []string{dir, router} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(router, "state.json"), []byte(`{"active_topics":["testing"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"memory.yaml", "journal.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("# Existing\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		summary      string
+		wantDecision bool
+	}{
+		{realPayload + "\n ", false},
+		{realPayload + "\nKeep the journal", true},
+	} {
+		if err := Compact(CompactOptions{RepoRoot: root, Summary: tc.summary}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"memory.yaml", "journal.md"} {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(data)
+			if !tc.wantDecision && body != "# Existing\n" {
+				t.Errorf("hook alone changed %s", name)
+			}
+			if tc.wantDecision && (strings.Count(body, "Keep the journal") != 1 || strings.Contains(body, "hook_event_name")) {
+				t.Errorf("expected only the real decision and snapshot in %s", name)
+			}
+		}
+	}
+}
+
 func TestCompact_EmptySummary(t *testing.T) {
 	tmp := t.TempDir()
 	thothDir := filepath.Join(tmp, ".thoth")

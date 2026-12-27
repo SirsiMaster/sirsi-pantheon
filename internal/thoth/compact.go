@@ -42,7 +42,12 @@ func Compact(opts CompactOptions) error {
 		return fmt.Errorf("thoth compact: .thoth directory not found — run 'thoth init' first")
 	}
 
-	summary := appendRouterSnapshot(opts.RepoRoot, opts.Summary)
+	// Check for decisions before a router snapshot can make an empty hook look meaningful.
+	summary := SanitizeSummary(opts.Summary)
+	if strings.TrimSpace(summary) == "" {
+		return nil
+	}
+	summary = appendRouterSnapshot(opts.RepoRoot, summary)
 
 	// Step 1: Append decisions to memory.yaml
 	if err := appendSessionDecisions(memoryPath, summary); err != nil {
