@@ -1,1 +1,0 @@
-- `thoth compact` skips hook-only input before journal rotation and keeps decisions from mixed input. Refs: ADR-016, ADR-019.
