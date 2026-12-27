@@ -1,5 +1,26 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-27 — v0.24.237 release candidate
+
+- `thoth compact` skips hook-only input before journal rotation and keeps decisions from mixed input. Refs: ADR-016, ADR-019.
+- Release operators can compare a signed file with two pinned release records,
+  check the last release handoff and review unresolved work older than seven days
+  with a read-only report. It reports stale tracking branches and counts
+  unresolved ownership separately. See [the publication guide](docs/user-guides/release-publication.md).
+  Refs: ADR-004, scripts/maat/release_controls.py.
+- The standalone records check accepts historical release URL and merge commit fields and runs without a lane checkout. Refs: docs/user-guides/release-publication.md.
+- Wake loops: a lane with a live attended session and waiting work no longer lists every live thread on each pass; it rereads the one thread that proved it attended (about half the CPU per pass in a local measurement). Loops started together now tick at different points of the interval.
+- Wake loops reread a session transcript only when it changed, instead of parsing every recent one on every pass.
+- Report a conflicting dependency or exhausted refund as a final conflict on task release. Malformed yield requests now return a client input error. Storage and transport failures retain their unknown-outcome handling. Refs: ADR-057, ADR-062.
+- `sirsi maat repair retire-service <label>` retires exactly one launchd service listed in the owner's `retire_services`: preview by default, evidence kept, and a `--restore` way back. Fabric, CI and system services are always refused. No service is listed yet. Guide: `docs/user-guides/retire-one-service.md`.
+- Recheck worker capacity under a shared host lock before launching from either dispatcher. A pending start holds its place across a restart. The existing shared reviewer allowance still applies. Refs: ADR-065, ADR-024.
+- `SIRSI_ROUTER_RELEASE_LINES` (`owner/repo=branch,...`) on the router service: a `pr:` receipt is also accepted when the merge commit is on the one release line set for that repository. The default branch is checked first; malformed entries are ignored and logged.
+- macOS app builds remove their isolated Go cache after compilation. Final DMG verification removes its empty mount directory after detaching.
+
+  Refs: Makefile, macapp/build-app.sh, scripts/build-dmg.sh, scripts/PACKAGING.md.
+- `sirsi maat who-is-on <resource>` lists every live holder, one per line (quiet and full reservations first, then newest), instead of one that could hide the others. `--json` keeps the primary holder's fields and adds a `holders` list.
+- The fabric endpoint selector finds peer Macs through Tailscale status (by host name) first and the private `~/.sirsi/fleet-peers.json` second, and says when the two disagree or when it falls back. It no longer holds Thunderbolt peer addresses in the source: list them per peer as `links.<origin machine id>` in that file, otherwise no surveyed direct or relay candidate is offered.
+
 ## 2026-12-25 — v0.24.236 release candidate
 
 - 0.24.235 was not published: the screen of the signing Mac was locked, and the notary profile is readable only while it is unlocked. This version carries its fix. `docs/RELEASE_SIGNING.md` now says what to check before tagging.
