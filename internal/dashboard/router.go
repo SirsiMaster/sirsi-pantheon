@@ -43,6 +43,7 @@ type RouterQueueItem struct {
 	Opened       string `json:"opened"`
 	Instructions string `json:"instructions"`
 	BlockedBy    string `json:"blocked_by,omitempty"`
+	ForOwner     bool   `json:"for_owner,omitempty"` // addressed to the human owner
 	AckedAt      string `json:"acked_at,omitempty"`
 }
 
@@ -82,6 +83,10 @@ type RouterLaneVerdict struct {
 	Verdict string `json:"verdict"`
 	Detail  string `json:"detail"`
 	Open    int    `json:"open"` // open router items addressed to this lane
+	// Where the lane's fresh thread runs and what it says it is on; empty means not reported.
+	Host       string `json:"host,omitempty"`
+	On         string `json:"on,omitempty"` // current router item id
+	Workstream string `json:"workstream,omitempty"`
 	// Evidence, each omitted when unknown (omitted never means healthy).
 	ObservedAt        string `json:"observed_at,omitempty"`         // when this verdict was computed
 	WorkerThreadID    string `json:"worker_thread_id,omitempty"`    // the thread the verdict rests on

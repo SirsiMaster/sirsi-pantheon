@@ -147,6 +147,48 @@ function lanes(snap,fabric,o){
  }),'lane-rows');
 }
 
+// Wall chart: one live screen from the snapshot and Fabric already on the page. It reports only what
+// those two reads carry; a missing Fabric read is said, never drawn as nothing stuck.
+function wall(snap,fabric,o){
+ if(snap.private_details_withheld)return muted("The wall chart is withheld on the shared hosted board. Open a Mac console.");
+ var items=snap.items||[],lanes=(snap.lanes||{}).list||[],fl=(fabric&&fabric.lanes)||[],tasks=(fabric&&fabric.tasks&&fabric.tasks.rows)||[];
+ var by=new Map();laneRows(snap,fabric).forEach(function(e){by.set(e.agent,e)});
+ var macs=new Map(),red=[],busy=0;
+ by.forEach(function(e,agent){
+  var f=e.f||{},s=e.s||{},working=f.state==="WORKING";
+  if(working||s.verdict==="LIVE"){
+   var item=items.find(function(i){return i.id===s.on});
+   var doing=tasks.filter(function(t){return t.agent===agent&&t.status==="in-progress"}).map(function(t){return t.subject});
+   var on=s.on?(item&&item.title||s.on):doing.join(" · ")||s.workstream||"nothing reported";
+   var mac=s.host||"Mac not reported";if(!macs.has(mac))macs.set(mac,[]);busy++;
+   macs.get(mac).push(row({pill:pill(working?"working":"live",working?"warn":"ok"),id:laneLink(agent),rid:esc(agent),text:esc(on)}));
+  }
+  var why=[],open=f.open||s.open;
+  if(f.blocked)why.push(f.blocked+" blocked");
+  if(f.state==="BLOCKED"||f.state==="IDLE_WITH_WORK"||f.state==="UNROUTABLE")why.push(f.state_label||f.state);
+  if(s.verdict==="AUTH_REQUIRED"||/quarantine/.test(s.detail||"")||(open&&["HELD","UNREACHABLE","UNSTAFFED","WATCH_ONLY","PROVIDER_QUOTA","USAGE_LIMIT"].indexOf(s.verdict)>-1))why.push(s.detail||s.verdict);
+  if(why.length){
+   var subs=tasks.filter(function(t){return t.agent===agent&&t.status==="blocked"}).map(function(t){return {t:"blocked: "+esc(t.subject),c:"dim"}});
+   red.push(row({pill:pill("stuck","danger"),id:laneLink(agent),rid:esc(agent),text:esc(why.join(" · ")),subs:subs}));
+  }
+ });
+ items.filter(function(i){return i.blocked_by}).forEach(function(i){red.push(row({pill:pill("waiting","danger"),id:laneLink(i.to),rid:esc(i.to),text:esc(i.title||i.id),subs:[{t:"waits on: "+esc(i.blocked_by),c:"wait"}]}))});
+ (snap.attention||[]).filter(function(a){return !a.agent&&a.severity==="critical"}).forEach(function(a){red.push(row({pill:pill("critical","danger"),id:"",rid:"",text:esc(a.title),subs:[{t:esc(a.detail),c:"dim"}]}))});
+ var mine=items.filter(function(i){return i.for_owner});
+ var feed=((fabric&&fabric.activity)||[]).map(function(a){return {at:a.at,agent:a.agent,text:a.task_id+": "+(a.from||"new")+" → "+a.to}}).concat(items.map(function(i){return {at:i.opened,agent:i.to,text:"message from "+i.from+": "+(i.title||i.id)}}));
+ feed.sort(function(a,b){return (Date.parse(b.at)||0)-(Date.parse(a.at)||0)});
+ var h=fabric?"":banner("warn","Task data not available.","Blocked tasks, working lanes and task changes were not checked.",false);
+ h+="<div class=\"grid wall\"><section>"+heading("Working or live now",{note:"lanes: "+busy});
+ h+=busy?Array.from(macs.keys()).sort().map(function(m){return "<p class=\"sub\">"+esc(m)+"</p>"+table(macs.get(m))}).join(""):muted("No lane reports working or live.");
+ h+="</section><section class=\"r-danger\">"+heading("Failed or stuck",{note:"rows: "+red.length});
+ h+=red.length?table(red):muted(fabric?"Nothing blocked or stuck in this snapshot.":"No stuck lane or blocked message in the router snapshot.");
+ h+="</section><section>"+heading("Waits on the owner",{note:"messages: "+mine.length});
+ h+=mine.length?table(inboxRows(mine,{now:o.now})):muted("No open message is addressed to the owner.");
+ h+="</section><section>"+heading("Recent events");
+ h+=feed.length?table(feed.slice(0,12).map(function(x){return row({pill:pill(ago(x.at,o.now),"dim"),id:laneLink(x.agent),rid:esc(x.agent),text:esc(x.text)})})):muted("No events observed since this service started.");
+ return h+"</section></div>";
+}
+
 function jobsPanel(j,now){
  var h='<h2>Cloud jobs'+(j&&j.state==='ok'?'<span class="tally">'+j.data.length+' reported</span>':'')+'</h2>';
  if(!j||j.state==='loading')return h+muted('Cloud jobs: loading…');
@@ -212,6 +254,6 @@ function inbox(items,o){
 }
 
 var api={ORDER:ORDER,STALE_MS:STALE_MS,INTERVAL_MS:INTERVAL_MS,esc:esc,view:view,count:count,bar:bar,boxes:boxes,phaseHead:phaseHead,cards:cards,pill:pill,heading:heading,ageText:ageText,ago:ago,clock:clock,status:status,
- overview:overview,lanes:lanes,laneLedger:laneLedger,inbox:inbox,jobsPanel:jobsPanel,banner:banner,muted:muted,waiting:waiting,laneLink:laneLink,role:role};
+ overview:overview,wall:wall,lanes:lanes,laneLedger:laneLedger,inbox:inbox,jobsPanel:jobsPanel,banner:banner,muted:muted,waiting:waiting,laneLink:laneLink,role:role};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PantheonLedger=api;
 })(typeof window!=='undefined'?window:globalThis);
