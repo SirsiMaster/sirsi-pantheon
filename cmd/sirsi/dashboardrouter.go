@@ -16,6 +16,7 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/router"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/swaphygiene"
 	appversion "github.com/SirsiMaster/sirsi-pantheon/internal/version"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/work"
 )
 
 // collectDashboardRouter builds the router panel from the same sources the CLI
@@ -74,7 +75,9 @@ func collectDashboardRouter() (result dashboard.RouterSnapshot, _ error) {
 	for _, id := range ids {
 		p := router.PingLane(threads, reg.Agents[id], id, now)
 		snap.Lanes.Counts[p.Verdict]++
+		host, on, workstream := laneWhere(threads, id, now)
 		snap.Lanes.List = append(snap.Lanes.List, dashboard.RouterLaneVerdict{
+			Host: host, On: on, Workstream: workstream,
 			Agent: id, Verdict: p.Verdict, Detail: p.Detail,
 			ObservedAt: now.Format(time.RFC3339), WorkerThreadID: p.Thread,
 			LastReportAt: p.ReportedAt, LastReportSummary: p.ReportSummary,
@@ -91,7 +94,7 @@ func collectDashboardRouter() (result dashboard.RouterSnapshot, _ error) {
 	snap.Items = make([]dashboard.RouterQueueItem, 0, len(items))
 	for _, it := range items {
 		per[it.To]++
-		snap.Items = append(snap.Items, dashboard.RouterQueueItem{ID: it.ID, From: it.From, To: it.To, Title: it.Title, Type: it.Type, Opened: it.Opened, Instructions: it.Instructions, BlockedBy: it.BlockedBy, AckedAt: it.AckedAt})
+		snap.Items = append(snap.Items, dashboard.RouterQueueItem{ID: it.ID, From: it.From, To: it.To, Title: it.Title, Type: it.Type, Opened: it.Opened, Instructions: it.Instructions, BlockedBy: it.BlockedBy, AckedAt: it.AckedAt, ForOwner: work.IsOwnerRecipient(it.To)})
 	}
 	sort.Slice(snap.Items, func(i, j int) bool {
 		if snap.Items[i].Opened != snap.Items[j].Opened {
@@ -137,6 +140,20 @@ func collectDashboardRouter() (result dashboard.RouterSnapshot, _ error) {
 	lap("changelog")
 	snap.Attention = routerAttention(snap)
 	return snap, nil
+}
+
+// laneWhere reports the Mac and current work of a lane's fresh threads, preferring
+// one that names a current item.
+func laneWhere(reg *router.ThreadRegistry, agent string, now time.Time) (host, on, workstream string) {
+	for _, t := range reg.SortedThreads() {
+		if t.AgentID != agent || t.Status.IsTerminal() || t.Status.IsParked() || t.IsStale(now, router.DefaultThreadStaleAfter) {
+			continue
+		}
+		if host == "" || (on == "" && t.CurrentItem != "") {
+			host, on, workstream = t.Host, t.CurrentItem, t.Workstream
+		}
+	}
+	return host, on, workstream
 }
 
 var changelogHead = regexp.MustCompile(`^## \[([^\]]+)\](?: — (\d{4}-\d{2}-\d{2}))?`)
