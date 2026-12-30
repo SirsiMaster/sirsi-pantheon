@@ -1,5 +1,11 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-30 — v0.24.239 release candidate
+
+- Wall chart: each entry is one short line; a stuck lane shows its first three blocked tasks and how many more.
+
+  Refs: PANTHEON_RULES.md, ADR-062
+
 ## 2026-12-30 — v0.24.238 release candidate
 
 - Wall chart
