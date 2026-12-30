@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.240] — 2026-12-30
+
+- **Console: a Summary view** (`#summary`) that can be shown to outsiders. It shows total jobs, jobs done, jobs in progress, the "needs you" count, top workers by finished jobs and jobs in progress per computer. Workers and computers carry made-up labels; no ids, hostnames, task text or error text are shown. Each lane in `/api/fabric` now carries `done`.
+
 ## [0.24.239] — 2026-12-30
 
 - Wall chart: each entry is one short line; a stuck lane shows its first three blocked tasks and how many more.
