@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.239] — 2026-12-30
+
+- Wall chart: each entry is one short line; a stuck lane shows its first three blocked tasks and how many more.
+
+  Refs: PANTHEON_RULES.md, ADR-062
+
 ## [0.24.238] — 2026-12-30
 
 - The local router dashboard has a read-only **Wall chart** view (`/#wall`): lanes working or live grouped by Mac, stuck lanes and blocked messages in red, open messages addressed to the owner, and recent events. It is withheld on the hosted board.
