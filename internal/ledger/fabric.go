@@ -60,6 +60,7 @@ type FabricLane struct {
 	Active     int                               `json:"active"`
 	Stalled    int                               `json:"stalled"`
 	Blocked    int                               `json:"blocked"`
+	Done       int                               `json:"done"`
 	LastTouch  string                            `json:"last_touch,omitempty"`
 	Registered FabricRegistration                `json:"registered"`
 	Role       string                            `json:"role"`
@@ -171,6 +172,7 @@ func fabricFromFacts(s Snapshot, ns *router.NodeStatus, build string, evidence F
 		lane := FabricLane{Agent: a.AgentID, Registered: FabricRegistration{Router: registered[a.AgentID], Thread: threaded[a.AgentID], Ledger: len(a.Tasks) > 0}}
 		f := facts.Lanes[a.AgentID]
 		lane.Open, lane.Active, lane.Stalled, lane.Blocked, lane.LastTouch = f.Open, f.Active, f.Stalled, f.Blocked, f.LastTouch
+		lane.Done = f.Counts["done"]
 		lane.State = "UNKNOWN"
 		validRuntime := false
 		if state, ok := evidence.Operational[a.AgentID]; ok && state.Agent == a.AgentID {

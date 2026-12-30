@@ -191,6 +191,35 @@ function wall(snap,fabric,o){
  return h+"</section></div>";
 }
 
+// Summary: the screen shown to outsiders. Counts and made-up labels only; no id, host, task text or error.
+function letters(i){return (i<26?'':letters(Math.floor(i/26)-1))+String.fromCharCode(65+i%26)}
+function byId(a,b){return a.agent<b.agent?-1:a.agent>b.agent?1:0}
+function summary(snap,fabric,o){
+ if(!snap)return muted('Figures are not available yet.');
+ if(snap.private_details_withheld)return muted('The summary is withheld on the shared hosted board. Open a Mac console.');
+ var w=fabric&&fabric.work,fl=(fabric&&fabric.lanes)||[];
+ var mine=Array.isArray(snap.items)?snap.items.filter(function(i){return i.for_owner}).length:null;
+ var known=function(n){return n==null?'unknown':n};
+ // Rounded down, so 100% never shows while a job is open.
+ var h=cards([['Total jobs',known(w&&w.total),''],['Jobs done',w?w.done+' · '+(w.total?Math.floor(100*w.done/w.total):0)+'%':'unknown','ok'],['Jobs in progress',known(w&&w.in_progress),'warn'],['Needs you',known(mine),mine?'danger':'']]);
+ if(w)h+=bar([{word:'done',n:w.done,role:'ok'},{word:'not done',n:w.total-w.done,role:'dim'}]);
+ var list=function(rows){return table(rows.map(function(r){return '<tr><td class="t">'+esc(r[0])+'</td><td class="num">'+esc(r[1])+'</td></tr>'}))};
+ var counted=fl.length>0&&fl.every(function(l){return Number.isSafeInteger(l.done)});
+ var top=counted?fl.filter(function(l){return l.done>0}).sort(function(a,b){return b.done-a.done||byId(a,b)}).slice(0,8):[];
+ var host=new Map();((snap.lanes||{}).list||[]).forEach(function(l){if(l.host)host.set(l.agent,l.host)});
+ var names=Array.from(new Set(host.values())).sort(),busy=names.map(function(){return 0}),other=0;
+ fl.forEach(function(l){var i=names.indexOf(host.get(l.agent));if(i<0)other+=l.active||0;else busy[i]+=l.active||0});
+ var pcs=names.map(function(_,i){return ['Computer '+(i+1),busy[i]+' in progress']});
+ if(other)pcs.push(['Computer not reported',other+' in progress']);
+ h+='<div class="grid g2"><section>'+heading('Top workers',{note:'by jobs done'});
+ h+=top.length?list(top.map(function(l,i){return ['Worker '+letters(i),l.done+' done']})):muted(counted?'No finished jobs yet.':'Finished jobs per worker are not available.');
+ h+='</section><section>'+heading('Computers',{note:'jobs in progress'});
+ h+=fabric&&pcs.length?list(pcs):muted('Computer information is not available.');
+ h+='</section></div>';
+ var at=fabric?Date.parse(fabric.generated_at):NaN;
+ return h+muted(!Number.isFinite(at)?'Time of these figures is unknown.':'Figures as of '+clock(at)+(o.failed||o.now-at>30000?' · not updated recently':''));
+}
+
 function jobsPanel(j,now){
  var h='<h2>Cloud jobs'+(j&&j.state==='ok'?'<span class="tally">'+j.data.length+' reported</span>':'')+'</h2>';
  if(!j||j.state==='loading')return h+muted('Cloud jobs: loading…');
@@ -256,6 +285,6 @@ function inbox(items,o){
 }
 
 var api={ORDER:ORDER,STALE_MS:STALE_MS,INTERVAL_MS:INTERVAL_MS,esc:esc,view:view,count:count,bar:bar,boxes:boxes,phaseHead:phaseHead,cards:cards,pill:pill,heading:heading,ageText:ageText,ago:ago,clock:clock,status:status,
- overview:overview,wall:wall,lanes:lanes,laneLedger:laneLedger,inbox:inbox,jobsPanel:jobsPanel,banner:banner,muted:muted,waiting:waiting,laneLink:laneLink,role:role};
+ overview:overview,wall:wall,summary:summary,lanes:lanes,laneLedger:laneLedger,inbox:inbox,jobsPanel:jobsPanel,banner:banner,muted:muted,waiting:waiting,laneLink:laneLink,role:role};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PantheonLedger=api;
 })(typeof window!=='undefined'?window:globalThis);
