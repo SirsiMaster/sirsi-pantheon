@@ -150,6 +150,7 @@ function lanes(snap,fabric,o){
 // Wall chart: one live screen from the snapshot and Fabric already on the page. It reports only what
 // those two reads carry; a missing Fabric read is said, never drawn as nothing stuck.
 function wall(snap,fabric,o){
+ function line(t){t=String(t||"").split("\n")[0];return t.length>90?t.slice(0,89)+"…":t}
  if(snap.private_details_withheld)return muted("The wall chart is withheld on the shared hosted board. Open a Mac console.");
  var items=snap.items||[],lanes=(snap.lanes||{}).list||[],fl=(fabric&&fabric.lanes)||[],tasks=(fabric&&fabric.tasks&&fabric.tasks.rows)||[];
  var by=new Map();laneRows(snap,fabric).forEach(function(e){by.set(e.agent,e)});
@@ -161,18 +162,19 @@ function wall(snap,fabric,o){
    var doing=tasks.filter(function(t){return t.agent===agent&&t.status==="in-progress"}).map(function(t){return t.subject});
    var on=s.on?(item&&item.title||s.on):doing.join(" · ")||s.workstream||"nothing reported";
    var mac=s.host||"Mac not reported";if(!macs.has(mac))macs.set(mac,[]);busy++;
-   macs.get(mac).push(row({pill:pill(working?"working":"live",working?"warn":"ok"),id:laneLink(agent),rid:esc(agent),text:esc(on)}));
+   macs.get(mac).push(row({pill:pill(working?"working":"live",working?"warn":"ok"),id:laneLink(agent),rid:esc(agent),text:esc(line(on))}));
   }
   var why=[],open=f.open||s.open;
   if(f.blocked)why.push(f.blocked+" blocked");
   if(f.state==="BLOCKED"||f.state==="IDLE_WITH_WORK"||f.state==="UNROUTABLE")why.push(f.state_label||f.state);
   if(s.verdict==="AUTH_REQUIRED"||/quarantine/.test(s.detail||"")||(open&&["HELD","UNREACHABLE","UNSTAFFED","WATCH_ONLY","PROVIDER_QUOTA","USAGE_LIMIT"].indexOf(s.verdict)>-1))why.push(s.detail||s.verdict);
   if(why.length){
-   var subs=tasks.filter(function(t){return t.agent===agent&&t.status==="blocked"}).map(function(t){return {t:"blocked: "+esc(t.subject),c:"dim"}});
+   var subs=tasks.filter(function(t){return t.agent===agent&&t.status==="blocked"}).map(function(t){return {t:"blocked: "+esc(line(t.subject)),c:"dim"}});
+   if(subs.length>3)subs=subs.slice(0,3).concat({t:"and "+(subs.length-3)+" more",c:"dim"});
    red.push(row({pill:pill("stuck","danger"),id:laneLink(agent),rid:esc(agent),text:esc(why.join(" · ")),subs:subs}));
   }
  });
- items.filter(function(i){return i.blocked_by}).forEach(function(i){red.push(row({pill:pill("waiting","danger"),id:laneLink(i.to),rid:esc(i.to),text:esc(i.title||i.id),subs:[{t:"waits on: "+esc(i.blocked_by),c:"wait"}]}))});
+ items.filter(function(i){return i.blocked_by}).forEach(function(i){red.push(row({pill:pill("waiting","danger"),id:laneLink(i.to),rid:esc(i.to),text:esc(line(i.title||i.id)),subs:[{t:"waits on: "+esc(line(i.blocked_by)),c:"wait"}]}))});
  (snap.attention||[]).filter(function(a){return !a.agent&&a.severity==="critical"}).forEach(function(a){red.push(row({pill:pill("critical","danger"),id:"",rid:"",text:esc(a.title),subs:[{t:esc(a.detail),c:"dim"}]}))});
  var mine=items.filter(function(i){return i.for_owner});
  var feed=((fabric&&fabric.activity)||[]).map(function(a){return {at:a.at,agent:a.agent,text:a.task_id+": "+(a.from||"new")+" → "+a.to}}).concat(items.map(function(i){return {at:i.opened,agent:i.to,text:"message from "+i.from+": "+(i.title||i.id)}}));
@@ -185,7 +187,7 @@ function wall(snap,fabric,o){
  h+="</section><section>"+heading("Waits on the owner",{note:"messages: "+mine.length});
  h+=mine.length?table(inboxRows(mine,{now:o.now})):muted("No open message is addressed to the owner.");
  h+="</section><section>"+heading("Recent events");
- h+=feed.length?table(feed.slice(0,12).map(function(x){return row({pill:pill(ago(x.at,o.now),"dim"),id:laneLink(x.agent),rid:esc(x.agent),text:esc(x.text)})})):muted("No events observed since this service started.");
+ h+=feed.length?table(feed.slice(0,12).map(function(x){return row({pill:pill(ago(x.at,o.now),"dim"),id:laneLink(x.agent),rid:esc(x.agent),text:esc(line(x.text))})})):muted("No events observed since this service started.");
  return h+"</section></div>";
 }
 

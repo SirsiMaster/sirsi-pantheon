@@ -12,3 +12,8 @@ assert.match(section(h,"Failed or stuck"),/r-danger[\s\S]*lane-b[\s\S]*held: bac
 assert.match(section(h,"Waits on the owner"),/Pick a color/);
 assert.match(h,/Task data not available/);
 assert.doesNotMatch(wall({private_details_withheld:true,...snap},null,{now:0}),/Pick a color/);
+const many=Array.from({length:5},(_,i)=>({agent:"lane-b",status:"blocked",subject:"task "+i+" "+"x".repeat(200)+"\nsecond"}));
+const long=section(wall(snap,{tasks:{rows:many}},{now:0}),"Failed or stuck");
+assert.match(long,/task 0 x+…/);
+assert.match(long,/and 2 more/);
+assert.doesNotMatch(long,/task 3|second|x{90}/);
