@@ -171,11 +171,11 @@ function wall(snap,fabric,o){
   if(why.length){
    var subs=tasks.filter(function(t){return t.agent===agent&&t.status==="blocked"}).map(function(t){return {t:"blocked: "+esc(line(t.subject)),c:"dim"}});
    if(subs.length>3)subs=subs.slice(0,3).concat({t:"and "+(subs.length-3)+" more",c:"dim"});
-   red.push(row({pill:pill("stuck","danger"),id:laneLink(agent),rid:esc(agent),text:esc(why.join(" · ")),subs:subs}));
+   red.push(row({pill:pill("stuck","danger"),id:laneLink(agent),rid:esc(agent),text:esc(line(why.join(" · "))),subs:subs}));
   }
  });
  items.filter(function(i){return i.blocked_by}).forEach(function(i){red.push(row({pill:pill("waiting","danger"),id:laneLink(i.to),rid:esc(i.to),text:esc(line(i.title||i.id)),subs:[{t:"waits on: "+esc(line(i.blocked_by)),c:"wait"}]}))});
- (snap.attention||[]).filter(function(a){return !a.agent&&a.severity==="critical"}).forEach(function(a){red.push(row({pill:pill("critical","danger"),id:"",rid:"",text:esc(a.title),subs:[{t:esc(a.detail),c:"dim"}]}))});
+ (snap.attention||[]).filter(function(a){return !a.agent&&a.severity==="critical"}).forEach(function(a){red.push(row({pill:pill("critical","danger"),id:"",rid:"",text:esc(line(a.title)),subs:[{t:esc(line(a.detail)),c:"dim"}]}))});
  var mine=items.filter(function(i){return i.for_owner});
  var feed=((fabric&&fabric.activity)||[]).map(function(a){return {at:a.at,agent:a.agent,text:a.task_id+": "+(a.from||"new")+" → "+a.to}}).concat(items.map(function(i){return {at:i.opened,agent:i.to,text:"message from "+i.from+": "+(i.title||i.id)}}));
  feed.sort(function(a,b){return (Date.parse(b.at)||0)-(Date.parse(a.at)||0)});
