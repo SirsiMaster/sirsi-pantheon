@@ -1,5 +1,12 @@
 # Changelog — Pantheon PT canon
 
+## 2026-12-30 — v0.24.238 release candidate
+
+- Wall chart
+- One agent may now retire five of its own finished background jobs with `sirsi maat repair retire-service`. The registry lists the exact labels, nothing else changes.
+
+  Refs: PANTHEON_RULES.md, docs/user-guides/retire-one-service.md
+
 ## 2026-12-27 — v0.24.237 release candidate
 
 - `thoth compact` skips hook-only input before journal rotation and keeps decisions from mixed input. Refs: ADR-016, ADR-019.
