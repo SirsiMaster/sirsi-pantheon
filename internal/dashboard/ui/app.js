@@ -12,10 +12,11 @@ var ICON={
  failures:'<svg viewBox="0 0 24 24"><path d="M12 3l9 16H3L12 3z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".6"/></svg>',
  fleet:'<svg viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="17" r="2.5"/><path d="M8 8.5l3 6M16 8.5l-3 6M8.5 7h7"/></svg>',
  wall:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18M12 4v16"/></svg>',
+ summary:'<svg viewBox="0 0 24 24"><path d="M4 20V10M12 20V4M20 20v-7"/></svg>',
  host:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>'
 };
 function plural(n,one,many){return n+' '+(n===1?one:many)}
-var VIEWS=[['wall','Wall chart','Who is working, what is stuck, what waits on the owner'],['overview','Overview','The whole organization at a glance'],['lanes','Lanes','Can each lane work right now'],['queue','Inbox','Open items grouped by recipient'],['releases','Releases','What each release added'],['failures','Known failures','Registered once, fixed with a guard'],['fleet','Fleet','Work in flight across every lane'],['host','Host','Memory, swap and this Mac']];
+var VIEWS=[['wall','Wall chart','Who is working, what is stuck, what waits on the owner'],['summary','Summary','Progress at a glance'],['overview','Overview','The whole organization at a glance'],['lanes','Lanes','Can each lane work right now'],['queue','Inbox','Open items grouped by recipient'],['releases','Releases','What each release added'],['failures','Known failures','Registered once, fixed with a guard'],['fleet','Fleet','Work in flight across every lane'],['host','Host','Memory, swap and this Mac']];
 var POLL=10000;
 var state={view:'overview',laneAgent:null,data:null,fleet:null,stats:null,err:null,at:null,recipient:'*',lane:{filter:'ALL',q:'',sort:'agent',dir:1},timer:null,ledgers:{},jobs:{},flash:{},gen:0,dataAt:0};
 VIEWS.splice(VIEWS.length-1,0,['mercury','Mercury','Observed interconnect activity — read only']);
@@ -55,7 +56,7 @@ function load(){
  var lane=state.view==='lane'&&state.laneAgent?Promise.all([loadLane(state.laneAgent),loadJobs(state.laneAgent)]):null;
  state.loading=Promise.allSettled([router,host,fleet,lane]).finally(function(){state.loading=null});return state.loading;
 }
-function loadFleet(taskPage,focusTasks){var selected=taskPage===undefined?state.fabricTaskPage:taskPage,url='/api/fabric',query=[],generation=(state.fabricReadGeneration||0)+1;state.fabricReadGeneration=generation;state.fabricTaskPage=selected||null;if(selected&&selected.filter)query.push('tasks_filter='+encodeURIComponent(selected.filter));if(selected&&selected.offset){query.push('tasks_offset='+encodeURIComponent(selected.offset));query.push('tasks_snapshot='+encodeURIComponent(selected.snapshot))}if(query.length)url+='?'+query.join('&');return get(url).then(function(f){if(generation!==state.fabricReadGeneration)return;if(!PantheonFabric.valid(f)||selected&&selected.filter&&(!PantheonFabric.taskPage(f)||f.tasks.filter!==selected.filter))throw new Error('Invalid fabric projection or task selection');state.fleet=f;state.fleetErr=null;arrived()}).catch(function(e){if(generation===state.fabricReadGeneration)state.fleetErr=e.message}).then(function(){if(generation===state.fabricReadGeneration&&(state.view==='wall'||state.view==='fleet'||state.view==='overview'||state.view==='host')){render();if(focusTasks&&!state.fleetErr&&state.view==='fleet'){var heading=document.getElementById('fabric-task-heading');if(heading){heading.focus({preventScroll:true});if(heading.scrollIntoView)heading.scrollIntoView({block:'start'})}}}})}
+function loadFleet(taskPage,focusTasks){var selected=taskPage===undefined?state.fabricTaskPage:taskPage,url='/api/fabric',query=[],generation=(state.fabricReadGeneration||0)+1;state.fabricReadGeneration=generation;state.fabricTaskPage=selected||null;if(selected&&selected.filter)query.push('tasks_filter='+encodeURIComponent(selected.filter));if(selected&&selected.offset){query.push('tasks_offset='+encodeURIComponent(selected.offset));query.push('tasks_snapshot='+encodeURIComponent(selected.snapshot))}if(query.length)url+='?'+query.join('&');return get(url).then(function(f){if(generation!==state.fabricReadGeneration)return;if(!PantheonFabric.valid(f)||selected&&selected.filter&&(!PantheonFabric.taskPage(f)||f.tasks.filter!==selected.filter))throw new Error('Invalid fabric projection or task selection');state.fleet=f;state.fleetErr=null;arrived()}).catch(function(e){if(generation===state.fabricReadGeneration)state.fleetErr=e.message}).then(function(){if(generation===state.fabricReadGeneration&&(state.view==='wall'||state.view==='summary'||state.view==='fleet'||state.view==='overview'||state.view==='host')){render();if(focusTasks&&!state.fleetErr&&state.view==='fleet'){var heading=document.getElementById('fabric-task-heading');if(heading){heading.focus({preventScroll:true});if(heading.scrollIntoView)heading.scrollIntoView({block:'start'})}}}})}
 // One lane's ledger. 404 means the router does not know the lane; any other failure keeps the last good
 // ledger on screen and says so. Neither is ever drawn as an empty ledger.
 function loadLane(agent){
@@ -201,6 +202,8 @@ function restoreFocus(root,s){
 }
 function draw(el){
  if(state.view==='lane'){el.innerHTML=vLane();return}
+ // Ahead of the loading and stale banners below: they carry error text that outsiders must not see.
+ if(state.view==='summary'){el.innerHTML=PantheonLedger.summary(state.data,PantheonFabric.valid(state.fleet)?state.fleet:null,{now:Date.now(),failed:!!(state.err||state.fleetErr)})+'<button type="button" class="link" data-view="overview">Back to the board</button>';return}
  if(state.view==='fleet'){el.innerHTML=(state.fleetErr?'<p class="stale-banner banner b-warn">Fleet refresh failed · '+esc(state.fleetErr)+'</p>':'')+vFleet();bindFabricLanes(el);return}
  if(state.view==='host'){el.innerHTML=macPicker()+vHost(state.data||{});return}
  if(!state.data){el.innerHTML=(state.view==='overview'?fabricHeadlines():'')+(state.err?PantheonLedger.banner('danger','Router unavailable.',state.err,true):skeleton());if(state.view==='overview')bindFabricHeadlines(el);return}
@@ -211,6 +214,7 @@ function draw(el){
 function render(){
  var el=$('#view'),saved=focusKey(document.activeElement,el),scroll=window.scrollY;
  nav();
+ document.body.classList[state.view==='summary'?'add':'remove']('presenting');
  var v=VIEWS.filter(function(x){return x[0]===state.view})[0]||VIEWS[0];
  $('#title').textContent=state.view==='lane'?state.laneAgent:v[1];$('#subtitle').textContent=state.view==='lane'?'Lane ledger':v[2];
  $('#foot-ver').textContent=state.data?'Pantheon '+state.data.version:'';
