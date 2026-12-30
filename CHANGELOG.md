@@ -6,6 +6,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.238] — 2026-12-30
+
+- The local router dashboard has a read-only **Wall chart** view (`/#wall`): lanes working or live grouped by Mac, stuck lanes and blocked messages in red, open messages addressed to the owner, and recent events. It is withheld on the hosted board.
+
+  Refs: PANTHEON_RULES.md, ADR-062
+
+- One agent may now retire five of its own finished background jobs with `sirsi maat repair retire-service`. The registry lists the exact labels, nothing else changes.
+
+  Refs: PANTHEON_RULES.md, docs/user-guides/retire-one-service.md
+
 ## [0.24.237] — 2026-12-27
 
 - `thoth compact` skips hook-only input before journal rotation and keeps decisions from mixed input. Refs: ADR-016, ADR-019.
