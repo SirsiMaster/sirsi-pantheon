@@ -133,6 +133,13 @@ func (rep *RetireReport) bind(machine string) {
 func retireNext(rep RetireReport) []string {
 	retire := "sirsi maat repair retire-service " + rep.Label
 	confirm := " --confirm --binding <binding of a fresh preview>"
+	// No hash means there was never a plist to save, so there is no way back.
+	if rep.PlistSHA256 == "" {
+		if rep.State == retireRetired {
+			return []string{"no way back: no plist was saved", "evidence stays until deleted by hand: " + rep.Evidence}
+		}
+		return []string{"to retire (no plist to save, so no way back): " + retire + confirm}
+	}
 	switch rep.State {
 	case retireRestored:
 		return nil
@@ -153,8 +160,14 @@ func (r ServiceRetirer) planRetire(ctx context.Context, label, owner string) (Re
 	}
 	var rec retireRecord
 	if _, statErr := os.Lstat(rep.Plist); errors.Is(statErr, os.ErrNotExist) {
-		// Already moved, or never there: only a record of our own continues.
-		if rec, rep.Evidence, err = r.openRecord(label); err != nil {
+		// Already moved, or never there: a record of our own continues. With no
+		// record, only a loaded job is left to stop; the caller has proven the
+		// owner from the registry, and launchctl names the job by its label.
+		rec, rep.Evidence, err = r.openRecord(label)
+		if errors.Is(err, errNoOpenRecord) && rep.Loaded {
+			rep.Evidence, err = filepath.Join(r.Evidence, label, "no-plist"), nil
+		}
+		if err != nil {
 			return rep, rec, err
 		}
 		rep.PlistSHA256, rep.Program, rep.State = rec.SHA256, rec.Program, rec.State
@@ -188,6 +201,9 @@ func (r ServiceRetirer) planRestore(_ context.Context, label, owner string) (Ret
 		return rep, rec, err
 	}
 	rep.Evidence, rep.PlistSHA256, rep.Program, rep.State = dir, rec.SHA256, rec.Program, rec.State
+	if rec.SHA256 == "" {
+		return rep, rec, errors.New("retire service: this job was retired with no plist on disk, so nothing was saved and there is nothing to restore")
+	}
 	if _, err := os.Lstat(rep.Plist); err == nil {
 		sum, err := serviceFileHash(rep.Plist)
 		if err != nil {
@@ -207,6 +223,14 @@ func (r ServiceRetirer) planRestore(_ context.Context, label, owner string) (Ret
 
 func (r ServiceRetirer) retire(rep *RetireReport, rec retireRecord) error {
 	if !rep.PlistPresent {
+		// No plist and no record: write the facts before anything is stopped.
+		if rec.State == "" {
+			rec = retireRecord{Label: rep.Label, Owner: rep.Owner, PID: rep.PID, Loaded: rep.Loaded, State: retireSaved}
+			rep.State = rec.State
+			if err := writeRetireRecord(rep.Evidence, rec); err != nil {
+				return err
+			}
+		}
 		// The plist already moved; a parent may have loaded the job again.
 		if rep.Loaded {
 			if state, err := r.stop(rep); err != nil {
@@ -339,6 +363,8 @@ func (r ServiceRetirer) restore(rep *RetireReport, rec retireRecord) error {
 	return step(retireRestored)
 }
 
+var errNoOpenRecord = errors.New("no open record")
+
 // openRecord returns the label's newest record that was not restored.
 func (r ServiceRetirer) openRecord(label string) (retireRecord, string, error) {
 	dirs, err := filepath.Glob(filepath.Join(r.Evidence, label, "*"))
@@ -363,7 +389,7 @@ func (r ServiceRetirer) openRecord(label string) (retireRecord, string, error) {
 		}
 	}
 	if at == "" {
-		return retireRecord{}, "", fmt.Errorf("retire service: no open record for %s", label)
+		return retireRecord{}, "", fmt.Errorf("retire service: %w for %s", errNoOpenRecord, label)
 	}
 	return found, at, nil
 }

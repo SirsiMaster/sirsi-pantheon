@@ -225,7 +225,52 @@ func TestRetireHalfStates(t *testing.T) {
 	}
 }
 
+func TestRetireLoadedWithoutPlist(t *testing.T) {
+	r, f, plist := probe(t)
+	if err := os.Remove(plist); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := run(t, r, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Applied || !preview.Loaded || preview.PlistPresent || preview.Binding == "" || exists(r.Evidence) {
+		t.Fatalf("preview: %+v", preview)
+	}
+	f.stuck = true
+	if rep, err := run(t, r, preview.Binding, false); err == nil || rep.State != "saved" {
+		t.Fatalf("stuck job: %+v %v", rep, err)
+	}
+	f.stuck = false
+	again, err := run(t, r, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := run(t, r, again.Binding, false)
+	if err != nil || done.State != "retired" || f.loaded {
+		t.Fatalf("retire: %+v %v", done, err)
+	}
+	rec, err := readRetireRecord(done.Evidence)
+	if err != nil || rec.Label != probeLabel || rec.Owner != "owner" || !rec.Loaded || rec.SHA256 != "" ||
+		exists(filepath.Join(done.Evidence, "saved.plist")) {
+		t.Fatalf("record: %+v %v", rec, err)
+	}
+	if _, err := run(t, r, "", true); err == nil || !strings.Contains(err.Error(), "nothing to restore") {
+		t.Fatalf("restore: %v", err)
+	}
+}
+
 func TestRetireRefusals(t *testing.T) {
+	t.Run("not loaded, no plist, no record", func(t *testing.T) {
+		r, f, plist := probe(t)
+		f.loaded = false
+		if err := os.Remove(plist); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(t, r, "", false); !errors.Is(err, errNoOpenRecord) {
+			t.Fatalf("err %v", err)
+		}
+	})
 	t.Run("unknown before anything", func(t *testing.T) {
 		r, f, _ := probe(t)
 		f.printErr = errors.New("timeout")
