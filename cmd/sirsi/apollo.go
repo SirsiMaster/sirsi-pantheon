@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -160,17 +161,18 @@ var apolloChatCmd = &cobra.Command{
 	Long: `Runs the installed Apollo profile only: the current macOS user is the
 principal, Ma'at provides live all-rank memory fences, and Apollo owns pinned
 native workers and teardown. The command accepts no endpoint, token, model path,
-or worker-path override. The shared Gemma (sirsi/gemma-4-12B-it-abliterated-8bit)
-uses the signed installed Apollo app's loopback profile instead; the existing
+or worker-path override. Every model the installed Apollo app lists, and the
+shared Gemma, uses that signed app's loopback profile instead; the existing
 Apollo service owns admission and teardown there. That route accepts --mode plain
-or flash (default flash); --precision is ignored. Plain and flash never fall back
-between each other. Only a person running this command sends a completion.`,
+or flash (default flash, or plain where the app lists flash as unavailable);
+--precision is ignored. A sent request never falls back to the other mode. Only a person running this command sends a completion.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		messages, err := apolloChatMessages(cmd)
 		if err != nil {
 			return err
 		}
-		if apollo.IsInstalledAppModel(apolloModelID) {
+		appErr := installedApolloAppServes(cmd.Context(), apolloModelID)
+		if appErr == nil {
 			return runInstalledApolloAppChat(cmd, messages)
 		}
 		requestID, err := apolloOpaqueID(apolloRequestID)
@@ -188,7 +190,7 @@ between each other. Only a person running this command sends a completion.`,
 		}
 		metrics, err := runInstalledApolloNativeChat(cmd.Context(), messages, requestID, sessionID, output)
 		if err != nil {
-			return err
+			return errors.Join(err, appErr)
 		}
 		if JsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(apolloNativeChatResult{Contract: fleetservice.Contract, Text: rendered.String(), Metrics: metrics})

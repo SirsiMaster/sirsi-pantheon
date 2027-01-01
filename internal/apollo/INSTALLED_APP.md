@@ -1,7 +1,8 @@
 # Installed Apollo app transport
 
-`installed_app.go` is the narrow shared-Gemma bridge alongside (not in place of)
-the signed native fleet backend. The model is `gemma.SharedModel`; no checkpoint,
+`installed_app.go` is the narrow installed-app bridge alongside (not in place of)
+the signed native fleet backend. It serves every model the app lists and the
+shared `gemma.SharedModel`; no checkpoint,
 tokenizer, template or precision is pinned, because Apollo checks its own models.
 The app is bound by its code signature (ai.sirsi.apollo, Developer ID team
 9D382WV988), not file hashes.
@@ -11,9 +12,10 @@ and redirects, and dials only literal loopback8520. Apollo owns live admission.
 
 `chatInstalledApp` is a private transport seam for synthetic CPU fixtures.
 The public path validates the signed app, then asks `GET /v1/models` (loads
-nothing) and sends no completion unless the shared model is listed on the
-"apollo" backend. Responses are buffered/size-bounded and bind the model name,
-requested mode, `exact == true` / `guarantee == "exact"` and a completed text
+nothing) and sends no completion unless the requested model is listed (the shared
+Gemma on the "apollo" backend). Responses are buffered/size-bounded and bind the model name,
+requested mode, `exact == true` / `guarantee == "exact"` (shared Gemma and models
+listed as exact; others are reported as not exact) and a completed text
 choice before exposing content. No POST retry, fallback, worker launch,
 native-fence claim or tool execution is permitted.
 
