@@ -1,0 +1,1 @@
+- Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.

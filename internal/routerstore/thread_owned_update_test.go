@@ -1,0 +1,146 @@
+package routerstore
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestOwnedThreadUpdateLocalAndRemote(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a", "other"})
+	for _, tc := range []struct {
+		name  string
+		write func(ThreadRecord) (bool, error)
+	}{
+		{"local", f.backend.UpsertThreadCAS}, {"remote-multiscope", f.client("cloud-a").UpsertThreadCAS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := ThreadRecord{ThreadID: "owned-" + tc.name, Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-10-24T10:00:00Z", Payload: []byte(`{"answer_role":false}`)}
+			if ok, err := f.backend.UpsertThreadCAS(r); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			next := r
+			next.UpdateOnlyAgent = "cloud-a"
+			next.LastSeenAt = "2026-10-24T11:00:00Z"
+			next.Payload = []byte(`{"answer_role":true}`)
+			if ok, err := tc.write(next); err != nil || !ok {
+				t.Fatalf("matching update: %v %v", ok, err)
+			}
+			if _, err := f.backend.db.Exec(`UPDATE threads SET agent=? WHERE thread_id=?`, "other", r.ThreadID); err != nil {
+				t.Fatal(err)
+			}
+			next.LastSeenAt = "2026-10-24T12:00:00Z"
+			if ok, err := tc.write(next); err != nil || ok {
+				t.Fatalf("owner changed: %v %v", ok, err)
+			}
+			got, err := f.backend.GetThreadRecord(r.ThreadID)
+			if err != nil || got.Agent != "other" || got.LastSeenAt != "2026-10-24T11:00:00Z" {
+				t.Fatalf("changed row: %+v %v", got, err)
+			}
+			next.ThreadID = "absent-" + tc.name
+			if ok, err := tc.write(next); err != nil || ok {
+				t.Fatalf("absent row: %v %v", ok, err)
+			}
+			if _, err := f.backend.GetThreadRecord(next.ThreadID); err != ErrThreadUnknown {
+				t.Fatalf("missing row inserted: %v", err)
+			}
+			next.ThreadID = r.ThreadID
+			next.UpdateOnlyAgent = "other"
+			if ok, err := tc.write(next); err == nil || ok {
+				t.Fatalf("inconsistent owner accepted: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+func TestOwnedThreadUpdateWireFailsClosed(t *testing.T) {
+	r := ThreadRecord{ThreadID: "own", Agent: "a", UpdateOnlyAgent: "a"}
+	wire, _ := json.Marshal([]any{"thread-owned-update.v1", r})
+	var legacy ThreadRecord
+	if err := json.Unmarshal(wire, &legacy); err == nil {
+		t.Fatal("legacy decoder accepted update restriction")
+	}
+	var got ThreadRecord
+	if err := decodeThreadCASArgument(wire, &got); err != nil || got.UpdateOnlyAgent != "a" {
+		t.Fatalf("decode: %+v %v", got, err)
+	}
+	plain, _ := json.Marshal(r)
+	if err := decodeThreadCASArgument(plain, &got); err == nil {
+		t.Fatal("unversioned restriction accepted")
+	}
+	for _, invalid := range []ThreadRecord{{Agent: "a", UpdateOnlyAgent: "b"}, {Agent: "a", UpdateOnlyAgent: "a", CreateOnly: true}, {Agent: "a"}} {
+		raw, _ := json.Marshal([]any{"thread-owned-update.v1", invalid})
+		if err := decodeThreadCASArgument(raw, &got); err == nil {
+			t.Fatalf("accepted invalid restriction %+v", invalid)
+		}
+	}
+}
+
+// The server interposition changes only the canonical agent after the caller
+// formed the write, immediately before the scoped SQL predicate executes.
+type ownedUpdateInterposer struct {
+	*SQLiteStore
+	target string
+}
+
+func (s *ownedUpdateInterposer) UpsertThreadCASScoped(r ThreadRecord, scope []string) (bool, error) {
+	if r.ThreadID == s.target {
+		if _, err := s.db.Exec(`UPDATE threads SET agent=? WHERE thread_id=?`, "other", r.ThreadID); err != nil {
+			return false, err
+		}
+	}
+	return s.SQLiteStore.UpsertThreadCASScoped(r, scope)
+}
+func TestOwnedThreadUpdateRemoteConcurrentOwnerChange(t *testing.T) {
+	b := newTestStore(t)
+	b.notifyDir = t.TempDir()
+	h, err := Handler(&ownedUpdateInterposer{SQLiteStore: b, target: "victim"}, ServerOptions{Token: "test-bootstrap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := b.MintScopedHostToken("cloud-host", "fixture", []string{"cloud-a", "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := ssaFixture{backend: b, handler: h, token: tok}
+	r := ThreadRecord{ThreadID: "victim", Agent: "cloud-a", Host: "cloud-host", Status: "active", LastSeenAt: "2026-10-24T10:00:00Z", Payload: []byte(`{"answer_role":false}`)}
+	if ok, err := b.UpsertThreadCAS(r); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	r.UpdateOnlyAgent = "cloud-a"
+	r.LastSeenAt = "2026-10-24T11:00:00Z"
+	if ok, err := f.client().UpsertThreadCAS(r); err != nil || ok {
+		t.Fatalf("race: %v %v", ok, err)
+	}
+	got, err := b.GetThreadRecord("victim")
+	if err != nil || got.Agent != "other" || got.LastSeenAt != "2026-10-24T10:00:00Z" {
+		t.Fatalf("race overwrote changed row: %+v %v", got, err)
+	}
+}
+
+func TestOwnedThreadUpdateRetainsLifecycleAndHostFences(t *testing.T) {
+	s := newTestStore(t)
+	for _, tc := range []struct {
+		name, status, oldHost, newHost string
+		want                           bool
+	}{
+		{"matching", "active", "host-a", "host-a", true},
+		{"foreign-host", "active", "host-a", "host-b", false},
+		{"closed", "closed", "host-a", "host-a", false},
+		{"suspended", "suspended", "host-a", "host-a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := ThreadRecord{ThreadID: tc.name, Agent: "lane", Host: tc.oldHost, Status: tc.status, LastSeenAt: "2026-10-24T10:00:00Z", Payload: []byte(`{}`)}
+			if err := s.UpsertThreads([]ThreadRecord{old}); err != nil {
+				t.Fatal(err)
+			}
+			next := old
+			next.UpdateOnlyAgent = "lane"
+			next.Host = tc.newHost
+			next.Status = "active"
+			next.LastSeenAt = "2026-10-24T11:00:00Z"
+			if ok, err := s.UpsertThreadCAS(next); err != nil || ok != tc.want {
+				t.Fatalf("applied=%v err=%v want=%v", ok, err, tc.want)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -51,11 +52,37 @@ func (b wakeLaneBinding) attendedLive() bool {
 }
 
 func (b wakeLaneBinding) loadOne(_ string, id string) (*ThreadRegistry, error) {
-	return loadThreadRegistryOneStore(b.store, id)
+	reg, err := loadThreadRegistryOneStore(b.store, id)
+	if err != nil {
+		return nil, err
+	}
+	record, ok := reg.baseline[id]
+	if !ok {
+		return reg, nil
+	}
+	var payload Thread
+	if err := json.Unmarshal(record.Payload, &payload); err != nil {
+		return nil, err
+	}
+	if id == "" || b.thread.AgentID == "" || id != b.thread.ThreadID || record.ThreadID != id || record.Agent != b.thread.AgentID || payload.ThreadID != id || payload.AgentID != b.thread.AgentID {
+		return nil, fmt.Errorf("injected wake thread identity mismatch for %q", id)
+	}
+	return reg, nil
 }
 
 func (b wakeLaneBinding) save(_ string, reg *ThreadRegistry) error {
-	return saveThreadRegistryStore(reg, b.store)
+	record, ok := reg.baseline[b.thread.ThreadID]
+	if !ok || record.Agent != b.thread.AgentID || len(reg.Threads) != 1 || reg.Threads[b.thread.ThreadID] == nil {
+		return fmt.Errorf("injected wake thread baseline mismatch")
+	}
+	selfHost, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		return err
+	}
+	if !ownsRecordHost(record.Host, selfHost) {
+		return fmt.Errorf("injected wake thread belongs to another host")
+	}
+	return saveThreadRegistryStore(reg, ownedWakeStore{Store: b.store, agent: b.thread.AgentID})
 }
 
 func (b wakeLaneBinding) heartbeat(update HeartbeatUpdate) (*Thread, error) {
@@ -134,4 +161,19 @@ func (b wakeLaneBinding) loadConsumer() (*ResolvedConsumer, bool, error) {
 	consumer.Env = setEnv(consumer.Env, EnvConsumerRoot, b.root)
 	consumer.Env = setEnv(consumer.Env, "SIRSI_THREAD_ID", b.thread.ThreadID)
 	return consumer, answerRole, nil
+}
+
+// ownedWakeStore narrows only injected waker writes. The restriction travels to
+// the store and refuses old servers instead of becoming a client-side check.
+type ownedWakeStore struct {
+	routerstore.Store
+	agent string
+}
+
+func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error) {
+	if r.Agent != s.agent {
+		return false, fmt.Errorf("injected wake thread owner changed")
+	}
+	r.UpdateOnlyAgent = s.agent
+	return s.Store.UpsertThreadCAS(r)
 }

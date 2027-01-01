@@ -16,16 +16,18 @@ type ThreadRecord struct {
 	// CreateOnly narrows this one CAS to INSERT ... ON CONFLICT DO NOTHING.
 	// It is transient intent, never a persisted grant or payload field.
 	CreateOnly bool `json:",omitempty"`
-	ThreadID   string
-	Agent      string
-	Status     string
-	LastSeenAt string
-	Payload    []byte
-	Host       string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+	// UpdateOnlyAgent requires an existing row owned by this exact agent.
+	UpdateOnlyAgent string `json:",omitempty"`
+	ThreadID        string
+	Agent           string
+	Status          string
+	LastSeenAt      string
+	Payload         []byte
+	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
 }
 
-// Keep the existing RPC and authority checks. Only the restrictive insert-only
-// variant uses a versioned argument; legacy object-shaped calls are unchanged.
+// Keep existing RPC authority checks. Restrictive variants use versioned
+// arguments so old servers fail closed; legacy object-shaped calls are unchanged.
 func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 	*record = ThreadRecord{}
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
@@ -34,25 +36,25 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return err
 		}
 		if len(parts) != 2 {
-			return fmt.Errorf("%w: invalid insert-only thread argument", ErrInvalidInput)
+			return fmt.Errorf("%w: invalid restricted thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || version != "thread-insert-only.v1" {
-			return fmt.Errorf("%w: unsupported insert-only thread version", ErrInvalidInput)
+		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v1") {
+			return fmt.Errorf("%w: unsupported restricted thread version", ErrInvalidInput)
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if !record.CreateOnly {
-			return fmt.Errorf("%w: insert-only thread restriction missing", ErrInvalidInput)
+		if version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "") || version == "thread-owned-update.v1" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent) {
+			return fmt.Errorf("%w: invalid thread restriction", ErrInvalidInput)
 		}
 		return nil
 	}
 	if err := json.Unmarshal(raw, record); err != nil {
 		return err
 	}
-	if record.CreateOnly {
-		return fmt.Errorf("%w: insert-only thread requires versioned argument", ErrInvalidInput)
+	if record.CreateOnly || record.UpdateOnlyAgent != "" {
+		return fmt.Errorf("%w: restricted thread write requires versioned argument", ErrInvalidInput)
 	}
 	return nil
 }
@@ -171,6 +173,9 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
+	if r.UpdateOnlyAgent != "" {
+		return s.updateOwnedThreadCAS(r)
+	}
 	if r.CreateOnly {
 		result, err := s.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?) ON CONFLICT(thread_id) DO NOTHING`, r.ThreadID, r.Agent, r.Status, r.LastSeenAt, r.Payload, r.Host)
 		if err != nil {
@@ -199,6 +204,33 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 		return false, fmt.Errorf("routerstore: count upsert thread %q: %w", r.ThreadID, err)
 	}
 	return affected == 1, nil
+}
+
+// updateOwnedThreadCAS cannot insert or change the canonical owner, even if
+// the row changes after the caller's read. The existing host and lifecycle
+// fences still apply. The statement is shared by local and scoped RPC writes.
+func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
+	if r.CreateOnly || r.UpdateOnlyAgent != r.Agent {
+		return false, fmt.Errorf("%w: invalid owned thread update", ErrInvalidInput)
+	}
+	result, err := s.db.Exec(`
+UPDATE threads SET status=?,last_seen_at=?,payload=?,
+ host=CASE WHEN ?='' THEN host ELSE ? END
+WHERE thread_id=? AND agent=? AND status NOT IN ('closed','reaped','suspended','pruned')
+ AND (host='' OR ?='' OR host=?)
+ AND (? > last_seen_at OR ? = last_seen_at
+      AND (? IN ('closed','reaped','suspended','quarantined') OR status='quarantined'
+           OR ? = status AND ? > payload))`,
+		r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, r.UpdateOnlyAgent,
+		r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
+	if err != nil {
+		return false, fmt.Errorf("routerstore: update owned thread %q: %w", r.ThreadID, err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("routerstore: count owned thread %q: %w", r.ThreadID, err)
+	}
+	return n == 1, nil
 }
 
 // ResumeThreadCAS is the sole suspended-to-active transition. Requiring the
@@ -326,6 +358,12 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	scopeSet := make(map[string]bool, len(scope))
 	for _, a := range scope {
 		scopeSet[a] = true
+	}
+	if r.UpdateOnlyAgent != "" {
+		if !scopeSet[r.Agent] {
+			return false, ErrLaneScope
+		}
+		return s.updateOwnedThreadCAS(r)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

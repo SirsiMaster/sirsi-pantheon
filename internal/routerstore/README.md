@@ -65,6 +65,16 @@ cmd/sirsi verbs ──► dispatch.Facade ──► routerstore.Store (interface
 5. If it returns a new sentinel error, add it to `sentinelErrors` and the
    pinned list in `TestSentinelsRoundTrip`.
 
+## Injected waker thread writes
+
+Injected wakers require the selected thread's envelope and payload to agree
+with their lane and thread ID. Their lifecycle updates use an update-only SQL
+predicate for that exact agent; missing or changed-owner rows are refused, and
+existing lifecycle, host and token-scope gates still apply. Remote calls use a
+versioned argument: a service without this restriction rejects the call, so a
+new waker requires an upgraded service. This is not a proof of child-consumer
+scope, same-agent process identity, or deployed mixed-version compatibility.
+
 ## Tests
 
 ### Task eligibility diagnostics are row-only
