@@ -12,12 +12,13 @@ import (
 )
 
 type apolloAppDependencies struct {
-	home func() (string, error)
-	chat func(context.Context, string, apollo.InstalledAppRequest) (apollo.InstalledAppResult, error)
+	home  func() (string, error)
+	chat  func(context.Context, string, apollo.InstalledAppRequest) (apollo.InstalledAppResult, error)
+	lists func(context.Context, string, string) error
 }
 
 var apolloAppMu sync.RWMutex
-var apolloAppDeps = apolloAppDependencies{home: os.UserHomeDir, chat: apollo.ChatInstalledApp}
+var apolloAppDeps = apolloAppDependencies{home: os.UserHomeDir, chat: apollo.ChatInstalledApp, lists: apollo.InstalledAppLists}
 
 func getApolloAppDependencies() apolloAppDependencies {
 	apolloAppMu.RLock()
@@ -31,10 +32,24 @@ func setApolloAppDependencies(deps apolloAppDependencies) {
 	apolloAppDeps = deps
 }
 
+// installedApolloAppServes is nil when the chat belongs to the installed app:
+// the shared Gemma always, any other model when the app lists it.
+func installedApolloAppServes(ctx context.Context, model string) error {
+	if apollo.IsInstalledAppModel(model) {
+		return nil
+	}
+	deps := getApolloAppDependencies()
+	home, err := deps.home()
+	if err != nil {
+		return fmt.Errorf("locate installed Apollo app: %w", err)
+	}
+	return deps.lists(ctx, home, model)
+}
+
 func runInstalledApolloAppChat(cmd *cobra.Command, messages []apollo.ChatMessage) error {
 	mode := apolloMode
 	if !cmd.Flags().Changed("mode") {
-		mode = "flash"
+		mode = "" // the app model list decides: flash unless unavailable
 	}
 	// Native conversation IDs do not apply to the app's OpenAI text request.
 	// Refuse rather than silently imply authenticated native-session binding.

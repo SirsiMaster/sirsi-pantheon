@@ -1,17 +1,19 @@
-# Installed Apollo app bridge (shared Gemma)
+# Installed Apollo app bridge
 
 Platform-foundation source increment, not an installed-client or runtime certification.
 
-The normal command selects the shared Gemma (`sirsi/gemma-4-12B-it-abliterated-8bit`,
-`gemma.SharedModel`) on the installed Apollo app and an explicit mode:
+The normal command sends any model the installed Apollo app lists (its default,
+Qwen 4, included) and the shared Gemma (`sirsi/gemma-4-12B-it-abliterated-8bit`,
+`gemma.SharedModel`) to that app:
 
 ```sh
 sirsi apollo catalog --json
 sirsi apollo chat --model sirsi/gemma-4-12B-it-abliterated-8bit --mode plain --max-output-tokens 64 --prompt 'Explain why the sky is blue.' --json
 ```
 
-Modes: `plain` and `flash`. Leaving `--mode` out on this route means `flash`.
-Both are exact and give the same text; `flash` uses a drafter. The old names
+Modes: `plain` and `flash`. Leaving `--mode` out on this route means `flash`,
+or `plain` when the app lists flash as unavailable or the model as not exact.
+For exact models both give the same text; `flash` uses a drafter. The old names
 `flash-max` and `mlx-certified` are refused. `--precision` belongs to the native
 profile path and is ignored here. A model id with a `@apollo:X.Y.Z` suffix is
 also accepted, but the request always names the bare model id.
@@ -25,11 +27,13 @@ re-signed or unsigned bundle refuses. The version comes from the signed bundle's
 template hash: Apollo checks its own models.
 
 Before any completion the client asks `GET /v1/models`, which loads nothing, and
-requires an entry for the shared model whose `backend` is `apollo` (engine
-versions are not compared). If it is not listed the command stops with a plain
-message and sends no completion. The reply must then be HTTP 200 with
-`apollo.exact == true`, `apollo.guarantee == "exact"` and `apollo.mode` equal to
-the mode asked for; the top-level `model` must be the shared model name,
+requires an entry for the requested model (engine versions are not compared; the
+shared Gemma must be on the `apollo` backend). If it is not listed no completion
+is sent. The reply must then be HTTP 200 and, for the shared Gemma and every
+model listed as exact, carry `apollo.exact == true`,
+`apollo.guarantee == "exact"` and `apollo.mode` equal to the mode asked for. A
+model listed as not exact is reported with `exact: false` and no guarantee. The
+top-level `model` must be the requested model name,
 optionally followed by `@apollo:<version>` (not yet confirmed from a live reply).
 
 Only a person running `sirsi apollo chat` sends a completion. `sirsi apollo
@@ -53,6 +57,6 @@ environment variables and redirects cannot move a prompt off loopback.
 This increment returns one bounded non-streamed text completion (1..4096 output
 tokens; 32 KiB prompt; 4 MiB response; client timeout 120 seconds). It does not
 execute tools, support native request/session IDs, or assert full 32768-position
-context qualification. All other models retain the signed-native-profile
-execution path. No native fleet profile, Gemma setting or service registry is
+context qualification. Models the app does not list keep the
+signed-native-profile execution path. No native fleet profile, Gemma setting or service registry is
 rewritten.

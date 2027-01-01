@@ -27,7 +27,7 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 	}{
 		{name: "plain", mode: "plain"},
 		{name: "flash", mode: "flash", humanOutput: true, guarantee: "exact"},
-		{name: "default mode is flash", mode: "", humanOutput: true, guarantee: "exact"},
+		{name: "default mode is left to the app list", mode: "", humanOutput: true, guarantee: "exact"},
 		{name: "precision is ignored", mode: "plain", precision: "Q8"},
 		{name: "native session ID", mode: "plain", request: "native-id", wantErr: "not supported"},
 		{name: "home failure", mode: "plain", homeErr: true, wantErr: "fixture home"},
@@ -51,9 +51,6 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				}
 			}
 			wantMode := tc.mode
-			if wantMode == "" {
-				wantMode = "flash"
-			}
 			apolloModelID, apolloMode, apolloPrecision, apolloPrompt = apollo.InstalledAppModel, tc.mode, tc.precision, "fixture prompt"
 			apolloMaxOutput, apolloReadStdin, JsonOutput = 64, false, !tc.humanOutput
 			apolloRequestID, apolloSessionID = tc.request, ""
@@ -103,5 +100,46 @@ func TestApolloInstalledAppCommandDispatch(t *testing.T) {
 				t.Fatal("app path claimed native-fence cleanup")
 			}
 		})
+	}
+}
+
+// A model the app lists goes to the app; one it does not list stays on the
+// native path, and the app's reason is reported with the native refusal.
+func TestApolloChatRoutesAppListedModels(t *testing.T) {
+	oldDeps := getApolloAppDependencies()
+	oldModel, oldMode, oldPrompt, oldOutput, oldJSON := apolloModelID, apolloMode, apolloPrompt, apolloMaxOutput, JsonOutput
+	t.Cleanup(func() {
+		setApolloAppDependencies(oldDeps)
+		apolloModelID, apolloMode, apolloPrompt, apolloMaxOutput, JsonOutput = oldModel, oldMode, oldPrompt, oldOutput, oldJSON
+	})
+	const listed = "sirsi/Qwen4-35B-A3B-abliterated-4bit-g64"
+	var sent []string
+	setApolloAppDependencies(apolloAppDependencies{
+		home: func() (string, error) { return "/fixture", nil },
+		lists: func(_ context.Context, _, model string) error {
+			if model != listed {
+				return errors.New("fixture not listed")
+			}
+			return nil
+		},
+		chat: func(_ context.Context, _ string, in apollo.InstalledAppRequest) (apollo.InstalledAppResult, error) {
+			sent = append(sent, in.Model)
+			return apollo.InstalledAppResult{Text: "fixture answer"}, nil
+		},
+	})
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.Flags().String("mode", "plain", "")
+	apolloPrompt, apolloMaxOutput, JsonOutput = "fixture prompt", 64, false
+
+	apolloModelID = listed
+	if err := apolloChatCmd.RunE(cmd, nil); err != nil || len(sent) != 1 || sent[0] != listed {
+		t.Fatalf("err=%v sent=%v", err, sent)
+	}
+	apolloModelID = "unlisted"
+	if err := apolloChatCmd.RunE(cmd, nil); err == nil || !strings.Contains(err.Error(), "fixture not listed") || len(sent) != 1 {
+		t.Fatalf("err=%v sent=%v", err, sent)
 	}
 }

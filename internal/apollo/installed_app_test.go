@@ -119,11 +119,6 @@ func TestInstalledAppRequestRefusalsBeforeHTTP(t *testing.T) {
 		name   string
 		mutate func(*InstalledAppRequest)
 	}{
-		{"other Gemma", func(r *InstalledAppRequest) { r.Model = "mlx-community/gemma-4-12B-it-8bit" }},
-		{"retired Qwen", func(r *InstalledAppRequest) { r.Model = "mlx-community/Qwen3.5-9B-4bit" }},
-		{"retired short alias", func(r *InstalledAppRequest) { r.Model = "qwen3.5-9b" }},
-		{"foreign model", func(r *InstalledAppRequest) { r.Model = "qwen3.8-27b" }},
-		{"omitted mode", func(r *InstalledAppRequest) { r.Mode = "" }},
 		{"retired flash-max", func(r *InstalledAppRequest) { r.Mode = "flash-max" }},
 		{"retired mlx-certified", func(r *InstalledAppRequest) { r.Mode = "mlx-certified" }},
 		{"unsupported mode", func(r *InstalledAppRequest) { r.Mode = "auto" }},
@@ -194,7 +189,7 @@ func TestInstalledAppSendsNoCompletionUnlessModelListed(t *testing.T) {
 		{"not listed", `{"data":[{"id":"mlx-community/gemma-4-12B-it-8bit","backend":"apollo"}]}`, 200},
 		{"empty list", `{"data":[]}`, 200},
 		{"wrong backend", `{"data":[{"id":"` + InstalledAppModel + `","backend":"mlx-lm"}]}`, 200},
-		{"retired Qwen only", `{"data":[{"id":"mlx-community/Qwen3.5-9B-4bit","backend":"apollo-qwen"}]}`, 200},
+		{"other model only", `{"data":[{"id":"mlx-community/Qwen3.5-9B-4bit","backend":"apollo-qwen"}]}`, 200},
 		{"list refused", fixtureModelList, 503},
 		{"malformed list", `{`, 200},
 	} {
@@ -340,5 +335,46 @@ func TestInstalledAppModelIDs(t *testing.T) {
 		if IsInstalledAppModel(id) {
 			t.Fatalf("accepted %s", id)
 		}
+	}
+}
+
+// Any model the app lists is sent under its own id. Exact listings are held to
+// exactness; others are reported as not exact. The default mode avoids a flash
+// the app lists as unavailable.
+func TestInstalledAppServesEveryListedModel(t *testing.T) {
+	const qwen = "sirsi/Qwen4-35B-A3B-abliterated-4bit-g64"
+	list := func(extra string) string {
+		return `{"data":[{"id":"` + qwen + `",` + extra + `}]}`
+	}
+	exactList := list(`"backend":"apollo-qwen","exact":true,"unavailable":{"flash":"Flash is off"}`)
+	exactReply := strings.Replace(appResponseFixture("plain"), InstalledAppModel, qwen, 1)
+	plainReply := `{"model":"` + qwen + `","choices":[{"index":0,"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`
+	for _, tc := range []struct {
+		name, list, reply, tier string
+		exact, refused          bool
+	}{
+		{name: "exact", list: exactList, reply: exactReply, tier: "plain", exact: true},
+		{name: "exact listing, unmarked reply", list: exactList, reply: plainReply, refused: true},
+		{name: "not exact", list: list(`"backend":"mlx-lm","exact":false`), reply: plainReply, tier: "mlx-lm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newFakeApp(t, tc.reply)
+			app.list = tc.list
+			in := appRequestFixture()
+			in.Model, in.Mode = qwen+"@apollo:2.3.44", ""
+			got, err := chatInstalledApp(context.Background(), app.client(), in)
+			if app.posts != 1 || app.wire.Model != qwen || app.wire.Apollo.Mode != "plain" {
+				t.Fatalf("posts=%d wire=%+v err=%v", app.posts, app.wire, err)
+			}
+			if tc.refused {
+				if err == nil {
+					t.Fatal("accepted a reply not marked exact")
+				}
+				return
+			}
+			if err != nil || got.Route != qwen || got.Mode != "plain" || got.Tier != tc.tier || got.Exact != tc.exact || (got.Guarantee == "exact") != tc.exact {
+				t.Fatalf("got=%+v err=%v", got, err)
+			}
+		})
 	}
 }
