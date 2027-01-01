@@ -1,5 +1,13 @@
 # Changelog — Pantheon PT canon
 
+## 2027-01-01 — v0.24.242 release candidate
+
+- Update check: return a versioned JSON report for `sirsi update --json`, distinguishing an available release from an incomplete release catalog without implying installation.
+- `sirsi maat repair retire-service` can now stop a job that is still loaded after its plist is gone. It records the facts first, then boots the job out. Ownership and protection checks are unchanged; `--restore` refuses such a record because no plist was saved. It refuses if launchd names a plist that still exists, or names none.
+- Retired the `codex-sirsinexusapp` agent id. It and `rpa`/`RPA` now forward to `sirsi-software-admin`.
+- The local-model liveness duty now closes its own owner notices (restore failed, weights absent) once the broker on the same machine answers healthy. Notices from another machine or from anyone else are left open. The supervisor exemption covers only those two titles.
+- `sirsi apollo chat` now sends every model the installed Apollo app lists (including its default, Qwen 4) through that app, not only the shared Gemma. Without `--mode` it picks plain where the app lists flash as unavailable. Models listed as not exact are reported as not exact. The native fleet capability gate is unchanged.
+
 ## 2027-01-01 — v0.24.241 release candidate
 
 - The router now closes its own dead-letter, saturated, throttled and breaker notices once the condition has cleared, checked after each send. Unknown conditions and items written by anyone else are left open; a recurrence reopens the notice.
