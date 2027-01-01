@@ -925,6 +925,8 @@ var routerRespondCmd = &cobra.Command{
 			if !ok {
 				return fmt.Errorf("respond: %w — nothing sent", routerstore.ErrLeaseInvalid)
 			}
+		} else if lerr := f.RefuseLeased(args[0]); lerr != nil {
+			return fmt.Errorf("respond: %w — nothing sent", lerr)
 		}
 		// Authority is checked BEFORE the send: a refused close must not follow a delivered reply.
 		if _, authErr := f.CheckCloseAuthority(me, item); authErr != nil {

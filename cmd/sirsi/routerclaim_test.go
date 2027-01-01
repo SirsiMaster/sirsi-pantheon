@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/completionproof/entryfixture"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
@@ -29,6 +33,11 @@ func TestRouterClaimStopsSecondOpener(t *testing.T) {
 			}
 			t.Setenv("SIRSI_AGENT_ID", entryfixture.Agent)
 			id, _, err := f.Store.SendGuarded(routerstore.SendReq{From: asker, To: entryfixture.Agent, Title: "question", Type: "proposal", Instructions: "please answer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A file mirror of the open item: a refused close or respond must leave it alone.
+			mirror, err := f.Store.ExportItem(filepath.Join(os.Getenv("SIRSI_ROUTER_REPO"), ".agents", "idea-router", "items"), id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,6 +78,41 @@ func TestRouterClaimStopsSecondOpener(t *testing.T) {
 			if err := runRouterCmd(t, routerClaimCmd, "--renew", token, id); err != nil {
 				t.Fatalf("renew: %v", err)
 			}
+			// Without --lease both verbs refuse up front: nothing written, nothing sent.
+			before, err := os.ReadFile(mirror)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := func() int {
+				all, err := f.Store.ListAll(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return len(all)
+			}
+			items := count()
+			unleased := func(what string, cmd *cobra.Command, args ...string) {
+				var err error
+				captureStdStreams(t, func() { err = runRouterCmd(t, cmd, args...) })
+				if err == nil || !strings.Contains(err.Error(), "--lease") {
+					t.Errorf("%s without a lease: want a refusal naming --lease, got %v", what, err)
+				}
+				if after, rerr := os.ReadFile(mirror); rerr != nil || !bytes.Equal(before, after) {
+					t.Errorf("%s without a lease wrote the file mirror: %v", what, rerr)
+				}
+				if n := count(); n != items {
+					t.Errorf("%s without a lease sent something: %d items, had %d", what, n, items)
+				}
+				if it, gerr := f.Store.Get(id); gerr != nil || it.Status != routerstore.StatusClaimed {
+					t.Errorf("%s without a lease changed the item: %q %v", what, it.Status, gerr)
+				}
+			}
+			unleased("close", routerCloseCmd, "--ack", "--result", "done", id)
+			if err := os.WriteFile(mirror, before, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			unleased("respond", routerRespondCmd, "--result", "answer", id)
+
 			var respondErr error
 			captureStdStreams(t, func() {
 				respondErr = runRouterCmd(t, routerRespondCmd, "--lease", "stale", "--result", "answer", id)
