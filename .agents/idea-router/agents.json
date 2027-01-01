@@ -1133,6 +1133,7 @@
     "claude-alt-apollo-rail-m5": {
       "worker_answers": true,
       "id": "claude-alt-apollo-rail-m5",
+      "attended": true,
       "type": "claude",
       "command": ["claude"],
       "cwd": "/Users/thekryptodragon/Development/sirsi-inference",
