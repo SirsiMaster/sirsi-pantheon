@@ -123,7 +123,8 @@ func TestInjectedWakeRequiresMatchingIdentity(t *testing.T) {
 		want                                       bool
 	}{
 		{"matching", "lane", "lane", "thread", true}, {"record-agent", "other", "lane", "thread", false},
-		{"payload-agent", "lane", "other", "thread", false}, {"payload-id", "lane", "lane", "other", false}, {"missing-id", "lane", "lane", "", false},
+		{"payload-agent", "lane", "other", "thread", false}, {"payload-id", "lane", "lane", "other", false}, {"legacy-missing-id", "lane", "lane", "", true},
+		{"legacy-omitted-id", "lane", "lane", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
@@ -137,6 +138,17 @@ func TestInjectedWakeRequiresMatchingIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			records[0].Agent = tc.recordAgent
+			if tc.name == "legacy-omitted-id" {
+				var payload map[string]json.RawMessage
+				if err := json.Unmarshal(records[0].Payload, &payload); err != nil {
+					t.Fatal(err)
+				}
+				delete(payload, "thread_id")
+				records[0].Payload, err = json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := store.UpsertThreads(records); err != nil {
 				t.Fatal(err)
 			}

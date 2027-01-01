@@ -56,8 +56,25 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid restricted thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v3") {
+		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v3" && version != "thread-owned-update.v4") {
 			return fmt.Errorf("%w: unsupported restricted thread version", ErrInvalidInput)
+		}
+		if version == "thread-owned-update.v4" {
+			var wire ownedThreadWireV4
+			decoder := json.NewDecoder(bytes.NewReader(parts[1]))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&wire); err != nil {
+				return err
+			}
+			if wire.Agent == "" || wire.Expected == nil || wire.Payload85 == nil || len(wire.Expected.PayloadSHA256) != sha256.Size {
+				return fmt.Errorf("%w: invalid compact thread restriction", ErrInvalidInput)
+			}
+			payload, err := decodeCompactPayload(*wire.Payload85)
+			if err != nil {
+				return err
+			}
+			*record = ThreadRecord{ThreadID: wire.ThreadID, Agent: wire.Agent, Status: wire.Status, LastSeenAt: wire.LastSeenAt, Host: wire.Host, Payload: payload, UpdateOnlyAgent: wire.Agent, Expected: wire.Expected}
+			return nil
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err

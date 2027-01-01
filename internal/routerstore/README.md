@@ -81,11 +81,18 @@ supply the binding; stored strings do not independently prove OS identity.
 The store imposes no dedicated thread-payload size limit. Direct service calls
 have a 64 MiB request-body ceiling; spool request bodies have a 4 MiB ceiling,
 and remote response reading is capped at 64 MiB. These are envelope limits,
-not payload limits. V3 carries the changed payload once plus a fixed-size
-digest: a 2 MiB high-entropy JSON payload passes a complete spool round trip.
-A near-ceiling legacy request still fails in v3 because the metadata itself
-adds wire bytes. The candidate remains unqualified until this boundary is
-resolved or its compatibility tradeoff is explicitly accepted.
+not payload limits. V4 carries the changed payload in a JSON-safe compact
+encoding plus a fixed-size digest. An actual legacy request at 4,194,304 bytes
+and its v4 successor both pass through the spool and service; the v4 request
+in that control is 3,932,339 bytes. This control does not establish parity for
+every possible combination of unconstrained row metadata or the direct 64 MiB
+boundary. Older services refuse v4; mixed-version rollout needs coordination.
+
+This fence protects the injected waker from overwriting a row that changed
+before its own update. A legacy whole-row writer can still read earlier and
+write later, replacing the waker's fields. A causal SQLite control documents
+that existing mixed-writer limitation; this is not a guarantee that all
+concurrent writers preserve one another's fields.
 
 Unknown top-level fields are preserved. If replacing a field would discard
 unknown nested data, the injected waker refuses without mutation; this check

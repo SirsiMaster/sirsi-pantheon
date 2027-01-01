@@ -221,6 +221,32 @@ func TestOwnedThreadUpdateFencesEveryObservedColumn(t *testing.T) {
 
 // A second SQLite connection waits for the concurrent writer, then must hash
 // its committed payload inside the update transaction instead of overwriting it.
+// A restricted writer does not make the legacy write path conditional. This
+// control records the mixed-writer boundary until all writers are fenced.
+func TestLegacyThreadUpdateCanOverwriteOwnedUpdate(t *testing.T) {
+	t.Setenv("SIRSI_TEST_PG_DSN", "")
+	s, _ := pruneStores(t)
+	original := pruneRecord()
+	seedPruneRecord(t, s, original)
+	owned := original
+	owned.UpdateOnlyAgent = original.Agent
+	owned.Expected = SnapshotThread(original)
+	owned.LastSeenAt = "2026-08-06T09:01:00.000000000Z"
+	owned.Payload = []byte(`{"status":"active","answer_role":true}`)
+	if ok, err := s.UpsertThreadCAS(owned); err != nil || !ok {
+		t.Fatalf("owned update: applied=%v err=%v", ok, err)
+	}
+	legacy := original // read before the owned update
+	legacy.LastSeenAt = "2026-08-06T09:02:00.000000000Z"
+	if ok, err := s.UpsertThreadCAS(legacy); err != nil || !ok {
+		t.Fatalf("legacy update: applied=%v err=%v", ok, err)
+	}
+	got, err := s.GetThreadRecord(original.ThreadID)
+	if err != nil || !bytes.Equal(got.Payload, original.Payload) {
+		t.Fatalf("expected stale legacy payload to replace owned update: %+v %v", got, err)
+	}
+}
+
 func TestOwnedThreadUpdateSQLiteConcurrentPayload(t *testing.T) {
 	t.Setenv("SIRSI_TEST_PG_DSN", "")
 	s, peer := pruneStores(t)

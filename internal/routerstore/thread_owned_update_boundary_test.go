@@ -138,7 +138,11 @@ func TestOwnedThreadUpdateLargePayloadThroughSpool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arg, err := json.Marshal([]any{"thread-owned-update.v3", next})
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arg, err := json.Marshal([]any{"thread-owned-update.v4", compact})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,10 +151,10 @@ func TestOwnedThreadUpdateLargePayloadThroughSpool(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(body) >= spoolMaxBody {
-		t.Fatalf("v3 request exceeds spool limit: %d >= %d", len(body), spoolMaxBody)
+		t.Fatalf("v4 request exceeds spool limit: %d >= %d", len(body), spoolMaxBody)
 	}
 	if ok, err := rs.UpsertThreadCAS(next); err != nil || !ok {
-		t.Fatalf("spool v3 update: %v %v", ok, err)
+		t.Fatalf("spool v4 update: %v %v", ok, err)
 	}
 	after, err := rs.GetThreadRecord(original.ThreadID)
 	if err != nil {
@@ -163,7 +167,7 @@ func TestOwnedThreadUpdateLargePayloadThroughSpool(t *testing.T) {
 	if string(got["answer_role"]) != "true" || !bytes.Equal(got["extension"], object["extension"]) {
 		t.Fatal("mutation lost unknown payload field")
 	}
-	t.Logf("payload=%d bytes; v3 request=%d bytes; spool request limit=%d", len(payload), len(body), spoolMaxBody)
+	t.Logf("payload=%d bytes; v4 request=%d bytes; spool request limit=%d", len(payload), len(body), spoolMaxBody)
 }
 
 // Fixed-size metadata still consumes wire bytes. Keep a near-ceiling control so
@@ -205,5 +209,124 @@ func TestOwnedThreadUpdateV3NearSpoolCeiling(t *testing.T) {
 	if _, err := tr.RoundTrip(req); err == nil || !strings.Contains(err.Error(), "request body over") {
 		t.Fatalf("near-limit v3 not refused: %v", err)
 	}
-	t.Logf("legacy=%d v3=%d spool limit=%d", len(old), len(body), spoolMaxBody)
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4 := encode([]any{"thread-owned-update.v4", compact})
+	if len(v4) > spoolMaxBody {
+		t.Fatalf("v4 fails original exact legacy boundary: %d > %d", len(v4), spoolMaxBody)
+	}
+	var decoded ThreadRecord
+	arg, err := json.Marshal([]any{"thread-owned-update.v4", compact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeThreadCASArgument(arg, &decoded); err != nil || !bytes.Equal(decoded.Payload, record.Payload) {
+		t.Fatalf("v4 changed original boundary payload: %v", err)
+	}
+	t.Logf("legacy=%d v3=%d v4=%d spool limit=%d", len(old), len(body), len(v4), spoolMaxBody)
+}
+
+// Both mutations cross the real spool and service. First prove that the old
+// request is accepted at exactly 4 MiB; then apply the same high-entropy row
+// with v4 while preserving its full payload and observed-row fence.
+func TestOwnedThreadUpdateV4LegacySpoolCeiling(t *testing.T) {
+	t.Setenv("SIRSI_AGENT_ID", "ceiling-lane")
+	t.Setenv("SIRSI_THREAD_ID", "")
+	t.Setenv(EnvCloudHost, "")
+	t.Setenv(EnvUseMachineIDHost, "")
+	backend, err := OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	handler, err := Handler(backend, ServerOptions{Token: "fixture-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := httptest.NewServer(handler)
+	defer svc.Close()
+	spool := t.TempDir()
+	relay := &Relay{Spool: spool, Base: svc.URL, Token: "fixture-token", Log: discardLog(), Client: svc.Client()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- relay.Serve(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("fixture relay did not stop")
+		}
+	}()
+	rs := NewMemoryOnlyRemoteStore("spool://"+spool, "")
+	defer rs.Close()
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := ThreadRecord{ThreadID: "ceiling-thread", Agent: "ceiling-lane", Host: host, Status: "active", LastSeenAt: "2026-01-01T00:00:00Z", Payload: []byte(`{"opaque":""}`)}
+	encode := func(arg any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(arg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(wireRequest{Args: []json.RawMessage{raw}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	// One-byte ID adjustments make the legacy body exactly the documented limit.
+	for len(encode(record))%4 != spoolMaxBody%4 {
+		record.ThreadID += "x"
+	}
+	base := len(encode(record))
+	padding := ((spoolMaxBody - base) / 4) * 3
+	source := make([]byte, 3*((padding+3)/4))
+	if _, err := rand.New(rand.NewSource(20270102)).Read(source); err != nil {
+		t.Fatal(err)
+	}
+	randomText := base64.StdEncoding.EncodeToString(source)[:padding]
+	record.Payload = []byte(`{"opaque":"` + randomText + `"}`)
+	if n := len(encode(record)); n != spoolMaxBody {
+		t.Fatalf("legacy fixture=%d want=%d", n, spoolMaxBody)
+	}
+	if ok, err := backend.UpsertThreadCAS(record); err != nil || !ok {
+		t.Fatalf("seed: %v %v", ok, err)
+	}
+	old := record
+	old.LastSeenAt = "2026-01-01T00:00:01Z"
+	if ok, err := rs.UpsertThreadCAS(old); err != nil || !ok {
+		t.Fatalf("legacy exact-ceiling spool update: %v %v", ok, err)
+	}
+	observed, err := rs.GetThreadRecord(record.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(observed.Payload, record.Payload) {
+		t.Fatal("legacy update changed payload")
+	}
+	next := observed
+	next.UpdateOnlyAgent = observed.Agent
+	next.Expected = SnapshotThread(observed)
+	next.LastSeenAt = "2026-01-01T00:00:02Z"
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4 := encode([]any{"thread-owned-update.v4", compact})
+	if len(v4) > spoolMaxBody {
+		t.Fatalf("v4 exceeds spool limit: %d", len(v4))
+	}
+	if ok, err := rs.UpsertThreadCAS(next); err != nil || !ok {
+		t.Fatalf("v4 exact-ceiling spool update: %v %v", ok, err)
+	}
+	final, err := rs.GetThreadRecord(record.ThreadID)
+	if err != nil || !bytes.Equal(final.Payload, record.Payload) || final.LastSeenAt != next.LastSeenAt {
+		t.Fatalf("v4 lost payload or update: %v", err)
+	}
+	t.Logf("legacy request=%d v4 request=%d spool limit=%d payload=%d", len(encode(old)), len(v4), spoolMaxBody, len(record.Payload))
 }

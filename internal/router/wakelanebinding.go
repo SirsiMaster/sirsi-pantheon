@@ -66,6 +66,12 @@ func (b wakeLaneBinding) loadOne(_ string, id string) (*ThreadRegistry, error) {
 	if err := json.Unmarshal(record.Payload, &payload); err != nil {
 		return nil, err
 	}
+	// Match the existing single-row loader for older payloads that omit the
+	// ID. An explicit conflicting ID is still rejected below, as are envelope,
+	// agent and native-runtime mismatches.
+	if payload.ThreadID == "" {
+		payload.ThreadID = record.ThreadID
+	}
 	if id == "" || b.thread.AgentID == "" || id != b.thread.ThreadID || record.ThreadID != id || record.Agent != b.thread.AgentID || payload.ThreadID != id || payload.AgentID != b.thread.AgentID {
 		return nil, fmt.Errorf("injected wake thread identity mismatch for %q", id)
 	}
