@@ -1383,6 +1383,14 @@ struct FindingView: View {
         return approval.authorizes(snapshot: snapshot, args: actual,
             directory: SirsiEngine.workingDirectory(for: actual))
     }
+    private var isLivenessWatchRepair: Bool {
+        observedFinding.check == "liveness-watch" && observedFinding.fix == "sirsi liveness-watch install"
+    }
+    private var livenessMemoryCurrent: Bool {
+        guard isLivenessWatchRepair else { return true }
+        let memory = engine.maatCaseOperations.diagnosticRecord
+        return livenessMemoryGeneration != nil && livenessMemoryGeneration == memory.inspectionGeneration && !memory.busy
+    }
 
     // The honesty class drives EVERY label so a 7-day history never wears an
     // "instant fix" costume. See guard.FixKind (instant | relief | guidance).
@@ -1394,6 +1402,9 @@ struct FindingView: View {
     @State private var confirmMaatReview = false
     @State private var confirmFix = false
     @State private var executeReviewedFix = false
+    @State private var reviewLivenessMemory = false
+    @State private var continueLivenessReview = false
+    @State private var livenessMemoryGeneration: UUID?
     @State private var repairReviewMessage: String?
     @State private var confirmLegacyRepair = false
     @State private var executeReviewedLegacyRepair = false
@@ -1574,8 +1585,11 @@ struct FindingView: View {
                         Text(fixSectionLabel).sirsiFont(.caption2, weight: .semibold).foregroundStyle(.secondary)
                         Button {
                             repairReviewMessage = nil
+                            livenessMemoryGeneration = nil
                             let frozen = freezeRepair(repairArgs)
-                            if diagnosticOpensMemoryPreview(repairArgs) {
+                            if isLivenessWatchRepair {
+                                reviewLivenessMemory = true
+                            } else if diagnosticOpensMemoryPreview(repairArgs) {
                                 presentedRepair = DiagnosticRepairPresentation(approval: frozen, route: .typed)
                             } else {
                                 confirmFix = true
@@ -1627,6 +1641,12 @@ struct FindingView: View {
                 launchdPreview = nil
                 launchdPreviewError = nil
             }
+            livenessMemoryGeneration = nil
+            if reviewLivenessMemory {
+                continueLivenessReview = false
+                reviewLivenessMemory = false
+                repairReviewMessage = "The finding changed. Inspect local memory if initialization was in progress, then review the current finding; no repair was replayed."
+            }
             confirmFix = false
             confirmLegacyRepair = false
         }
@@ -1636,11 +1656,35 @@ struct FindingView: View {
         } message: {
             Text("Ma'at will retain this exact diagnostic finding for review. It will not change the system or claim that the issue is repaired.")
         }
+        .sheet(isPresented: $reviewLivenessMemory, onDismiss: {
+            guard continueLivenessReview else { return }
+            continueLivenessReview = false
+            guard approved(repairArgs), livenessMemoryCurrent else {
+                repairReviewMessage = "The finding or memory inspection changed. Review it again; no repair ran."
+                return
+            }
+            confirmFix = true
+        }) {
+            if let frozen = approval {
+                HorusLivenessReadinessView(engine: engine, memory: engine.maatCaseOperations.diagnosticRecord,
+                    currentFinding: { approved(repairArgs, using: frozen) },
+                    onReviewRepair: { generation in
+                        guard approved(repairArgs, using: frozen) else {
+                            repairReviewMessage = "The finding changed. No repair ran."
+                            reviewLivenessMemory = false
+                            return
+                        }
+                        livenessMemoryGeneration = generation
+                        continueLivenessReview = true
+                        reviewLivenessMemory = false
+                    })
+            }
+        }
         .sheet(isPresented: $confirmFix, onDismiss: {
             guard executeReviewedFix else { return }
             executeReviewedFix = false
-            guard approved(repairArgs) else {
-                repairReviewMessage = "The finding changed while the review closed. No repair ran. Review the current finding again."
+            guard approved(repairArgs), livenessMemoryCurrent else {
+                repairReviewMessage = "The finding or memory inspection changed while the review closed. No repair ran. Review it again."
                 return
             }
             guard let frozen = approval else { return }
@@ -1659,8 +1703,8 @@ struct FindingView: View {
                 confirmLabel: fixButtonLabel,
                 cancel: { confirmFix = false },
                 confirm: {
-                    if approved(repairArgs) { executeReviewedFix = true }
-                    else { repairReviewMessage = "The finding changed during review. Read the current finding and review it again; no repair ran." }
+                    if approved(repairArgs), livenessMemoryCurrent { executeReviewedFix = true }
+                    else { repairReviewMessage = "The finding or memory inspection changed during review. Review it again; no repair ran." }
                     confirmFix = false
                 })
         }
@@ -1690,7 +1734,7 @@ struct FindingView: View {
             let authorize: () -> Bool = {
                 switch presentation.route {
                 case .typed:
-                    return approved(repairArgs, using: frozen)
+                    return approved(repairArgs, using: frozen) && livenessMemoryCurrent
                 case .legacy:
                     return legacyNativeRepairArgs.map { approved($0, using: frozen) } ?? false
                 }
@@ -4347,10 +4391,10 @@ struct ResultView: View {
         .task { if result == nil && raw.isEmpty { await load() } }   // preloaded → already have it
         .sheet(isPresented: Binding(get: { pendingApply != nil }, set: { if !$0 { pendingApply = nil } })) {
             if let action = pendingApply, let frozen = actionApproval {
-                ActionReviewSheet(title: "Review: " + action.label,
-                    detail: (action.description ?? "Review the exact scope before running this action.") + "\n\nPantheon will run only the command below. Any macOS administrator authorization appears separately. Cancel leaves this preview unchanged.",
-                    scope: actionReviewScope(arguments: frozen.args, directory: frozen.directory),
-                    confirmLabel: action.label,
+                ActionReviewSheet(title: "Review: " + action.displayLabel,
+                    detail: (action.displayDescription ?? "Review the exact scope before running this action.") + "\n\nPantheon will run only the command below. Any macOS administrator authorization appears separately. Cancel leaves this preview unchanged.",
+                    scope: SirsiEngine.stripANSI(actionReviewScope(arguments: frozen.args, directory: frozen.directory)),
+                    confirmLabel: action.displayLabel,
                     cancel: { pendingApply = nil; actionApproval = nil },
                     confirm: {
                         pendingApply = nil
@@ -4383,11 +4427,11 @@ struct ResultView: View {
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 7).fill((toastOK ? Color.green : Color.orange).opacity(0.12)))
                 }
-                Text(r.summary).sirsiFont(14, weight: .semibold)
+                Text(r.displaySummary).sirsiFont(14, weight: .semibold)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !r.errors.isEmpty {
-                    ResultErrorDetails(errors: r.errors)
+                    ResultErrorDetails(errors: r.displayErrors)
                 }
 
                 if !r.evidence.isEmpty {
@@ -4398,10 +4442,10 @@ struct ResultView: View {
                             // value WRAP to show everything, and both are selectable
                             // so evidence can be copied out of the popover.
                             HStack(alignment: .firstTextBaseline) {
-                                Text(f.label).sirsiFont(.caption).foregroundStyle(.secondary)
+                                Text(f.displayLabel).sirsiFont(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 12)
-                                Text(f.value).sirsiFont(.caption, design: .monospaced)
+                                Text(f.displayValue).sirsiFont(.caption, design: .monospaced)
                                     .multilineTextAlignment(.trailing)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
@@ -4453,13 +4497,13 @@ struct ResultView: View {
                         currentDirectory: SirsiEngine.workingDirectory(for: actual))
                     if actionApproval != nil { pendingApply = a }
                     else { explainChangedAction() }
-                } label: { Label(a.label, systemImage: "bolt.fill") }
+                } label: { Label(a.displayLabel, systemImage: "bolt.fill") }
                     .buttonStyle(.borderedProminent).tint(gold).disabled(applying)
             } else {
-                Button { Task { await runFollow(a) } } label: { Label(a.label, systemImage: "arrow.right.circle") }
+                Button { Task { await runFollow(a) } } label: { Label(a.displayLabel, systemImage: "arrow.right.circle") }
                     .buttonStyle(.bordered).disabled(applying)
             }
-            if let detail = a.description, !detail.isEmpty {
+            if let detail = a.displayDescription, !detail.isEmpty {
                 Text(detail).sirsiFont(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -113,6 +113,8 @@ struct CRFact: Decodable, Identifiable {
     let label: String
     let value: String
     enum CodingKeys: String, CodingKey { case label, value }
+    var displayLabel: String { SirsiEngine.stripANSI(label) }
+    var displayValue: String { SirsiEngine.stripANSI(value) }
 }
 
 struct CRAction: Decodable, Identifiable {
@@ -123,6 +125,8 @@ struct CRAction: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey { case label, command, description }
     // A --confirm action mutates state (trash, heal) — the UI confirms first.
     var isApply: Bool { command.contains("--confirm") }
+    var displayLabel: String { SirsiEngine.stripANSI(label) }
+    var displayDescription: String? { description.map { SirsiEngine.stripANSI($0) } }
 }
 
 struct CommandResult: Decodable {
@@ -151,6 +155,8 @@ struct CommandResult: Decodable {
     // errors entry means no — so the toast must not flash a green ✓ over it
     // (owner, 2026-07-09: a green checkmark sat above "Error: … not installed").
     var ok: Bool { status != "error" && errors.isEmpty }
+    var displaySummary: String { SirsiEngine.stripANSI(summary) }
+    var displayErrors: [String] { errors.map { SirsiEngine.stripANSI($0) } }
 }
 
 // ── Router board (fabric liveness) ───────────────────────────────────────────
@@ -2339,8 +2345,9 @@ final class SirsiEngine: ObservableObject {
 	}
 
     nonisolated static func stripANSI(_ s: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: "\\x1B\\[[0-9;]*[A-Za-z]") else { return s }
+        let pattern = #"\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B[@-_]"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return s.replacingOccurrences(of: "\u{1B}", with: "") }
         let r = NSRange(s.startIndex..., in: s)
-        return re.stringByReplacingMatches(in: s, range: r, withTemplate: "")
+        return re.stringByReplacingMatches(in: s, range: r, withTemplate: "").replacingOccurrences(of: "\u{1B}", with: "")
     }
 }

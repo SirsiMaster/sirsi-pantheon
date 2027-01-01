@@ -58,6 +58,9 @@ import SwiftUI
     @Published private(set) var journalIntegrityRefusal:MaatJournalIntegrity?
     @Published private(set) var deliveryUnknown = false
     private var generation = UUID()
+    // Adjacent managed-action views may not reuse a readiness read after any
+    // other operation changes this shared model's consent generation.
+    var inspectionGeneration: UUID { generation }
     private var memoryBytes = Data()
     private var historyVerified = false
     private var queryOwnedHistoryRefresh: (@MainActor () async -> Void)?
@@ -69,12 +72,14 @@ import SwiftUI
     private var task: Task<SirsiEngine.JSONCommandRead, Never>?
     private var operationCancelled = false
     private let reader: Reader
+    private let usesDefaultReader: Bool
     private let uid: UInt32
     private let localHost: @MainActor () -> String?
     private let newRequestID: @MainActor () -> UUID
     init(uid: UInt32 = getuid(), localHost: @escaping @MainActor () -> String? = maatLocalDiagnosticHost,
          newRequestID: @escaping @MainActor () -> UUID = { UUID() }, reader: Reader? = nil) {
         self.uid = uid; self.localHost = localHost; self.newRequestID = newRequestID
+        self.usesDefaultReader = reader == nil
         self.reader = reader ?? { await SirsiEngine.runJSONRead(args: $0, timeoutSeconds: 30) }
     }
     static let inspectArguments = ["maat", "repair", "liveness-watch", "--inspect-failure-memory", "--json"]
@@ -86,10 +91,21 @@ import SwiftUI
         let flag = operation == "record" ? "--record-request" : "--" + operation + "-record-request"
         return ["maat", "triage", flag, id] + (confirm ? ["--confirm"] : []) + ["--json"]
     }
-    func cancel() { operationCancelled = true; task?.cancel() }
-    private func read(_ args: [String]) async -> SirsiEngine.JSONCommandRead? {
+    func cancel() { generation = UUID(); operationCancelled = true; task?.cancel() }
+    private func read(_ args: [String], authorize: ProcessLaunchAuthorization? = nil) async -> SirsiEngine.JSONCommandRead? {
         guard !operationCancelled, !Task.isCancelled else { return nil }
-        let child = Task { @MainActor in await self.reader(args) }
+        let child = Task { @MainActor in
+            if let authorize {
+                if self.usesDefaultReader {
+                    return await SirsiEngine.runCaptured(args: args, timeout: 30, authorize: authorize).jsonRead
+                }
+                guard authorize() else {
+                    return SirsiEngine.JSONCommandRead(data: Data(), exitStatus: nil, timedOut: false,
+                                                       launchError: "Approval changed before submission.")
+                }
+            }
+            return await self.reader(args)
+        }
         task = child
         let result = await withTaskCancellationHandler(operation: { await child.value }, onCancel: { child.cancel() })
         task = nil
@@ -215,7 +231,8 @@ import SwiftUI
             return Approval(action: action, generation: generation, context: value.bytes)
         }
     }
-    @discardableResult func confirm(_ approval: Approval) async -> Bool {
+    @discardableResult func confirm(_ approval: Approval,
+        authorizeInitialization: @escaping ProcessLaunchAuthorization = { true }) async -> Bool {
         guard approval.generation == generation, self.approval(approval.action) == approval, begin() else { return false }
         defer { busy = false }
         journalIntegrityRefusal=nil
@@ -230,9 +247,15 @@ import SwiftUI
             guard status.state == "uninitialized", statusRead.data == approval.context else {
                 message = "Memory changed after review. Inspect again; initialization was not submitted."; return false
             }
+            var refused = false
             let args = maatCasebookFailureMemoryArguments(.initialize)
-            guard let result = await read(args) else {
-                message = "Initialization result is unavailable. Inspect local memory before another action."
+            guard let result = await read(args, authorize: {
+                let allowed = authorizeInitialization()
+                if !allowed { refused = true }
+                return allowed
+            }) else {
+                message = refused ? "The finding changed before submission. Initialization was not submitted." :
+                    "Initialization result is unavailable. Inspect local memory before another action."
                 return false
             }
             if result.exitStatus != 0,

@@ -2957,6 +2957,7 @@ struct MaatFailureMemoryStatus: Decodable {
     let detail: String?
     let incompleteAttempt: Bool
     let projectionDebt: Bool
+    let debtEvidenceComplete: Bool
     let preparedPreflight:MaatPreparedPreflight?
     let receiptRecoveryError:String?
 
@@ -2978,8 +2979,11 @@ struct MaatFailureMemoryStatus: Decodable {
         journalIntegrity = try values.decodeIfPresent(MaatJournalIntegrity.self, forKey: .journalIntegrity)
         storeUUID = try values.decodeIfPresent(String.self, forKey: .storeUUID)
         detail = try values.decodeIfPresent(String.self, forKey: .detail)
-        incompleteAttempt = try values.decodeIfPresent(Bool.self, forKey: .incompleteAttempt) ?? false
-        projectionDebt = try values.decodeIfPresent(Bool.self, forKey: .projectionDebt) ?? false
+        let incomplete = try values.decodeIfPresent(Bool.self, forKey: .incompleteAttempt)
+        let projection = try values.decodeIfPresent(Bool.self, forKey: .projectionDebt)
+        incompleteAttempt = incomplete ?? false
+        projectionDebt = projection ?? false
+        debtEvidenceComplete = incomplete != nil && projection != nil
         preparedPreflight = try values.decodeIfPresent(MaatPreparedPreflight.self,forKey:.preparedPreflight)
         receiptRecoveryError = try values.decodeIfPresent(String.self,forKey:.receiptRecoveryError)
     }
