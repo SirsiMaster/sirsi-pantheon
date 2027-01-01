@@ -3,6 +3,7 @@ package routerstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -15,11 +16,16 @@ func TestOwnedThreadUpdatePostgresConcurrentOwnerChange(t *testing.T) {
 		t.Skip("requires disposable SIRSI_TEST_PG_DSN; PostgreSQL execution is not credited when skipped")
 	}
 	for _, tc := range []struct {
-		name  string
-		write func(*SQLiteStore, ThreadRecord) (bool, error)
+		name          string
+		payloadChange bool
+		write         func(*SQLiteStore, ThreadRecord) (bool, error)
 	}{
-		{"unscoped", func(s *SQLiteStore, r ThreadRecord) (bool, error) { return s.UpsertThreadCAS(r) }},
-		{"multi-lane-scoped", func(s *SQLiteStore, r ThreadRecord) (bool, error) {
+		{"unscoped", false, func(s *SQLiteStore, r ThreadRecord) (bool, error) { return s.UpsertThreadCAS(r) }},
+		{"multi-lane-scoped", false, func(s *SQLiteStore, r ThreadRecord) (bool, error) {
+			return s.UpsertThreadCASScoped(r, []string{"lane-a", "lane-b"})
+		}},
+		{"unscoped-payload", true, func(s *SQLiteStore, r ThreadRecord) (bool, error) { return s.UpsertThreadCAS(r) }},
+		{"multi-lane-scoped-payload", true, func(s *SQLiteStore, r ThreadRecord) (bool, error) {
 			return s.UpsertThreadCASScoped(r, []string{"lane-a", "lane-b"})
 		}},
 	} {
@@ -65,7 +71,12 @@ func TestOwnedThreadUpdatePostgresConcurrentOwnerChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = blocker.Rollback() }()
-			result, err := blocker.Exec(`UPDATE threads SET agent=? WHERE thread_id=?`, "lane-b", r.ThreadID)
+			var result sql.Result
+			if tc.payloadChange {
+				result, err = blocker.Exec(`UPDATE threads SET payload=? WHERE thread_id=?`, []byte(`{"status":"active","item":"concurrent"}`), r.ThreadID)
+			} else {
+				result, err = blocker.Exec(`UPDATE threads SET agent=? WHERE thread_id=?`, "lane-b", r.ThreadID)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,7 +131,12 @@ func TestOwnedThreadUpdatePostgresConcurrentOwnerChange(t *testing.T) {
 				t.Fatalf("concurrent owner update: applied=%v err=%v", applied, writeErr)
 			}
 			got, err = s.GetThreadRecord(r.ThreadID)
-			if err != nil || got.Agent != "lane-b" || got.LastSeenAt != "2026-08-06T09:01:00.000000000Z" || !bytes.Equal(got.Payload, []byte(`{"status":"active","item":"same-owner"}`)) {
+			wantAgent, wantPayload := "lane-b", []byte(`{"status":"active","item":"same-owner"}`)
+			if tc.payloadChange {
+				wantAgent = r.Agent
+				wantPayload = []byte(`{"status":"active","item":"concurrent"}`)
+			}
+			if err != nil || got.Agent != wantAgent || got.LastSeenAt != "2026-08-06T09:01:00.000000000Z" || !bytes.Equal(got.Payload, wantPayload) {
 				t.Fatalf("concurrent owner row overwritten: %+v err=%v", got, err)
 			}
 		})

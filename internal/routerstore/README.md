@@ -68,27 +68,28 @@ cmd/sirsi verbs ──► dispatch.Facade ──► routerstore.Store (interface
 ## Injected waker thread writes
 
 Injected wakers require the selected thread's envelope and payload to agree
-with their lane and thread ID. Their lifecycle updates use an update-only SQL
-predicate matching the complete observed row and exact agent; missing or changed rows are refused and retried from a fresh read, and
-existing lifecycle, host and token-scope gates still apply. Remote calls use a
-versioned argument: a service without this restriction rejects the call, so a
-new waker requires an upgraded service. This is not a proof of child-consumer
-scope or deployed mixed-version compatibility. Injected native mutations
-require a matching PID and start signature, and matching machine ID when the
-binding has one. Missing PID/start fails closed; a missing machine ID on the
-binding remains unverified. The binding must itself come from a trusted runtime
-registration; matching stored strings are not independent OS identity proof.
+with their lane and thread ID. V3 compares the observed agent, status, time,
+host and a SHA-256 payload digest against the canonical row under a database
+lock, before applying the update in the same transaction. The digest is a
+concurrency comparison, not an authorization credential; existing lifecycle,
+host and token-scope gates still apply. Older services reject the v3 marker.
+Injected mutations require matching PID and start signature, and matching
+machine ID when the binding has one. Missing PID/start fails closed; a missing
+binding machine ID remains unverified. A trusted runtime registration must
+supply the binding; stored strings do not independently prove OS identity.
 
 The store imposes no dedicated thread-payload size limit. Direct service calls
 have a 64 MiB request-body ceiling; spool request bodies have a 4 MiB ceiling,
 and remote response reading is capped at 64 MiB. These are envelope limits,
-not payload limits. V2 sends the new and observed payloads, so an already
-readable large row can exceed a transport request ceiling; the spool boundary
-control demonstrates this unresolved availability regression. The v2 candidate
-is not ready for rollout until a compatible bounded representation is reviewed.
-Unknown top-level fields are retained when unrelated fields change. Unknown
-nested fields within an intentionally replaced field are outside current tests
-and may be lost.
+not payload limits. V3 carries the changed payload once plus a fixed-size
+digest: a 2 MiB high-entropy JSON payload passes a complete spool round trip.
+A near-ceiling legacy request still fails in v3 because the metadata itself
+adds wire bytes. The candidate remains unqualified until this boundary is
+resolved or its compatibility tradeoff is explicitly accepted.
+
+Unknown top-level fields are preserved. If replacing a field would discard
+unknown nested data, the injected waker refuses without mutation; this check
+can also conservatively refuse values it cannot faithfully represent.
 
 ## Tests
 

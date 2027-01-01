@@ -583,3 +583,54 @@ func TestInjectedWakeRejectsRuntimeChangedAfterRead(t *testing.T) {
 		t.Fatalf("replacement changed: %v", err)
 	}
 }
+
+func TestInjectedWakeRefusesReplacingUnknownNestedField(t *testing.T) {
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv(routerstore.EnvUseMachineIDHost, "")
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	th := Thread{AgentID: "lane", ThreadID: "thread", Host: host, PID: 12345, StartTime: "fixture-generation", Status: ThreadStatusActive, LastSeenAt: time.Now().Add(-time.Minute).UTC(), Lane: &LaneState{}}
+	recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{"thread": &th}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err = json.Unmarshal(recs[0].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	var lane map[string]json.RawMessage
+	if err = json.Unmarshal(payload["lane"], &lane); err != nil {
+		t.Fatal(err)
+	}
+	lane["future_nested"] = json.RawMessage(`{"retain":true}`)
+	payload["lane"], err = json.Marshal(lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs[0].Payload, err = json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.UpsertThreads(recs); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.GetThreadRecord("thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = (wakeLaneBinding{thread: th, store: store}).heartbeat(HeartbeatUpdate{Lane: &LaneState{}})
+	if err == nil {
+		t.Fatal("replaced a lane containing unknown nested data")
+	}
+	after, err := store.GetThreadRecord("thread")
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("row changed despite refusal: %v", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -212,10 +213,24 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 	}
 	for key, old := range before {
 		value, exists := after[key]
-		if !exists {
-			delete(original, key)
-		} else if !bytes.Equal(old, value) {
-			original[key] = value
+		if !exists || !bytes.Equal(old, value) {
+			// Replacing a known field must not silently discard unknown nested
+			// data from a newer writer. Refuse unless the old nested value is
+			// fully represented by this binary's canonical Thread encoding.
+			if raw, present := original[key]; present {
+				equal, err := sameJSONValue(raw, old)
+				if err != nil {
+					return false, err
+				}
+				if !equal {
+					return false, fmt.Errorf("injected wake field %q contains unrecognized data; refusing replacement", key)
+				}
+			}
+			if !exists {
+				delete(original, key)
+			} else {
+				original[key] = value
+			}
 		}
 	}
 	for key, value := range after {
@@ -228,6 +243,22 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 		return false, err
 	}
 	r.UpdateOnlyAgent = s.agent
-	r.Expected = &routerstore.ThreadSnapshot{Status: s.baseline.Status, LastSeenAt: s.baseline.LastSeenAt, Payload: s.baseline.Payload, Host: s.baseline.Host}
+	r.Expected = routerstore.SnapshotThread(s.baseline)
 	return s.Store.UpsertThreadCAS(r)
+}
+
+func sameJSONValue(a, b []byte) (bool, error) {
+	var left, right any
+	decode := func(raw []byte, out *any) error {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		return d.Decode(out)
+	}
+	if err := decode(a, &left); err != nil {
+		return false, err
+	}
+	if err := decode(b, &right); err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(left, right), nil
 }

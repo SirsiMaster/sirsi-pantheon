@@ -2,3 +2,4 @@
 - Added a disposable PostgreSQL contention control for the injected waker's update-only thread predicate.
 - Fence injected updates against the complete observed thread row and retry lost races from a fresh read, preserving unrelated payload fields.
 - Require matching native runtime identity for injected lifecycle writes; document and test the unresolved large-payload spool limit before rollout.
+- Carry a fixed-size observed-payload digest under a locked update transaction; the v3 near-ceiling spool regression remains unqualified.

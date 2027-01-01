@@ -3,6 +3,7 @@ package routerstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -27,13 +28,19 @@ type ThreadRecord struct {
 	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
 }
 
-// ThreadSnapshot is the complete observed row (apart from its fixed ID and
-// agent) that an injected update must still match at the write boundary.
+// ThreadSnapshot holds observed row metadata and a fixed-size payload digest.
+// The digest compares concurrent state; it is not an authorization credential.
 type ThreadSnapshot struct {
-	Status     string
-	LastSeenAt string
-	Payload    []byte
-	Host       string
+	Status        string
+	LastSeenAt    string
+	PayloadSHA256 []byte
+	Host          string
+}
+
+// SnapshotThread creates a compact, non-authoritative concurrency comparison.
+func SnapshotThread(r ThreadRecord) *ThreadSnapshot {
+	digest := sha256.Sum256(r.Payload)
+	return &ThreadSnapshot{Status: r.Status, LastSeenAt: r.LastSeenAt, PayloadSHA256: digest[:], Host: r.Host}
 }
 
 // Keep existing RPC authority checks. Restrictive variants use versioned
@@ -49,13 +56,13 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid restricted thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v2") {
+		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v3") {
 			return fmt.Errorf("%w: unsupported restricted thread version", ErrInvalidInput)
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) || version == "thread-owned-update.v2" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent || record.Expected == nil) {
+		if version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) || version == "thread-owned-update.v3" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent || record.Expected == nil || len(record.Expected.PayloadSHA256) != sha256.Size) {
 			return fmt.Errorf("%w: invalid thread restriction", ErrInvalidInput)
 		}
 		return nil
@@ -216,14 +223,41 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 	return affected == 1, nil
 }
 
-// updateOwnedThreadCAS requires the exact row observed by the caller; it
-// cannot insert or change the canonical owner. The existing host and lifecycle
+// updateOwnedThreadCAS compares the observed row metadata and payload digest;
+// it cannot insert or change the canonical owner. The existing host and lifecycle
 // fences still apply. The statement is shared by local and scoped RPC writes.
 func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
-	if r.CreateOnly || r.UpdateOnlyAgent == "" || r.UpdateOnlyAgent != r.Agent || r.Expected == nil {
+	if r.CreateOnly || r.UpdateOnlyAgent == "" || r.UpdateOnlyAgent != r.Agent || r.Expected == nil || len(r.Expected.PayloadSHA256) != sha256.Size {
 		return false, fmt.Errorf("%w: invalid owned thread update", ErrInvalidInput)
 	}
-	result, err := s.db.Exec(`
+	tx, err := s.beginImmediate()
+	if err != nil {
+		return false, fmt.Errorf("routerstore: begin owned thread update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	lock := ""
+	if s.dialect().name == "sqlite" {
+		// Reserve SQLite's writer before reading; this statement changes no rows.
+		if _, err := tx.Exec(`UPDATE threads SET thread_id=thread_id WHERE 0`); err != nil {
+			return false, fmt.Errorf("routerstore: reserve thread writer: %w", err)
+		}
+	} else {
+		lock = " FOR UPDATE"
+	}
+	var agent, status, seen, host string
+	var payload []byte
+	err = tx.QueryRow(`SELECT agent,status,last_seen_at,payload,host FROM threads WHERE thread_id=?`+lock, r.ThreadID).Scan(&agent, &status, &seen, &payload, &host)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("routerstore: read owned thread %q: %w", r.ThreadID, err)
+	}
+	digest := sha256.Sum256(payload)
+	if agent != r.UpdateOnlyAgent || status != r.Expected.Status || seen != r.Expected.LastSeenAt || host != r.Expected.Host || !bytes.Equal(digest[:], r.Expected.PayloadSHA256) {
+		return false, nil
+	}
+	result, err := tx.Exec(`
 UPDATE threads SET status=?,last_seen_at=?,payload=?,
  host=CASE WHEN ?='' THEN host ELSE ? END
 WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND payload=? AND host=?
@@ -233,7 +267,7 @@ WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND payload=? AND 
       AND (? IN ('closed','reaped','suspended','quarantined') OR status='quarantined'
            OR ? = status AND ? > payload))`,
 		r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, r.UpdateOnlyAgent,
-		r.Expected.Status, r.Expected.LastSeenAt, r.Expected.Payload, r.Expected.Host, r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
+		status, seen, payload, host, r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
 	if err != nil {
 		return false, fmt.Errorf("routerstore: update owned thread %q: %w", r.ThreadID, err)
 	}
@@ -241,7 +275,13 @@ WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND payload=? AND 
 	if err != nil {
 		return false, fmt.Errorf("routerstore: count owned thread %q: %w", r.ThreadID, err)
 	}
-	return n == 1, nil
+	if n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("routerstore: commit owned thread %q: %w", r.ThreadID, err)
+	}
+	return true, nil
 }
 
 // ResumeThreadCAS is the sole suspended-to-active transition. Requiring the

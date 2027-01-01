@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestOwnedThreadUpdateLocalAndRemote(t *testing.T) {
@@ -55,8 +56,8 @@ func TestOwnedThreadUpdateLocalAndRemote(t *testing.T) {
 }
 
 func TestOwnedThreadUpdateWireFailsClosed(t *testing.T) {
-	r := ThreadRecord{ThreadID: "own", Agent: "a", UpdateOnlyAgent: "a", Expected: &ThreadSnapshot{Status: "active", Payload: []byte(`{}`)}}
-	wire, _ := json.Marshal([]any{"thread-owned-update.v2", r})
+	r := ThreadRecord{ThreadID: "own", Agent: "a", UpdateOnlyAgent: "a", Expected: SnapshotThread(ThreadRecord{Status: "active", Payload: []byte(`{}`)})}
+	wire, _ := json.Marshal([]any{"thread-owned-update.v3", r})
 	var legacy ThreadRecord
 	if err := json.Unmarshal(wire, &legacy); err == nil {
 		t.Fatal("legacy decoder accepted update restriction")
@@ -65,26 +66,36 @@ func TestOwnedThreadUpdateWireFailsClosed(t *testing.T) {
 	if err := decodeThreadCASArgument(wire, &got); err != nil || got.UpdateOnlyAgent != "a" {
 		t.Fatalf("decode: %+v %v", got, err)
 	}
-	// The previously proposed v1 server recognizes only the v1 marker;
-	// a v2 request must never be downgraded to its agent-only predicate.
+	// The previous servers recognize only v1 or v2 markers;
+	// a v3 request must never be downgraded to their earlier predicates.
 	var parts []json.RawMessage
 	if err := json.Unmarshal(wire, &parts); err != nil {
 		t.Fatal(err)
 	}
 	var version string
-	if err := json.Unmarshal(parts[0], &version); err != nil || version == "thread-owned-update.v1" {
-		t.Fatal("v2 would be accepted by v1 decoder")
+	if err := json.Unmarshal(parts[0], &version); err != nil || version != "thread-owned-update.v3" {
+		t.Fatal("v3 marker lost")
 	}
-	oldWire, _ := json.Marshal([]any{"thread-owned-update.v1", r})
-	if err := decodeThreadCASArgument(oldWire, &got); err == nil {
-		t.Fatal("agent-only v1 accepted")
+	for _, marker := range []string{"thread-owned-update.v1", "thread-owned-update.v2"} {
+		oldWire, _ := json.Marshal([]any{marker, r})
+		if err := decodeThreadCASArgument(oldWire, &got); err == nil {
+			t.Fatalf("old marker %s accepted", marker)
+		}
+	}
+	for _, n := range []int{0, 31, 33} {
+		invalid := r
+		invalid.Expected = &ThreadSnapshot{PayloadSHA256: make([]byte, n)}
+		invalidWire, _ := json.Marshal([]any{"thread-owned-update.v3", invalid})
+		if err := decodeThreadCASArgument(invalidWire, &got); err == nil {
+			t.Fatalf("invalid digest length %d accepted", n)
+		}
 	}
 	plain, _ := json.Marshal(r)
 	if err := decodeThreadCASArgument(plain, &got); err == nil {
 		t.Fatal("unversioned restriction accepted")
 	}
 	for _, invalid := range []ThreadRecord{{Agent: "a", UpdateOnlyAgent: "b", Expected: &ThreadSnapshot{}}, {Agent: "a", UpdateOnlyAgent: "a", CreateOnly: true, Expected: &ThreadSnapshot{}}, {Agent: "a"}, {Agent: "a", UpdateOnlyAgent: "a"}} {
-		raw, _ := json.Marshal([]any{"thread-owned-update.v2", invalid})
+		raw, _ := json.Marshal([]any{"thread-owned-update.v3", invalid})
 		if err := decodeThreadCASArgument(raw, &got); err == nil {
 			t.Fatalf("accepted invalid restriction %+v", invalid)
 		}
@@ -164,7 +175,7 @@ func TestOwnedThreadUpdateRetainsLifecycleAndHostFences(t *testing.T) {
 }
 
 func threadSnapshot(r ThreadRecord) *ThreadSnapshot {
-	return &ThreadSnapshot{Status: r.Status, LastSeenAt: r.LastSeenAt, Payload: r.Payload, Host: r.Host}
+	return SnapshotThread(r)
 }
 
 func TestOwnedThreadUpdateFencesEveryObservedColumn(t *testing.T) {
@@ -205,5 +216,62 @@ func TestOwnedThreadUpdateFencesEveryObservedColumn(t *testing.T) {
 				t.Fatalf("stale write changed row: before=%+v after=%+v", changed, after)
 			}
 		})
+	}
+}
+
+// A second SQLite connection waits for the concurrent writer, then must hash
+// its committed payload inside the update transaction instead of overwriting it.
+func TestOwnedThreadUpdateSQLiteConcurrentPayload(t *testing.T) {
+	t.Setenv("SIRSI_TEST_PG_DSN", "")
+	s, peer := pruneStores(t)
+	r := pruneRecord()
+	seedPruneRecord(t, s, r)
+	next := r
+	next.UpdateOnlyAgent = r.Agent
+	next.Expected = SnapshotThread(r)
+	next.LastSeenAt = "2026-08-06T10:00:00.000000000Z"
+	blocker, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	changed := []byte(`{"status":"active","item":"concurrent"}`)
+	if _, err := blocker.Exec(`UPDATE threads SET payload=? WHERE thread_id=?`, changed, r.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		applied bool
+		err     error
+	}
+	var got result
+	done := make(chan struct{})
+	go func() { defer close(done); got.applied, got.err = peer.UpsertThreadCAS(next) }()
+	defer func() {
+		_ = blocker.Rollback()
+		select {
+		case <-done:
+		case <-time.After(6 * time.Second):
+			t.Error("writer did not exit")
+		}
+	}()
+	select {
+	case <-done:
+		t.Fatalf("writer returned while competing transaction held: %+v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("writer did not finish")
+	}
+	if got.err != nil || got.applied {
+		t.Fatalf("stale write: %+v", got)
+	}
+	after, err := s.GetThreadRecord(r.ThreadID)
+	if err != nil || !bytes.Equal(after.Payload, changed) || after.Agent != r.Agent {
+		t.Fatalf("changed row overwritten: %+v %v", after, err)
 	}
 }

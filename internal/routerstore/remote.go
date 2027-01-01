@@ -703,7 +703,7 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 			// refuses before writing instead of ignoring a new restriction.
 			version := "thread-insert-only.v1"
 			if record.UpdateOnlyAgent != "" || record.Expected != nil {
-				version = "thread-owned-update.v2"
+				version = "thread-owned-update.v3"
 			}
 			args = []any{[]any{version, record}}
 		}
