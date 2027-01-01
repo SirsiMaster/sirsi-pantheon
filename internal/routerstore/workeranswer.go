@@ -110,6 +110,17 @@ func IsHorusLaneAlert(from, to, title string) bool {
 		(strings.HasPrefix(title, "Lane needs you:") || strings.HasPrefix(title, "Lanes need you:"))
 }
 
+// Titles of the notices Horus's gemma-liveness duty files with the owner.
+const (
+	GemmaRestoreFailTitle   = "gemma-liveness: broker restore failed — free memory"
+	GemmaWeightsAbsentTitle = "gemma-liveness: model weights absent — re-download required"
+)
+
+// IsHorusGemmaNotice reports whether an item is one of Horus's own gemma-liveness notices to the owner.
+func IsHorusGemmaNotice(from, to, title string) bool {
+	return from == "horus" && to == "owner" && (title == GemmaRestoreFailTitle || title == GemmaWeightsAbsentTitle)
+}
+
 // horusRetiresOwnAlert allows the Horus supervisor, a headless worker, to close an alert Horus itself raised once
 // the lane recovers. That retires Horus's own message; it answers nobody. Refusing it left every cleared alert open
 // and each supervisor retrying it every pass (about 17,000 refused calls a day across three Macs, 2026-11-04).
@@ -122,7 +133,7 @@ func (s *server) horusRetiresOwnAlert(sess Session, name string, in []reflect.Va
 		return false
 	}
 	it, err := s.store.Get(id)
-	return err == nil && IsHorusLaneAlert(it.From, it.To, it.Title)
+	return err == nil && (IsHorusLaneAlert(it.From, it.To, it.Title) || IsHorusGemmaNotice(it.From, it.To, it.Title))
 }
 
 // workerAnswerHold is the service-side check. A failed thread lookup refuses (fail closed).

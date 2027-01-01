@@ -33,6 +33,7 @@ import (
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/dispatch"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/liveness"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 // gemmaWedgeThreshold is how many consecutive wedged observations must occur
@@ -133,12 +134,12 @@ var restoreWait = 5 * time.Second
 
 // restoreFailTitle is the router item title deduped against the open user inbox
 // so a persistent RAM gap does not flood every 2-minute duty tick.
-const restoreFailTitle = "gemma-liveness: broker restore failed — free memory"
+const restoreFailTitle = routerstore.GemmaRestoreFailTitle
 
 // weightsAbsentTitle is the router item title for the "weights likely absent"
 // class: the HF model cache was deleted and a restart cannot restore it. Distinct
 // from restoreFailTitle so the two conditions have independent dedup tracks.
-const weightsAbsentTitle = "gemma-liveness: model weights absent — re-download required"
+const weightsAbsentTitle = routerstore.GemmaWeightsAbsentTitle
 
 // QuarantineMarkerPath is the file whose presence tells every gemma-liveness
 // restorer to STAND DOWN. Its absence has always meant "restore me"; there was
@@ -235,6 +236,9 @@ func RunGemmaLivenessDuty(routerRoot, _ string) error {
 	switch status {
 	case liveness.GemmaHealthy, liveness.GemmaBusy:
 		gemmaWedgeStrikes = 0
+		if status == liveness.GemmaHealthy { // busy is not proof the fault cleared
+			gemmaRetireNotices(routerRoot)
+		}
 		// A healthy tick is the common case and the only place a launchd-owned
 		// respawn (KeepAlive crash-relaunch, or a broker that was never started
 		// through `sirsi gemma serve`) ever gets its pidfile corrected — the
@@ -311,6 +315,36 @@ func setRestoreWaitFn(fn func()) {
 	restoreWaitFn = fn
 }
 
+// gemmaHostLine ends a notice with the machine it is about. The store is shared by
+// every machine, and one healthy broker says nothing about another's.
+func gemmaHostLine() string {
+	host, _ := os.Hostname()
+	return "\n\nHost: " + host
+}
+
+// gemmaRetireNotices closes Horus's own gemma-liveness notices about this machine
+// once its broker answers healthy. A notice with no host line is kept. Failures
+// are ignored: the next healthy tick tries again.
+func gemmaRetireNotices(routerRoot string) {
+	if routerRoot == "" {
+		return
+	}
+	f, err := dispatch.OpenRoot(routerRoot)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	items, err := f.Inbox("owner")
+	if err != nil {
+		return
+	}
+	for _, it := range items {
+		if routerstore.IsHorusGemmaNotice(it.From, it.To, it.Title) && strings.HasSuffix(strings.TrimSpace(it.Instructions), gemmaHostLine()) {
+			_ = f.Store().CloseItem(it.ID, "Auto-resolved by Horus: the broker on that machine answers healthy again.")
+		}
+	}
+}
+
 // gemmaRouteRestoreFail sends ONE non-duplicate "restore did not stick" item
 // to the owner via the dispatch facade (not work.Send directly) so the alert
 // is written to BOTH the router store AND the audit file — without the store
@@ -344,7 +378,7 @@ func gemmaRouteRestoreFail(routerRoot, reason string) {
 		"Fix: free memory (run `sirsi reap-sessions --apply` to reclaim leaked sessions, " +
 		"or right-size the model in ~/.sirsi/gemma-model.conf to a smaller variant), " +
 		"then run `sirsi gemma serve` to restart manually."
-	if _, sendErr := f.Send("horus", "owner", restoreFailTitle, "decision", body); sendErr != nil {
+	if _, sendErr := f.Send("horus", "owner", restoreFailTitle, "decision", body+gemmaHostLine()); sendErr != nil {
 		fmt.Fprintf(os.Stderr, "gemma-liveness: route restore-fail: %v\n", sendErr)
 	}
 }
@@ -379,7 +413,7 @@ func gemmaRouteWeightsAbsent(routerRoot, detail string) {
 		"A restart will NOT fix this: the broker comes back up but still cannot load weights from an empty cache. " +
 		"Re-download the weights: `huggingface-cli download $(cat ~/.sirsi/gemma-model.conf)`, " +
 		"then run `sirsi gemma serve` to reload."
-	if _, sendErr := f.Send("horus", "owner", weightsAbsentTitle, "decision", body); sendErr != nil {
+	if _, sendErr := f.Send("horus", "owner", weightsAbsentTitle, "decision", body+gemmaHostLine()); sendErr != nil {
 		fmt.Fprintf(os.Stderr, "gemma-liveness: route weights-absent: %v\n", sendErr)
 	}
 }
