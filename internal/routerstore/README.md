@@ -73,7 +73,22 @@ predicate matching the complete observed row and exact agent; missing or changed
 existing lifecycle, host and token-scope gates still apply. Remote calls use a
 versioned argument: a service without this restriction rejects the call, so a
 new waker requires an upgraded service. This is not a proof of child-consumer
-scope, same-agent process identity, or deployed mixed-version compatibility.
+scope or deployed mixed-version compatibility. Injected native mutations
+require a matching PID and start signature, and matching machine ID when the
+binding has one. Missing PID/start fails closed; a missing machine ID on the
+binding remains unverified. The binding must itself come from a trusted runtime
+registration; matching stored strings are not independent OS identity proof.
+
+The store imposes no dedicated thread-payload size limit. Direct service calls
+have a 64 MiB request-body ceiling; spool request bodies have a 4 MiB ceiling,
+and remote response reading is capped at 64 MiB. These are envelope limits,
+not payload limits. V2 sends the new and observed payloads, so an already
+readable large row can exceed a transport request ceiling; the spool boundary
+control demonstrates this unresolved availability regression. The v2 candidate
+is not ready for rollout until a compatible bounded representation is reviewed.
+Unknown top-level fields are retained when unrelated fields change. Unknown
+nested fields within an intentionally replaced field are outside current tests
+and may be lost.
 
 ## Tests
 

@@ -68,6 +68,14 @@ func (b wakeLaneBinding) loadOne(_ string, id string) (*ThreadRegistry, error) {
 	if id == "" || b.thread.AgentID == "" || id != b.thread.ThreadID || record.ThreadID != id || record.Agent != b.thread.AgentID || payload.ThreadID != id || payload.AgentID != b.thread.AgentID {
 		return nil, fmt.Errorf("injected wake thread identity mismatch for %q", id)
 	}
+	// An injected binding must name the registered native generation. A bare
+	// PID or absent start signature is ambiguous and cannot authorize writes.
+	if b.thread.PID <= 0 || b.thread.StartTime == "" || payload.PID != b.thread.PID || payload.StartTime != b.thread.StartTime {
+		return nil, fmt.Errorf("injected wake thread runtime mismatch or incomplete identity for %q: %w", id, ErrHeartbeatThreadUnavailable)
+	}
+	if b.thread.MachineID != "" && payload.MachineID != b.thread.MachineID {
+		return nil, fmt.Errorf("injected wake thread machine identity mismatch for %q: %w", id, ErrHeartbeatThreadUnavailable)
+	}
 	return reg, nil
 }
 
