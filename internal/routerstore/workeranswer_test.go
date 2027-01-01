@@ -146,7 +146,7 @@ func TestHorusSupervisorRetiresOnlyItsOwnAlerts(t *testing.T) {
 	}
 	const alert = "Lane needs you: lane-b cannot be reached automatically"
 
-	for _, title := range []string{alert, "Lanes need you: multiple lanes cannot be reached automatically"} {
+	for _, title := range []string{alert, "Lanes need you: multiple lanes cannot be reached automatically", GemmaRestoreFailTitle, GemmaWeightsAbsentTitle} {
 		if err := client(horusSupervisorAgent, "thr-horus").CloseItem(send("horus", "owner", title), "cleared"); err != nil {
 			t.Errorf("Horus retiring its own alert %q: %v", title, err)
 		}

@@ -391,3 +391,43 @@ func TestGemmaLiveness_PostRestoreStillWedgedRoutesToUser(t *testing.T) {
 		t.Error("post-restore wedge did not route an item to the owner via dispatch")
 	}
 }
+
+// A healthy broker retires Horus's own notices about this machine only; another
+// machine's notice and anything someone else wrote stay open.
+func TestGemmaLiveness_HealthyRetiresOwnNotices(t *testing.T) {
+	root := t.TempDir()
+	writeGemmaRouteRegistry(t, root)
+	t.Setenv("SIRSI_ROUTER_DB", filepath.Join(t.TempDir(), "router.db"))
+	f, err := dispatch.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	send := func(from, title, body string) {
+		t.Helper()
+		if _, err := f.Store().Send(from, "owner", title, "decision", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("horus", restoreFailTitle, "cleared"+gemmaHostLine())
+	send("horus", weightsAbsentTitle, "other machine\n\nHost: elsewhere")
+	send("claude-pantheon", restoreFailTitle, "a person wrote this"+gemmaHostLine())
+	send("horus", "Decide something", "not a gemma notice"+gemmaHostLine())
+
+	open := func() int {
+		t.Helper()
+		items, err := f.Inbox("owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	installGemmaFakes(t, liveness.GemmaBusy)
+	if err := RunGemmaLivenessDuty(root, ""); err != nil || open() != 4 {
+		t.Fatalf("busy must retire nothing: err=%v open=%d", err, open())
+	}
+	installGemmaFakes(t, liveness.GemmaHealthy)
+	if err := RunGemmaLivenessDuty(root, ""); err != nil || open() != 3 {
+		t.Fatalf("healthy must retire exactly its own notice: err=%v open=%d", err, open())
+	}
+}
