@@ -201,9 +201,9 @@ func makeReleaseContractFixture(t *testing.T, broken bool) string {
 	// publishes those digest-bound bytes from a hosted Linux job, which hashes
 	// the public DMG and re-verifies the exact bytes from source itself.
 	pinned := map[string]string{
-		// Candidate syntax/minimum is checked here; update_app_darwin.go
-		// independently checks direction against the observed installation.
-		"cmd/sirsi/update.go":            "52656a99fa32c3941c0f49c43620d8dc7bfbc45174511bbe014acd5f2a43a640",
+		// The read-only JSON check was reviewed separately from the unchanged
+		// app installer handoff; update_app_darwin.go still checks direction.
+		"cmd/sirsi/update.go":            "ce2f7eab85085a62de4298fbfe00e5d1f6f504fc856797da8e1d547c0110b1d5",
 		"cmd/sirsi/update_app_darwin.go": "9f511e04df804f3433e99d0404d8ed606d2d1f9f82f6fbb9d5910fd799f44a4e",
 		// macOS 13 CLI target and final executable payload verification.
 		"scripts/build-dmg.sh":                 "9fa780518224e552b605027764ec1fc3108e2dbdb1c4f21bf4c1fbe288ac1ded",

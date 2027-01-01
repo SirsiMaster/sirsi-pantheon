@@ -44,6 +44,23 @@ automatically.`,
 }
 
 const appUpdateReconciliationSchema = "sirsi.maat.app-update-reconciliation.v1"
+const updateCheckSchema = "sirsi.update.check.v1"
+
+// updateCheckReport is the read-only check result; it is not an install or
+// signature receipt. A missing complete release leaves availability unknown.
+type updateCheckReport struct {
+	Schema           string             `json:"schema"`
+	State            string             `json:"state"`
+	CurrentVersion   string             `json:"current_version"`
+	LatestVersion    string             `json:"latest_version,omitempty"`
+	UpdateAvailable  *bool              `json:"update_available,omitempty"`
+	VersionSupported *bool              `json:"version_supported,omitempty"`
+	ReleaseScope     string             `json:"release_scope"`
+	AdvisoryStatus   string             `json:"advisory_status"`
+	ReleaseURL       string             `json:"release_url,omitempty"`
+	DownloadURL      string             `json:"download_url,omitempty"`
+	Advisories       []updater.Advisory `json:"advisories,omitempty"`
+}
 
 type appUpdateReconciliationReport struct {
 	Schema         string                     `json:"schema"`
@@ -110,11 +127,33 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	res := c.Check(version)
 	if res.Error != nil {
 		if errors.Is(res.Error, updater.ErrNoCompleteCommercialRelease) {
-			fmt.Println("  𓁢 No complete commercial Pantheon update is published yet; your installed version remains active.")
+			if JsonOutput && !updateInstallCLI && !updateInstallApp {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(updateCheckReport{Schema: updateCheckSchema, State: "no_eligible_release_in_response", CurrentVersion: res.CurrentVersion, ReleaseScope: "recent_releases_response", AdvisoryStatus: res.AdvisoryStatus})
+			}
+			fmt.Println("  𓁢 No eligible commercial Pantheon update was found in the recent release response; your installed version remains active.")
 			fmt.Println("     Recovery: recheck later. A usable update requires the matching signed Pantheon DMG and PKG pair.")
 			return nil
 		}
 		return fmt.Errorf("update check failed: %w", res.Error)
+	}
+	if JsonOutput && !updateInstallCLI && !updateInstallApp {
+		state := "comparison_unavailable"
+		var available *bool
+		if res.ComparisonKnown {
+			state = "not_newer"
+			if res.UpdateAvailable {
+				state = "available"
+			}
+			available = &res.UpdateAvailable
+		}
+		supported := updater.ValidateUpdateCandidate(res.LatestVersion) == nil
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(updateCheckReport{
+			Schema: updateCheckSchema, State: state, CurrentVersion: res.CurrentVersion,
+			LatestVersion: res.LatestVersion, UpdateAvailable: available,
+			VersionSupported: &supported,
+			ReleaseScope:     "recent_releases_response", AdvisoryStatus: res.AdvisoryStatus,
+			ReleaseURL: res.ReleaseURL, DownloadURL: res.DownloadURL, Advisories: res.Advisories,
+		})
 	}
 	if notice := updater.FormatAdvisories(res.Advisories); notice != "" {
 		fmt.Print(notice)
@@ -125,8 +164,10 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		if res.UpdateAvailable {
 			fmt.Print(updater.FormatUpdateNotice(res))
 			fmt.Println("     Install:  sirsi update --app   (unified CLI + menubar app, notarized)")
-		} else {
+		} else if res.ComparisonKnown {
 			fmt.Printf("  𓁢 sirsi %s is current (latest release: %s)\n", res.CurrentVersion, res.LatestVersion)
+		} else {
+			fmt.Printf("  𓁢 Cannot compare sirsi %s with release %s; the installed version remains active.\n", res.CurrentVersion, res.LatestVersion)
 		}
 		return nil
 	}

@@ -7,17 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// ErrNoCompleteCommercialRelease means GitHub returned release records but none
-// carries the exact unified Pantheon DMG and PKG pair. Callers can keep the
-// installed product active and offer a recheck instead of treating a bare tag
-// as an update or a fatal product failure.
-var ErrNoCompleteCommercialRelease = errors.New("no complete commercial release available")
+// ErrNoCompleteCommercialRelease means the fetched release records contain no
+// valid-version release with the exact unified Pantheon DMG and PKG pair.
+// It does not describe release records outside that response.
+var ErrNoCompleteCommercialRelease = errors.New("no eligible commercial release in response")
 
 const (
 	// GitHubReleasesAPI is the endpoint for listing all releases.
@@ -68,9 +68,11 @@ type UpdateResult struct {
 	CurrentVersion  string
 	LatestVersion   string
 	UpdateAvailable bool
+	ComparisonKnown bool
 	ReleaseURL      string
 	DownloadURL     string // Platform-specific binary URL
 	Advisories      []Advisory
+	AdvisoryStatus  string // checked, unavailable, or not_checked
 	Error           error
 }
 
@@ -98,6 +100,7 @@ func Check(currentVersion string) *UpdateResult {
 func (c *Client) Check(currentVersion string) *UpdateResult {
 	result := &UpdateResult{
 		CurrentVersion: currentVersion,
+		AdvisoryStatus: "not_checked",
 	}
 
 	// Fetch all releases and find the newest one
@@ -111,8 +114,9 @@ func (c *Client) Check(currentVersion string) *UpdateResult {
 	result.ReleaseURL = release.HTMLURL
 
 	// Only signal update if the remote version is actually newer
-	if currentVersion != "dev" && compareVersions(result.LatestVersion, currentVersion) > 0 {
-		result.UpdateAvailable = true
+	if normalized, ok := comparableVersion(currentVersion); ok {
+		result.ComparisonKnown = true
+		result.UpdateAvailable = compareVersions(result.LatestVersion, normalized) > 0
 	}
 
 	// A commercial Pantheon update is one unified macOS payload. The release
@@ -122,8 +126,13 @@ func (c *Client) Check(currentVersion string) *UpdateResult {
 	}
 
 	// Check advisories
-	advisories, _ := c.fetchAdvisories(currentVersion)
+	advisories, advisoryErr := c.fetchAdvisories(currentVersion)
 	result.Advisories = advisories
+	if advisoryErr != nil {
+		result.AdvisoryStatus = "unavailable"
+	} else {
+		result.AdvisoryStatus = "checked"
+	}
 
 	return result
 }
@@ -156,7 +165,7 @@ func (c *Client) fetchNewestRelease() (*Release, error) {
 	var best *Release
 	for i := range releases {
 		r := &releases[i]
-		if !IsCompleteCommercialRelease(r) {
+		if _, ok := comparableVersion(r.TagName); !ok || !IsCompleteCommercialRelease(r) {
 			continue
 		}
 		if best == nil {
@@ -170,7 +179,7 @@ func (c *Client) fetchNewestRelease() (*Release, error) {
 		}
 	}
 	if best == nil {
-		return nil, fmt.Errorf("%w: a release requires the exact tag-bound Pantheon DMG and PKG pair", ErrNoCompleteCommercialRelease)
+		return nil, fmt.Errorf("%w: a release requires a valid version and the exact tag-bound Pantheon DMG and PKG pair", ErrNoCompleteCommercialRelease)
 	}
 
 	return best, nil
@@ -185,23 +194,39 @@ func (c *Client) fetchAdvisories(currentVersion string) ([]Advisory, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, nil // No advisories file = no advisories
+		return nil, fmt.Errorf("advisories returned HTTP %d", resp.StatusCode)
 	}
 
-	var file AdvisoryFile
-	if err := json.NewDecoder(resp.Body).Decode(&file); err != nil {
+	var file struct {
+		Advisories json.RawMessage `json:"advisories"`
+	}
+	decoder := json.NewDecoder(resp.Body)
+	if err := decoder.Decode(&file); err != nil {
 		return nil, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("advisories response contains trailing data")
+	}
+	if len(file.Advisories) == 0 || string(file.Advisories) == "null" {
+		return nil, errors.New("advisories list missing")
+	}
+	var list []Advisory
+	if err := json.Unmarshal(file.Advisories, &list); err != nil {
+		return nil, fmt.Errorf("decode advisories list: %w", err)
 	}
 
 	// Filter advisories that affect the current version
 	var relevant []Advisory
-	for _, a := range file.Advisories {
+	for _, a := range list {
 		if len(a.Affects) == 0 {
 			relevant = append(relevant, a) // Affects all versions
 			continue
 		}
 		for _, v := range a.Affects {
-			if v == currentVersion || v == "*" {
+			current, currentOK := comparableVersion(currentVersion)
+			affected, affectedOK := comparableVersion(v)
+			if v == currentVersion || v == "*" || (currentOK && affectedOK && current == affected) {
 				relevant = append(relevant, a)
 				break
 			}
@@ -209,6 +234,41 @@ func (c *Client) fetchAdvisories(currentVersion string) ([]Advisory, error) {
 	}
 
 	return relevant, nil
+}
+
+// comparableVersion rejects malformed or overflowing versions before any
+// numeric comparison. A leading v is the normal build/tag spelling.
+func comparableVersion(raw string) (string, bool) {
+	v := strings.TrimPrefix(raw, "v")
+	if !updateVersionPattern.MatchString(v) {
+		return "", false
+	}
+	core := strings.SplitN(v, "-", 2)[0]
+	for _, part := range strings.Split(core, ".") {
+		if _, err := strconv.Atoi(part); err != nil {
+			return "", false
+		}
+	}
+	if i := strings.IndexByte(v, '-'); i >= 0 {
+		for _, part := range strings.Split(v[i+1:], ".") {
+			if part == "" || (numericIdentifier(part) && len(part) > 1 && part[0] == '0') {
+				return "", false
+			}
+		}
+	}
+	return v, true
+}
+
+func numericIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // FormatUpdateNotice returns a styled string for CLI display.
@@ -286,21 +346,31 @@ func compareVersions(a, b string) int {
 		return -1 // b is stable, a is pre-release
 	}
 
-	// Both have pre-release — compare them.
-	// We handle common tags: alpha < beta < rc
-	tags := map[string]int{"alpha": 1, "beta": 2, "rc": 3}
-	av := tags[strings.ToLower(aPre)]
-	bv := tags[strings.ToLower(bPre)]
-
-	if av != bv {
-		return av - bv
+	// SemVer compares dot-separated prerelease identifiers one by one;
+	// numeric identifiers sort numerically and before nonnumeric identifiers.
+	aIDs, bIDs := strings.Split(aPre, "."), strings.Split(bPre, ".")
+	for i := 0; i < len(aIDs) && i < len(bIDs); i++ {
+		av, bv := aIDs[i], bIDs[i]
+		an, bn := numericIdentifier(av), numericIdentifier(bv)
+		if an && bn && len(av) != len(bv) {
+			return len(av) - len(bv)
+		}
+		if an != bn {
+			if an {
+				return -1
+			}
+			return 1
+		}
+		if cmp := strings.Compare(av, bv); cmp != 0 {
+			return cmp
+		}
 	}
-
-	return strings.Compare(aPre, bPre)
+	return len(aIDs) - len(bIDs)
 }
 
 // parseVersion splits "0.4.0-alpha" into ([0, 4, 0], "alpha").
 func parseVersion(v string) ([]int, string) {
+	v = strings.TrimPrefix(v, "v")
 	preRelease := ""
 	if idx := strings.IndexByte(v, '-'); idx != -1 {
 		preRelease = v[idx+1:]
