@@ -1,16 +1,33 @@
 #!/usr/bin/env bash
-# release-train.sh <version> [--deploy-service] [--dry-run]
+# release-train.sh <version> [--deploy-service] [--dry-run] [--stage NAME]
 # One verb for the release: prepare the changelog PR, wait for its single CI run,
 # merge, optionally deploy the router service (before clients ship a new Store
 # method), tag, wait for the publish, upgrade both Macs. Existing controllers
 # adopt the changed image only at their safe consumer boundary; never kill them.
 # Every gate is a hard stop (nothing proceeds on a failed, missing or stale result) and
 # the M1 cask CLI must report the expected identity. The M5 is best-effort.
+#
+# --stage runs one step and exits, for callers with a per-command time limit:
+#   prepare, pr-ci, merge, main-ci, deploy (needs --deploy-service), tag, publish, cask
+# Every stage re-derives the earlier ones from git, GitHub and Cloud Run, writes only
+# its own step, and is safe to re-run. Exit 75 = not yet (still waiting, or a read
+# failed): run the same stage again. Run all stages from the same checkout, and pass
+# --deploy-service to the deploy and tag stages of a release that deploys.
+# Unlike the full train, a failure after the deploy stage does not roll the service back.
 set -uo pipefail
 VERSION="${1:-}"; shift || true
-DEPLOY=0; DRY=0
-for a in "$@"; do case "$a" in --deploy-service) DEPLOY=1;; --dry-run) DRY=1;; esac; done
-[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "usage: $0 <x.y.z> [--deploy-service] [--dry-run]"; exit 2; }
+DEPLOY=0; DRY=0; STAGE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --deploy-service) DEPLOY=1 ;;
+    --dry-run) DRY=1 ;;
+    --stage) STAGE="${2:-missing}"; shift ;;
+  esac
+  shift
+done
+case "$STAGE" in ""|prepare|pr-ci|merge|main-ci|deploy|tag|publish|cask) ;; *) echo "unknown stage: $STAGE"; exit 2 ;; esac
+[ "$STAGE" != deploy ] || [ "$DEPLOY" = 1 ] || { echo "stage deploy needs --deploy-service"; exit 2; }
+[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "usage: $0 <x.y.z> [--deploy-service] [--dry-run] [--stage NAME]"; exit 2; }
 ROOT="$(git rev-parse --show-toplevel)"; B="release/${VERSION}"
 step() { echo "== $*"; }
 run()  { if [ "$DRY" = 1 ]; then echo "   (dry-run) $*"; else eval "$@"; fi; }
@@ -37,12 +54,45 @@ rollback_failed_release() {
   exit "$rc"
 }
 trap rollback_failed_release EXIT
+stage_done() { RELEASE_SUCCEEDED=1; echo "stage $STAGE: done for v$VERSION"; exit 0; }
+# Every wait below sleeps between looks. A stage takes one look: the first sleep ends it.
+if [ -n "$STAGE" ]; then
+  sleep() { echo "NOT YET: stage $STAGE for v$VERSION is still waiting (or a read failed); run it again"; exit 75; }
+fi
 
 step "plan"; echo "   prepare $VERSION on $B; CI; merge; deploy-service=$DEPLOY; tag v$VERSION; publish; attempt cask on M1+M5; audit adoption separately"
+[ -z "$STAGE" ] || echo "   only stage $STAGE"
 [ "$DRY" = 1 ] && { echo "dry-run complete"; exit 0; }
 
 cd "$ROOT" || die "no repo"
 git fetch -q origin main || die "fetch main failed"
+PR_NUMBER=""; PR_STATE=OPEN; TAG_DONE=0; TAG_REFS=""
+if [ -n "$STAGE" ]; then
+  found="$(gh pr list --head "$B" --state all --json number,state,headRefOid,baseRefName,isCrossRepository --jq '[.[]|select((.isCrossRepository|not) and .baseRefName=="main" and .state!="CLOSED")]|if length>1 then error("ambiguous") else .[]|"\(.number) \(.state) \(.headRefOid)" end')" || die "cannot read the release PR"
+  if [ -n "$found" ]; then
+    [ "$STAGE" != prepare ] || stage_done
+    read -r PR_NUMBER PR_STATE REVIEWED_HEAD <<< "$found"
+    # The head comes from GitHub, not from this process: accept only a release-notes commit on main.
+    git fetch -q origin "pull/$PR_NUMBER/head" || die "cannot fetch the release PR head"
+    PREP_BASE="$(git rev-parse "$REVIEWED_HEAD^")" || die "cannot identify release base"
+    [ "$(git rev-list --parents -n 1 "$REVIEWED_HEAD" | wc -w | tr -d ' ')" = 2 ] &&
+      [ "$(git log -1 --format=%s "$REVIEWED_HEAD")" = "release: prepare Pantheon v$VERSION" ] &&
+      git merge-base --is-ancestor "$PREP_BASE" origin/main || die "release PR head is not one release commit on main"
+    changed="$(git diff --name-only --no-renames "$PREP_BASE" "$REVIEWED_HEAD")" || die "cannot read the release commit"
+    ! printf '%s\n' "$changed" | grep -qvE '^(changelog\.d/.+\.md|VERSION|CHANGELOG\.md|docs/stacklab/pantheon-pt/canon/CHANGELOG\.md)$' || die "release commit changes more than release notes"
+    for source in scripts/release-train.sh scripts/release-train-qualify.py scripts/release-gh-observe.py; do
+      git show "$PREP_BASE:$source" | cmp - "$ROOT/$source" >/dev/null || die "release control $source differs from the release base"
+    done
+    REVIEWED_TREE="$(git rev-parse "$REVIEWED_HEAD^{tree}")" || die "cannot identify reviewed tree"
+    QUALIFIER="$(git show "$REVIEWED_HEAD:scripts/release-train-qualify.py")" || die "cannot load reviewed release qualifier"
+    GH_OBSERVER="$(git show "$REVIEWED_HEAD:scripts/release-gh-observe.py")" || die "cannot load reviewed release observer"
+    TAG_REFS="$(git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}")" || die "could not verify whether remote tag v$VERSION exists"
+    [ -z "$TAG_REFS" ] || TAG_DONE=1
+  else
+    [ "$STAGE" = prepare ] || die "stage prepare is not done for v$VERSION: no release PR"
+  fi
+fi
+if [ -z "$PR_NUMBER" ]; then
 # A developer checkout can legitimately retain divergent historical local tags.
 # The release decision is about this exact target name at the publishing
 # authority, not whether every old local tag can be force-updated by fetch.
@@ -90,7 +140,9 @@ QUALIFIER="$(git show "$REVIEWED_HEAD:scripts/release-train-qualify.py")" || die
 GH_OBSERVER="$(git show "$REVIEWED_HEAD:scripts/release-gh-observe.py")" || die "cannot load reviewed release observer"
 gh pr create --base main --head "$B" --title "release: prepare Pantheon v$VERSION" --body "Release prep (changelog, VERSION, canon)." >/dev/null || die "pr create failed"
 PR_NUMBER="$(gh pr view "$B" --json number -q .number)" || die "cannot identify release PR"
+[ "$STAGE" != prepare ] || stage_done
 sleep 15
+fi
 checks_passed=0
 # Waits only, never writes: a failed READ means "not observed yet". 6 failed
 # rounds in a row (about a minute) stop the train with that read's message.
@@ -110,6 +162,8 @@ attempt_jobs() {
   done
   printf ']'
 }
+if [ "${PR_STATE:-}" != MERGED ]; then
+[ -z "${STAGE:-}" ] || [ "$STAGE" = pr-ci ] || [ "$STAGE" = merge ] || die "stage merge is not done for v$VERSION"
 for _ in $(seq 1 180); do
   workflows="$(gh api --paginate --slurp "repos/{owner}/{repo}/actions/runs?head_sha=$REVIEWED_HEAD&event=pull_request&per_page=100")" || { read_retry "cannot read exact-commit workflow runs"; continue; }
   selection_state=0
@@ -131,15 +185,19 @@ for _ in $(seq 1 180); do
   sleep 10
 done
 [ "$checks_passed" = 1 ] || die "release PR checks did not complete before the wait limit"
+[ "${STAGE:-}" != pr-ci ] || stage_done
 [ "$(gh pr view "$B" --json headRefOid -q .headRefOid)" = "$REVIEWED_HEAD" ] || die "release PR head changed after checks"
 [ "$(gh pr view "$B" --json mergeStateStatus -q .mergeStateStatus)" = CLEAN ] || die "GitHub does not report the release PR clean for merge"
 gh pr merge "$B" --squash --match-head-commit "$REVIEWED_HEAD" >/dev/null || die "merge failed"
+fi
+[ "${STAGE:-}" != pr-ci ] || stage_done
 [ "$(gh pr view "$B" --json state -q .state)" = MERGED ] || die "not merged"
 MERGED_SHA="$(gh pr view "$B" --json mergeCommit -q .mergeCommit.oid)" || die "cannot read merge commit"
 git fetch -q origin main || die "fetch merged main failed"
 git merge-base --is-ancestor "$MERGED_SHA" origin/main || die "release merge is not on main"
 MERGED_TREE="$(git rev-parse "$MERGED_SHA^{tree}")" || die "cannot identify merge tree"
 /usr/bin/python3 -I -B -c "$QUALIFIER" binding "$REVIEWED_TREE" "$MERGED_TREE" "$MERGED_SHA" || die "merged source differs from reviewed release tree"
+[ "${STAGE:-}" != merge ] || stage_done
 # Qualify the actual immutable merge as well as the PR head. A PR's check runs
 # may have executed against a synthetic merge, not the eventual pushed commit.
 merge_checks_passed=0
@@ -164,14 +222,26 @@ for _ in $(seq 1 180); do
 done
 [ "$merge_checks_passed" = 1 ] || die "merge checks did not complete before the wait limit"
 # The M1 release job reads only its own module cache and never holds private-SDK credentials; prime it before anything is deployed or tagged.
-[ "$(/usr/sbin/sysctl -n hw.model)" != MacBookPro18,1 ] || bash "$ROOT/scripts/release-prime-modcache.sh" "$MERGED_SHA" || die "release module cache is not primed; the M1 release job would fail after burning the version"
+[ "${TAG_DONE:-0}" = 1 ] || [ "$(/usr/sbin/sysctl -n hw.model)" != MacBookPro18,1 ] || bash "$ROOT/scripts/release-prime-modcache.sh" "$MERGED_SHA" || die "release module cache is not primed; the M1 release job would fail after burning the version"
+[ "${STAGE:-}" != main-ci ] || stage_done
+# A staged deploy labels the service with the merge commit; that label on the serving revision is the proof.
+if [ -n "${STAGE:-}" ] && [ "$DEPLOY" = 1 ]; then
+  if [ "$STAGE" = deploy ] || [ "$TAG_DONE" = 0 ]; then
+    SERVING="$(bash "$ROOT/scripts/router-service/traffic-target.sh" --region=us-central1 --project=sirsi-nexus-live)" || die "cannot read the serving revision"
+    LABEL="$(gcloud run revisions describe "$SERVING" --region us-central1 --project sirsi-nexus-live --format="value(metadata.labels.release-sha)")" || die "cannot read the serving revision label"
+    if [ "$LABEL" = "$MERGED_SHA" ]; then DEPLOY=0
+    else [ "$STAGE" = deploy ] && [ "$TAG_DONE" = 0 ] || die "stage deploy is not done for v$VERSION"
+    fi
+  else DEPLOY=0
+  fi
+fi
 if [ "$DEPLOY" = 1 ]; then
   # Built locally and staged by stage.sh (no-traffic revision, health check, then 100%): Cloud Build cannot
   # compile cmd/sirsi, which imports a private module. stage.sh reports the revision that served before.
   D="$(mktemp -d)/deploy"; git worktree add -q --detach "$D" "$MERGED_SHA" || die "deploy worktree"
   RP="--region us-central1 --project sirsi-nexus-live"
   SOUT="$(mktemp)"
-  if ! (cd "$D" && VERSION="$VERSION" REQUIRE_PREVIOUS=1 bash scripts/router-service/stage.sh) | tee "$SOUT"; then
+  if ! (cd "$D" && VERSION="$VERSION" REQUIRE_PREVIOUS=1 bash scripts/router-service/stage.sh ${STAGE:+--update-labels release-sha=$MERGED_SHA}) | tee "$SOUT"; then
     # stage.sh prints PREV/NEW before attempting any traffic update, so a failed
     # rollback can be retried safely by this EXIT trap using fresh ownership readback.
     DEPLOYED_REV="$(sed -n 's/^NEW=//p' "$SOUT")"
@@ -189,6 +259,9 @@ if [ "$DEPLOY" = 1 ]; then
   # so the service can bind this receipt to the authenticated publisher session.
   sirsi router send --from sirsi-software-admin --to claude-home --type decision --title "Router service deploy receipt: $REV (v$VERSION)" --instructions @"$RCPT" >/dev/null || die "deploy receipt not recorded"
 fi
+[ "$STAGE" != deploy ] || stage_done
+if [ "$TAG_DONE" = 0 ]; then
+[ -z "$STAGE" ] || [ "$STAGE" = tag ] || die "stage tag is not done for v$VERSION"
 git tag -a "v$VERSION" "$MERGED_SHA" -m "v$VERSION" || die "tag creation failed"
 # Start in an uncertain state before the network write. An interrupt or shell
 # failure after the server accepts the tag but before its response cannot trigger
@@ -208,8 +281,12 @@ if ! git push -q origin "v$VERSION"; then
     *) RELEASE_PUBLICATION_UNKNOWN=1; die "tag push failed and remote publication state is conflicting or unknown; automatic service rollback suppressed" ;;
   esac
 fi
+else
+  [ "$(printf '%s\n' "$TAG_REFS" | awk -v r="refs/tags/v$VERSION^{}" '$2==r{print $1}')" = "$MERGED_SHA" ] || die "tag v$VERSION exists but is not the release merge"
+fi
 RELEASE_PUBLISHED=1
 RELEASE_PUBLICATION_UNKNOWN=0
+[ "$STAGE" != tag ] || stage_done
 # The signal handler uses the marker and, for cask work, a pre-opened
 # nonblocking private control FIFO. It never signals a numeric PID.
 OBS_CANCEL=""; OBS_CANCELLED=0; OBS_SIGNAL_COUNT=0; OBS_MARKER_FAILED=0; OBS_MARKER_ATTEMPTED=0
@@ -301,6 +378,7 @@ for _ in $(seq 1 1440); do
 done
 [ "$release_complete" = 1 ] || die "release run $RID did not complete within the wait limit; reconcile the existing tag and run before retrying"
 [ "$OBS_CANCELLED" = 0 ] || die "release observation interrupted; reconcile the existing tag and run before retrying"
+[ "${STAGE:-}" != publish ] || stage_done
 # BEGIN RELEASE CASK OBSERVATION (also used by inert shell fixtures)
 # Materialize the reviewed adjacent pair into a private evidence directory.
 # Retain it after any attempt; recheck both files before each invocation.
