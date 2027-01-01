@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -96,7 +97,10 @@ func TestRetireCommandPreviewsByDefaultAndRecordsWhatItDid(t *testing.T) {
 			func(context.Context, string) (string, error) { authorized++; return "owner", nil },
 			func(string) (setup.ServiceRetirer, error) {
 				return setup.ServiceRetirer{LaunchAgents: root, Evidence: filepath.Join(root, "kept"), UID: 501,
-					Launchctl: func(a ...string) ([]byte, error) { calls = append(calls, a[0]); return nil, nil }}, nil
+					Launchctl: func(a ...string) ([]byte, error) {
+						calls = append(calls, a[0])
+						return nil, exec.Command("/bin/sh", "-c", "exit 113").Run() // job not loaded
+					}}, nil
 			},
 			func(r maat.DiagnosticRepair) error { records = append(records, r); return nil })
 		c.SetArgs(args)
