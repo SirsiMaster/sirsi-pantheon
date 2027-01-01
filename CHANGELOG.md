@@ -6,6 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.24.241] — 2027-01-01
+
+- The router now closes its own dead-letter, saturated, throttled and breaker notices once the condition has cleared, checked after each send. Unknown conditions and items written by anyone else are left open; a recurrence reopens the notice.
+
+- `sirsi router claim <id>` leases an item before it is worked: a leased item leaves `router pull` and a second claim is refused. `--renew <token>` extends the lease, and `router close` and `router respond` take `--lease <token>`. Without it, both refuse a leased item before anything is written or sent.
+
+  Refs: docs/ADR-035-RUNAWAY-PROOF-EXECUTION.md
+
+- **The release train can run one stage at a time** (`release-train.sh <version> --stage NAME`): prepare, pr-ci,
+  merge, main-ci, deploy, tag, publish, cask. Each stage re-checks the earlier ones from git, GitHub and Cloud Run,
+  refuses if they are not done, and is safe to re-run. A wait takes one look and exits 75 ("not yet"). Without
+  `--stage` the train behaves as before. A staged deploy labels the service `release-sha`, and a failure after the
+  deploy stage does not roll the service back.
+
+- The remote router store no longer reloads a cached session the service has rejected. When the cache directory is not writable the file could not be removed, so every later command failed; the client now mints a new session.
+
+  Refs: docs/ADR-062-ROUTER-SERVICE-RA-CONCURRENCY.md
+
 ## [0.24.240] — 2026-12-30
 
 - **Console: a Summary view** (`#summary`) that can be shown to outsiders. It shows total jobs, jobs done, jobs in progress, the "needs you" count, top workers by finished jobs and jobs in progress per computer. Workers and computers carry made-up labels; no ids, hostnames, task text or error text are shown. Each lane in `/api/fabric` now carries `done`.
