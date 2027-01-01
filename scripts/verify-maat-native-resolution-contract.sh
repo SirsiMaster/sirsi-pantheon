@@ -63,6 +63,60 @@ require_code_count() {
   }
 }
 
+# These are structural checks, not a Swift parser. Match complete, adjacent
+# executable lines in each specific handoff, so another occurrence, a comment,
+# or an appended boolean bypass cannot satisfy the required consent fence.
+require_repair_consent_sequences() {
+  /usr/bin/awk '
+    function add(group, line) { seq[group, ++lengths[group]] = line }
+    function trim(line) { sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); return line }
+    function matchline(line, wanted) { return wanted == "@message" ? line ~ /^repairReviewMessage = "/ : line == wanted }
+    BEGIN {
+      add(1, ".sheet(isPresented: $reviewLivenessMemory, onDismiss: {")
+      add(1, "guard continueLivenessReview else { return }")
+      add(1, "continueLivenessReview = false")
+      add(1, "guard approved(repairArgs), livenessMemoryCurrent else {")
+      add(1, "@message"); add(1, "return"); add(1, "}"); add(1, "confirmFix = true")
+      add(2, ".sheet(isPresented: $confirmFix, onDismiss: {")
+      add(2, "guard executeReviewedFix else { return }")
+      add(2, "executeReviewedFix = false")
+      add(2, "guard approved(repairArgs), livenessMemoryCurrent else {")
+      add(2, "@message"); add(2, "return"); add(2, "}")
+      add(2, "guard let frozen = approval else { return }")
+      add(2, "presentedRepair = DiagnosticRepairPresentation(approval: frozen, route: .typed)")
+      add(3, "confirm: {")
+      add(3, "if approved(repairArgs), livenessMemoryCurrent { executeReviewedFix = true }")
+      add(3, "@else"); add(3, "confirmFix = false"); add(3, "})")
+      add(4, "let authorize: () -> Bool = {"); add(4, "switch presentation.route {"); add(4, "case .typed:")
+      add(4, "return approved(repairArgs, using: frozen) && livenessMemoryCurrent")
+      add(4, "case .legacy:")
+    }
+    {
+      line = trim($0)
+      if (block) { if (index(line, "*/")) block = 0; next }
+      if (index(line, "/*")) { if (!index(line, "*/")) block = 1; next }
+      if (line == "" || line ~ /^\/\//) next
+      for (g = 1; g <= 4; g++) {
+        wanted = seq[g, pos[g] + 1]
+        matches = wanted == "@else" ? line ~ /^else \{ repairReviewMessage = "/ : matchline(line, wanted)
+        if (matches) {
+          pos[g]++
+          if (pos[g] == lengths[g]) { count[g]++; pos[g] = 0 }
+        } else {
+          pos[g] = (line == seq[g, 1]) ? 1 : 0
+        }
+      }
+    }
+    END {
+      for (g = 1; g <= 4; g++) if (count[g] != 1) {
+        print "native repair review approval handoff missing or ambiguous: consent sequence " g > "/dev/stderr"
+        failed = 1
+      }
+      exit failed
+    }
+  ' "$view"
+}
+
 # History moved out of the page literal into its shipped embedded module.
 # Bind every projection check to that actual module AND its host/serving path;
 # unrelated matching words elsewhere must not satisfy this contract.
@@ -175,15 +229,14 @@ for target in "$recipe" "$catalog"; do
 	}
 done
 
+require_repair_consent_sequences
 for needle in \
   '.sheet(isPresented: $confirmFix, onDismiss: {' \
-  'guard approved(repairArgs), livenessMemoryCurrent else {' \
   'guard let frozen = approval else { return }' \
   'presentedRepair = DiagnosticRepairPresentation(approval: frozen, route: .typed)' \
   'ActionReviewSheet(title:' \
   'var scope = actionReviewScope(arguments: frozen.args, directory: frozen.directory)' \
-  'scope: reviewScope ?? "No current reviewed command is available."' \
-  'if approved(repairArgs), livenessMemoryCurrent { executeReviewedFix = true }'; do
+  'scope: reviewScope ?? "No current reviewed command is available."'; do
   /usr/bin/grep -Fq "$needle" "$view" || {
     echo "native repair review approval handoff missing: $needle" >&2
     exit 1
@@ -206,7 +259,6 @@ for needle in \
   '.modifier(DiagnosticRepairResultSheet(item: $presentedRepair) { presentation in' \
   'let frozen = presentation.approval' \
   'case .typed:' \
-  'return approved(repairArgs, using: frozen) && livenessMemoryCurrent' \
   'case .legacy:' \
   'legacyNativeRepairArgs.map { approved($0, using: frozen) } ?? false' \
   'args: frozen.args' \
