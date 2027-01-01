@@ -21,9 +21,9 @@ func TestShippedRegistryAliasesResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shipped registry aliases invalid: %v", err)
 	}
-	for _, name := range []string{"rpa", "RPA"} {
-		if got := aliases[name]; got != "codex-sirsinexusapp" {
-			t.Fatalf("alias %q → %q, want codex-sirsinexusapp", name, got)
+	for _, name := range []string{"codex-sirsinexusapp", "rpa", "RPA"} {
+		if got := aliases[name]; got != "sirsi-software-admin" {
+			t.Fatalf("alias %q → %q, want sirsi-software-admin", name, got)
 		}
 	}
 	// Owner 2026-11-28: FinalWishes authority moved from codex-finalwishes to
