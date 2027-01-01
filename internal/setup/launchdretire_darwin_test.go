@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,7 @@ type fakeLaunchd struct {
 	stuck     bool   // bootout does not remove the job
 	afterStop func() // what a parent does once the job is gone
 	blind     bool   // print stops answering after bootout
+	path      string // the plist print says the job was loaded from
 }
 
 func (f *fakeLaunchd) run(args ...string) ([]byte, error) {
@@ -40,7 +42,11 @@ func (f *fakeLaunchd) run(args ...string) ([]byte, error) {
 		if !f.loaded {
 			return nil, exitErr(113)
 		}
-		return []byte("job = {\n\tpid = 4242\n}\n"), nil
+		out := "job = {\n\tpid = 4242\n"
+		if f.path != "" {
+			out += "\tpath = " + f.path + "\n"
+		}
+		return []byte(out + "}\n"), nil
 	case "bootout":
 		f.loaded = f.stuck
 		if f.blind {
@@ -230,6 +236,7 @@ func TestRetireLoadedWithoutPlist(t *testing.T) {
 	if err := os.Remove(plist); err != nil {
 		t.Fatal(err)
 	}
+	f.path = plist
 	preview, err := run(t, r, "", false)
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +264,33 @@ func TestRetireLoadedWithoutPlist(t *testing.T) {
 	}
 	if _, err := run(t, r, "", true); err == nil || !strings.Contains(err.Error(), "nothing to restore") {
 		t.Fatalf("restore: %v", err)
+	}
+}
+
+func TestRetireLoadedFromElsewhere(t *testing.T) {
+	r, f, plist := probe(t)
+	if err := os.Remove(plist); err != nil {
+		t.Fatal(err)
+	}
+	f.path = filepath.Join(filepath.Dir(r.LaunchAgents), "elsewhere.plist")
+	preview, err := run(t, r, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.path, []byte(probePlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range []string{"", preview.Binding} {
+		if _, err := run(t, r, binding, false); err == nil || !strings.Contains(err.Error(), "not proven gone") {
+			t.Fatalf("existing file: %v", err)
+		}
+	}
+	f.path = ""
+	if _, err := run(t, r, "", false); err == nil || !strings.Contains(err.Error(), "does not say") {
+		t.Fatalf("no path: %v", err)
+	}
+	if !f.loaded || exists(r.Evidence) || slices.Contains(f.calls, "bootout") {
+		t.Fatalf("acted: %v", f.calls)
 	}
 }
 

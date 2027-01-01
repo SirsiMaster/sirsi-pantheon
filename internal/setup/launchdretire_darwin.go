@@ -81,6 +81,23 @@ func (r ServiceRetirer) loaded(label string) (bool, int, error) {
 	return true, pid, nil
 }
 
+// loadedPlistGone passes only when launchd names the plist the job came from
+// and that file no longer exists.
+func (r ServiceRetirer) loadedPlistGone(label string) error {
+	out, err := r.Launchctl("print", r.target(label))
+	if err != nil {
+		return fmt.Errorf("retire service: cannot read where the job was loaded from: %w", err)
+	}
+	m := regexp.MustCompile(`(?m)^\tpath = (.+)$`).FindSubmatch(out)
+	if m == nil {
+		return errors.New("retire service: launchctl does not say where the job was loaded from; refusing")
+	}
+	if _, err := os.Stat(string(m[1])); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(fmt.Errorf("retire service: the job was loaded from %s, which is not proven gone; refusing", m[1]), err)
+	}
+	return nil
+}
+
 func (r ServiceRetirer) target(label string) string {
 	return "gui/" + strconv.Itoa(r.UID) + "/" + label
 }
@@ -171,6 +188,12 @@ func (r ServiceRetirer) planRetire(ctx context.Context, label, owner string) (Re
 			return rep, rec, err
 		}
 		rep.PlistSHA256, rep.Program, rep.State = rec.SHA256, rec.Program, rec.State
+		// Nothing saved: never stop a job whose plist may live somewhere else.
+		if rec.SHA256 == "" && rep.Loaded {
+			if err := r.loadedPlistGone(label); err != nil {
+				return rep, rec, err
+			}
+		}
 	} else {
 		data, sum, err := serviceArtifact(rep.Plist, true)
 		if err != nil {
