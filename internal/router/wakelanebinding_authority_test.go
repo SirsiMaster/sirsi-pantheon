@@ -2,6 +2,8 @@ package router
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -241,6 +243,182 @@ func TestInjectedWakeOtherMutationsUseOwnerFence(t *testing.T) {
 			after, err := store.GetThreadRecord("thread")
 			if err != nil || after.Agent != "other" || after.Status != "active" || after.LastSeenAt != recs[0].LastSeenAt {
 				t.Fatalf("changed row overwritten: %+v %v", after, err)
+			}
+		})
+	}
+}
+
+func TestInjectedHeartbeatPreservesConcurrentSameAgentPayload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "router.db")
+	store, err := routerstore.OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	testInjectedHeartbeatPreservesConcurrentSameAgentPayload(t, store)
+}
+
+// The configured PostgreSQL database must be disposable: like the established
+// routerstore fixture, this resets its router schema before the test.
+func TestInjectedHeartbeatPostgresPreservesConcurrentSameAgentPayload(t *testing.T) {
+	dsn := os.Getenv("SIRSI_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable SIRSI_TEST_PG_DSN")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, statement := range []string{routerstore.PostgresRolesSQL, `DROP SCHEMA IF EXISTS router CASCADE`, routerstore.PostgresSchemaSQL} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := routerstore.OpenPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	testInjectedHeartbeatPreservesConcurrentSameAgentPayload(t, store)
+}
+
+func testInjectedHeartbeatPreservesConcurrentSameAgentPayload(t *testing.T, store routerstore.Store) {
+	t.Helper()
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv(routerstore.EnvUseMachineIDHost, "")
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := Thread{AgentID: "lane", ThreadID: "thread", Host: host, Status: ThreadStatusActive, LastSeenAt: time.Now().Add(-time.Minute).UTC()}
+	records, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{"thread": &thread}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertThreads(records); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	wrapped := &switchAgentBeforeCAS{Store: store, write: store.UpsertThreadCAS}
+	wrapped.beforeWrite = func() error {
+		calls++
+		if calls != 1 {
+			return nil
+		}
+		concurrent := thread
+		concurrent.AnswerRole = true
+		concurrent.LastSeenAt = time.Now().Add(-time.Second).UTC()
+		next, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{"thread": &concurrent}})
+		if err != nil {
+			return err
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(next[0].Payload, &payload); err != nil {
+			return err
+		}
+		payload["future_field"] = json.RawMessage(`{"retain":true}`)
+		next[0].Payload, err = json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		ok, err := store.UpsertThreadCAS(next[0])
+		if err == nil && !ok {
+			return fmt.Errorf("concurrent write lost fence")
+		}
+		return err
+	}
+	binding := wakeLaneBinding{thread: thread, store: wrapped}
+	_, err = binding.heartbeat(HeartbeatUpdate{})
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	after, err := loadThreadRegistryOneStore(store, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Threads["thread"].AnswerRole {
+		t.Fatalf("same-agent concurrent answer role lost (write calls=%d)", calls)
+	}
+	record, err := store.GetThreadRecord("thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(record.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if string(payload["future_field"]) != `{"retain":true}` {
+		t.Fatalf("concurrent unknown field lost: %s", payload["future_field"])
+	}
+	if calls < 2 {
+		t.Fatalf("heartbeat did not retry stale baseline (write calls=%d)", calls)
+	}
+}
+
+func TestInjectedWakeOtherMutationsRetryFreshPayload(t *testing.T) {
+	t.Setenv(routerstore.EnvCloudHost, "")
+	t.Setenv(routerstore.EnvUseMachineIDHost, "")
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		apply func(wakeLaneBinding) error
+		check func(*Thread) bool
+	}{
+		{"close", func(b wakeLaneBinding) error { _, err := b.closeThread(); return err }, func(th *Thread) bool { return th.Status == ThreadStatusClosed && th.AnswerRole }},
+		{"consumer", func(b wakeLaneBinding) error { return b.setConsumerCapable(true) }, func(th *Thread) bool { return th.ConsumerCapable && th.AnswerRole }},
+		{"answer-role", func(b wakeLaneBinding) error { return b.setAnswerRole(true) }, func(th *Thread) bool { return th.ConsumerCapable && th.AnswerRole }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := routerstore.OpenPath(filepath.Join(t.TempDir(), "router.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			th := Thread{AgentID: "lane", ThreadID: "thread", Host: host, Status: ThreadStatusActive, LastSeenAt: time.Now().Add(-time.Minute).UTC()}
+			recs, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{"thread": &th}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertThreads(recs); err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			wrapped := &switchAgentBeforeCAS{Store: store, write: store.UpsertThreadCAS}
+			wrapped.beforeWrite = func() error {
+				count++
+				if count != 1 {
+					return nil
+				}
+				newer := th
+				newer.LastSeenAt = time.Now().Add(-time.Second).UTC()
+				if tc.name == "answer-role" {
+					newer.ConsumerCapable = true
+				} else {
+					newer.AnswerRole = true
+				}
+				records, err := threadRecords(&ThreadRegistry{Threads: map[string]*Thread{"thread": &newer}})
+				if err != nil {
+					return err
+				}
+				ok, err := store.UpsertThreadCAS(records[0])
+				if err == nil && !ok {
+					return fmt.Errorf("concurrent update lost fence")
+				}
+				return err
+			}
+			if err := tc.apply(wakeLaneBinding{thread: th, store: wrapped}); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := loadThreadRegistryOneStore(store, "thread")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count < 2 || !tc.check(reg.Threads["thread"]) {
+				t.Fatalf("mutation lost concurrent field: writes=%d thread=%+v", count, reg.Threads["thread"])
 			}
 		})
 	}

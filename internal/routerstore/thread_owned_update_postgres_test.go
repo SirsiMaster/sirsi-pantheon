@@ -29,6 +29,7 @@ func TestOwnedThreadUpdatePostgresConcurrentOwnerChange(t *testing.T) {
 			seedPruneRecord(t, s, r)
 			next := r
 			next.UpdateOnlyAgent = r.Agent
+			next.Expected = threadSnapshot(r)
 			next.LastSeenAt = "2026-08-06T09:01:00.000000000Z"
 			next.Payload = []byte(`{"status":"active","item":"same-owner"}`)
 			if applied, err := tc.write(peer, next); err != nil || !applied {
@@ -71,6 +72,7 @@ func TestOwnedThreadUpdatePostgresConcurrentOwnerChange(t *testing.T) {
 			if n, err := result.RowsAffected(); err != nil || n != 1 {
 				t.Fatalf("change owner: rows=%d err=%v", n, err)
 			}
+			next.Expected = threadSnapshot(got)
 			next.LastSeenAt = "2026-08-06T09:02:00.000000000Z"
 			next.Payload = []byte(`{"status":"active","item":"stale-waker"}`)
 			var applied bool

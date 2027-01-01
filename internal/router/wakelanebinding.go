@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -82,7 +83,7 @@ func (b wakeLaneBinding) save(_ string, reg *ThreadRegistry) error {
 	if !ownsRecordHost(record.Host, selfHost) {
 		return fmt.Errorf("injected wake thread belongs to another host")
 	}
-	return saveThreadRegistryStore(reg, ownedWakeStore{Store: b.store, agent: b.thread.AgentID})
+	return saveThreadRegistryStore(reg, ownedWakeStore{Store: b.store, agent: b.thread.AgentID, baseline: record})
 }
 
 func (b wakeLaneBinding) heartbeat(update HeartbeatUpdate) (*Thread, error) {
@@ -96,7 +97,13 @@ func (b wakeLaneBinding) closeThread() (*Thread, error) {
 	if b.store == nil {
 		return CloseThread(b.root, b.thread.ThreadID)
 	}
-	return closeThreadWithRegistry(b.root, b.thread.ThreadID, b.loadOne, b.save)
+	var result *Thread
+	err := retryOnLostFenceErr(func() error {
+		var err error
+		result, err = closeThreadWithRegistry(b.root, b.thread.ThreadID, b.loadOne, b.save)
+		return err
+	})
+	return result, err
 }
 
 func (b wakeLaneBinding) setAnswerRole(granted bool) error {
@@ -167,13 +174,52 @@ func (b wakeLaneBinding) loadConsumer() (*ResolvedConsumer, bool, error) {
 // the store and refuses old servers instead of becoming a client-side check.
 type ownedWakeStore struct {
 	routerstore.Store
-	agent string
+	agent    string
+	baseline routerstore.ThreadRecord
 }
 
 func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error) {
 	if r.Agent != s.agent {
 		return false, fmt.Errorf("injected wake thread owner changed")
 	}
+	// Preserve fields introduced by another writer that this binary does not
+	// understand. Apply only the changes represented by our Thread mutation.
+	var original, before, after map[string]json.RawMessage
+	var thread Thread
+	if err := json.Unmarshal(s.baseline.Payload, &original); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(s.baseline.Payload, &thread); err != nil {
+		return false, err
+	}
+	canonical, err := json.Marshal(&thread)
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(canonical, &before); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(r.Payload, &after); err != nil {
+		return false, err
+	}
+	for key, old := range before {
+		value, exists := after[key]
+		if !exists {
+			delete(original, key)
+		} else if !bytes.Equal(old, value) {
+			original[key] = value
+		}
+	}
+	for key, value := range after {
+		if _, exists := before[key]; !exists {
+			original[key] = value
+		}
+	}
+	r.Payload, err = json.Marshal(original)
+	if err != nil {
+		return false, err
+	}
 	r.UpdateOnlyAgent = s.agent
+	r.Expected = &routerstore.ThreadSnapshot{Status: s.baseline.Status, LastSeenAt: s.baseline.LastSeenAt, Payload: s.baseline.Payload, Host: s.baseline.Host}
 	return s.Store.UpsertThreadCAS(r)
 }

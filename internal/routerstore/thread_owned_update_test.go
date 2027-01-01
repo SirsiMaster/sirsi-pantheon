@@ -1,6 +1,7 @@
 package routerstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -20,6 +21,7 @@ func TestOwnedThreadUpdateLocalAndRemote(t *testing.T) {
 			}
 			next := r
 			next.UpdateOnlyAgent = "cloud-a"
+			next.Expected = threadSnapshot(r)
 			next.LastSeenAt = "2026-10-24T11:00:00Z"
 			next.Payload = []byte(`{"answer_role":true}`)
 			if ok, err := tc.write(next); err != nil || !ok {
@@ -53,8 +55,8 @@ func TestOwnedThreadUpdateLocalAndRemote(t *testing.T) {
 }
 
 func TestOwnedThreadUpdateWireFailsClosed(t *testing.T) {
-	r := ThreadRecord{ThreadID: "own", Agent: "a", UpdateOnlyAgent: "a"}
-	wire, _ := json.Marshal([]any{"thread-owned-update.v1", r})
+	r := ThreadRecord{ThreadID: "own", Agent: "a", UpdateOnlyAgent: "a", Expected: &ThreadSnapshot{Status: "active", Payload: []byte(`{}`)}}
+	wire, _ := json.Marshal([]any{"thread-owned-update.v2", r})
 	var legacy ThreadRecord
 	if err := json.Unmarshal(wire, &legacy); err == nil {
 		t.Fatal("legacy decoder accepted update restriction")
@@ -63,12 +65,26 @@ func TestOwnedThreadUpdateWireFailsClosed(t *testing.T) {
 	if err := decodeThreadCASArgument(wire, &got); err != nil || got.UpdateOnlyAgent != "a" {
 		t.Fatalf("decode: %+v %v", got, err)
 	}
+	// The previously proposed v1 server recognizes only the v1 marker;
+	// a v2 request must never be downgraded to its agent-only predicate.
+	var parts []json.RawMessage
+	if err := json.Unmarshal(wire, &parts); err != nil {
+		t.Fatal(err)
+	}
+	var version string
+	if err := json.Unmarshal(parts[0], &version); err != nil || version == "thread-owned-update.v1" {
+		t.Fatal("v2 would be accepted by v1 decoder")
+	}
+	oldWire, _ := json.Marshal([]any{"thread-owned-update.v1", r})
+	if err := decodeThreadCASArgument(oldWire, &got); err == nil {
+		t.Fatal("agent-only v1 accepted")
+	}
 	plain, _ := json.Marshal(r)
 	if err := decodeThreadCASArgument(plain, &got); err == nil {
 		t.Fatal("unversioned restriction accepted")
 	}
-	for _, invalid := range []ThreadRecord{{Agent: "a", UpdateOnlyAgent: "b"}, {Agent: "a", UpdateOnlyAgent: "a", CreateOnly: true}, {Agent: "a"}} {
-		raw, _ := json.Marshal([]any{"thread-owned-update.v1", invalid})
+	for _, invalid := range []ThreadRecord{{Agent: "a", UpdateOnlyAgent: "b", Expected: &ThreadSnapshot{}}, {Agent: "a", UpdateOnlyAgent: "a", CreateOnly: true, Expected: &ThreadSnapshot{}}, {Agent: "a"}, {Agent: "a", UpdateOnlyAgent: "a"}} {
+		raw, _ := json.Marshal([]any{"thread-owned-update.v2", invalid})
 		if err := decodeThreadCASArgument(raw, &got); err == nil {
 			t.Fatalf("accepted invalid restriction %+v", invalid)
 		}
@@ -106,6 +122,7 @@ func TestOwnedThreadUpdateRemoteConcurrentOwnerChange(t *testing.T) {
 	if ok, err := b.UpsertThreadCAS(r); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
+	r.Expected = threadSnapshot(r)
 	r.UpdateOnlyAgent = "cloud-a"
 	r.LastSeenAt = "2026-10-24T11:00:00Z"
 	if ok, err := f.client().UpsertThreadCAS(r); err != nil || ok {
@@ -135,11 +152,57 @@ func TestOwnedThreadUpdateRetainsLifecycleAndHostFences(t *testing.T) {
 			}
 			next := old
 			next.UpdateOnlyAgent = "lane"
+			next.Expected = threadSnapshot(old)
 			next.Host = tc.newHost
 			next.Status = "active"
 			next.LastSeenAt = "2026-10-24T11:00:00Z"
 			if ok, err := s.UpsertThreadCAS(next); err != nil || ok != tc.want {
 				t.Fatalf("applied=%v err=%v want=%v", ok, err, tc.want)
+			}
+		})
+	}
+}
+
+func threadSnapshot(r ThreadRecord) *ThreadSnapshot {
+	return &ThreadSnapshot{Status: r.Status, LastSeenAt: r.LastSeenAt, Payload: r.Payload, Host: r.Host}
+}
+
+func TestOwnedThreadUpdateFencesEveryObservedColumn(t *testing.T) {
+	s := newTestStore(t)
+	for _, tc := range []struct {
+		name, sql string
+		value     any
+	}{
+		{"status", `UPDATE threads SET status=? WHERE thread_id=?`, "blocked"},
+		{"last-seen", `UPDATE threads SET last_seen_at=? WHERE thread_id=?`, "2026-10-24T10:00:01Z"},
+		{"payload", `UPDATE threads SET payload=? WHERE thread_id=?`, []byte(`{"answer_role":true}`)},
+		{"host", `UPDATE threads SET host=? WHERE thread_id=?`, "host-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := ThreadRecord{ThreadID: tc.name, Agent: "lane", Host: "host-a", Status: "active", LastSeenAt: "2026-10-24T10:00:00Z", Payload: []byte(`{"answer_role":false}`)}
+			if ok, err := s.UpsertThreadCAS(before); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			next := before
+			next.UpdateOnlyAgent = before.Agent
+			next.Expected = threadSnapshot(before)
+			next.LastSeenAt = "2026-10-24T11:00:00Z"
+			if _, err := s.db.Exec(tc.sql, tc.value, before.ThreadID); err != nil {
+				t.Fatal(err)
+			}
+			changed, err := s.GetThreadRecord(before.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.UpsertThreadCAS(next); err != nil || ok {
+				t.Fatalf("stale %s: applied=%v err=%v", tc.name, ok, err)
+			}
+			after, err := s.GetThreadRecord(before.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Agent != changed.Agent || after.Status != changed.Status || after.LastSeenAt != changed.LastSeenAt || after.Host != changed.Host || !bytes.Equal(after.Payload, changed.Payload) {
+				t.Fatalf("stale write changed row: before=%+v after=%+v", changed, after)
 			}
 		})
 	}

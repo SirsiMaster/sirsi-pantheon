@@ -17,13 +17,23 @@ type ThreadRecord struct {
 	// It is transient intent, never a persisted grant or payload field.
 	CreateOnly bool `json:",omitempty"`
 	// UpdateOnlyAgent requires an existing row owned by this exact agent.
-	UpdateOnlyAgent string `json:",omitempty"`
+	UpdateOnlyAgent string          `json:",omitempty"`
+	Expected        *ThreadSnapshot `json:",omitempty"`
 	ThreadID        string
 	Agent           string
 	Status          string
 	LastSeenAt      string
 	Payload         []byte
 	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+}
+
+// ThreadSnapshot is the complete observed row (apart from its fixed ID and
+// agent) that an injected update must still match at the write boundary.
+type ThreadSnapshot struct {
+	Status     string
+	LastSeenAt string
+	Payload    []byte
+	Host       string
 }
 
 // Keep existing RPC authority checks. Restrictive variants use versioned
@@ -39,13 +49,13 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid restricted thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v1") {
+		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v2") {
 			return fmt.Errorf("%w: unsupported restricted thread version", ErrInvalidInput)
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "") || version == "thread-owned-update.v1" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent) {
+		if version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) || version == "thread-owned-update.v2" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent || record.Expected == nil) {
 			return fmt.Errorf("%w: invalid thread restriction", ErrInvalidInput)
 		}
 		return nil
@@ -53,7 +63,7 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 	if err := json.Unmarshal(raw, record); err != nil {
 		return err
 	}
-	if record.CreateOnly || record.UpdateOnlyAgent != "" {
+	if record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil {
 		return fmt.Errorf("%w: restricted thread write requires versioned argument", ErrInvalidInput)
 	}
 	return nil
@@ -173,7 +183,7 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	if err := rejectPrunedThreadInput(r); err != nil {
 		return false, err
 	}
-	if r.UpdateOnlyAgent != "" {
+	if r.UpdateOnlyAgent != "" || r.Expected != nil {
 		return s.updateOwnedThreadCAS(r)
 	}
 	if r.CreateOnly {
@@ -206,23 +216,24 @@ WHERE threads.status NOT IN ('closed','reaped','suspended','pruned')
 	return affected == 1, nil
 }
 
-// updateOwnedThreadCAS cannot insert or change the canonical owner, even if
-// the row changes after the caller's read. The existing host and lifecycle
+// updateOwnedThreadCAS requires the exact row observed by the caller; it
+// cannot insert or change the canonical owner. The existing host and lifecycle
 // fences still apply. The statement is shared by local and scoped RPC writes.
 func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
-	if r.CreateOnly || r.UpdateOnlyAgent != r.Agent {
+	if r.CreateOnly || r.UpdateOnlyAgent == "" || r.UpdateOnlyAgent != r.Agent || r.Expected == nil {
 		return false, fmt.Errorf("%w: invalid owned thread update", ErrInvalidInput)
 	}
 	result, err := s.db.Exec(`
 UPDATE threads SET status=?,last_seen_at=?,payload=?,
  host=CASE WHEN ?='' THEN host ELSE ? END
-WHERE thread_id=? AND agent=? AND status NOT IN ('closed','reaped','suspended','pruned')
+WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND payload=? AND host=?
+ AND status NOT IN ('closed','reaped','suspended','pruned')
  AND (host='' OR ?='' OR host=?)
  AND (? > last_seen_at OR ? = last_seen_at
       AND (? IN ('closed','reaped','suspended','quarantined') OR status='quarantined'
            OR ? = status AND ? > payload))`,
 		r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, r.UpdateOnlyAgent,
-		r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
+		r.Expected.Status, r.Expected.LastSeenAt, r.Expected.Payload, r.Expected.Host, r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
 	if err != nil {
 		return false, fmt.Errorf("routerstore: update owned thread %q: %w", r.ThreadID, err)
 	}
@@ -359,7 +370,7 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	for _, a := range scope {
 		scopeSet[a] = true
 	}
-	if r.UpdateOnlyAgent != "" {
+	if r.UpdateOnlyAgent != "" || r.Expected != nil {
 		if !scopeSet[r.Agent] {
 			return false, ErrLaneScope
 		}
