@@ -172,6 +172,7 @@ func (s *SQLiteStore) SendGuarded(r SendReq) (string, bool, error) {
 		s.notifyWaiters(r.To)
 		// Best-effort and after the commit: never fails or rolls back the send.
 		s.autoCloseCited(r, id)
+		s.retireClearedNotices()
 	}
 	return id, deduped, nil
 }
@@ -337,6 +338,15 @@ func (s *SQLiteStore) escalateTx(tx *txHandle, now time.Time, sourceItem, failur
 	)
 	if err != nil {
 		return "", fmt.Errorf("routerstore: escalate %s/%s: %w", sourceItem, failureClass, err)
+	}
+	// Reopen a notice the router retired itself; one anyone else closed stays closed.
+	// A separate UPDATE: inside the upsert the wake triggers lose their OR IGNORE.
+	if _, err := tx.Exec(
+		`UPDATE items SET status='open', closed='', result='', acked_at='', opened=?, instructions=?
+		 WHERE source_item = ? AND failure_class = ? AND status = 'closed' AND result LIKE ?;`,
+		now.Format(time.RFC3339), strings.TrimSpace(body), sourceItem, failureClass, autoRetiredPrefix+"%",
+	); err != nil {
+		return "", fmt.Errorf("routerstore: escalate reopen %s/%s: %w", sourceItem, failureClass, err)
 	}
 	// Read back the stable id (the dedupe keeps the first insert's id, and the
 	// (source_item, failure_class) key is unique), so a caller — the breaker
