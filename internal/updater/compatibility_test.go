@@ -20,6 +20,8 @@ func TestValidateUpdateVersion(t *testing.T) {
 		{"empty candidate", "0.24.115", "", false},
 		{"malformed candidate", "0.24.115", "v999.0.0 garbage", false},
 		{"extra numeric component", "0.24.115", "v999.0.0.1", false},
+		{"overflowing current version", "999999999999999999999999.0.0", "1.0.0", false},
+		{"invalid numeric prerelease", "0.24.115", "0.24.116-rc.01", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidateUpdateVersion(tc.current, tc.candidate)

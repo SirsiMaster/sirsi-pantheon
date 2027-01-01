@@ -102,6 +102,23 @@ func TestClient_Check_OlderRelease(t *testing.T) {
 	}
 }
 
+func TestNewestReleaseSkipsInvalidVersionAndOrdersPrereleases(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]Release{
+			commercialRelease("v99999999999999999999999.0.0"),
+			commercialRelease("v1.0.0-rc.01"),
+			commercialRelease("v1.0.0-rc.2"),
+			commercialRelease("v1.0.0-rc.10"),
+		})
+	}))
+	defer server.Close()
+	client := &Client{ReleasesURL: server.URL, HTTPClient: server.Client()}
+	release, err := client.NewestRelease()
+	if err != nil || release.TagName != "v1.0.0-rc.10" {
+		t.Fatalf("selected release=%+v err=%v", release, err)
+	}
+}
+
 func TestCompareVersions(t *testing.T) {
 	tests := []struct {
 		a, b string
@@ -131,6 +148,10 @@ func TestCompareVersions(t *testing.T) {
 		{"1.0.0-beta", "1.0.0-alpha", 1},
 		{"1.0.0-alpha", "1.0.0-beta", -1},
 		{"1.0.0-rc", "1.0.0-beta", 1},
+		{"1.0.0-rc.10", "1.0.0-rc.2", 1},
+		{"1.0.0-1", "1.0.0-alpha", -1},
+		{"1.0.0-alpha.1", "1.0.0-alpha", 1},
+		{"v1.0.0", "0.99.0", 1},
 
 		// Different major with pre-release
 		{"0.5.0-alpha", "0.4.0-alpha", 1},

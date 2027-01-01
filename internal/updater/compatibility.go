@@ -23,8 +23,8 @@ var rollbackVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]
 // ValidateUpdateCandidate rejects malformed and unsupported releases before
 // staging. Direction is checked separately against the observed installation.
 func ValidateUpdateCandidate(candidate string) error {
-	candidate = strings.TrimPrefix(candidate, "v")
-	if !updateVersionPattern.MatchString(candidate) || compareVersions(candidate, MinimumMaatUpdateVersion) < 0 {
+	normalized, valid := comparableVersion(candidate)
+	if !valid || compareVersions(normalized, MinimumMaatUpdateVersion) < 0 {
 		return fmt.Errorf("%w: candidate=%q; require a release >=%s", ErrIncompatibleUpdate, candidate, MinimumMaatUpdateVersion)
 	}
 	return nil
@@ -33,10 +33,10 @@ func ValidateUpdateCandidate(candidate string) error {
 // ValidateUpdateVersion runs before download/open on both unified install
 // aliases. It never treats a bare/dev/malformed version as update authority.
 func ValidateUpdateVersion(current, candidate string) error {
-	current = strings.TrimPrefix(current, "v")
-	candidate = strings.TrimPrefix(candidate, "v")
-	if !updateVersionPattern.MatchString(current) || !updateVersionPattern.MatchString(candidate) ||
-		compareVersions(candidate, MinimumMaatUpdateVersion) < 0 || compareVersions(candidate, current) <= 0 {
+	currentNormalized, currentOK := comparableVersion(current)
+	candidateNormalized, candidateOK := comparableVersion(candidate)
+	if !currentOK || !candidateOK ||
+		compareVersions(candidateNormalized, MinimumMaatUpdateVersion) < 0 || compareVersions(candidateNormalized, currentNormalized) <= 0 {
 		return fmt.Errorf("%w: current=%q candidate=%q; require a strictly newer release >=%s; installed product preserved", ErrIncompatibleUpdate, current, candidate, MinimumMaatUpdateVersion)
 	}
 	return nil
