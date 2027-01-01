@@ -125,7 +125,7 @@ struct CommandExecution: Equatable {
         if childState == .exitUnknown {
             text += "\nOwned child exit remains unknown after bounded cleanup. Do not replay this operation; inspect current state."
         }
-        return text
+        return SirsiEngine.stripANSI(text)
     }
     // Preserve JSONCommandRead's existing initializer/consumer contract. Partial
     // data stays in this receipt, never in a success-decodable typed read.

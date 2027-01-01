@@ -58,6 +58,9 @@ import SwiftUI
     @Published private(set) var journalIntegrityRefusal:MaatJournalIntegrity?
     @Published private(set) var deliveryUnknown = false
     private var generation = UUID()
+    // Adjacent managed-action views may not reuse a readiness read after any
+    // other operation changes this shared model's consent generation.
+    var inspectionGeneration: UUID { generation }
     private var memoryBytes = Data()
     private var historyVerified = false
     private var queryOwnedHistoryRefresh: (@MainActor () async -> Void)?
@@ -86,7 +89,7 @@ import SwiftUI
         let flag = operation == "record" ? "--record-request" : "--" + operation + "-record-request"
         return ["maat", "triage", flag, id] + (confirm ? ["--confirm"] : []) + ["--json"]
     }
-    func cancel() { operationCancelled = true; task?.cancel() }
+    func cancel() { generation = UUID(); operationCancelled = true; task?.cancel() }
     private func read(_ args: [String]) async -> SirsiEngine.JSONCommandRead? {
         guard !operationCancelled, !Task.isCancelled else { return nil }
         let child = Task { @MainActor in await self.reader(args) }

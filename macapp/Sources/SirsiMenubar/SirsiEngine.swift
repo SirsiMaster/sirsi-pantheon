@@ -2339,8 +2339,9 @@ final class SirsiEngine: ObservableObject {
 	}
 
     nonisolated static func stripANSI(_ s: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: "\\x1B\\[[0-9;]*[A-Za-z]") else { return s }
+        let pattern = #"\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B[@-_]"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return s.replacingOccurrences(of: "\u{1B}", with: "") }
         let r = NSRange(s.startIndex..., in: s)
-        return re.stringByReplacingMatches(in: s, range: r, withTemplate: "")
+        return re.stringByReplacingMatches(in: s, range: r, withTemplate: "").replacingOccurrences(of: "\u{1B}", with: "")
     }
 }
