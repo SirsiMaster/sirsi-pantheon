@@ -1,8 +1,11 @@
 package router
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -51,11 +54,51 @@ func (b wakeLaneBinding) attendedLive() bool {
 }
 
 func (b wakeLaneBinding) loadOne(_ string, id string) (*ThreadRegistry, error) {
-	return loadThreadRegistryOneStore(b.store, id)
+	reg, err := loadThreadRegistryOneStore(b.store, id)
+	if err != nil {
+		return nil, err
+	}
+	record, ok := reg.baseline[id]
+	if !ok {
+		return reg, nil
+	}
+	var payload Thread
+	if err := json.Unmarshal(record.Payload, &payload); err != nil {
+		return nil, err
+	}
+	// Match the existing single-row loader for older payloads that omit the
+	// ID. An explicit conflicting ID is still rejected below, as are envelope,
+	// agent and native-runtime mismatches.
+	if payload.ThreadID == "" {
+		payload.ThreadID = record.ThreadID
+	}
+	if id == "" || b.thread.AgentID == "" || id != b.thread.ThreadID || record.ThreadID != id || record.Agent != b.thread.AgentID || payload.ThreadID != id || payload.AgentID != b.thread.AgentID {
+		return nil, fmt.Errorf("injected wake thread identity mismatch for %q", id)
+	}
+	// An injected binding must name the registered native generation. A bare
+	// PID or absent start signature is ambiguous and cannot authorize writes.
+	if b.thread.PID <= 0 || b.thread.StartTime == "" || payload.PID != b.thread.PID || payload.StartTime != b.thread.StartTime {
+		return nil, fmt.Errorf("injected wake thread runtime mismatch or incomplete identity for %q: %w", id, ErrHeartbeatThreadUnavailable)
+	}
+	if b.thread.MachineID != "" && payload.MachineID != b.thread.MachineID {
+		return nil, fmt.Errorf("injected wake thread machine identity mismatch for %q: %w", id, ErrHeartbeatThreadUnavailable)
+	}
+	return reg, nil
 }
 
 func (b wakeLaneBinding) save(_ string, reg *ThreadRegistry) error {
-	return saveThreadRegistryStore(reg, b.store)
+	record, ok := reg.baseline[b.thread.ThreadID]
+	if !ok || record.Agent != b.thread.AgentID || len(reg.Threads) != 1 || reg.Threads[b.thread.ThreadID] == nil {
+		return fmt.Errorf("injected wake thread baseline mismatch")
+	}
+	selfHost, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		return err
+	}
+	if !ownsRecordHost(record.Host, selfHost) {
+		return fmt.Errorf("injected wake thread belongs to another host")
+	}
+	return saveThreadRegistryStore(reg, ownedWakeStore{Store: b.store, agent: b.thread.AgentID, baseline: record})
 }
 
 func (b wakeLaneBinding) heartbeat(update HeartbeatUpdate) (*Thread, error) {
@@ -69,7 +112,13 @@ func (b wakeLaneBinding) closeThread() (*Thread, error) {
 	if b.store == nil {
 		return CloseThread(b.root, b.thread.ThreadID)
 	}
-	return closeThreadWithRegistry(b.root, b.thread.ThreadID, b.loadOne, b.save)
+	var result *Thread
+	err := retryOnLostFenceErr(func() error {
+		var err error
+		result, err = closeThreadWithRegistry(b.root, b.thread.ThreadID, b.loadOne, b.save)
+		return err
+	})
+	return result, err
 }
 
 func (b wakeLaneBinding) setAnswerRole(granted bool) error {
@@ -134,4 +183,88 @@ func (b wakeLaneBinding) loadConsumer() (*ResolvedConsumer, bool, error) {
 	consumer.Env = setEnv(consumer.Env, EnvConsumerRoot, b.root)
 	consumer.Env = setEnv(consumer.Env, "SIRSI_THREAD_ID", b.thread.ThreadID)
 	return consumer, answerRole, nil
+}
+
+// ownedWakeStore narrows only injected waker writes. The restriction travels to
+// the store and refuses old servers instead of becoming a client-side check.
+type ownedWakeStore struct {
+	routerstore.Store
+	agent    string
+	baseline routerstore.ThreadRecord
+}
+
+func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error) {
+	if r.Agent != s.agent {
+		return false, fmt.Errorf("injected wake thread owner changed")
+	}
+	// Preserve fields introduced by another writer that this binary does not
+	// understand. Apply only the changes represented by our Thread mutation.
+	var original, before, after map[string]json.RawMessage
+	var thread Thread
+	if err := json.Unmarshal(s.baseline.Payload, &original); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(s.baseline.Payload, &thread); err != nil {
+		return false, err
+	}
+	canonical, err := json.Marshal(&thread)
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(canonical, &before); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(r.Payload, &after); err != nil {
+		return false, err
+	}
+	for key, old := range before {
+		value, exists := after[key]
+		if !exists || !bytes.Equal(old, value) {
+			// Replacing a known field must not silently discard unknown nested
+			// data from a newer writer. Refuse unless the old nested value is
+			// fully represented by this binary's canonical Thread encoding.
+			if raw, present := original[key]; present {
+				equal, err := sameJSONValue(raw, old)
+				if err != nil {
+					return false, err
+				}
+				if !equal {
+					return false, fmt.Errorf("injected wake field %q contains unrecognized data; refusing replacement", key)
+				}
+			}
+			if !exists {
+				delete(original, key)
+			} else {
+				original[key] = value
+			}
+		}
+	}
+	for key, value := range after {
+		if _, exists := before[key]; !exists {
+			original[key] = value
+		}
+	}
+	r.Payload, err = json.Marshal(original)
+	if err != nil {
+		return false, err
+	}
+	r.UpdateOnlyAgent = s.agent
+	r.Expected = routerstore.SnapshotThread(s.baseline)
+	return s.Store.UpsertThreadCAS(r)
+}
+
+func sameJSONValue(a, b []byte) (bool, error) {
+	var left, right any
+	decode := func(raw []byte, out *any) error {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		return d.Decode(out)
+	}
+	if err := decode(a, &left); err != nil {
+		return false, err
+	}
+	if err := decode(b, &right); err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(left, right), nil
 }

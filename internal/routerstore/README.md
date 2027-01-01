@@ -65,6 +65,39 @@ cmd/sirsi verbs ──► dispatch.Facade ──► routerstore.Store (interface
 5. If it returns a new sentinel error, add it to `sentinelErrors` and the
    pinned list in `TestSentinelsRoundTrip`.
 
+## Injected waker thread writes
+
+Injected wakers require the selected thread's envelope and payload to agree
+with their lane and thread ID. V3 compares the observed agent, status, time,
+host and a SHA-256 payload digest against the canonical row under a database
+lock, before applying the update in the same transaction. The digest is a
+concurrency comparison, not an authorization credential; existing lifecycle,
+host and token-scope gates still apply. Older services reject the v3 marker.
+Injected mutations require matching PID and start signature, and matching
+machine ID when the binding has one. Missing PID/start fails closed; a missing
+binding machine ID remains unverified. A trusted runtime registration must
+supply the binding; stored strings do not independently prove OS identity.
+
+The store imposes no dedicated thread-payload size limit. Direct service calls
+have a 64 MiB request-body ceiling; spool request bodies have a 4 MiB ceiling,
+and remote response reading is capped at 64 MiB. These are envelope limits,
+not payload limits. V4 carries the changed payload in a JSON-safe compact
+encoding plus a fixed-size digest. An actual legacy request at 4,194,304 bytes
+and its v4 successor both pass through the spool and service; the v4 request
+in that control is 3,932,339 bytes. This control does not establish parity for
+every possible combination of unconstrained row metadata or the direct 64 MiB
+boundary. Older services refuse v4; mixed-version rollout needs coordination.
+
+This fence protects the injected waker from overwriting a row that changed
+before its own update. A legacy whole-row writer can still read earlier and
+write later, replacing the waker's fields. A causal SQLite control documents
+that existing mixed-writer limitation; this is not a guarantee that all
+concurrent writers preserve one another's fields.
+
+Unknown top-level fields are preserved. If replacing a field would discard
+unknown nested data, the injected waker refuses without mutation; this check
+can also conservatively refuse values it cannot faithfully represent.
+
 ## Tests
 
 ### Task eligibility diagnostics are row-only

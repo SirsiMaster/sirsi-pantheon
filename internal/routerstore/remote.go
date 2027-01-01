@@ -698,10 +698,19 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 		}
 	}
 	if method == "UpsertThreadCAS" && len(args) == 1 {
-		if record, ok := args[0].(ThreadRecord); ok && record.CreateOnly {
+		if record, ok := args[0].(ThreadRecord); ok && (record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) {
 			// An old server cannot decode this array as a ThreadRecord, so it
 			// refuses before writing instead of ignoring a new restriction.
-			args = []any{[]any{"thread-insert-only.v1", record}}
+			version := "thread-insert-only.v1"
+			if record.UpdateOnlyAgent != "" || record.Expected != nil {
+				compact, err := compactOwnedThread(record)
+				if err != nil {
+					return err
+				}
+				args = []any{[]any{"thread-owned-update.v4", compact}}
+			} else {
+				args = []any{[]any{version, record}}
+			}
 		}
 	}
 	sess, err := rs.ensureSession(ctx)
