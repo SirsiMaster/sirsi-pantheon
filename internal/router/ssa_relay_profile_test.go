@@ -53,7 +53,7 @@ func TestRestrictedConsumersAllowOnlyExactMaatLedgerEvidenceAndRelay(t *testing.
 		"codex-homebrew": true, "codex-mail": true,
 		"codex-pantheon": true, "codex-porch-and-alley": true,
 		"sirsi-hardware-admin": true, "sirsi-software-admin": true,
-		"codex-apollo": true, "codex-compasspoint-contract": true,
+		"codex-compasspoint-contract": true,
 	}
 	const want = `permissions.sirsi-router.filesystem={"/private/var/sirsipantheon/relay"="write","/Users/thekryptodragon/.sirsi/maat/decisions.jsonl"="write","/Users/thekryptodragon/.sirsi/maat/.decisions.jsonl.lock"="write","/Users/thekryptodragon/.sirsi/evidence/maat-runs"="write"}`
 	for id, agent := range registry.Agents {
