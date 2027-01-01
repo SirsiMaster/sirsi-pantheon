@@ -4391,10 +4391,10 @@ struct ResultView: View {
         .task { if result == nil && raw.isEmpty { await load() } }   // preloaded → already have it
         .sheet(isPresented: Binding(get: { pendingApply != nil }, set: { if !$0 { pendingApply = nil } })) {
             if let action = pendingApply, let frozen = actionApproval {
-                ActionReviewSheet(title: "Review: " + action.label,
-                    detail: (action.description ?? "Review the exact scope before running this action.") + "\n\nPantheon will run only the command below. Any macOS administrator authorization appears separately. Cancel leaves this preview unchanged.",
-                    scope: actionReviewScope(arguments: frozen.args, directory: frozen.directory),
-                    confirmLabel: action.label,
+                ActionReviewSheet(title: "Review: " + action.displayLabel,
+                    detail: (action.displayDescription ?? "Review the exact scope before running this action.") + "\n\nPantheon will run only the command below. Any macOS administrator authorization appears separately. Cancel leaves this preview unchanged.",
+                    scope: SirsiEngine.stripANSI(actionReviewScope(arguments: frozen.args, directory: frozen.directory)),
+                    confirmLabel: action.displayLabel,
                     cancel: { pendingApply = nil; actionApproval = nil },
                     confirm: {
                         pendingApply = nil
@@ -4427,11 +4427,11 @@ struct ResultView: View {
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 7).fill((toastOK ? Color.green : Color.orange).opacity(0.12)))
                 }
-                Text(r.summary).sirsiFont(14, weight: .semibold)
+                Text(r.displaySummary).sirsiFont(14, weight: .semibold)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !r.errors.isEmpty {
-                    ResultErrorDetails(errors: r.errors)
+                    ResultErrorDetails(errors: r.displayErrors)
                 }
 
                 if !r.evidence.isEmpty {
@@ -4442,10 +4442,10 @@ struct ResultView: View {
                             // value WRAP to show everything, and both are selectable
                             // so evidence can be copied out of the popover.
                             HStack(alignment: .firstTextBaseline) {
-                                Text(f.label).sirsiFont(.caption).foregroundStyle(.secondary)
+                                Text(f.displayLabel).sirsiFont(.caption).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 12)
-                                Text(f.value).sirsiFont(.caption, design: .monospaced)
+                                Text(f.displayValue).sirsiFont(.caption, design: .monospaced)
                                     .multilineTextAlignment(.trailing)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
@@ -4497,13 +4497,13 @@ struct ResultView: View {
                         currentDirectory: SirsiEngine.workingDirectory(for: actual))
                     if actionApproval != nil { pendingApply = a }
                     else { explainChangedAction() }
-                } label: { Label(a.label, systemImage: "bolt.fill") }
+                } label: { Label(a.displayLabel, systemImage: "bolt.fill") }
                     .buttonStyle(.borderedProminent).tint(gold).disabled(applying)
             } else {
-                Button { Task { await runFollow(a) } } label: { Label(a.label, systemImage: "arrow.right.circle") }
+                Button { Task { await runFollow(a) } } label: { Label(a.displayLabel, systemImage: "arrow.right.circle") }
                     .buttonStyle(.bordered).disabled(applying)
             }
-            if let detail = a.description, !detail.isEmpty {
+            if let detail = a.displayDescription, !detail.isEmpty {
                 Text(detail).sirsiFont(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

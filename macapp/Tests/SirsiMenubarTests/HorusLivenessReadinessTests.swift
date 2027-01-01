@@ -123,6 +123,31 @@ import XCTest
         XCTAssertTrue(review.message.contains("changed"))
     }
 
+    func testFindingChangeDuringConfirmationInspectionBlocksSubmission() async throws {
+        let fixture = fixture(initialized: false), previous = fixture.override
+        var inspections = 0, current = true
+        var release: CheckedContinuation<Void, Never>?
+        fixture.override = { args in
+            if args == MaatDiagnosticRecordModel.inspectArguments {
+                inspections += 1
+                if inspections == 2 { await withCheckedContinuation { release = $0 } }
+            }
+            return await previous?(args)
+        }
+        let memory = fixture.model(), review = HorusLivenessReadiness(memory: memory, currentFinding: { current })
+        await review.inspect()
+        let approval = try XCTUnwrap(review.initializationApproval)
+        let pending = Task { await review.initialize(approval) }
+        for _ in 0..<10_000 where release == nil { await Task.yield() }
+        guard let release else { pending.cancel(); XCTFail("confirmation inspection did not start"); return }
+        current = false
+        release.resume(); await pending.value
+        XCTAssertEqual(review.stage, .unavailable)
+        XCTAssertTrue(review.message.contains("not submitted"))
+        XCTAssertFalse(fixture.calls.contains { $0.contains("--initialize-failure-memory") })
+        XCTAssertFalse(fixture.calls.contains { $0 == ["maat", "repair", "liveness-watch", "--confirm"] })
+    }
+
     func testCancellationDuringInspectionCannotPublishLateApproval() async {
         let fixture = fixture(initialized: false)
         var release: CheckedContinuation<Void, Never>?
@@ -196,5 +221,27 @@ import XCTest
         XCTAssertFalse(receipt.displayText.contains("\u{1b}"))
         XCTAssertFalse(receipt.displayText.contains("?25l"))
         XCTAssertFalse(receipt.displayText.contains("0;title"))
+    }
+
+    func testStructuredResultDisplayStripsEscapesWithoutChangingReceiptOrCommand() throws {
+        let red = "\u{1b}[31m", reset = "\u{1b}[0m"
+        let source: [String: Any] = ["summary": red + "summary" + reset,
+            "errors": [red + "error" + reset],
+            "evidence": [["label": red + "label" + reset, "value": red + "value" + reset]],
+            "next_actions": [["label": red + "action" + reset, "description": red + "detail" + reset,
+                              "command": "sirsi test --confirm"]]]
+        let bytes = try JSONSerialization.data(withJSONObject: source, options: [.sortedKeys])
+        XCTAssertTrue(String(decoding: bytes, as: UTF8.self).contains("\\u001b"))
+        let receipt = CommandExecution(stdout: bytes, exitCode: 1, childState: .exitConfirmed)
+        let result = try XCTUnwrap(receipt.result)
+        XCTAssertEqual(result.displaySummary, "summary")
+        XCTAssertEqual(result.displayErrors, ["error"])
+        XCTAssertEqual(result.evidence.first?.displayLabel, "label")
+        XCTAssertEqual(result.evidence.first?.displayValue, "value")
+        XCTAssertEqual(result.nextActions.first?.displayLabel, "action")
+        XCTAssertEqual(result.nextActions.first?.displayDescription, "detail")
+        XCTAssertEqual(result.nextActions.first?.command, "sirsi test --confirm")
+        XCTAssertEqual(result.summary, red + "summary" + reset)
+        XCTAssertEqual(receipt.stdoutData, bytes)
     }
 }

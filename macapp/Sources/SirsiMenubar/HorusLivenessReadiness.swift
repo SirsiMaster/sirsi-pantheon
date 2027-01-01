@@ -68,7 +68,7 @@ import SwiftUI
         }
         generation = UUID(); let token = generation
         stage = .inspecting; message = "Initializing local failure memory after confirmation. No repair is running."
-        let ok = await memory.confirm(approval)
+        let ok = await memory.confirm(approval, authorizeInitialization: { self.currentFinding() })
         guard token == generation, !Task.isCancelled else { return }
         stage = .unavailable
         message = ok
