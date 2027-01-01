@@ -825,11 +825,31 @@ func (f *Facade) DismissOwnerItem(actor, id, result string) error {
 	return f.closeRaw(id, result)
 }
 
+// RefuseLeased refuses an unfenced close of a claimed item. The store refuses it
+// too, but only after the file mirror is written or a reply is sent, so the
+// check runs first.
+func (f *Facade) RefuseLeased(id string) error {
+	row, err := f.store.Get(id)
+	if errors.Is(err, routerstore.ErrNotFound) {
+		return nil // file-only item: nothing can hold a lease on it
+	}
+	if err != nil {
+		return fmt.Errorf("dispatch: cannot check the lease on %s: %w", id, err)
+	}
+	if row.Status == routerstore.StatusClaimed || row.Status == routerstore.StatusWorking {
+		return fmt.Errorf("%w: item %s is leased: pass --lease <token> from 'router claim' (claim it again if yours expired)", routerstore.ErrInvalidInput, id)
+	}
+	return nil
+}
+
 // closeRaw is the actual close mechanics shared by CloseItem and
 // DismissOwnerItem: close the file when one exists, close the store row, and
 // treat an already-closed row as idempotent success. All authorization
-// happens in the caller — this performs no checks of its own.
+// happens in the caller; the only check here is RefuseLeased.
 func (f *Facade) closeRaw(id, result string) error {
+	if err := f.RefuseLeased(id); err != nil {
+		return err
+	}
 	fileExists := false
 	if _, statErr := os.Stat(filepath.Join(f.root, "items", id+".md")); statErr == nil {
 		fileExists = true

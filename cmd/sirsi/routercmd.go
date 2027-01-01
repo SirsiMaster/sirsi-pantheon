@@ -840,6 +840,7 @@ var (
 	closeBlocked bool
 	closeAck     bool
 	closeAgent   string
+	closeLease   string
 )
 
 var acknowledgeAgent string
@@ -853,6 +854,7 @@ var (
 	respondResult string
 	respondTitle  string
 	respondAgent  string
+	respondLease  string
 )
 
 // routerRespondCmd is the atomic request→response primitive (owner rule
@@ -914,6 +916,18 @@ var routerRespondCmd = &cobra.Command{
 				return fmt.Errorf("%w (thread %s) — nothing sent; the item stays open for the lead lane", routerstore.ErrWorkerAnswers, tid)
 			}
 		}
+		// A lease that expired or moved must be refused before the reply is delivered.
+		if respondLease != "" {
+			ok, verr := f.Store().VerifyLease(args[0], respondLease)
+			if verr != nil {
+				return fmt.Errorf("respond: cannot verify the lease, nothing sent: %w", verr)
+			}
+			if !ok {
+				return fmt.Errorf("respond: %w — nothing sent", routerstore.ErrLeaseInvalid)
+			}
+		} else if lerr := f.RefuseLeased(args[0]); lerr != nil {
+			return fmt.Errorf("respond: %w — nothing sent", lerr)
+		}
 		// Authority is checked BEFORE the send: a refused close must not follow a delivered reply.
 		if _, authErr := f.CheckCloseAuthority(me, item); authErr != nil {
 			return fmt.Errorf("respond: %w — nothing sent; %s stays open", authErr, args[0])
@@ -959,7 +973,11 @@ var routerRespondCmd = &cobra.Command{
 		// Close with the Result (audit trail). A respond close is by definition
 		// an acknowledgement — the notification above IS the response — so it
 		// carries --ack semantics past the ADR-037 proof gate.
-		if cerr := f.CloseItem(me, args[0], result); cerr != nil {
+		closeItem := func() error { return f.CloseItem(me, args[0], result) }
+		if respondLease != "" {
+			closeItem = func() error { return f.CompleteItem(me, args[0], respondLease, result) }
+		}
+		if cerr := closeItem(); cerr != nil {
 			return fmt.Errorf("%s notified via %s but closing %s FAILED — rerun respond, the resend dedupes: %w",
 				item.From, res.ID, args[0], cerr)
 		}
@@ -1020,7 +1038,12 @@ note on stderr when the sender is another agent.`,
 		// Read the sender before closing; a failed read only drops the note,
 		// CloseItem below reports any real error.
 		item, _ := f.Get(args[0])
-		if err := f.CloseItem(actor, args[0], result); err != nil {
+		if closeLease != "" {
+			err = f.CompleteItem(actor, args[0], closeLease, result)
+		} else {
+			err = f.CloseItem(actor, args[0], result)
+		}
+		if err != nil {
 			return err
 		}
 		fmt.Printf("  Closed %s\n", args[0])
@@ -1937,6 +1960,8 @@ func init() {
 	routerCloseCmd.Flags().StringVar(&closeProof, "proof", "", "Completion proof JSON path, relative to repo root or absolute (ADR-037)")
 	routerCloseCmd.Flags().BoolVar(&closeBlocked, "blocked", false, "Close as explicitly blocked; requires --result and skips proof validation")
 	routerCloseCmd.Flags().BoolVar(&closeAck, "ack", false, "Close as coordination/ack only; requires --result and skips proof validation")
+	routerCloseCmd.Flags().StringVar(&closeLease, "lease", "", "Lease token from 'router claim'")
+	routerRespondCmd.Flags().StringVar(&respondLease, "lease", "", "Lease token from 'router claim'")
 	routerDismissCmd.Flags().StringVar(&dismissResult, "result", "", "Result body (literal text, or @file)")
 	routerDismissCmd.Flags().StringVar(&dismissAgent, "agent", "", "Owner alias acting as dismisser (required: owner, user, cylton, sirsimaster, or cylton-collymore)")
 	routerStatusCmd.Flags().IntVar(&statusStaleHours, "stale", 24, "Hours after which an open item is flagged as stale (0 disables)")
