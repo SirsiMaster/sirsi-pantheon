@@ -177,12 +177,13 @@ done
 
 for needle in \
   '.sheet(isPresented: $confirmFix, onDismiss: {' \
-  'guard approved(repairArgs) else {' \
+  'guard approved(repairArgs), livenessMemoryCurrent else {' \
   'guard let frozen = approval else { return }' \
   'presentedRepair = DiagnosticRepairPresentation(approval: frozen, route: .typed)' \
   'ActionReviewSheet(title:' \
-  'scope: approval.map { actionReviewScope(arguments: $0.args, directory: $0.directory) }' \
-  'if approved(repairArgs) { executeReviewedFix = true }'; do
+  'var scope = actionReviewScope(arguments: frozen.args, directory: frozen.directory)' \
+  'scope: reviewScope ?? "No current reviewed command is available."' \
+  'if approved(repairArgs), livenessMemoryCurrent { executeReviewedFix = true }'; do
   /usr/bin/grep -Fq "$needle" "$view" || {
     echo "native repair review approval handoff missing: $needle" >&2
     exit 1
@@ -205,7 +206,7 @@ for needle in \
   '.modifier(DiagnosticRepairResultSheet(item: $presentedRepair) { presentation in' \
   'let frozen = presentation.approval' \
   'case .typed:' \
-  'return approved(repairArgs, using: frozen)' \
+  'return approved(repairArgs, using: frozen) && livenessMemoryCurrent' \
   'case .legacy:' \
   'legacyNativeRepairArgs.map { approved($0, using: frozen) } ?? false' \
   'args: frozen.args' \
