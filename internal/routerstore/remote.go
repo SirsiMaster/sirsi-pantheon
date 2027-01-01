@@ -205,7 +205,10 @@ type RemoteStore struct {
 	mintGate     chan struct{}
 	sessionEpoch uint64
 	session      Session // ID + Secret once minted
-	identityErr  error
+	// rejected holds dropped session IDs, so a cache file that cannot be
+	// removed is never adopted again.
+	rejected    map[string]bool
+	identityErr error
 	// readSessionFile is construction-time test configuration. Nil uses os.ReadFile.
 	readSessionFile func(string) ([]byte, error)
 	// now is injectable for the freshness tests.
@@ -454,6 +457,10 @@ func (rs *RemoteStore) ensureSession(ctx context.Context) (Session, error) {
 						rs.mu.Unlock()
 						return Session{}, ErrSessionUnknown
 					}
+					if rs.rejected[cached.ID] {
+						rs.mu.Unlock()
+						continue
+					}
 					rs.session = cached
 					rs.mu.Unlock()
 					return cached, nil
@@ -636,6 +643,12 @@ func (rs *RemoteStore) dropSessionIfCurrent(id string) {
 }
 
 func (rs *RemoteStore) dropSessionLocked() {
+	if id := rs.session.ID; id != "" {
+		if rs.rejected == nil {
+			rs.rejected = map[string]bool{}
+		}
+		rs.rejected[id] = true
+	}
 	rs.session = Session{}
 	rs.sessionEpoch++
 	if rs.sessionDir != "" {
