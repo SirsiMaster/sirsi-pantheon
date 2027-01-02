@@ -3,6 +3,8 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,5 +91,45 @@ func TestMaatKnownFailuresMCPRejectsInvalidInputAndLoadErrors(t *testing.T) {
 	result, err := handleMaatKnownFailuresWith(map[string]interface{}{"mode": "match", "text": "secret"}, func() (knownfail.Catalog, error) { return knownfail.Catalog{}, errors.New("internal detail") }, func(string) []knownfail.Entry { called = true; return nil })
 	if err != nil || result == nil || !result.IsError || called || strings.Contains(result.Content[0].Text, "internal detail") || strings.Contains(result.Content[0].Text, "secret") {
 		t.Fatalf("catalog failure mishandled: %+v %v", result, err)
+	}
+}
+
+// These optional fixtures are produced by the source-built CLI in an isolated
+// HOME. CI can still run the deterministic canonical API tests without them.
+func TestMaatKnownFailuresMCPMatchesSourceBuiltCLI(t *testing.T) {
+	catalogPath, matchDir := os.Getenv("PANTHEON_KF_CATALOG_FIXTURE"), os.Getenv("PANTHEON_KF_MATCH_FIXTURE_DIR")
+	if catalogPath == "" && matchDir == "" {
+		t.Skip("source-built CLI fixtures were not supplied")
+	}
+	if catalogPath == "" || matchDir == "" {
+		t.Fatal("both source-built CLI fixture paths are required")
+	}
+	cases := []struct {
+		path string
+		args map[string]interface{}
+	}{
+		{catalogPath, map[string]interface{}{}},
+		{filepath.Join(matchDir, "no-match-ee331.json"), map[string]interface{}{"mode": "match", "text": "synthetic unmatched audit phrase 7ca2d571"}},
+		{filepath.Join(matchDir, "match-ee331.json"), map[string]interface{}{"mode": "match", "text": "another golangci-lint instance is running"}},
+	}
+	for _, tc := range cases {
+		expected, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := handleMaatKnownFailures(tc.args)
+		if err != nil || result == nil || result.IsError || len(result.Content) != 1 {
+			t.Fatalf("MCP read: %+v %v", result, err)
+		}
+		var a, b interface{}
+		if err = json.Unmarshal(expected, &a); err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal([]byte(result.Content[0].Text), &b); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("MCP projection differs from source-built CLI for %s", tc.path)
+		}
 	}
 }
