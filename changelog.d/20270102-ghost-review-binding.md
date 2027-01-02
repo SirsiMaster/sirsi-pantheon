@@ -1,0 +1,1 @@
+- Bind ghost cleanup confirmation to a bounded review of the displayed findings and observed file identities; refuse changed scans and preserve unknown child outcomes.

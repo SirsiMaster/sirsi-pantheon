@@ -94,6 +94,23 @@ sirsi ghosts --sudo           # Include system directories (requires sudo)
 
 Detects: Launch Services ghosts, orphaned plists, leftover caches, and Spotlight phantoms from apps you've already uninstalled.
 
+To review and move ghost remnants, first run `sirsi ghosts clean` (optionally with
+`--app "App name"`). It lists the complete candidate paths and a review ID.
+After checking the paths, run `sirsi ghosts clean --confirm --review-id ID`
+with the same `--app` argument, if used. A missing or changed review ID refuses
+cleanup. Pantheon's Leftover Apps screen carries its displayed review ID for you;
+if a fresh scan differs, it refuses the move and refreshes the list.
+
+The review shows bounded folder descendants and compares their observed file
+identities and findings before any move, then checks each tree again before its
+move. Unreadable, unowned, cross-volume, unsupported or oversized trees are
+refused; use a narrower `--app` preview where appropriate. This is not an atomic
+stat-and-rename defense against a concurrent local writer. A change during a
+multi-item move can produce a partial result; inspect the result and rescan.
+If an operation's outcome or owned-child exit is unknown, verify it before
+retrying. The app's in-process fence does not survive restart and does not fence
+a separate CLI or descendant process. Paths and diagnostics remain local.
+
 ### Find duplicate files
 ```bash
 sirsi dedup ~/Downloads ~/Documents   # Compare two directories

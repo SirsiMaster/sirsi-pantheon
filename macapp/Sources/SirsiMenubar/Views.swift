@@ -3974,8 +3974,10 @@ struct GhostReport: Decodable {
     let ghostCount: Int
     let totalWaste: String
     let ghosts: [GhostApp]
+    let reviewID: String?
     enum CodingKeys: String, CodingKey {
         case summary, ghosts
+        case reviewID = "review_id"
         case ghostCount = "ghost_count"
         case totalWaste = "total_waste"
     }
@@ -4002,8 +4004,12 @@ struct GhostResidual: Decodable, Identifiable {
     let path: String
     let type: String
     let sizeBytes: Int64
+    let members: [String]?
+    init(path: String, type: String, sizeBytes: Int64, members: [String]? = nil) {
+        self.path = path; self.type = type; self.sizeBytes = sizeBytes; self.members = members
+    }
     enum CodingKeys: String, CodingKey {
-        case path, type
+        case path, type, members
         case sizeBytes = "size_bytes"
     }
 }
@@ -4016,6 +4022,9 @@ struct GhostsView: View {
     @State private var loading = true
     @State private var cleaning = false
     @State private var confirmClean = false
+    @State private var approval: GhostReviewApproval?
+    @State private var loadGeneration = UUID()
+    @StateObject private var cleanup = GhostCleanupCoordinator.shared
     @State private var notice: Notice?
 
     var body: some View {
@@ -4042,9 +4051,19 @@ struct GhostsView: View {
                             Section {
                                 ForEach(g.residuals) { res in
                                     HStack {
-                                        Text(res.path).sirsiFont(.caption2, design: .monospaced)
-                                            .foregroundStyle(.secondary).lineLimit(1)
-                                            .truncationMode(.middle)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(res.path).sirsiFont(.caption2, design: .monospaced)
+                                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                                .textSelection(.enabled)
+                                            if let members = res.members, !members.isEmpty {
+                                                Text("Contents included in this review").sirsiFont(.caption2).foregroundStyle(.secondary)
+                                                ForEach(members, id: \.self) { path in
+                                                    Text(path).sirsiFont(.caption2, design: .monospaced)
+                                                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                                        .textSelection(.enabled)
+                                                }
+                                            }
+                                        }
                                         Spacer(minLength: 8)
                                         Text(SirsiEngine.human(res.sizeBytes))
                                             .sirsiFont(.caption2, design: .monospaced).foregroundStyle(.tertiary)
@@ -4064,7 +4083,7 @@ struct GhostsView: View {
                 .listStyle(.inset)
             } else {
                 VStack(spacing: 8) {
-                    Text("Couldn't scan for leftover apps.").foregroundStyle(.secondary)
+                    Text("Couldn't safely review leftover apps. A path may be unreadable or the review limit exceeded; use a narrower --app preview in the CLI.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button("Try again") { Task { await load() } }.sirsiFont(.caption)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, 60)
@@ -4073,36 +4092,54 @@ struct GhostsView: View {
                 Divider()
                 PlainNotice(notice: notice).padding(.horizontal, 14).padding(.vertical, 8)
             }
+            if cleanup.blocked {
+                Text(GhostCleanupCoordinator.blockedMessage).sirsiFont(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14)
+            }
             // The lever the audit asked for: a SAFE clean (Go `ghosts clean` —
             // dry-run/trash-first/protected-aware). Only shown when there's
             // something to reclaim; confirms first (trash is recoverable).
             if let r = report, !r.ghosts.isEmpty {
                 Divider()
                 HStack {
-                    Button { confirmClean = true } label: {
+                    Button {
+                        approval = GhostReviewApproval.prepare(r)
+                        confirmClean = approval != nil
+                    } label: {
                         Label("Move remnants to Trash", systemImage: "trash")
-                    }.disabled(cleaning)
+                    }.disabled(cleaning || cleanup.blocked || GhostReviewApproval.prepare(r) == nil)
                     if cleaning { ProgressView().controlSize(.small) }
                     Spacer()
                     Text("recoverable").sirsiFont(.caption2).foregroundStyle(.tertiary)
                 }.padding(.horizontal, 14).padding(.vertical, 10)
+                if !cleanup.blocked && GhostReviewApproval.prepare(r) == nil {
+                    Text("This scan cannot be bound to a complete cleanup review. Refresh with a compatible Pantheon version.")
+                        .sirsiFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14)
+                }
             }
         }
         .navigationTitle("Leftover Apps")
         .task { await load() }
+        .onChange(of: cleanup.exitGeneration) { _ in Task { await load() } }
         .confirmationDialog("Move ghost remnants to Trash?",
                             isPresented: $confirmClean, titleVisibility: .visible) {
-            Button("Move to Trash", role: .destructive) { Task { await clean() } }
-            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) {
+                if let captured = approval { approval = nil; Task { await clean(captured) } }
+            }
+            Button("Cancel", role: .cancel) { approval = nil }
         } message: {
-            Text("Residuals of uninstalled apps move to the Trash — recoverable until you empty it. Protected system paths and items needing admin rights are left alone.")
+            Text("Only the findings shown in this review can move to Trash. If the findings change, this cleanup moves nothing and you can review the refreshed list. Protected paths and items needing admin rights are left alone.")
         }
     }
 
-    private func clean() async {
+    private func clean(_ captured: GhostReviewApproval) async {
         cleaning = true
-        let receipt = await SirsiEngine.runCaptured(args: ["ghosts", "clean", "--confirm", "--json"], timeout: 12)
-        let done = SirsiEngine.cleanupNotice(receipt)
+        guard let receipt = await cleanup.apply(captured) else {
+            notice = Notice(kind: .unknown, message: GhostCleanupCoordinator.blockedMessage)
+            cleaning = false
+            return
+        }
+        let done = ghostCleanupNotice(receipt)
         notice = done
         engine.recordActivity(title: "Clean ghost remnants", command: "ghosts clean --confirm",
                               result: [done.message, done.detail].compactMap { $0 }.joined(separator: " "))
@@ -4111,11 +4148,13 @@ struct GhostsView: View {
     }
 
     private func load() async {
+        let generation = UUID()
+        loadGeneration = generation
         loading = true
-        let data = await SirsiEngine.runJSON(args: ["ghosts", "--json"])
-        if let s = String(data: data, encoding: .utf8), let i = s.firstIndex(of: "{") {
-            report = try? JSONDecoder().decode(GhostReport.self, from: Data(String(s[i...]).utf8))
-        }
+        report = nil
+        let read = await SirsiEngine.runJSONRead(args: ["ghosts", "--json"])
+        guard generation == loadGeneration else { return }
+        report = decodeGhostReport(read)
         loading = false
     }
 }
