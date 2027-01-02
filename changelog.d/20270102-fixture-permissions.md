@@ -1,0 +1,1 @@
+- Set the intended file modes explicitly in retirement-restore and private-peer permission test fixtures, including under umask 077.
