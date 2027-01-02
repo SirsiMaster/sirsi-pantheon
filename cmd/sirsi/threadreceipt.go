@@ -41,3 +41,37 @@ func init() {
 	threadPublishReceiptCmd.Flags().StringVar(&receiptDirectory, "directory", "", "Existing private directory for durable receipt files")
 	threadCmd.AddCommand(threadPublishReceiptCmd)
 }
+
+var recoveryAgent, recoveryAfter, recoveryDirectory string
+var recoveryLimit int
+var threadRecoverReceiptsCmd = &cobra.Command{
+	Use:   "recover-receipts",
+	Short: "Recover one bounded page of retirement receipts",
+	Long:  "Scans at most --limit closed rows for one agent, publishes unacknowledged receipts, and returns a cursor. On error repeat the same cursor. Start a later scan with an empty cursor to include newly inserted earlier IDs.",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		if recoveryAgent == "" || recoveryDirectory == "" {
+			return errors.New("--agent and --directory are required")
+		}
+		repo, err := router.FindRepoRoot()
+		if err != nil {
+			return fmt.Errorf("no idea-router found: %w", err)
+		}
+		page, runErr := router.RecoverRetirementReceiptPage(filepath.Join(repo, ".agents", "idea-router"), recoveryAgent, recoveryAfter, recoveryDirectory, recoveryLimit)
+		// Always expose partial results and the retry cursor, including on failure.
+		result := map[string]any{"scanned": page.Scanned, "checked": page.Checked, "next": page.Next}
+		if runErr != nil {
+			result["error"] = runErr.Error()
+		}
+		outputErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		return errors.Join(runErr, outputErr)
+	},
+}
+
+func init() {
+	threadRecoverReceiptsCmd.Flags().StringVar(&recoveryAgent, "agent", "", "Agent lane to scan")
+	threadRecoverReceiptsCmd.Flags().StringVar(&recoveryAfter, "after", "", "Resume cursor from the previous page")
+	threadRecoverReceiptsCmd.Flags().StringVar(&recoveryDirectory, "directory", "", "Existing private receipt publication directory")
+	threadRecoverReceiptsCmd.Flags().IntVar(&recoveryLimit, "limit", 32, "Maximum closed rows to scan (1-64)")
+	threadCmd.AddCommand(threadRecoverReceiptsCmd)
+}

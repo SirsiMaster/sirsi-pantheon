@@ -27,12 +27,14 @@ import (
 // TLS in front of it; --tls-cert/--tls-key exist for a self-hosted Ra.
 
 var (
-	routerServeListen   string
-	routerServeStore    string
-	routerServeTokenEnv string
-	routerServeTLSCert  string
-	routerServeTLSKey   string
-	routerServeMaxWait  time.Duration
+	routerServeListen                    string
+	routerServeStore                     string
+	routerServeTokenEnv                  string
+	routerServeTLSCert                   string
+	routerServeTLSKey                    string
+	routerServeMaxWait                   time.Duration
+	routerServeRequireFencedThreadWrites bool
+	routerServePrepareRetirementIndex    bool
 )
 
 var routerServeCmd = &cobra.Command{
@@ -57,6 +59,8 @@ func init() {
 	routerServeCmd.Flags().StringVar(&routerServeTLSCert, "tls-cert", "", "TLS certificate file (self-hosted; Cloud Run terminates TLS)")
 	routerServeCmd.Flags().StringVar(&routerServeTLSKey, "tls-key", "", "TLS key file")
 	routerServeCmd.Flags().DurationVar(&routerServeMaxWait, "max-wait", 60*time.Second, "ceiling for a Wait long-poll")
+	routerServeCmd.Flags().BoolVar(&routerServeRequireFencedThreadWrites, "require-fenced-thread-writes", false, "after all writers migrate, refuse legacy thread upserts, resumes and imports")
+	routerServeCmd.Flags().BoolVar(&routerServePrepareRetirementIndex, "prepare-retirement-index", false, "explicitly prepare the receipt recovery index before serving; SQLite may block writers")
 	routerCmd.AddCommand(routerServeCmd)
 }
 
@@ -109,6 +113,11 @@ func runRouterServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("router serve: open store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
+	if routerServePrepareRetirementIndex {
+		if err := routerstore.PrepareRetirementDiscoveryIndex(store); err != nil {
+			return fmt.Errorf("router serve: prepare receipt recovery index: %w", err)
+		}
+	}
 	if err := provisionManagedDesktopSleep(store, os.Getenv("SIRSI_MANAGED_SLEEP_DELEGATION")); err != nil {
 		return fmt.Errorf("router serve: finite management sleep policy refused: %w", err)
 	}
@@ -116,7 +125,7 @@ func runRouterServe(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("router serve: management sleep revocation refused: %w", err)
 	}
 
-	opts := routerstore.ServerOptions{Token: token, MaxWait: routerServeMaxWait, RuleOfRa: strings.TrimSpace(os.Getenv("SIRSI_ROUTER_RULE_OF_RA"))}
+	opts := routerstore.ServerOptions{Token: token, MaxWait: routerServeMaxWait, RuleOfRa: strings.TrimSpace(os.Getenv("SIRSI_ROUTER_RULE_OF_RA")), RequireFencedThreadWrites: routerServeRequireFencedThreadWrites}
 	// Lane-pin enforcement is an owner decision: off unless explicitly turned on; a typo is a startup failure.
 	if v := strings.TrimSpace(os.Getenv("SIRSI_ROUTER_LANE_PIN_ENFORCE")); v != "" {
 		on, perr := strconv.ParseBool(v)

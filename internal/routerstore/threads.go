@@ -24,12 +24,14 @@ type ThreadRecord struct {
 	RetireWithReceipt bool `json:",omitempty"`
 	// AcknowledgeReceipt selects the narrow terminal-row receipt ack protocol.
 	AcknowledgeReceipt bool `json:",omitempty"`
-	ThreadID           string
-	Agent              string
-	Status             string
-	LastSeenAt         string
-	Payload            []byte
-	Host               string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
+	// ResumeSuspended selects the snapshot-fenced suspended-to-active protocol.
+	ResumeSuspended bool `json:",omitempty"`
+	ThreadID        string
+	Agent           string
+	Status          string
+	LastSeenAt      string
+	Payload         []byte
+	Host            string // the machine the thread runs on (Rule of Ra binding); "" for legacy rows
 }
 
 // ThreadRetirementReceipt remains in the terminal row until an authorized
@@ -81,10 +83,10 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			return fmt.Errorf("%w: invalid restricted thread argument", ErrInvalidInput)
 		}
 		var version string
-		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v3" && version != "thread-owned-update.v4" && version != "thread-retirement-receipt.v1" && version != "thread-retirement-ack.v1") {
+		if err := json.Unmarshal(parts[0], &version); err != nil || (version != "thread-insert-only.v1" && version != "thread-owned-update.v3" && version != "thread-owned-update.v4" && version != "thread-retirement-receipt.v1" && version != "thread-retirement-ack.v1" && version != "thread-resume-snapshot.v1") {
 			return fmt.Errorf("%w: unsupported restricted thread version", ErrInvalidInput)
 		}
-		if version == "thread-owned-update.v4" || version == "thread-retirement-receipt.v1" || version == "thread-retirement-ack.v1" {
+		if version == "thread-owned-update.v4" || version == "thread-retirement-receipt.v1" || version == "thread-retirement-ack.v1" || version == "thread-resume-snapshot.v1" {
 			var wire ownedThreadWireV4
 			decoder := json.NewDecoder(bytes.NewReader(parts[1]))
 			decoder.DisallowUnknownFields()
@@ -98,13 +100,13 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 			if err != nil {
 				return err
 			}
-			*record = ThreadRecord{ThreadID: wire.ThreadID, Agent: wire.Agent, Status: wire.Status, LastSeenAt: wire.LastSeenAt, Host: wire.Host, Payload: payload, UpdateOnlyAgent: wire.Agent, Expected: wire.Expected, RetireWithReceipt: version == "thread-retirement-receipt.v1", AcknowledgeReceipt: version == "thread-retirement-ack.v1"}
+			*record = ThreadRecord{ThreadID: wire.ThreadID, Agent: wire.Agent, Status: wire.Status, LastSeenAt: wire.LastSeenAt, Host: wire.Host, Payload: payload, UpdateOnlyAgent: wire.Agent, Expected: wire.Expected, RetireWithReceipt: version == "thread-retirement-receipt.v1", AcknowledgeReceipt: version == "thread-retirement-ack.v1", ResumeSuspended: version == "thread-resume-snapshot.v1"}
 			return nil
 		}
 		if err := json.Unmarshal(parts[1], record); err != nil {
 			return err
 		}
-		if record.RetireWithReceipt || record.AcknowledgeReceipt || version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) || version == "thread-owned-update.v3" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent || record.Expected == nil || len(record.Expected.PayloadSHA256) != sha256.Size) {
+		if record.RetireWithReceipt || record.AcknowledgeReceipt || record.ResumeSuspended || version == "thread-insert-only.v1" && (!record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) || version == "thread-owned-update.v3" && (record.CreateOnly || record.UpdateOnlyAgent == "" || record.UpdateOnlyAgent != record.Agent || record.Expected == nil || len(record.Expected.PayloadSHA256) != sha256.Size) {
 			return fmt.Errorf("%w: invalid thread restriction", ErrInvalidInput)
 		}
 		return nil
@@ -112,7 +114,7 @@ func decodeThreadCASArgument(raw []byte, record *ThreadRecord) error {
 	if err := json.Unmarshal(raw, record); err != nil {
 		return err
 	}
-	if record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil || record.RetireWithReceipt || record.AcknowledgeReceipt {
+	if record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil || record.RetireWithReceipt || record.AcknowledgeReceipt || record.ResumeSuspended {
 		return fmt.Errorf("%w: restricted thread write requires versioned argument", ErrInvalidInput)
 	}
 	return nil
@@ -129,6 +131,9 @@ type ThreadBinding struct {
 
 // ErrThreadUnknown: no registered thread with that id.
 var ErrThreadUnknown = errors.New("routerstore: thread not registered")
+
+// ErrLegacyThreadWriter signals an explicit operator cutover; update the writer.
+var ErrLegacyThreadWriter = errors.New("routerstore: legacy thread write disabled; upgrade the writer or finish import before cutover")
 
 // threadStatusPruned is the reserved store-internal retirement fence. Pruning
 // retains this key; ordinary writers cannot create, revive or collect it.
@@ -159,8 +164,8 @@ func rejectUnversionedRetirement(records ...ThreadRecord) error {
 
 func rejectRetirementInOtherMethods(records ...ThreadRecord) error {
 	for _, r := range records {
-		if r.RetireWithReceipt || r.AcknowledgeReceipt {
-			return fmt.Errorf("%w: retirement receipt requires UpsertThreadCAS", ErrInvalidInput)
+		if r.RetireWithReceipt || r.AcknowledgeReceipt || r.ResumeSuspended {
+			return fmt.Errorf("%w: restricted thread write requires UpsertThreadCAS", ErrInvalidInput)
 		}
 	}
 	return rejectUnversionedRetirement(records...)
@@ -261,7 +266,7 @@ func (s *SQLiteStore) UpsertThreadCAS(r ThreadRecord) (bool, error) {
 	if err := rejectUnversionedRetirement(r); err != nil {
 		return false, err
 	}
-	if (r.RetireWithReceipt || r.AcknowledgeReceipt) && (r.UpdateOnlyAgent == "" || r.Expected == nil || r.CreateOnly || (r.RetireWithReceipt && r.AcknowledgeReceipt)) {
+	if (r.RetireWithReceipt || r.AcknowledgeReceipt || r.ResumeSuspended) && (r.UpdateOnlyAgent == "" || r.Expected == nil || r.CreateOnly || (r.RetireWithReceipt && r.AcknowledgeReceipt) || (r.ResumeSuspended && (r.RetireWithReceipt || r.AcknowledgeReceipt))) {
 		return false, fmt.Errorf("%w: retirement requires an observed row", ErrInvalidInput)
 	}
 	if r.UpdateOnlyAgent != "" || r.Expected != nil {
@@ -454,6 +459,9 @@ func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
 	if agent != r.UpdateOnlyAgent || status != r.Expected.Status || seen != r.Expected.LastSeenAt || host != r.Expected.Host || !bytes.Equal(digest[:], r.Expected.PayloadSHA256) {
 		return false, nil
 	}
+	if r.ResumeSuspended && (status != "suspended" || r.Status != "active" || r.Expected.Status != "suspended") {
+		return false, fmt.Errorf("%w: resume requires the observed suspended row and active target", ErrInvalidInput)
+	}
 	if r.RetireWithReceipt {
 		if err := validateRetirementReceipt(r, payload); err != nil {
 			return false, err
@@ -485,6 +493,9 @@ func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
 		return true, nil
 	}
 	lifecycle := `status NOT IN ('closed','reaped','suspended','pruned')`
+	if r.ResumeSuspended {
+		lifecycle = `status='suspended'`
+	}
 	if r.RetireWithReceipt {
 		// ADR-024 explicitly permits a superseded suspended sibling to close;
 		// only the snapshot-bound receipt protocol may perform that transition.
@@ -496,11 +507,11 @@ UPDATE threads SET status=?,last_seen_at=?,payload=?,
 WHERE thread_id=? AND agent=? AND status=? AND last_seen_at=? AND payload=? AND host=?
  AND `+lifecycle+`
  AND (host='' OR ?='' OR host=?)
- AND (? > last_seen_at OR ? = last_seen_at
+ AND (? OR ? > last_seen_at OR ? = last_seen_at
       AND (? IN ('closed','reaped','suspended','quarantined') OR status='quarantined'
            OR ? = status AND ? > payload))`,
 		r.Status, r.LastSeenAt, r.Payload, r.Host, r.Host, r.ThreadID, r.UpdateOnlyAgent,
-		status, seen, payload, host, r.Host, r.Host, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
+		status, seen, payload, host, r.Host, r.Host, r.ResumeSuspended, r.LastSeenAt, r.LastSeenAt, r.Status, r.Status, r.Payload)
 	if err != nil {
 		return false, fmt.Errorf("routerstore: update owned thread %q: %w", r.ThreadID, err)
 	}
@@ -648,7 +659,7 @@ func (s *SQLiteStore) UpsertThreadCASScoped(r ThreadRecord, scope []string) (boo
 	if len(scope) == 0 {
 		return false, fmt.Errorf("%w: scoped write with an empty scope", ErrLaneScope)
 	}
-	if (r.RetireWithReceipt || r.AcknowledgeReceipt) && (r.UpdateOnlyAgent == "" || r.Expected == nil || r.CreateOnly || (r.RetireWithReceipt && r.AcknowledgeReceipt)) {
+	if (r.RetireWithReceipt || r.AcknowledgeReceipt || r.ResumeSuspended) && (r.UpdateOnlyAgent == "" || r.Expected == nil || r.CreateOnly || (r.RetireWithReceipt && r.AcknowledgeReceipt) || (r.ResumeSuspended && (r.RetireWithReceipt || r.AcknowledgeReceipt))) {
 		return false, fmt.Errorf("%w: retirement requires an observed row", ErrInvalidInput)
 	}
 	scopeSet := make(map[string]bool, len(scope))
@@ -853,6 +864,62 @@ func (s *SQLiteStore) GetThreadRecordContext(ctx context.Context, threadID strin
 // migration intentionally retain reserved fence identity.
 func (s *SQLiteStore) ListThreads() ([]ThreadRecord, error) {
 	return s.listThreads(`status<>'pruned'`)
+}
+
+// RetirementReceiptIDPage bounds one discovery read without transferring
+// continuation payloads. A full scan restarts at an empty cursor: concurrent
+// insertions behind a cursor are discovered on the next scan.
+type RetirementReceiptIDPage struct {
+	IDs     []string `json:"ids"`
+	Next    string   `json:"next,omitempty"`
+	Scanned int      `json:"scanned"`
+}
+
+func (s *SQLiteStore) ScanRetirementReceiptIDs(ctx context.Context, agent, after string, limit int) (RetirementReceiptIDPage, error) {
+	var out RetirementReceiptIDPage
+	if agent == "" || len(agent) > 1024 || len(after) > 1024 || limit < 1 || limit > 64 {
+		return out, fmt.Errorf("%w: invalid retirement scan scope or limit", ErrInvalidInput)
+	}
+	if err := s.verifyRetirementDiscoveryIndex(ctx); err != nil {
+		return out, err
+	}
+	// Never inspect more than 4 MiB per row for the marker. Oversized rows
+	// are conservatively returned for caller inspection rather than skipped.
+	contains := `CASE WHEN length(payload)>4194304 THEN TRUE ELSE instr(payload,?)>0 END`
+	from := `threads INDEXED BY idx_threads_retirement_discovery`
+	if s.dialect().name == "postgres" {
+		contains = `CASE WHEN length(payload)>4194304 THEN TRUE ELSE position(? in payload)>0 END`
+		from = `threads`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT thread_id,`+contains+` FROM `+from+` WHERE agent=? AND status='closed' AND thread_id>? ORDER BY thread_id LIMIT ?`, []byte(`"retirement_receipt":`), agent, after, limit)
+	if err != nil {
+		return out, fmt.Errorf("routerstore: scan retirement IDs: %w", err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id string
+		var hasReceipt bool
+		if err := rows.Scan(&id, &hasReceipt); err != nil {
+			return RetirementReceiptIDPage{}, err
+		}
+		if len(id) > 1024 {
+			return RetirementReceiptIDPage{}, fmt.Errorf("%w: retirement thread ID too long", ErrInvalidInput)
+		}
+		count++
+		out.Scanned = count
+		out.Next = id
+		if hasReceipt {
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return RetirementReceiptIDPage{}, err
+	}
+	if count < limit {
+		out.Next = ""
+	}
+	return out, nil
 }
 
 // ListNonTerminalThreads is ListThreads minus closed/reaped rows (router.ThreadStatus.IsTerminal).

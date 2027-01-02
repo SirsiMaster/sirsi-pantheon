@@ -122,6 +122,10 @@ type ServerOptions struct {
 	// option a'): a token whose adopted machine id differs from the lane's pinned machine gets 403 ErrLanePinMismatch.
 	// Off by default; the service sets it once at start from SIRSI_ROUTER_LANE_PIN_ENFORCE.
 	LanePinEnforce bool
+	// RequireFencedThreadWrites is a deliberate post-upgrade cutover. It
+	// refuses legacy served whole-row writes and imports; direct DB or file
+	// writers are outside the service and must be retired separately.
+	RequireFencedThreadWrites bool
 	// Log receives the gate's log lines (nil → stderr).
 	Log func(format string, args ...any)
 	// now is injectable for the freshness tests (Rule A16).
@@ -137,7 +141,7 @@ var ruleOfRaExempt = map[string]bool{
 	"MaatRead":    true,
 	"MintSession": true, "MintSessionForThread": true, "ThreadBinding": true,
 	"UpsertThreads": true, "UpsertThreadCAS": true, "ResumeThreadCAS": true, "DeleteThreadCAS": true, "ImportThreadsIfEmpty": true,
-	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "ListNonTerminalThreads": true, "ListThreadsSince": true, "GetThreadRecord": true, "ObserveSessionThread": true, "AdoptTokenMachineID": true,
+	"Heartbeat": true, "RegisterAgent": true, "ListThreads": true, "ScanRetirementReceiptIDs": true, "ListNonTerminalThreads": true, "ListThreadsSince": true, "GetThreadRecord": true, "ObserveSessionThread": true, "AdoptTokenMachineID": true,
 	"Get": true, "Inbox": true, "ListAll": true, "ListPage": true, "ListTasks": true, "ListOpenTasks": true, "GetTask": true, "GetAgent": true, "ListAgents": true,
 	"GetState": true, "Counters": true, "Breakers": true, "Render": true, "ListWakeEvents": true, "ListIdentifiers": true,
 	"ListRequirements": true, "UnmetRequirements": true, "RunnableFor": true, "ClassifyLane": true, "ClassifyLanes": true, "RecipientLoad": true, "OperationalAgents": true, "LedgerSchemaVersion": true,
@@ -670,6 +674,17 @@ func (s *server) call(w http.ResponseWriter, r *http.Request) {
 		// 7c. a writer too old to know answer_role cannot erase it.
 		s.keepAnswerRole(name, in)
 	}
+	if s.opts.RequireFencedThreadWrites {
+		legacy := name == "UpsertThreads" || name == "ResumeThreadCAS" || name == "ImportThreadsIfEmpty"
+		if name == "UpsertThreadCAS" && len(in) == 1 {
+			r := in[0].Interface().(ThreadRecord)
+			legacy = !r.CreateOnly && (r.UpdateOnlyAgent == "" || r.Expected == nil)
+		}
+		if legacy {
+			writeErr(w, http.StatusConflict, "ErrLegacyThreadWriter", ErrLegacyThreadWriter.Error())
+			return
+		}
+	}
 	var lanePin *LanePinAttestation
 	var adopted *bool
 	if name == "Wait" && len(in) == 3 {
@@ -1185,6 +1200,10 @@ func (s *server) writeCallErr(w http.ResponseWriter, method string, err error) {
 	}
 	if errors.Is(err, ErrLaneScope) {
 		writeErr(w, http.StatusForbidden, "ErrLaneScope", err.Error())
+		return
+	}
+	if errors.Is(err, ErrRetirementIndexMissing) {
+		writeErr(w, http.StatusConflict, "ErrRetirementIndexMissing", err.Error())
 		return
 	}
 	if errors.Is(err, ErrInvalidInput) {

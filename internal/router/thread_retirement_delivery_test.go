@@ -27,6 +27,9 @@ func retirementDeliveryFixture(t *testing.T, drop *atomic.Bool) (*routerstore.SQ
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := routerstore.PrepareRetirementDiscoveryIndex(backend); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = backend.Close() })
 	handler, err := routerstore.Handler(backend, routerstore.ServerOptions{Token: "fixture-token", RuleOfRa: "enforce"})
 	if err != nil {
@@ -277,5 +280,117 @@ func TestSupersededSuspendedThreadRetainsReceipt(t *testing.T) {
 	var thread Thread
 	if err = json.Unmarshal(got.Payload, &thread); err != nil || thread.Status != ThreadStatusClosed || thread.RetirementReceipt == nil || len(*inscriptions) != 1 {
 		t.Fatalf("lost suspended salvage: %+v %v", thread, err)
+	}
+}
+
+func TestRetirementRecoveryPageRetriesUnknownAfterRestart(t *testing.T) {
+	var drop atomic.Bool
+	drop.Store(true)
+	backend, dir := retirementDeliveryFixture(t, &drop)
+	page, err := RecoverRetirementReceiptPage(t.TempDir(), "fixture-lane", "", dir, 1)
+	if !errors.Is(err, routerstore.ErrRemoteOutcomeUnknown) || page.Next != "" {
+		t.Fatalf("want unknown and same retry cursor: %+v %v", page, err)
+	}
+	row, err := backend.GetThreadRecord("delivery-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thread Thread
+	if err = json.Unmarshal(row.Payload, &thread); err != nil || thread.RetirementReceipt.Acknowledged == nil {
+		t.Fatalf("fixture ack did not commit: %+v %v", thread, err)
+	}
+	// A fresh call represents the restarted recovery process. It must not append
+	// or acknowledge again after the prior response was lost.
+	page, err = RecoverRetirementReceiptPage(t.TempDir(), "fixture-lane", "", dir, 1)
+	if err != nil || len(page.Checked) != 0 {
+		t.Fatalf("restart replay: %+v %v", page, err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("duplicate publication: %v %v", files, err)
+	}
+}
+
+func TestRetirementRecoveryRejectsInvalidAcknowledgment(t *testing.T) {
+	backend, _ := retirementDeliveryFixture(t, nil)
+	row, err := backend.GetThreadRecord("delivery-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thread Thread
+	if err := json.Unmarshal(row.Payload, &thread); err != nil {
+		t.Fatal(err)
+	}
+	thread.RetirementReceipt.Acknowledged = &routerstore.ThreadReceiptAcknowledgment{ReceiptID: "wrong-operation", PriorPayloadSHA256: make([]byte, 32)}
+	if err := validateRetainedRetirementReceipt(row, thread.RetirementReceipt); err == nil {
+		t.Fatal("mismatched acknowledgment was accepted")
+	}
+}
+
+func TestRetirementRecoveryDiscoversAfterPublicationCrash(t *testing.T) {
+	for _, mode := range []string{"before", "after"} {
+		t.Run(mode, func(t *testing.T) {
+			backend, dir := retirementDeliveryFixture(t, nil)
+			row, err := backend.GetThreadRecord("delivery-thread")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var thread Thread
+			if err := json.Unmarshal(row.Payload, &thread); err != nil {
+				t.Fatal(err)
+			}
+			content, err := json.Marshal(RetiredThreadReceipt{ThreadID: thread.ThreadID, AgentID: row.Agent, Host: row.Host, Receipt: *thread.RetirementReceipt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRetirementPublicationCrashHelper$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "FENCE_PUBLICATION_CRASH_MODE="+mode, "FENCE_PUBLICATION_DIR="+dir, "FENCE_PUBLICATION_CONTENT="+string(content))
+			output, err := cmd.CombinedOutput()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 42 {
+				t.Fatalf("helper exit: %v %s", err, output)
+			}
+			page, err := RecoverRetirementReceiptPage(t.TempDir(), "fixture-lane", "", dir, 4)
+			if err != nil || len(page.Checked) != 1 || page.Checked[0] != "delivery-thread" {
+				t.Fatalf("recovery: %+v %v", page, err)
+			}
+			page, err = RecoverRetirementReceiptPage(t.TempDir(), "fixture-lane", "", dir, 4)
+			if err != nil || len(page.Checked) != 0 {
+				t.Fatalf("replay: %+v %v", page, err)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 1 {
+				t.Fatalf("duplicate publication: %v %v", files, err)
+			}
+		})
+	}
+}
+
+func TestRetirementPublicationRestoresMissingAcknowledgedCopy(t *testing.T) {
+	backend, dir := retirementDeliveryFixture(t, nil)
+	root := t.TempDir()
+	if err := PublishRetiredThreadReceipt(root, "delivery-thread", dir); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("publication: %v %v", files, err)
+	}
+	if err := os.Remove(filepath.Join(dir, files[0].Name())); err != nil {
+		t.Fatal(err)
+	}
+	row, err := backend.GetThreadRecord("delivery-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := backend.DeleteThreadCAS(row.ThreadID, row.Status, row.LastSeenAt, row.Host); err != nil || ok {
+		t.Fatalf("original pruned: %v %v", ok, err)
+	}
+	if err := PublishRetiredThreadReceipt(root, "delivery-thread", dir); err != nil {
+		t.Fatalf("republish: %v", err)
+	}
+	files, err = os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("recovery: %v %v", files, err)
 	}
 }

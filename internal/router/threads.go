@@ -1613,7 +1613,6 @@ func ResumeThread(routerRoot, threadID string) (*Thread, error) {
 			return fmt.Errorf("thread %q is %s, not suspended; nothing to resume", threadID, t.Status)
 		}
 		payload := t.SuspendPayload
-		suspendedAt := reg.baseline[threadID].LastSeenAt
 		t.Status = ThreadStatusActive
 		t.LastSeenAt = time.Now().UTC()
 		t.SuspendPayload = nil
@@ -1627,8 +1626,23 @@ func ResumeThread(routerRoot, threadID string) (*Thread, error) {
 			if err != nil {
 				return err
 			}
-			if err := store.ResumeThreadCAS(records[0], suspendedAt); err != nil {
+			old := reg.baseline[threadID]
+			if old.Agent == "" || old.Agent != records[0].Agent {
+				return fmt.Errorf("thread %q owner changed during resume", threadID)
+			}
+			records[0].Payload, err = mergeThreadPayload(old, records[0].Payload)
+			if err != nil {
+				return fmt.Errorf("thread %q merge observed payload: %w", threadID, err)
+			}
+			records[0].UpdateOnlyAgent = old.Agent
+			records[0].Expected = routerstore.SnapshotThread(old)
+			records[0].ResumeSuspended = true
+			applied, err := store.UpsertThreadCAS(records[0])
+			if err != nil {
 				return err
+			}
+			if !applied {
+				return fmt.Errorf("thread %q resume %w", threadID, ErrLostLifecycleFence)
 			}
 		} else if err := getSaveThreadRegistryFn()(routerRoot, reg); err != nil {
 			return err

@@ -1,0 +1,64 @@
+# Recovering retired thread continuations
+
+A retirement receipt preserves the exact prior thread payload when the service
+closes a thread through the receipt-aware retirement path. It is private
+operational data. A receipt is not proof that a downstream consumer completed
+work, or that the installed service has this feature.
+
+Use a private directory owned by the current user (mode 0700) for publications.
+Once the service operator has prepared its discovery index, run one page with
+`sirsi thread recover-receipts --agent AGENT --directory /absolute/private/path
+--limit 32`. The limit is 1–64 closed rows, not necessarily receipts. Output is
+JSON and includes `scanned`, `checked` and `next`. Repeat with `--after NEXT`
+until `next` is empty. Start later passes with an empty cursor: a concurrent
+insertion can sort before a cursor already read. The pass is not a snapshot.
+On any error, including an unknown response, repeat the input cursor; completed
+publications use a deterministic name and are checked before acknowledgment.
+An oversized row is returned for examination rather than silently skipped.
+
+The index is absent by default. An operator may prepare it using the new
+service's explicit `--prepare-retirement-index` option at a coordinated service
+boundary; this is never done by a scan. PostgreSQL uses `CREATE INDEX
+CONCURRENTLY` and needs DDL authority; an invalid leftover index causes a loud
+refusal and requires operator reconciliation. SQLite index creation can block
+writers, so first qualify a non-disruptive window. The same additive index may
+be prepared ahead of the service by the authorized database maintainer. Neither
+preparation nor this document authorizes touching a live store now.
+
+A known receipt can be published or re-published with `sirsi thread
+publish-receipt --thread THREAD --directory /absolute/private/path`. The file
+is synced before acknowledgment. Repeating the command checks identical bytes;
+if the local copy is missing, it can be recreated from the retained original.
+The automatic page skips acknowledged receipts: it does not recheck availability
+of an earlier publication or attest consumer completion.
+
+Receipt-bearing terminal rows, whether acknowledged or not, are excluded from
+ordinary pruning. The exact original remains in the authoritative store. There
+is no automatic expiry or supported permanent deletion of a receipt in this
+version: retention is unbounded and operators must account for growth. The
+local publication and authoritative row have distinct custody; a successful
+local sync is not evidence of backup, replication, or downstream acceptance.
+Do not remove the authoritative receipt or rely on an older service's pruning
+until a separately reviewed, fenced custody-release protocol is available.
+Ordinary terminal rows without a receipt retain their existing cleanup policy.
+
+## Writer migration
+
+The compatible service accepts legacy writes by default. After the service and
+all current writers are upgraded and the operator has verified that no older
+whole-row, direct-store, or legacy JSON file writers remain, the service may be
+started with `--require-fenced-thread-writes`. This explicit cutover refuses
+legacy batch writes, unfenced single-row upserts, old resume RPCs and legacy
+imports. Complete any required initial import first. Current registration,
+snapshot-fenced updates, and the new snapshot-fenced resume remain available.
+The switch governs served RPCs only; it cannot fence an old process writing a
+local database or JSON file directly. Do not enable it while any required old
+writer remains. Old services reject new versioned writers. A rollback to an old
+service requires separate protection of retained receipts and pruning, and must
+not be inferred safe from this switch.
+
+The snapshot-fenced resume retains the existing resume result contract: if the
+service commits a resume but the response is lost, the caller receives an error
+and must inspect the thread before retrying. This change does not create a
+separate durable resume-delivery receipt or prove that the returned continuation
+reached the caller.

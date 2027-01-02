@@ -1,0 +1,1 @@
+- Add bounded, lane-scoped recovery pages for retained thread-retirement receipts, with explicit index preparation and idempotent publication. Preserve receipt custody across pruning and offer an opt-in service cutover for legacy whole-row thread writers.

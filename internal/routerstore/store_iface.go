@@ -152,6 +152,9 @@ type Store interface {
 	// ListThreads omits internal pruned rows; ThreadBinding and raw migration
 	// retain their ID/agent/host/status fence visibility.
 	ListThreads() ([]ThreadRecord, error)
+	// ScanRetirementReceiptIDs scans at most limit closed rows for one agent.
+	// The cursor advances even when a page contains no receipt IDs.
+	ScanRetirementReceiptIDs(ctx context.Context, agent, after string, limit int) (RetirementReceiptIDPage, error)
 	// ListNonTerminalThreads is ListThreads without the terminal history (closed/reaped): the live,
 	// idle, blocked, stale, suspended and quarantined rows. Periodic readers that only care about
 	// threads that can still act use it; the full history was ~7 MB per call (relay spool churn).

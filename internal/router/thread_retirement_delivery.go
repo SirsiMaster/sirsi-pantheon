@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
@@ -42,21 +44,8 @@ func PublishRetiredThreadReceipt(routerRoot, threadID, dir string) error {
 		return fmt.Errorf("decode retirement: %w", err)
 	}
 	receipt := thread.RetirementReceipt
-	if record.Status != "closed" || receipt == nil || receipt.ID == "" || receipt.Data["thread_id"] != threadID {
-		return errors.New("thread has no valid retained retirement receipt")
-	}
-	beforeDigest := sha256.Sum256(receipt.Before)
-	if receipt.Observed == nil || !bytes.Equal(beforeDigest[:], receipt.Observed.PayloadSHA256) {
-		return errors.New("retirement receipt has invalid observed payload")
-	}
-	if receipt.Acknowledged != nil && receipt.Acknowledged.ReceiptID != receipt.ID {
-		return errors.New("invalid prior receipt acknowledgment")
-	}
-	if strings.ContainsRune(threadID, 0) || strings.ContainsRune(receipt.ID, 0) || len(threadID) > 1024 || len(receipt.ID) > 1024 {
-		return errors.New("invalid retirement receipt identity")
-	}
-	if receipt.Acknowledged != nil && len(receipt.Acknowledged.PriorPayloadSHA256) != sha256.Size {
-		return errors.New("invalid prior receipt acknowledgment digest")
+	if err := validateRetainedRetirementReceipt(record, receipt); err != nil {
+		return err
 	}
 	copyReceipt := *receipt
 	copyReceipt.Acknowledged = nil
@@ -103,6 +92,30 @@ func PublishRetiredThreadReceipt(routerRoot, threadID, dir string) error {
 	}
 	if !applied {
 		return fmt.Errorf("receipt acknowledgment %w", ErrLostLifecycleFence)
+	}
+	return nil
+}
+
+// validateRetainedRetirementReceipt validates acknowledgments even when a
+// recovery page will skip an already-published record. An invalid marker must
+// not silently turn into a completed scan.
+func validateRetainedRetirementReceipt(record routerstore.ThreadRecord, receipt *routerstore.ThreadRetirementReceipt) error {
+	threadID := record.ThreadID
+	if record.Status != "closed" || receipt == nil || receipt.ID == "" || receipt.Data["thread_id"] != threadID {
+		return errors.New("thread has no valid retained retirement receipt")
+	}
+	beforeDigest := sha256.Sum256(receipt.Before)
+	if receipt.Observed == nil || !bytes.Equal(beforeDigest[:], receipt.Observed.PayloadSHA256) {
+		return errors.New("retirement receipt has invalid observed payload")
+	}
+	if receipt.Acknowledged != nil && receipt.Acknowledged.ReceiptID != receipt.ID {
+		return errors.New("invalid prior receipt acknowledgment")
+	}
+	if strings.ContainsRune(threadID, 0) || strings.ContainsRune(receipt.ID, 0) || len(threadID) > 1024 || len(receipt.ID) > 1024 {
+		return errors.New("invalid retirement receipt identity")
+	}
+	if receipt.Acknowledged != nil && len(receipt.Acknowledged.PriorPayloadSHA256) != sha256.Size {
+		return errors.New("invalid prior receipt acknowledgment digest")
 	}
 	return nil
 }
@@ -182,4 +195,65 @@ func publishReceiptFile(dir, threadID, receiptID string, content []byte) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+// RetirementRecoveryPage reports only completed checks. On error Next is the
+// input cursor, so a caller can replay the whole page after an unknown outcome.
+type RetirementRecoveryPage struct {
+	Scanned int      `json:"scanned"`
+	Checked []string `json:"checked"`
+	Next    string   `json:"next,omitempty"`
+}
+
+// RecoverRetirementReceiptPage performs one explicitly scoped, bounded page.
+// Restarting a scan at an empty cursor discovers rows inserted behind an old
+// cursor; already-acknowledged rows are skipped without claiming new delivery.
+func RecoverRetirementReceiptPage(routerRoot, agent, after, dir string, limit int) (RetirementRecoveryPage, error) {
+	out := RetirementRecoveryPage{Next: after}
+	if !routercfg.StoreWake() {
+		return out, errors.New("retirement recovery requires the versioned store")
+	}
+	if agent == "" || !filepath.IsAbs(dir) {
+		return out, errors.New("retirement recovery requires agent and absolute directory")
+	}
+	store, err := openThreadStore()
+	if err != nil {
+		return out, err
+	}
+	defer store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	page, err := store.ScanRetirementReceiptIDs(ctx, agent, after, limit)
+	if err != nil {
+		return out, err
+	}
+	out.Scanned = page.Scanned
+	for _, id := range page.IDs {
+		row, err := store.GetThreadRecord(id)
+		if err != nil {
+			return out, fmt.Errorf("recovery read %q: %w", id, err)
+		}
+		var thread Thread
+		if err = json.Unmarshal(row.Payload, &thread); err != nil {
+			return out, fmt.Errorf("recovery decode %q: %w", id, err)
+		}
+		if row.Agent != agent || row.Status != "closed" {
+			return out, fmt.Errorf("recovery row %q changed or has invalid receipt", id)
+		}
+		if thread.RetirementReceipt == nil {
+			continue
+		} // conservative SQL marker may match a nested field
+		if err := validateRetainedRetirementReceipt(row, thread.RetirementReceipt); err != nil {
+			return out, fmt.Errorf("recovery receipt %q: %w", id, err)
+		}
+		if thread.RetirementReceipt.Acknowledged != nil {
+			continue
+		}
+		if err = PublishRetiredThreadReceipt(routerRoot, id, dir); err != nil {
+			return out, fmt.Errorf("recovery publish %q: %w", id, err)
+		}
+		out.Checked = append(out.Checked, id)
+	}
+	out.Next = page.Next
+	return out, nil
 }

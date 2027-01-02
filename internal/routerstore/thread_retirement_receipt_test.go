@@ -2,7 +2,10 @@ package routerstore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -350,6 +353,15 @@ func TestRetirementAcknowledgmentFencesReplayAndOtherFields(t *testing.T) {
 	if err != nil || !bytes.Equal(got.Payload, ack.Payload) {
 		t.Fatalf("ack payload changed: %+v %v", got, err)
 	}
+	// ACK only witnesses publication. It does not authorize deleting the
+	// authoritative original or make the terminal row eligible for pruning.
+	if ok, err := client.DeleteThreadCAS(old.ThreadID, "closed", stored.LastSeenAt, stored.Host); err != nil || ok {
+		t.Fatalf("acknowledged receipt was pruned: %v %v", ok, err)
+	}
+	got, err = f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || !bytes.Equal(got.Payload, ack.Payload) {
+		t.Fatalf("prune changed acknowledged receipt: %+v %v", got, err)
+	}
 }
 
 func TestRetirementAcknowledgmentOldDecoderRefuses(t *testing.T) {
@@ -457,5 +469,248 @@ func TestRetirementReceiptParkedStateRequiresMatchingSuccessor(t *testing.T) {
 				t.Fatalf("refusal mutated row: %+v", got)
 			}
 		})
+	}
+}
+
+func TestRetirementReceiptIDPagesAreBoundedAndLaneScoped(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	if _, err := f.backend.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 2); !errors.Is(err, ErrRetirementIndexMissing) {
+		t.Fatalf("unindexed scan was not refused: %v", err)
+	}
+	unprepared := f.client("cloud-a")
+	if _, err := unprepared.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 2); !errors.Is(err, ErrRetirementIndexMissing) {
+		t.Fatalf("remote unindexed scan was not refused: %v", err)
+	}
+	_ = unprepared.Close()
+	if err := PrepareRetirementDiscoveryIndex(f.backend); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.backend.ScanRetirementReceiptIDs(ctx, "cloud-a", "", 2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled discovery continued: %v", err)
+	}
+	for _, row := range []struct{ id, agent, payload string }{
+		{"a", "cloud-a", `{"note":"ordinary"}`},
+		{"b", "cloud-a", `{"retirement_receipt":{"id":"b"}}`},
+		{"c", "cloud-a", `{"retirement_receipt":{"id":"c"}}`},
+		{"foreign", "other", `{"retirement_receipt":{"id":"x"}}`},
+	} {
+		if _, err := f.backend.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?)`, row.id, row.agent, "closed", "2026-12-01T00:00:00Z", []byte(row.payload), f.host); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := f.client("cloud-a")
+	defer client.Close()
+	one, err := client.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 2)
+	if err != nil || one.Scanned != 2 || one.Next != "b" || len(one.IDs) != 1 || one.IDs[0] != "b" {
+		t.Fatalf("first page %+v %v", one, err)
+	}
+	two, err := client.ScanRetirementReceiptIDs(context.Background(), "cloud-a", one.Next, 2)
+	if err != nil || two.Scanned != 1 || two.Next != "" || len(two.IDs) != 1 || two.IDs[0] != "c" {
+		t.Fatalf("second page %+v %v", two, err)
+	}
+	// A restart must begin a fresh pass: a new row can sort behind a cursor
+	// that was already returned, and no snapshot persists between pages.
+	if _, err := f.backend.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?)`, "aa", "cloud-a", "closed", "2026-12-01T00:00:00Z", []byte(`{"retirement_receipt":{"id":"aa"}}`), f.host); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := client.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 2)
+	if err != nil || restarted.Scanned != 2 || restarted.Next != "aa" || len(restarted.IDs) != 1 || restarted.IDs[0] != "aa" {
+		t.Fatalf("restart did not discover earlier insertion: %+v %v", restarted, err)
+	}
+	if _, err = client.ScanRetirementReceiptIDs(context.Background(), "other", "", 2); err == nil {
+		t.Fatal("foreign lane scan allowed")
+	}
+	if _, err = client.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 65); err == nil {
+		t.Fatal("unbounded scan allowed")
+	}
+	if _, err = client.ScanRetirementReceiptIDs(context.Background(), "", "", 2); err == nil {
+		t.Fatal("empty scope allowed")
+	}
+}
+
+func TestSnapshotResumeRejectsSameTimestampPayloadChange(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	old := ThreadRecord{ThreadID: "suspended-fixture", Agent: "cloud-a", Host: f.host, Status: "suspended", LastSeenAt: "2026-12-01T00:00:00Z", Payload: []byte(`{"thread_id":"suspended-fixture","state":"old"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+		t.Fatalf("seed: %v %v", ok, err)
+	}
+	resume := old
+	resume.Status = "active"
+	resume.LastSeenAt = "2026-11-30T23:59:59Z" // preserve resume behavior under clock skew
+	resume.Payload = []byte(`{"thread_id":"suspended-fixture","state":"resumed"}`)
+	resume.UpdateOnlyAgent = old.Agent
+	resume.Expected = SnapshotThread(old)
+	resume.ResumeSuspended = true
+	changed := []byte(`{"thread_id":"suspended-fixture","state":"newer"}`)
+	if _, err := f.backend.db.Exec(`UPDATE threads SET payload=? WHERE thread_id=?`, changed, old.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	client := f.client("cloud-a")
+	defer client.Close()
+	if ok, err := client.UpsertThreadCAS(resume); err != nil || ok {
+		t.Fatalf("stale resume: %v %v", ok, err)
+	}
+	current, err := f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || current.Status != "suspended" || !bytes.Equal(current.Payload, changed) {
+		t.Fatalf("stale resume changed row: %+v %v", current, err)
+	}
+	resume.Expected = SnapshotThread(current)
+	if ok, err := client.UpsertThreadCAS(resume); err != nil || !ok {
+		t.Fatalf("fresh resume: %v %v", ok, err)
+	}
+	current, err = f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || current.Status != "active" || !bytes.Equal(current.Payload, resume.Payload) {
+		t.Fatalf("fresh resume: %+v %v", current, err)
+	}
+}
+
+func TestSnapshotResumeWireRefusesLegacyDecoder(t *testing.T) {
+	old := ThreadRecord{ThreadID: "resume", Agent: "lane", Status: "suspended", Host: "host", Payload: []byte(`{}`)}
+	next := old
+	next.Status = "active"
+	next.UpdateOnlyAgent = old.Agent
+	next.Expected = SnapshotThread(old)
+	next.ResumeSuspended = true
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal([]any{"thread-resume-snapshot.v1", compact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldDecoder ThreadRecord
+	if err = json.Unmarshal(wire, &oldDecoder); err == nil {
+		t.Fatal("old object decoder accepted snapshot resume")
+	}
+	var decoded ThreadRecord
+	if err = decodeThreadCASArgument(wire, &decoded); err != nil || !decoded.ResumeSuspended || decoded.Expected == nil {
+		t.Fatalf("current decoder: %+v %v", decoded, err)
+	}
+}
+
+func TestFencedThreadWriterCutoverIsOptIn(t *testing.T) {
+	for _, enforce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enforce-%t", enforce), func(t *testing.T) {
+			f := newScopedFixture(t, []string{"cloud-a"})
+			h, err := Handler(f.backend, ServerOptions{Token: "fixture-token", RequireFencedThreadWrites: enforce})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			f.url = srv.URL
+			client := f.client("cloud-a")
+			defer client.Close()
+			old := ThreadRecord{ThreadID: "cutover", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00Z", Payload: []byte(`{"thread_id":"cutover","state":"old"}`)}
+			if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			legacy := old
+			legacy.LastSeenAt = "2026-12-01T00:00:01Z"
+			legacy.Payload = []byte(`{"thread_id":"cutover","state":"legacy"}`)
+			ok, err := client.UpsertThreadCAS(legacy)
+			if enforce && (err == nil || ok) {
+				t.Fatalf("legacy upsert accepted: %v %v", ok, err)
+			}
+			if !enforce && (err != nil || !ok) {
+				t.Fatalf("default compatibility: %v %v", ok, err)
+			}
+			batchErr := client.UpsertThreads([]ThreadRecord{legacy})
+			if enforce && !errors.Is(batchErr, ErrLegacyThreadWriter) {
+				t.Fatalf("legacy batch refusal: %v", batchErr)
+			}
+			if !enforce && batchErr != nil {
+				t.Fatalf("default batch: %v", batchErr)
+			}
+			// An unscoped operator reaches the import gate; scoped callers are
+			// already refused for a different reason.
+			operator := NewRemoteStore(srv.URL, "fixture-token")
+			operator.sessionDir = ""
+			operator.host = f.host
+			operator.agent = "cloud-a"
+			defer operator.Close()
+			importErr := operator.ImportThreadsIfEmpty([]ThreadRecord{legacy})
+			if enforce && (!errors.Is(importErr, ErrLegacyThreadWriter)) {
+				t.Fatalf("legacy import refusal: %v", importErr)
+			}
+			if !enforce && importErr != nil {
+				t.Fatalf("default import: %v", importErr)
+			}
+			suspended := old
+			suspended.ThreadID = "suspended-cutover"
+			suspended.Status = "suspended"
+			if ok, err := f.backend.UpsertThreadCAS(suspended); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			legacyResume := suspended
+			legacyResume.Status = "active"
+			legacyResume.LastSeenAt = "2026-12-01T00:00:01Z"
+			resumeErr := client.ResumeThreadCAS(legacyResume, suspended.LastSeenAt)
+			if enforce && (!errors.Is(resumeErr, ErrLegacyThreadWriter)) {
+				t.Fatalf("legacy resume refusal: %v", resumeErr)
+			}
+			if !enforce && resumeErr != nil {
+				t.Fatalf("default resume: %v", resumeErr)
+			}
+			gotSuspended, err := f.backend.GetThreadRecord(suspended.ThreadID)
+			if err != nil || (enforce && gotSuspended.Status != "suspended") || (!enforce && gotSuspended.Status != "active") {
+				t.Fatalf("resume outcome: %+v %v", gotSuspended, err)
+			}
+			if enforce {
+				fencedResume := legacyResume
+				fencedResume.UpdateOnlyAgent = gotSuspended.Agent
+				fencedResume.Expected = SnapshotThread(gotSuspended)
+				fencedResume.ResumeSuspended = true
+				if ok, err := client.UpsertThreadCAS(fencedResume); err != nil || !ok {
+					t.Fatalf("fenced resume refused by cutover: %v %v", ok, err)
+				}
+			}
+			current, err := f.backend.GetThreadRecord(old.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enforce && !bytes.Equal(current.Payload, old.Payload) {
+				t.Fatal("refused write changed row")
+			}
+			next := current
+			next.Payload = []byte(`{"thread_id":"cutover","state":"fenced"}`)
+			next.LastSeenAt = "2026-12-01T00:00:02Z"
+			next.UpdateOnlyAgent = current.Agent
+			next.Expected = SnapshotThread(current)
+			if ok, err := client.UpsertThreadCAS(next); err != nil || !ok {
+				t.Fatalf("fenced update: %v %v", ok, err)
+			}
+		})
+	}
+}
+
+func TestRetirementDiscoveryOversizedPayloadIsNotSkipped(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	if err := PrepareRetirementDiscoveryIndex(f.backend); err != nil {
+		t.Fatal(err)
+	}
+	large := bytes.Repeat([]byte("x"), (4<<20)+1)
+	if _, err := f.backend.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?)`, "oversized", "cloud-a", "closed", "2026-12-01T00:00:00Z", large, f.host); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.backend.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 1)
+	if err != nil || len(page.IDs) != 1 || page.IDs[0] != "oversized" {
+		t.Fatalf("oversized row silently skipped: %+v %v", page, err)
+	}
+}
+
+func TestRetirementDiscoveryRejectsMismatchedIndex(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	if _, err := f.backend.db.Exec(`CREATE INDEX idx_threads_retirement_discovery ON threads(agent,status,thread_id) WHERE status='closed'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareRetirementDiscoveryIndex(f.backend); !errors.Is(err, ErrRetirementIndexMissing) {
+		t.Fatalf("misconfigured existing index accepted: %v", err)
+	}
+	if _, err := f.backend.ScanRetirementReceiptIDs(context.Background(), "cloud-a", "", 1); !errors.Is(err, ErrRetirementIndexMissing) {
+		t.Fatalf("misconfigured scan accepted: %v", err)
 	}
 }

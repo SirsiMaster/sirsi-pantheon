@@ -222,3 +222,31 @@ usable owner, is refused for review. Compatibility of any claimed ownership
 transfer requires its own explicit authority and test, not a blind row rewrite.
 A coordinated rollout must account for the older writer population and the
 service version before claiming mixed-version overwrite protection.
+
+### Retired thread receipt recovery
+
+Receipt-aware retirement retains the original observed payload atomically with
+closing the row. Publication writes a deterministic private local file and
+syncs it before a snapshot-fenced acknowledgment. The acknowledgment witnesses
+that local operation, not downstream consumption or replicated custody; both
+acknowledged and unacknowledged receipt rows remain in the store and are refused
+by the ordinary prune API. There is no automatic receipt deletion or retention
+ceiling. See `docs/user-guides/ROUTER_THREAD_RECEIPT_RECOVERY.md`.
+
+Discovery uses one lane-scoped, context-cancelable keyset page, returning at
+most 64 closed IDs and avoiding marker scans over payloads larger than 4 MiB.
+It requires the separately prepared `(agent,status,thread_id)` index and
+refuses an absent or invalid index. SQLite forces that index; PostgreSQL has its
+own planner and MVCC, so the page bound is not a hard bound on all engine work.
+A later full pass must restart at the empty cursor to find concurrent earlier
+insertions. Acknowledged IDs are skipped, not revalidated against local files.
+
+The service-only opt-in `--require-fenced-thread-writes` rejects legacy served
+whole-row writes, old resumes and imports after migration. It leaves default
+legacy RPC compatibility intact and cannot govern direct-store or file writers.
+Current suspended-to-active updates use a separately versioned payload snapshot
+fence; older services refuse that wire version before writing. Do not cut over
+until the writer inventory and any one-time import are complete.
+The resume fence prevents a stale row replacement; it does not add durable
+resume-result delivery after a lost response. That separate pre-existing outcome
+limit must not be described as solved by retirement-receipt recovery.
