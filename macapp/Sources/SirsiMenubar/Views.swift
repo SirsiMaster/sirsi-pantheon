@@ -4961,7 +4961,7 @@ struct ThreadsView: View {
     @State private var answerGeneration: UInt64?
     @State private var answerHadSnapshot = false
     @State private var asking = false
-    @State private var askError: String?
+    @State private var askError: SirsiEngine.ThreadAskResponse.Outcome?
     @State private var askModels: [LocalApolloAsk.Model] = []
     @State private var askModel = ""
     @State private var askStatus = "Checking local Apollo…"
@@ -4971,6 +4971,17 @@ struct ThreadsView: View {
                            answerHadSnapshot: Bool) -> String {
         guard !answerHadSnapshot, let answerGeneration, answerGeneration != currentGeneration else { return text }
         return "Thread status was checked again. Ask again for the latest result."
+    }
+
+    static func askNoticeText(_ outcome: SirsiEngine.ThreadAskResponse.Outcome,
+                              requestGeneration: UInt64?, currentGeneration: UInt64) -> String? {
+        switch outcome {
+        case .unavailable(let text):
+            return answerText(text, answerGeneration: requestGeneration,
+                              currentGeneration: currentGeneration, answerHadSnapshot: false)
+        case .failure(let text): return text
+        case .answer: return nil
+        }
     }
 
     static func answerContextLabel(answerGeneration: UInt64?, currentGeneration: UInt64,
@@ -5074,10 +5085,9 @@ struct ThreadsView: View {
                         Text(label).sirsiFont(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                if let askError {
-                    Text(Self.answerText(askError, answerGeneration: answerGeneration,
-                                         currentGeneration: engine.threadsReadGeneration,
-                                         answerHadSnapshot: false))
+                if let askError, let notice = Self.askNoticeText(askError, requestGeneration: answerGeneration,
+                                                                  currentGeneration: engine.threadsReadGeneration) {
+                    Text(notice)
                         .sirsiFont(.caption).foregroundStyle(.orange)
                 }
             }.padding(.horizontal, 14).padding(.vertical, 8)
@@ -5106,7 +5116,7 @@ struct ThreadsView: View {
             answerHadSnapshot = result.observationGeneration != nil
             switch result.outcome {
             case .answer(let text): answer = text
-            case .unavailable(let text), .failure(let text): askError = text
+            case .unavailable, .failure: askError = result.outcome
             }
             asking = false
         }

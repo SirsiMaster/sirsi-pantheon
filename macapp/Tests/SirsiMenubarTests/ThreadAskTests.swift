@@ -81,4 +81,37 @@ final class ThreadAskTests: XCTestCase {
         XCTAssertNil(unavailable.observationGeneration)
         XCTAssertEqual(unavailable.requestGeneration,engine.threadsReadGeneration)
     }
+
+    func testLostPostNoticeSurvivesRefreshBeforeAndAfterDisplay() async {
+        for refreshBeforeReply in [true, false] {
+            let engine = SirsiEngine()
+            let read = SirsiEngine.JSONCommandRead(data: Data("[]".utf8), exitStatus: 0, timedOut: false, launchError: nil)
+            engine.applyThreadRead(read)
+            let gate = LocalThreadGate()
+            let client = LocalApolloAsk { req in
+                if req.httpMethod == "POST" {
+                    await gate.waitForReply()
+                    throw LocalApolloAsk.Failure.unknownOutcome
+                }
+                return (Data(#"{"version":2,"path":"/v1/local-chat/completions","local_only":true,"non_preemptive":true,"models":[{"id":"fixture/model","model":"fixture/model"}]}"#.utf8), self.response(200))
+            }
+            let task = Task { await engine.askAboutThreads("question", model: "fixture/model", client: client) }
+            await gate.waitForStart()
+            if refreshBeforeReply { engine.applyThreadRead(read) }
+            await gate.finish()
+            let result = await task.value
+            XCTAssertEqual(result.outcome, .failure(LocalApolloAsk.Failure.unknownOutcome.message))
+            XCTAssertNil(result.observationGeneration)
+            XCTAssertEqual(ThreadsView.askNoticeText(result.outcome, requestGeneration: result.requestGeneration,
+                                                       currentGeneration: engine.threadsReadGeneration),
+                           LocalApolloAsk.Failure.unknownOutcome.message)
+            engine.applyThreadRead(read)
+            XCTAssertEqual(ThreadsView.askNoticeText(result.outcome, requestGeneration: result.requestGeneration,
+                                                       currentGeneration: engine.threadsReadGeneration),
+                           LocalApolloAsk.Failure.unknownOutcome.message)
+        }
+        XCTAssertEqual(ThreadsView.askNoticeText(.unavailable("old unavailable"), requestGeneration: 3,
+                                                  currentGeneration: 4),
+                       "Thread status was checked again. Ask again for the latest result.")
+    }
 }
