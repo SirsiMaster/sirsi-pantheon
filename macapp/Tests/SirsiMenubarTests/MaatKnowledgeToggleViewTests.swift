@@ -10,12 +10,12 @@ final class MaatKnowledgeToggleViewTests: XCTestCase {
         let engine = SirsiEngine()
         engine.workspaceVisible = false
         let projection = MaatKnowledgeProjection(items: [], total: 0, withheld: 0)
-        let called = expectation(description: "synthetic withheld read")
+        var called = false
         let draft = "synthetic unsubmitted draft"
         let view = MaatKnowledgeView(engine: engine, preloaded: projection, showsBackBar: false,
                                      initialQuery: draft, loader: { filter, _ in
             XCTAssertEqual(filter, .withheld)
-            called.fulfill()
+            called = true
             return nil
         })
             .environmentObject(Nav())
@@ -27,6 +27,7 @@ final class MaatKnowledgeToggleViewTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }
+        window.orderFront(nil) // Nonactivating and outside every screen.
         host.layoutSubtreeIfNeeded()
 
         func elements() -> [any NSAccessibilityProtocol] {
@@ -46,11 +47,19 @@ final class MaatKnowledgeToggleViewTests: XCTestCase {
             elements().first { $0.accessibilityLabel() == label || $0.accessibilityTitle() == label }
         }
 
+        for _ in 0..<100 {
+            if element("Show withheld items and reasons") != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+            host.layoutSubtreeIfNeeded()
+        }
         let button = try XCTUnwrap(element("Show withheld items and reasons"))
         let field = try XCTUnwrap(element("Filter Ma'at knowledge"))
         XCTAssertEqual(field.accessibilityValue() as? String, draft)
         XCTAssertTrue(button.accessibilityPerformPress())
-        await fulfillment(of: [called], timeout: 5)
+        for _ in 0..<100 where !called {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(called, "The native toggle must call the synthetic loader")
         func hasReadFailure() -> Bool {
             elements().contains { element in
                 [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityValue() as? String]
