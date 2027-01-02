@@ -147,7 +147,7 @@ import XCTest
             let approved = try XCTUnwrap(model.approval)
             fixture.override = { args in
                 guard args == MaatDiagnosticRecordModel.inspectArguments else { return nil }
-                var status: [String: Any] = ["state":"ready", "store_uuid":fixture.store]
+                var status: [String: Any] = ["state":"ready", "store_uuid":fixture.store, "incomplete_attempt":false, "projection_debt":false]
                 switch state {
                 case "other-store": status["store_uuid"] = "b3c515a2-4773-4653-86d1-8a5734c2ee46"
                 case "unverifiable": status["state"] = "unverifiable"
@@ -348,4 +348,113 @@ import XCTest
         }
     }
 
+    func testMissingDebtEvidenceCannotAuthorizeUpdateReview() async {
+        for missing in ["both", "incomplete_attempt", "projection_debt", "null"] {
+            let fixture = MaatDiagnosticCorrelationFixture()
+            fixture.override = { args in
+                guard args == MaatDiagnosticRecordModel.inspectArguments else { return nil }
+                var status = fixture.ready
+                if missing == "both" || missing == "incomplete_attempt" { status.removeValue(forKey: "incomplete_attempt") }
+                if missing == "both" || missing == "projection_debt" { status.removeValue(forKey: "projection_debt") }
+                if missing == "null" { status["projection_debt"] = NSNull() }
+                return MaatDiagnosticCorrelationFixture.reply(status)
+            }
+            var captures = 0
+            let memory = fixture.model()
+            let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { _, _ in
+                captures += 1; return CommandExecution(childState: .notStarted)
+            })
+            await model.review(.update)?.value
+            XCTAssertEqual(memory.memory?.debtEvidenceComplete, false, missing)
+            XCTAssertNil(model.approval, missing)
+            XCTAssertEqual(captures, 0, missing)
+        }
+    }
+
+    func testNewInspectionInvalidatesReviewedApprovalEvenWhenStillReady() async throws {
+        let fixture = MaatDiagnosticCorrelationFixture(), memory = fixture.model()
+        var captures = 0
+        let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { _, _ in
+            captures += 1; return CommandExecution(childState: .notStarted)
+        })
+        await model.review(.update)?.value
+        let approval = try XCTUnwrap(model.approval)
+        let later = await memory.inspectForManagedAction()
+        XCTAssertEqual(later?.state, "ready")
+        XCTAssertNil(model.confirm(approval))
+        XCTAssertNil(model.approval)
+        XCTAssertTrue(model.message?.contains("changed") == true)
+        XCTAssertEqual(captures, 0)
+    }
+
+    func testBoundInspectionRetainsItsOwnGenerationAcrossLaterRead() async throws {
+        let memory = MaatDiagnosticCorrelationFixture().model()
+        let firstRead = await memory.inspectForManagedActionBound()
+        let first = try XCTUnwrap(firstRead)
+        XCTAssertEqual(first.status.state, "ready")
+        let secondRead = await memory.inspectForManagedActionBound()
+        let second = try XCTUnwrap(secondRead)
+        XCTAssertEqual(second.status.state, "ready")
+        XCTAssertNotEqual(first.generation, second.generation)
+        XCTAssertEqual(memory.inspectionGeneration, second.generation)
+    }
+
+    func testNewIncompleteInspectionInvalidatesPendingLaunchAuthorization() async throws {
+        let fixture = MaatDiagnosticCorrelationFixture(), memory = fixture.model()
+        var checked = 0, launched = 0
+        let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { _, authorize in
+            fixture.override = { args in
+                guard args == MaatDiagnosticRecordModel.inspectArguments else { return nil }
+                var status = fixture.ready; status["incomplete_attempt"] = true
+                return MaatDiagnosticCorrelationFixture.reply(status)
+            }
+            let latest = await memory.inspectForManagedAction()
+            XCTAssertEqual(latest?.incompleteAttempt, true)
+            checked += 1
+            if authorize() { launched += 1 }
+            return CommandExecution(childState: .notStarted)
+        })
+        await model.review(.update)?.value
+        let approval = try XCTUnwrap(model.approval)
+        await model.confirm(approval)?.value
+        XCTAssertEqual(checked, 1)
+        XCTAssertEqual(launched, 0)
+        XCTAssertNil(model.approval)
+        XCTAssertEqual(model.commandReceipt?.childState, .notStarted)
+        XCTAssertTrue(model.message?.contains("No update command was submitted") == true)
+    }
+
+    func testInFlightInspectionInvalidatesPendingLaunchAuthorization() async throws {
+        let fixture = MaatDiagnosticCorrelationFixture(), memory = fixture.model()
+        let entered = expectation(description: "new inspection entered")
+        let held = HeldRead(entered); defer { held.release() }
+        var checked = 0
+        let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { _, authorize in
+            fixture.override = { args in args == MaatDiagnosticRecordModel.inspectArguments ? await held.read() : nil }
+            let inspection = Task { await memory.inspectForManagedAction() }
+            await fulfillment(of: [entered], timeout: 2)
+            XCTAssertTrue(memory.busy)
+            XCTAssertFalse(authorize())
+            checked += 1
+            held.release(); _ = await inspection.value
+            return CommandExecution(childState: .notStarted)
+        })
+        await model.review(.update)?.value
+        let approval = try XCTUnwrap(model.approval)
+        await model.confirm(approval)?.value
+        XCTAssertEqual(checked, 1)
+    }
+
+    func testStructuredReceiptDisplayStripsStderrEscapesWithoutChangingEvidence() throws {
+        let json = Data(#"{"summary":"\u001b[31mstructured\u001b[0m","errors":["\u001b[31merror\u001b[0m"]}"#.utf8)
+        let stderr = Data("\u{1b}[31mneeds attention\u{1b}[0m".utf8)
+        let receipt = CommandExecution(stdout: json, stderr: stderr, exitCode: 1, childState: .exitConfirmed)
+        XCTAssertEqual(MaatAppUpdateControl.displayStderr(receipt), "needs attention")
+        XCTAssertEqual(receipt.stderrData, stderr)
+        XCTAssertEqual(receipt.stdoutData, json)
+        let result = try XCTUnwrap(receipt.result)
+        XCTAssertEqual(result.displaySummary, "structured")
+        XCTAssertEqual(result.displayErrors, ["error"])
+        XCTAssertTrue(result.summary.contains("\u{1b}"), "Decoded evidence must remain unchanged")
+    }
 }

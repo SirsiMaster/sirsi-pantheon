@@ -122,16 +122,21 @@ import SwiftUI
     // adjacent managed action. A busy/failed read returns nil, never stale ready
     // state. This does not initialize, record, or qualify an app-update action.
     func inspectForManagedAction() async -> MaatFailureMemoryStatus? {
+        await inspectForManagedActionBound()?.status
+    }
+    func inspectForManagedActionBound() async -> (status: MaatFailureMemoryStatus, generation: UUID)? {
         guard begin() else { return nil }; defer { busy = false }
+        let token = generation
         memory = nil; memoryBytes = Data(); historyVerified = false
         discoveryComplete = false; discoveryRestartRequired = true
         guard let result = await read(Self.inspectArguments), result.exitStatus == 0,
+              generation == token,
               let status = try? JSONDecoder().decode(MaatFailureMemoryStatus.self, from: result.data) else {
             message = "Local memory is unverified. Inspect existing recovery; no reset or managed action was attempted."
             return nil
         }
         memory = status; memoryBytes = result.data
-        return status
+        return (status, token)
     }
     // Observation does not initialize memory and is never called a record.
     func observe() async {
