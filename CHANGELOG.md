@@ -6,7 +6,58 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
-## [0.24.244] — 2027-01-01
+## [0.24.245] — 2027-01-02
+
+- Report current process footprint separately from lifetime peaks, and mark incomplete footprint checks unverified.
+
+- Preserve Git's leading status column so Osiris reports unstaged changes as modified instead of staged.
+
+- Show filtered and withheld Ma'at Knowledge counts as results for that view, rather than describing an empty search as an empty local library.
+
+- Show a manual Full Disk Access Settings path when macOS rejects the explicit request to open Settings.
+
+- Preserve one bounded Fabric read across view lifecycles, and refuse further reads if its owned child exit is unconfirmed.
+
+- Distinguish Ra’s independently refreshed task/message snapshot from the router board and its separately timed relay evidence.
+
+- Preserve each main and develop push's CI and Docs Canon runs while continuing to supersede older runs of the same pull request.
+
+- Show an unknown Apollo status when telemetry is stale instead of incorrectly claiming that Apollo is idle.
+
+- Fix `sirsi anubis clean --dry-run --json` to return structured scan errors and exact selected preview targets, including empty plans. Preview selection and Trash cleanup scope are unchanged. Refs: docs/user-guides/anubis.md, docs/SAFETY_DESIGN.md.
+
+- Preserve older Activity history as read-only with a bounded read, store new actions separately with bounded retention and retry receipts, and continue saving independent entries when another exceeds a storage limit.
+
+### Carried forward from the unpublished 0.24.244 candidate
+
+- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified. New results show canonical absolute paths; scans report skipped symlink and oversized sources and retain their previous snapshots.
+
+- Report native Thoth sync's derived statistics and journal outcomes accurately, without claiming authored memory changed or assuming a delegate's file effects.
+
+- Correct `sirsi thoth sync` help and completion messages; make dry-run a read-only native preview and reject unsupported `--since` instead of ignoring it.
+
+- Show Mercury's publisher-reported activity and snapshot run status when other
+  link measurements are incomplete. Publisher sample freshness remains explicitly
+  unverified. Native labels reported state freshness as unverified and withholds
+  status when the snapshot read fails or expires.
+
+- The native Mercury workspace now shows and refreshes its live dashboard while
+  supporting Ra and hardware details are still loading. Slow supporting reads no
+  longer hide the dashboard or delay its next refresh.
+
+- Require complete, current Ma’at memory evidence for managed update consent and strip terminal escapes from displayed updater stderr while retaining the original receipt.
+
+- Set the intended file modes explicitly in retirement-restore and private-peer permission test fixtures, including under umask 077.
+
+- Clarify that recovery depends on the action instead of claiming every Activity entry is reversible.
+
+- Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
+
+- Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
+
+- Mercury's native workspace offers an explicitly confirmed one-way cable run on a current reported route. Mercury validates the route and may queue the run; an uncertain response is never retried automatically. Native Stop remains unavailable until fleet compatibility is qualified.
+
+## [0.24.244] — 2027-01-01 (unpublished candidate; proposed carry-forward to 0.24.245)
 
 - Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified. New results show canonical absolute paths; scans report skipped symlink and oversized sources and retain their previous snapshots.
 

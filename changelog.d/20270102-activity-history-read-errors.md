@@ -1,1 +1,0 @@
-Preserve older Activity history as read-only with a bounded read, store new actions separately with bounded retention and retry receipts, and continue saving independent entries when another exceeds a storage limit.
