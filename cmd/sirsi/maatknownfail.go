@@ -37,6 +37,13 @@ var maatKnownFailuresListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if JsonOutput || maatJSON {
+			return emitJSON(struct {
+				Schema        string            `json:"schema"`
+				CatalogSHA256 string            `json:"catalog_sha256"`
+				Entries       []knownfail.Entry `json:"entries"`
+			}{Schema: c.Schema, CatalogSHA256: knownfail.CatalogSHA256(), Entries: c.Entries})
+		}
 		for _, e := range c.Entries {
 			fmt.Printf("%-34s %-8s fixed_in=%-8s guard=%s\n", e.ID, e.Status, e.Fix.FixedIn, e.Guard.Ref)
 		}

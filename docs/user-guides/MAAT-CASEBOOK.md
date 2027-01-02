@@ -90,3 +90,16 @@ Failed, blocked, refused, and declined determinations are marked `urgent`.
 Pending, queued, and counter determinations are marked `high`. The projection
 does not alter the original determination; it makes its operational consequence
 visible for a human or a local Pantheon client.
+
+## Review a recurring-failure proposal
+
+In Ma’at, open **Proposals** and choose **Review against current catalog** on a
+local proposal. The review shows the proposal and the installed catalog; filter
+the catalog to inspect potentially related entries. The catalog digest indicates
+whether the proposal was recorded against the same catalog version. Similar
+text or an identical ID does not establish that two failures have the same cause.
+Reviewing does not promote a proposal or change a recognition rule.
+
+For a structured read of the same installed catalog, run
+`sirsi maat known-failures list --json`. If the catalog cannot be read, retry
+the read; no review or promotion is recorded on failure.
