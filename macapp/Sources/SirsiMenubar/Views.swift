@@ -4992,10 +4992,15 @@ struct ActivityView: View {
     var body: some View {
         VStack(spacing: 0) {
             BackBar(title: "Activity")
+            if let warning = engine.activityWarning {
+                Text(warning).sirsiFont(.caption).foregroundStyle(gold)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
             if engine.activity.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath").sirsiFont(.title).foregroundStyle(.tertiary)
-                    Text("No actions yet").sirsiFont(.callout).foregroundStyle(.secondary)
+                    Text(engine.activityWarning == nil ? "No actions yet" : "Activity unavailable")
+                        .sirsiFont(.callout).foregroundStyle(.secondary)
                     Text("Fixes you apply show here — what changed, when, and the command that ran. Everything is reversible.")
                         .sirsiFont(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)

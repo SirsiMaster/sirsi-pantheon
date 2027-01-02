@@ -843,7 +843,9 @@ final class SirsiEngine: ObservableObject {
 
     // Provenance ledger — actions taken from the UI, newest first.
     @Published var activity: [ActivityEntry] = []
-    private let activityPath = (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
+    @Published private(set) var activityWarning: String?
+    private var unsavedActivity: [ActivityEntry] = []
+    private let activityPath: String
 
     func checkFDA() { hasFDA = Self.probeFullDiskAccess() }
 
@@ -889,7 +891,9 @@ final class SirsiEngine: ObservableObject {
     let fabricProjection: FabricProjectionStore
     let maatCaseOperations: MaatCaseOperationStore
 
-    init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil) {
+    init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
+         activityURL: URL? = nil) {
+        self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
     }
@@ -1791,9 +1795,15 @@ final class SirsiEngine: ObservableObject {
     // ── provenance ledger ──────────────────────────────────────────────────────
 
     func loadActivity() {
-        guard let data = FileManager.default.contents(atPath: activityPath),
-              let all = try? JSONDecoder().decode([ActivityEntry].self, from: data) else { return }
-        activity = all.reversed()   // stored oldest-first; show newest-first
+        do {
+            let all = try ActivityHistoryStore(url: URL(fileURLWithPath: activityPath)).read()
+            activity = unsavedActivity + all.reversed()
+            activityWarning = unsavedActivity.isEmpty ? nil : "Some actions could not be saved. Their details are visible only during this session."
+        } catch {
+            activityWarning = unsavedActivity.isEmpty
+                ? "Activity history could not be read. Inspect the existing history before relying on this view."
+                : "Activity history could not be read. Some actions are visible only during this session."
+        }
     }
 
     // recordActivity appends one line to the on-disk ledger and the live list.
@@ -1801,19 +1811,21 @@ final class SirsiEngine: ObservableObject {
         let entry = ActivityEntry(title: title, command: command, when: Self.nowStamp(),
                                   result: capturedRepair?.evidence ?? nonreceiptActivityEvidence(result),
                                   executionOutcome: capturedRepair?.outcome)
-        var all = [ActivityEntry]()
-        if let data = FileManager.default.contents(atPath: activityPath),
-           let existing = try? JSONDecoder().decode([ActivityEntry].self, from: data) {
-            all = existing
+        if !unsavedActivity.isEmpty {
+            unsavedActivity.insert(entry, at: 0)
+            activity.insert(entry, at: 0)
+            activityWarning = "Some actions could not be confirmed saved to Activity. Their details are visible only during this session."
+            return
         }
-        all.append(entry)
-        if all.count > 200 { all = Array(all.suffix(200)) }   // bounded ledger
-        let dir = (activityPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if let out = try? JSONEncoder().encode(all) {
-            try? out.write(to: URL(fileURLWithPath: activityPath))
+        do {
+            let all = try ActivityHistoryStore(url: URL(fileURLWithPath: activityPath)).append(entry)
+            activity = unsavedActivity + all.reversed()
+            activityWarning = unsavedActivity.isEmpty ? nil : "Some actions could not be saved. Their details are visible only during this session."
+        } catch {
+            unsavedActivity.insert(entry, at: 0)
+            activity.insert(entry, at: 0)
+            activityWarning = "This action could not be confirmed saved to Activity. Its details are visible during this session; inspect the history before retrying."
         }
-        activity.insert(entry, at: 0)
     }
 
     static func nowStamp() -> String {
