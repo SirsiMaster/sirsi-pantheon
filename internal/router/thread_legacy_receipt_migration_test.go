@@ -392,6 +392,51 @@ func TestLegacySaveNewFileIsPrivate(t *testing.T) {
 	}
 }
 
+func TestLegacySaveRechecksStagedACLAfterWrite(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	path := filepath.Join(root, "threads.json")
+	original := []byte(`{"threads":{},"future":"sensitive-fixture"}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedChecks := 0
+	probe := func(f *os.File) bool {
+		if !strings.HasPrefix(filepath.Base(f.Name()), ".threads.json-") {
+			return legacyNoExtendedACL(f)
+		}
+		stagedChecks++
+		info, err := f.Stat()
+		if err != nil {
+			t.Errorf("stat stage: %v", err)
+			return false
+		}
+		if stagedChecks == 1 {
+			if info.Size() != 0 {
+				t.Errorf("pre-write check saw %d bytes", info.Size())
+			}
+			return true
+		}
+		if info.Size() == 0 {
+			t.Error("post-write check saw empty stage")
+		}
+		return false
+	}
+	if err := saveLegacyThreadRegistryWithACL(root, reg, probe); err == nil || !strings.Contains(err.Error(), "temp threads.json ACL") {
+		t.Fatalf("save did not refuse post-write ACL failure: %v", err)
+	}
+	if stagedChecks != 2 {
+		t.Fatalf("staged ACL checks = %d, want 2", stagedChecks)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("post-write refusal changed original: %v", err)
+	}
+}
+
 func TestLegacySaveRejectsNewDuplicateAfterLoad(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
 	root := t.TempDir()

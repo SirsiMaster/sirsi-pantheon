@@ -885,6 +885,10 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
+	return saveLegacyThreadRegistryWithACL(routerRoot, reg, legacyNoExtendedACL)
+}
+
+func saveLegacyThreadRegistryWithACL(routerRoot string, reg *ThreadRegistry, noACL func(*os.File) bool) error {
 	// Preserve unknown fields on every loaded row and the outer envelope. JSON
 	// formatting can change; the receipt separately retains exact prior bytes.
 	envelope := make(map[string]json.RawMessage, len(reg.legacyEnvelope)+1)
@@ -950,7 +954,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 			return errors.New("threads.json changed while opening")
 		}
 		info = observed
-		if !legacyNoExtendedACL(original) {
+		if !noACL(original) {
 			return errors.New("threads.json ACL present or unverifiable")
 		}
 		mode = info.Mode().Perm()
@@ -989,13 +993,18 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("stat threads.json: %w", err)
 	}
+	// Creation can inherit an ACL granting read access despite mode 0600.
+	// Refuse before placing registry bytes in the staged file.
+	if !noACL(tmp) {
+		return errors.New("temp threads.json ACL present or unverifiable")
+	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write temp threads.json: %w", err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		return fmt.Errorf("chmod temp threads.json: %w", err)
 	}
-	if !legacyNoExtendedACL(tmp) {
+	if !noACL(tmp) {
 		return errors.New("temp threads.json ACL present or unverifiable")
 	}
 	currentInfo, statErr := os.Lstat(threadsPath(routerRoot))
@@ -1004,7 +1013,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 			return errors.New("threads.json appeared before replacement")
 		}
 	} else {
-		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !legacyNoExtendedACL(original) {
+		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !noACL(original) {
 			return errors.New("threads.json changed or ACL became unverifiable before replacement")
 		}
 		before, ok := info.Sys().(*syscall.Stat_t)

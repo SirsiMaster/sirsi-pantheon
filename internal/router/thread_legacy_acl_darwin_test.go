@@ -78,3 +78,52 @@ func TestLegacySaveRefusesDarwinACLWithXattr(t *testing.T) {
 		t.Fatalf("refusal changed file: %v", err)
 	}
 }
+
+func TestLegacySaveInheritedACLBeforeWrite(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	path := filepath.Join(root, "threads.json")
+	original := []byte(`{"threads":{},"future":"sensitive-fixture"}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := "everyone allow list,search,readattr,readextattr,readsecurity,file_inherit,directory_inherit"
+	if out, err := exec.Command("/bin/chmod", "+a", rule, root).CombinedOutput(); err != nil {
+		t.Fatalf("set disposable inherited ACL: %v: %s", err, out)
+	}
+	var sawStage bool
+	var stagedSize int64 = -1
+	probe := func(f *os.File) bool {
+		allowed := legacyNoExtendedACL(f)
+		if strings.HasPrefix(filepath.Base(f.Name()), ".threads.json-") && !sawStage {
+			sawStage = true
+			info, err := f.Stat()
+			if err != nil {
+				t.Errorf("stat staged fixture: %v", err)
+			} else {
+				stagedSize = info.Size()
+			}
+			if allowed {
+				t.Error("fixture did not produce the intended inherited ACL")
+			}
+		}
+		return allowed
+	}
+	if err := saveLegacyThreadRegistryWithACL(root, reg, probe); err == nil || !strings.Contains(err.Error(), "temp threads.json ACL") {
+		t.Fatalf("save did not refuse inherited staged ACL: %v", err)
+	}
+	if !sawStage || stagedSize != 0 {
+		t.Fatalf("ACL was checked after sensitive bytes: seen=%v size=%d", sawStage, stagedSize)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("refusal changed original: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "threads.json" {
+		t.Fatalf("staged fixture remained: %v %v", entries, err)
+	}
+}
