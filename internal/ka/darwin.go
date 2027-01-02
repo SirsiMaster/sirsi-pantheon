@@ -3,6 +3,7 @@ package ka
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +50,16 @@ func (d *DarwinProvider) BuildInstalledIndex(ctx context.Context, s *Scanner) er
 			return ctx.Err()
 		default:
 		}
-		d.indexAppsIn(ctx, s, dir, 3)
+		// Only the root of the per-user Applications directory is optional;
+		// a disappearing child during traversal is an incomplete inventory.
+		if dir == filepath.Join(s.homeDir, "Applications") {
+			if _, err := s.DirReader(dir); os.IsNotExist(err) {
+				continue
+			}
+		}
+		if err := d.indexAppsIn(ctx, s, dir, 3); err != nil {
+			return fmt.Errorf("index installed applications: %w", err)
+		}
 	}
 
 	if !s.SkipBrew {
@@ -65,30 +75,44 @@ func (d *DarwinProvider) BuildInstalledIndex(ctx context.Context, s *Scanner) er
 // AND subfolders that hold apps (WhatsApp.localized/, Adobe Acrobat DC/,
 // Utilities/Adobe Sync/CoreSync/), and we want BOTH. Never descends into a
 // .app bundle's internal directories.
-func (d *DarwinProvider) indexAppsIn(ctx context.Context, s *Scanner, dir string, maxDepth int) {
+func (d *DarwinProvider) indexAppsIn(ctx context.Context, s *Scanner, dir string, maxDepth int) error {
 	if maxDepth <= 0 {
-		return
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	entries, err := s.DirReader(dir)
 	if err != nil {
-		return
+		return err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := entry.Name()
 		if strings.HasSuffix(name, ".app") {
 			appPath := filepath.Join(dir, name)
 			appName := strings.TrimSuffix(name, ".app")
 			s.installedNames[strings.ToLower(appName)] = true
-			if bundleID, err := s.ReadBundleIDFn(ctx, appPath); err == nil && bundleID != "" {
-				s.installedApps[bundleID] = true
-				s.knownBundleIDs[bundleID] = appName
+			bundleID, err := s.ReadBundleIDFn(ctx, appPath)
+			if err != nil {
+				return fmt.Errorf("read app identity: %w", err)
 			}
+			if bundleID == "" {
+				return fmt.Errorf("read app identity: empty bundle identifier")
+			}
+			s.installedApps[bundleID] = true
+			s.knownBundleIDs[bundleID] = appName
 			continue // do not descend into the .app
 		}
 		if entry.IsDir() {
-			d.indexAppsIn(ctx, s, filepath.Join(dir, name), maxDepth-1)
+			if err := d.indexAppsIn(ctx, s, filepath.Join(dir, name), maxDepth-1); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 func (d *DarwinProvider) ScanRegistry(ctx context.Context, s *Scanner) map[string]bool {

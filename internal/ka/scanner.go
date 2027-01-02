@@ -211,6 +211,11 @@ func (s *Scanner) Scan(ctx context.Context, includeSudo bool) ([]Ghost, error) {
 		}
 	}
 
+	// A canceled scan is not an authoritative empty or partial result.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ghost scan interrupted: %w", err)
+	}
+
 	// Step 4: Merge orphans into Ghost structures
 	ghosts := s.mergeOrphans(orphans, lsGhosts)
 	logging.Debug("ka scan complete", "ghosts", len(ghosts), "orphans", len(orphans), "lsGhosts", len(lsGhosts))

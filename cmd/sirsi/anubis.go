@@ -816,6 +816,11 @@ func buildGhostReport(ghosts []ka.Ghost, scanErr error) ghostReport {
 }
 
 func runKa(ctx context.Context) error {
+	scanner := ka.NewScanner()
+	return runKaWith(ctx, scanner.Scan)
+}
+
+func runKaWith(ctx context.Context, scan func(context.Context, bool) ([]ka.Ghost, error)) error {
 	start := time.Now()
 	if !JsonOutput {
 		output.Banner()
@@ -823,11 +828,10 @@ func runKa(ctx context.Context) error {
 	}
 
 	stopSpin := output.Spinner("Detecting ghost app remnants...")
-	scanner := ka.NewScanner()
-	ghosts, err := scanner.Scan(ctx, anubisSudo)
+	ghosts, err := scan(ctx, anubisSudo)
 	stopSpin()
 	if err != nil {
-		output.Warn("Ghost scan error: %v", err)
+		return fmt.Errorf("ghost scan unavailable: %w", err)
 	}
 
 	// JSON mode — the structured contract (paths + kinds + sizes), not
@@ -905,9 +909,16 @@ func underProtected(absPath string, prefixes []string) bool {
 }
 
 func runGhostsClean(cmd *cobra.Command, args []string) error {
-	start := time.Now()
 	scanner := ka.NewScanner()
-	ghosts, scanErr := scanner.Scan(cmd.Context(), false) // never sudo in the one-click path
+	return runGhostsCleanWith(cmd, scanner.Scan, platform.Current().MoveToTrash)
+}
+
+func runGhostsCleanWith(cmd *cobra.Command, scan func(context.Context, bool) ([]ka.Ghost, error), move func(string) error) error {
+	start := time.Now()
+	ghosts, scanErr := scan(cmd.Context(), false) // never sudo in the one-click path
+	if scanErr != nil {
+		return fmt.Errorf("ghost scan unavailable; no cleanup attempted: %w", scanErr)
+	}
 
 	plat := platform.Current()
 	protected := plat.ProtectedPrefixes()
@@ -935,9 +946,6 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 
 	res := &output.CommandResult{Command: "sirsi ghosts clean", BriefTitle: "Clean Ghost Remnants", Status: "ok"}
 	res.Duration = time.Since(start)
-	if scanErr != nil {
-		res.AddWarning("Scan completed with errors: %v", scanErr)
-	}
 
 	if len(toTrash) == 0 {
 		res.Summary = "No safe ghost remnants to clean — nothing to do."
@@ -973,7 +981,7 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 	var trashed int
 	var freed int64
 	for _, r := range toTrash {
-		if err := plat.MoveToTrash(r.Path); err != nil {
+		if err := move(r.Path); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", output.ShortenPath(r.Path), err))
 			continue
 		}
