@@ -1,5 +1,20 @@
 # Changelog — Pantheon PT canon
 
+## 2027-01-01 — v0.24.243 release candidate
+
+- Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.
+- Added a disposable PostgreSQL contention control for the injected waker's update-only thread predicate.
+- Fence injected updates against the complete observed thread row and retry lost races from a fresh read, preserving unrelated payload fields.
+- Require matching native runtime identity for injected lifecycle writes; document and test the unresolved large-payload spool limit before rollout.
+- Carry a fixed-size observed-payload digest under a locked update transaction. V4 passes one exact legacy 4 MiB spool boundary control; parity for every metadata shape and direct-request boundary remains unverified.
+- The fence protects injected writes from earlier concurrent changes; legacy whole-row writers can still overwrite a later injected result. Mixed-version rollout needs coordination.
+- Update check: return a versioned JSON report for `sirsi update --json`, distinguishing an available release from an incomplete release catalog without implying installation.
+- `sirsi maat repair retire-service` can now stop a job that is still loaded after its plist is gone. It records the facts first, then boots the job out. Ownership and protection checks are unchanged; `--restore` refuses such a record because no plist was saved. It refuses if launchd names a plist that still exists, or names none.
+- Retired the `codex-sirsinexusapp` agent id. It and `rpa`/`RPA` now forward to `sirsi-software-admin`.
+- The local-model liveness duty now closes its own owner notices (restore failed, weights absent) once the broker on the same machine answers healthy. Notices from another machine or from anyone else are left open. The supervisor exemption covers only those two titles.
+- Horus now inspects Ma’at failure memory before liveness-watch repair review, offers genuine first-use initialization as a separate confirmation, and directs incomplete state to the existing recovery controls. Initialization never starts the repair; changed findings and uncertain outcomes still require fresh review. Command output shown in repair results strips terminal escape codes.
+- `sirsi apollo chat` now sends every model the installed Apollo app lists (including its default, Qwen 4) through that app, not only the shared Gemma. Without `--mode` it picks plain where the app lists flash as unavailable. Models listed as not exact are reported as not exact. The native fleet capability gate is unchanged.
+
 ## 2027-01-01 — v0.24.241 release candidate
 
 - The router now closes its own dead-letter, saturated, throttled and breaker notices once the condition has cleared, checked after each send. Unknown conditions and items written by anyone else are left open; a recurrence reopens the notice.
