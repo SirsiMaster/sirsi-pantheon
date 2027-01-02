@@ -88,3 +88,5 @@ preserving and reconciling its original contents. A file-mode save creates a
 replacement with owner-only permission bits, restricted further by the
 original file's permission bits; an existing symlink or non-regular registry
 file is refused. This does not preserve the original file's ACL or metadata.
+An existing file readable by another user can become owner-only on the next
+save; inventory cross-user consumers before using the file-mode path.

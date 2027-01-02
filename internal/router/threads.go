@@ -919,6 +919,13 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	if err != nil {
 		return fmt.Errorf("marshal threads.json: %w", err)
 	}
+	tmp, err := os.CreateTemp(routerRoot, ".threads.json-*")
+	if err != nil {
+		return fmt.Errorf("create temp threads.json: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	defer func() { _ = tmp.Close() }()
 	// Never broaden an existing file's permissions. New files are private;
 	// existing files keep at most their original owner read/write bits.
 	mode := os.FileMode(0o600)
@@ -938,18 +945,10 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("stat threads.json: %w", err)
 	}
-	tmp, err := os.CreateTemp(routerRoot, ".threads.json-*")
-	if err != nil {
-		return fmt.Errorf("create temp threads.json: %w", err)
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
 		return fmt.Errorf("write temp threads.json: %w", err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
 		return fmt.Errorf("chmod temp threads.json: %w", err)
 	}
 	if err := tmp.Close(); err != nil {

@@ -347,6 +347,34 @@ func TestLegacySaveRejectsNewDuplicateAfterLoad(t *testing.T) {
 	}
 }
 
+func TestLegacySaveRefusesSymlink(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target.json")
+	original := []byte(`{"threads":{}}`)
+	if err := os.WriteFile(target, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "threads.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("save did not reject symlink: %v", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("save changed symlink: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("save changed symlink target: %v", err)
+	}
+}
+
 func TestValidateLegacyJSONAllowsDistinctObjects(t *testing.T) {
 	if err := validateLegacyJSON([]byte(`{"items":[{"x":1},{"x":2}],"huge":1e9999}`)); err != nil {
 		t.Fatal(err)
