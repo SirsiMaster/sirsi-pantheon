@@ -1,1 +1,0 @@
-- Fix `sirsi anubis clean --dry-run --json` to return structured scan errors and exact selected preview targets, including empty plans. Preview selection and Trash cleanup scope are unchanged. Refs: docs/user-guides/anubis.md, docs/SAFETY_DESIGN.md.

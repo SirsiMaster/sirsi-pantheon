@@ -1,1 +1,0 @@
-- Preserve one bounded Fabric read across view lifecycles, and refuse further reads if its owned child exit is unconfirmed.

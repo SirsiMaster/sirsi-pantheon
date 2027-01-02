@@ -1,1 +1,0 @@
-- Preserve Git's leading status column so Osiris reports unstaged changes as modified instead of staged.
