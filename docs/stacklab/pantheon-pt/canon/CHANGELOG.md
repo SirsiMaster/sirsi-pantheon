@@ -15,6 +15,7 @@
 - Require complete, current Ma’at memory evidence for managed update consent and strip terminal escapes from displayed updater stderr while retaining the original receipt.
 - Set the intended file modes explicitly in retirement-restore and private-peer permission test fixtures, including under umask 077.
 - Clarify that recovery depends on the action instead of claiming every Activity entry is reversible.
+- Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
 
 ## 2027-01-01 — v0.24.243 release candidate
 
