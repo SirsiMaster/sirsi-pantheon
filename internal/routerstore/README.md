@@ -241,7 +241,8 @@ they can stop recovery until an operator resolves them. At most 4 MiB per row
 is transferred from the database to the service for classification (up to
 256 MiB for a 64-row page); database and driver buffering are not bounded by
 that figure. Pruning checks the inspected payload again in the update predicate
-so a concurrent change cannot clear a newly added receipt.
+so a concurrent change cannot clear a newly added receipt. On SQLite the
+fence compares both storage class and exact bytes, including legacy TEXT.
 It requires the separately prepared `(agent,status,thread_id)` index and
 refuses an absent or invalid index. SQLite forces that index; PostgreSQL has its
 own planner and MVCC, so the page bound is not a hard bound on all engine work.

@@ -788,6 +788,21 @@ func (s *SQLiteStore) boundedThreadPayloadExpr() string {
 	return `CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END`
 }
 
+func (s *SQLiteStore) threadPayloadClassExpr() string {
+	if s.dialect().name == "sqlite" {
+		return `typeof(payload)`
+	}
+	return `''`
+}
+
+// Keep SQLite storage class and bytes: either can change after observation.
+func (s *SQLiteStore) threadPayloadFence(payload []byte, class string) (string, []any) {
+	if s.dialect().name == "sqlite" {
+		return ` AND typeof(payload)=? AND CAST(payload AS BLOB)=?`, []any{class, payload}
+	}
+	return ` AND payload=?`, []any{payload}
+}
+
 // A malformed, non-object or oversized payload is conservatively retained.
 // Decode the key, rather than looking for a literal JSON spelling: whitespace,
 // case aliases and JSON escapes are all accepted by existing readers/imports.
@@ -824,7 +839,8 @@ func mayContainRetirementReceipt(payload []byte) bool {
 // The existing API name and affected-row contract remain unchanged.
 func (s *SQLiteStore) DeleteThreadCAS(threadID, status, lastSeenAt, host string) (bool, error) {
 	var payload []byte
-	err := s.db.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+` FROM threads WHERE thread_id=?`, threadID).Scan(&payload)
+	var class string
+	err := s.db.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+`,`+s.threadPayloadClassExpr()+` FROM threads WHERE thread_id=?`, threadID).Scan(&payload, &class)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -834,7 +850,9 @@ func (s *SQLiteStore) DeleteThreadCAS(threadID, status, lastSeenAt, host string)
 	if mayContainRetirementReceipt(payload) {
 		return false, nil
 	}
-	result, err := s.db.Exec(retireThreadSQL+` AND payload=?`, []byte("{}"), threadID, status, lastSeenAt, host, host, payload)
+	fence, fenceArgs := s.threadPayloadFence(payload, class)
+	args := append([]any{[]byte("{}"), threadID, status, lastSeenAt, host, host}, fenceArgs...)
+	result, err := s.db.Exec(retireThreadSQL+fence, args...)
 	if err != nil {
 		return false, fmt.Errorf("routerstore: delete thread %q: %w", threadID, err)
 	}
@@ -858,8 +876,9 @@ func (s *SQLiteStore) DeleteThreadCASScoped(threadID, status, lastSeenAt, host s
 	defer func() { _ = tx.Rollback() }()
 	ph, scopeArgs := scopeInClause(scope)
 	var payload []byte
+	var class string
 	selectArgs := append([]any{threadID}, scopeArgs...)
-	err = tx.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+` FROM threads WHERE thread_id=? AND agent IN (`+ph+`)`, selectArgs...).Scan(&payload)
+	err = tx.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+`,`+s.threadPayloadClassExpr()+` FROM threads WHERE thread_id=? AND agent IN (`+ph+`)`, selectArgs...).Scan(&payload, &class)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("routerstore: inspect scoped thread %q before prune: %w", threadID, err)
 	}
@@ -873,8 +892,10 @@ func (s *SQLiteStore) DeleteThreadCASScoped(threadID, status, lastSeenAt, host s
 		}
 		return false, nil
 	}
-	args := append([]any{[]byte("{}"), threadID, status, lastSeenAt, host, host, payload}, scopeArgs...)
-	result, err := tx.Exec(retireThreadSQL+` AND payload=? AND agent IN (`+ph+`)`, args...)
+	fence, fenceArgs := s.threadPayloadFence(payload, class)
+	args := append([]any{[]byte("{}"), threadID, status, lastSeenAt, host, host}, fenceArgs...)
+	args = append(args, scopeArgs...)
+	result, err := tx.Exec(retireThreadSQL+fence+` AND agent IN (`+ph+`)`, args...)
 	if err != nil {
 		return false, err
 	}
