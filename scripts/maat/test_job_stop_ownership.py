@@ -109,6 +109,48 @@ class StopOwnership(unittest.TestCase):
                      ['brew', 'services', 'list']):
             runner.require_job_safe_command(argv)
 
+    def test_launchctl_allows_only_print_and_list(self):
+        for verb in ('submit', 'bootstrap', 'load', 'enable', 'disable', 'kickstart',
+                     'start', 'asuser', 'setenv'):
+            with self.subTest(verb=verb), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(['launchctl', verb, 'x'])
+        for argv in (['launchctl'],
+                     ['/bin/launchctl', 'load', 'x.plist'],
+                     ['env', 'A=b', 'launchctl', 'submit', '-l', 'x'],
+                     ['sh', '-c', 'launchctl bootstrap gui/501 x.plist'],
+                     ['bash', '-lc', 'echo a && /bin/launchctl enable gui/501/x'],
+                     ['sh', '-c', 'echo a\nlaunchctl load x.plist'],
+                     ['sh', '-c', '# note\nif ! launchctl load x; then :; fi'],
+                     ['zsh', '-c', 'true\nA=b env launchctl submit -l x'],
+                     ['sirsi-maat-run', '--', 'sh', '-c', 'launchctl load x']):
+            with self.subTest(argv=argv), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(argv)
+        for argv in (['launchctl', 'list'], ['/bin/launchctl', 'print', 'system'],
+                     ['sh', '-c', 'launchctl list >/dev/null 2>&1\nlaunchctl print \\\n system'],
+                     ['sh', '-c', 'echo launchctl load']):
+            with self.subTest(argv=argv):
+                runner.require_job_safe_command(argv)
+
+    def test_heredoc_data_is_not_a_launchctl_call(self):
+        for body in ("cat > notes <<EOF\nlaunchctl load x.plist\nEOF",
+                     "cat <<-\"END\" > notes\n\tlaunchctl bootstrap gui/501 x\n\tEND\nlaunchctl list"):
+            with self.subTest(body=body):
+                runner.require_job_safe_command(["bash", "-c", body])
+        for body in ("bash <<EOF\nlaunchctl load x.plist\nEOF",
+                     "cat <<EOF | sh\nlaunchctl load x.plist\nEOF",
+                     "cat > notes <<EOF\ntext\nEOF\nlaunchctl load x.plist",
+                     "echo \"<<EOF\"\nlaunchctl load x.plist\nEOF",
+                     "echo $((1<<n))\nlaunchctl load x.plist"):
+            with self.subTest(body=body), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(["bash", "-c", body])
+
+    def test_comments_are_not_launchctl_calls(self):
+        for body in ("# don\x27t; launchctl load x\nlaunchctl list",
+                     "  # launchctl load x; launchctl bootstrap y\necho ok",
+                     "echo ok # it\x27s; launchctl load x\nlaunchctl print system"):
+            with self.subTest(body=body):
+                runner.require_job_safe_command(["bash", "-c", body])
+
     def test_file_tools_defer_to_existing_file_guard(self):
         for tool in ('Write', 'Edit', 'NotebookEdit', 'Read'):
             runner.check_tool_stop({'tool_name': tool, 'tool_input': {
