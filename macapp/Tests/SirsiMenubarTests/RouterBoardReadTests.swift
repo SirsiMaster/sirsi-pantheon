@@ -5,6 +5,251 @@ import XCTest
 final class RouterBoardReadTests: XCTestCase {
     private let valid = Data(#"{"schema_version":"1.0.0","total_pending":7,"live_thread_count":2}"#.utf8)
 
+    private func localModelFixture(modified: Date) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let file = dir.appendingPathComponent("board.json")
+        try Data(#"{"total_pending":99,"local_llm":{"healthy":true,"endpoint":"http://127.0.0.1:9999","model":"file"}}"#.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        return file
+    }
+
+    func testStaleFileCannotMakeLiveNodeStatusReportModelOnline() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-120))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        let accepted = await engine.loadRouterBoard(readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(engine.routerBoard?.totalPending, 7)
+        XCTAssertNil(engine.localLLM, "stale file must not establish current model health")
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+        XCTAssertTrue(engine.canAttemptLocalAI(at: Date()), "a user may explicitly try the last loopback endpoint")
+    }
+
+    func testForcedRefreshUsesLiveNodeAndRetainsIndependentlyFreshModel() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        var calls = 0
+        let accepted = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            calls += 1
+            return .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(engine.routerBoard?.totalPending, 7)
+        XCTAssertEqual(engine.localLLM?.model, "file")
+        XCTAssertEqual(engine.localLLM?.healthy, true)
+        let modified = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        XCTAssertEqual(engine.localLLMObservedAt, modified, "forced live Ra read must not renew the file's model observation")
+        XCTAssertEqual(engine.localAIStatus(at: modified.addingTimeInterval(31)), .unknown)
+    }
+
+    func testLiveNodeModelObservationTakesPrecedenceOverStaleFile() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-120))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        let live = Data(#"{"total_pending":7,"local_llm":{"healthy":true,"endpoint":"http://127.0.0.1:9998","model":"live"}}"#.utf8)
+        let accepted = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: live, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(engine.localLLM?.model, "live")
+        XCTAssertEqual(engine.localLLM?.healthy, true)
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+    }
+
+    func testFailedRaRefreshDoesNotEraseIndependentlyFreshFileObservation() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        let accepted = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: Data(), exitStatus: nil, timedOut: true, launchError: nil)
+        })
+        XCTAssertFalse(accepted)
+        XCTAssertNotNil(engine.routerReadError)
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+        let observed = try XCTUnwrap(engine.localLLMObservedAt)
+        XCTAssertEqual(engine.localAIStatus(at: observed.addingTimeInterval(31)), .unknown)
+    }
+
+    func testTransportFailureInvalidatesHealthUntilNewObservation() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-2))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+        let answer = await engine.askLocalAI("fixture question", includeCanon: false, send: { _, _ in
+            throw URLError(.cannotConnectToHost)
+        })
+        XCTAssertTrue(answer.message.contains("Couldn't reach"))
+        XCTAssertEqual(answer.heading, "Local AI could not answer")
+        XCTAssertEqual(answer.symbol, "exclamationmark.triangle")
+        XCTAssertTrue(answer.recovery?.contains("Refresh status") == true)
+        XCTAssertNotEqual(answer.heading, "Sirsi's answer")
+        XCTAssertFalse(answer.recovery?.contains("Generated locally") ?? false)
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+        _ = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown, "rereading the same file must not erase a transport failure")
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(1)], ofItemAtPath: file.path)
+        _ = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+    }
+
+    func testStaleLoopbackCanAnswerExplicitPromptWithoutClaimingOnlineContext() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-120))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        engine.projectRoot = file.deletingLastPathComponent().path
+        _ = await engine.loadRouterBoard(readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        var calls = 0
+        var captured = ""
+        let answer = await engine.askLocalAI("fixture question", send: { request, unverified in
+            calls += 1
+            XCTAssertTrue(unverified)
+            captured = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+            let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"choices":[{"message":{"content":"fixture answer"}}]}"#.utf8), response)
+        })
+        XCTAssertEqual(answer, .answer("fixture answer"))
+        XCTAssertEqual(answer.heading, "Sirsi's answer")
+        XCTAssertNil(answer.recovery)
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(captured.contains("fixture question"))
+        XCTAssertTrue(captured.contains("Local AI current health: unknown"))
+        XCTAssertFalse(captured.contains("Local AI last reported health: online"))
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown, "successful request does not freshen the producer's old timestamp")
+    }
+
+    func testStaleHealthyFileAndRefusedConnectionProduceFailurePresentation() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-120))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard(readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+        var calls = 0
+        let result = await engine.askLocalAI("What is 2 + 2?", includeCanon: false, send: { _, unverified in
+            calls += 1
+            XCTAssertTrue(unverified)
+            throw URLError(.cannotConnectToHost)
+        })
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(result.message.contains("Couldn't reach Local AI"))
+        XCTAssertEqual(result.heading, "Local AI could not answer")
+        XCTAssertNotNil(result.recovery)
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+    }
+
+    func testFreshReportedModelCanAnswerThroughExistingRoute() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard()
+        var calls = 0
+        let answer = await engine.askLocalAI("fixture", includeCanon: false, send: { request, unverified in
+            calls += 1
+            XCTAssertFalse(unverified)
+            let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"choices":[{"message":{"content":"working"}}]}"#.utf8), response)
+        })
+        XCTAssertEqual(answer, .answer("working"))
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+    }
+
+    func testStaleRemoteEndpointCannotReceivePrompt() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-120))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try Data(#"{"local_llm":{"healthy":true,"endpoint":"https://example.invalid","model":"old"}}"#.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-120)], ofItemAtPath: file.path)
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard(readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        XCTAssertFalse(engine.canAttemptLocalAI(at: Date()))
+        var calls = 0
+        let answer = await engine.askLocalAI("private prompt", includeCanon: false, send: { _, _ in
+            calls += 1
+            throw URLError(.unknown)
+        })
+        XCTAssertEqual(calls, 0)
+        XCTAssertTrue(answer.message.contains("Refresh status"))
+    }
+
+    func testMissingHealthIsUnknownNotOffline() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try Data(#"{"local_llm":{"endpoint":"http://127.0.0.1:9999"}}"#.utf8).write(to: file)
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard()
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+        XCTAssertNil(engine.localLLM)
+        XCTAssertTrue(engine.canAttemptLocalAI(at: Date()))
+    }
+
+    func testLateTransportFailureDoesNotInvalidateNewerModelObservation() async throws {
+        let file = try localModelFixture(modified: Date().addingTimeInterval(-2))
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard(force: true, readJSON: { _ in
+            .init(data: self.valid, exitStatus: 0, timedOut: false, launchError: nil)
+        })
+        let answer = await engine.askLocalAI("fixture", includeCanon: false, send: { _, _ in
+            let live = Data(#"{"local_llm":{"healthy":true,"endpoint":"http://127.0.0.1:9998","model":"new"}}"#.utf8)
+            _ = await engine.loadRouterBoard(force: true, readJSON: { _ in
+                .init(data: live, exitStatus: 0, timedOut: false, launchError: nil)
+            })
+            throw URLError(.cannotConnectToHost)
+        })
+        XCTAssertTrue(answer.message.contains("Couldn't reach"))
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+        XCTAssertEqual(engine.localLLM?.model, "new")
+    }
+
+    func testLateSuccessCannotEraseNewerTransportFailure() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let engine = SirsiEngine(routerBoardURL: file)
+        _ = await engine.loadRouterBoard()
+        let answer = await engine.askLocalAI("earlier", includeCanon: false, send: { request, _ in
+            _ = await engine.askLocalAI("later", includeCanon: false, send: { _, _ in
+                throw URLError(.cannotConnectToHost)
+            })
+            let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"choices":[{"message":{"content":"earlier answer"}}]}"#.utf8), response)
+        })
+        XCTAssertEqual(answer, .answer("earlier answer"))
+        XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
+    }
+
+    func testUnverifiedEndpointRedirectIsRefused() throws {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:9999/v1/chat/completions"))
+        let remote = try XCTUnwrap(URL(string: "https://example.invalid/redirect"))
+        let request = URLRequest(url: remote)
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 307, httpVersion: nil, headerFields: nil))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: URLRequest(url: url)) // never resumed
+        var called = false
+        LocalAINoRedirect().urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request) { redirected in
+            called = true
+            XCTAssertNil(redirected)
+        }
+        XCTAssertTrue(called)
+    }
+
     func testActualRefreshUsesBoundedAuthProbeAndAcceptsLiveBoard() async {
         let engine = SirsiEngine()
         var calls: [[String]] = []

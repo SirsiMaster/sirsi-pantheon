@@ -496,9 +496,9 @@ struct CommandDeckView: View {
         snapshotMode && colorScheme == .dark ? Color(red: 0.145, green: 0.145, blue: 0.145) : Color.primary.opacity(0.035)
     }
 
-    private var aiState: CommandDeckSignal {
-        guard let llm = engine.localLLM else {
-            return CommandDeckSignal(title: "Local AI", detail: "checking conduit", tint: .yellow)
+    private func aiState(at now: Date) -> CommandDeckSignal {
+        guard engine.localAIStatus(at: now) != .unknown, let llm = engine.localLLM else {
+            return CommandDeckSignal(title: "Local AI", detail: "status unknown", tint: .yellow)
         }
         if llm.healthy == true {
             let model = llm.model?.isEmpty == false ? llm.model! : "local model"
@@ -508,9 +508,12 @@ struct CommandDeckView: View {
         return CommandDeckSignal(title: "Local AI", detail: "offline or misregistered", tint: .red)
     }
 
-    private var aiStatusLabel: String {
-        guard let llm = engine.localLLM else { return "CHECK" }
-        return llm.healthy == true ? "ONLINE" : "OFFLINE"
+    private func aiStatusLabel(at now: Date) -> String {
+        switch engine.localAIStatus(at: now) {
+        case .reportedOnline: return "REPORTED ONLINE"
+        case .reportedOffline: return "REPORTED OFFLINE"
+        case .unknown: return "UNKNOWN"
+        }
     }
 
     private var computeState: CommandDeckSignal {
@@ -557,7 +560,15 @@ struct CommandDeckView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            deckContent(at: context.date)
+        }
+    }
+
+    private func deckContent(at now: Date) -> some View {
+        let aiState = aiState(at: now)
+        let aiStatusLabel = aiStatusLabel(at: now)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sirsi Command Deck")
@@ -4680,39 +4691,45 @@ struct AskSirsiView: View {
     @Environment(\.snapshotMode) private var snapshotMode
     @State private var question = ""
     @State private var asking = false
-    @State private var answer: String?
+    @State private var result: LocalAIResult?
     private var panelFill: Color {
         snapshotMode ? Color(red: 0.13, green: 0.13, blue: 0.13) : Color.primary.opacity(0.04)
     }
     private var deepPanelFill: Color {
         snapshotMode ? Color(red: 0.095, green: 0.095, blue: 0.10) : Color.primary.opacity(0.065)
     }
-    private var online: Bool { engine.localLLM?.healthy == true }
-    private var liveStatus: String {
-        if let llm = engine.localLLM {
+    private func liveStatus(at now: Date) -> String {
+        switch engine.localAIStatus(at: now) {
+        case .reportedOnline:
+            guard let llm = engine.localLLM else { return "STATUS UNKNOWN" }
             let memory = llm.rssMB.map { " · \(SirsiEngine.human(Int64($0) * 1_048_576))" } ?? ""
             let uptime = llm.uptime.map { " · up \($0)" } ?? ""
-            return online ? "ONLINE ON THIS MAC\(memory)\(uptime)" : "OFFLINE - supervised restart path armed"
+            return "LAST REPORT: ONLINE\(memory)\(uptime)"
+        case .reportedOffline:
+            return "LAST REPORT: OFFLINE"
+        case .unknown:
+            return engine.canAttemptLocalAI(at: now)
+                ? "STATUS UNKNOWN · You can try the last reported local endpoint."
+                : "STATUS UNKNOWN · Refresh to check the reported endpoint."
         }
-        return "READING LOCAL CONDUIT"
     }
-    init(engine: SirsiEngine, preloadedAnswer: String? = nil) {
+    init(engine: SirsiEngine, preloadedResult: LocalAIResult? = nil) {
         self.engine = engine
-        _answer = State(initialValue: preloadedAnswer)
+        _result = State(initialValue: preloadedResult)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            BackBar(title: "Ask Sirsi")
-
-            if snapshotMode {
-                managerContent
-                    .frame(maxHeight: .infinity, alignment: .top)
-            } else {
-                ScrollView { managerContent }
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            VStack(alignment: .leading, spacing: 0) {
+                BackBar(title: "Ask Sirsi")
+                if snapshotMode {
+                    managerContent(at: context.date)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                } else {
+                    ScrollView { managerContent(at: context.date) }
+                }
+                Spacer(minLength: 8)
             }
-
-            Spacer(minLength: 8)
         }
         .task { await engine.loadRouterBoard() }
         .navigationTitle("Ask Sirsi — Local AI")
@@ -4720,25 +4737,29 @@ struct AskSirsiView: View {
 
     private func ask() {
         let q = question.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, !asking else { return }
+        guard !q.isEmpty, !asking, engine.canAttemptLocalAI(at: Date()) else { return }
         asking = true
+        result = nil
         Task {
-            answer = await engine.askLocalAI(q)
+            result = await engine.askLocalAI(q)
             asking = false
         }
     }
 
     private func askKnowledgeReport() {
-        guard !asking else { return }
+        guard !asking, engine.canAttemptLocalAI(at: Date()) else { return }
         asking = true
+        result = nil
         Task {
-            answer = await engine.askLocalAIKnowledgeReport()
+            result = await engine.askLocalAIKnowledgeReport()
             asking = false
         }
     }
 
-    private var managerContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
+    private func managerContent(at now: Date) -> some View {
+        let status = engine.localAIStatus(at: now)
+        let canAttempt = engine.canAttemptLocalAI(at: now)
+        return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -4749,13 +4770,18 @@ struct AskSirsiView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Label(online ? "On device" : "Unavailable", systemImage: online ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    Label(status == .reportedOnline ? "Reported online" : (status == .reportedOffline ? "Reported offline" : "Status unknown"),
+                          systemImage: status == .reportedOnline ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .sirsiFont(.caption, weight: .semibold)
-                        .foregroundStyle(online ? .green : .orange)
+                        .foregroundStyle(status == .reportedOnline ? .green : .orange)
                 }
-                Text(liveStatus)
+                Text(liveStatus(at: now))
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
+                if !snapshotMode {
+                    Button("Refresh status") { Task { await engine.loadRouterBoard(force: true) } }
+                        .buttonStyle(.bordered).disabled(engine.routerLoading)
+                }
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 10).fill(deepPanelFill))
@@ -4786,34 +4812,41 @@ struct AskSirsiView: View {
                                 .labelStyle(.iconOnly)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !online || asking)
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canAttempt || asking)
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(panelFill))
                 }
 
                 HStack(spacing: 8) {
-                    suggestion("What needs attention?")
-                    suggestion("What changed?")
-                    suggestion("Summarize active work")
+                    suggestion("What needs attention?", canAttempt: canAttempt)
+                    suggestion("What changed?", canAttempt: canAttempt)
+                    suggestion("Summarize active work", canAttempt: canAttempt)
                 }
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.045)))
 
-            if let answer {
+            if let result {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Sirsi's answer", systemImage: "sparkles")
+                    Label(result.heading, systemImage: result.symbol)
                         .sirsiFont(.headline)
-                    Text(answer)
+                    Text(result.message)
                         .sirsiFont(.body)
                         .lineLimit(snapshotMode ? 8 : nil)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
-                    Text("Generated locally on this Mac")
-                        .sirsiFont(.caption)
-                        .foregroundStyle(.secondary)
+                    if let recovery = result.recovery {
+                        Text(recovery).sirsiFont(.caption).foregroundStyle(.secondary)
+                        if !snapshotMode {
+                            Button("Refresh status") { Task { await engine.loadRouterBoard(force: true) } }
+                                .buttonStyle(.bordered).disabled(engine.routerLoading)
+                        }
+                    } else {
+                        Text("Check the result before relying on it.")
+                            .sirsiFont(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 10).fill(panelFill))
@@ -4830,14 +4863,14 @@ struct AskSirsiView: View {
                         .sirsiFont(.subheadline, weight: .semibold)
                 }
                 .buttonStyle(.bordered)
-                .disabled(asking || !online)
+                .disabled(asking || !canAttempt)
                 .accessibilityHint("Creates a concise local summary of Sirsi's current context")
             }
         }
         .padding(16)
     }
 
-    @ViewBuilder private func suggestion(_ text: String) -> some View {
+    @ViewBuilder private func suggestion(_ text: String, canAttempt: Bool) -> some View {
         if snapshotMode {
             Text(text)
                 .sirsiFont(.caption, weight: .medium)
@@ -4849,7 +4882,7 @@ struct AskSirsiView: View {
             Button(text) { question = text }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(asking || !online)
+                .disabled(asking || !canAttempt)
         }
     }
 }

@@ -1,5 +1,11 @@
 # Pantheon native Mac application
 
+Ask Sirsi keeps the local-model observation timestamp separate from Ra's read
+timestamp. Views expire model status after 30 seconds and a failed request marks
+the observation unknown until a newer report or successful request. A user can
+explicitly try a retained loopback route without following redirects; that does
+not attest the serving process identity or renew an expired producer timestamp.
+
 SwiftUI workspace and menu-bar companion, backed by the same bundled Go engine as the CLI. `Sources/SirsiMenubar/main.swift` selects the bounded command mode before starting `NSApplication`; `AppDelegate` owns the single application lifecycle and standard menus.
 
 Workspace navigation belongs to `WorkspaceSession` and `Nav`: Back and Forward retain their exact frames within each workspace; new navigation clears its forward branch. `ApplicationMenu` resolves the selected workspace when an action is invoked. Views render authoritative engine responses rather than implementing their own repair policy.

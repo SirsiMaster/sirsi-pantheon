@@ -495,10 +495,8 @@ struct RouterBoard: Decodable {
     let outbox: [RBOutbox]?
     let outboxHealthError: String?
     let outboxCoverage: RBOutboxCoverage?
-    // On-device model state (board 1.2.0) — feeds the Ask Sirsi panel. `var`
-    // because loadRouterBoard grafts it onto a live node-status read (which
-    // does not carry local_llm) when the board file has gone stale.
-    var localLLM: LocalLLM?
+    // On-device model state, when this observation contains it.
+    let localLLM: LocalLLM?
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case totalPending = "total_pending"
@@ -520,7 +518,7 @@ struct RouterBoard: Decodable {
 // GUI shows this as "Local AI" — model identifiers stay out of user-facing
 // copy per the brand-over-model-name rule; `model` is rendered only as the
 // small technical footnote line.
-struct LocalLLM: Decodable {
+struct LocalLLM: Decodable, Equatable {
     let port: Int?
     let healthy: Bool?
     let endpoint: String?
@@ -534,6 +532,39 @@ struct LocalLLM: Decodable {
         case queryAPI = "query_api"
         case rssMB = "rss_mb"
         case kvCacheCapBytes = "kv_cache_cap_bytes"
+    }
+}
+
+enum LocalAIStatus: Equatable { case reportedOnline, reportedOffline, unknown }
+
+enum LocalAIResult: Equatable {
+    case answer(String)
+    case failure(String)
+
+    var message: String {
+        switch self { case .answer(let text), .failure(let text): return text }
+    }
+    var heading: String {
+        switch self { case .answer: return "Sirsi's answer"; case .failure: return "Local AI could not answer" }
+    }
+    var symbol: String {
+        switch self { case .answer: return "sparkles"; case .failure: return "exclamationmark.triangle" }
+    }
+    var recovery: String? {
+        switch self {
+        case .answer: return nil
+        case .failure: return "No successful answer is available. Refresh status and retry; if it still fails, check the local service."
+        }
+    }
+}
+
+// A retained endpoint can be stale. Never forward a user prompt through a
+// redirect when trying that unverified route.
+final class LocalAINoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
@@ -904,14 +935,21 @@ final class SirsiEngine: ObservableObject {
     @Published var routerLoading = false
     @Published var routerReadAt: Date?
     @Published var routerReadError: String?
+    @Published private(set) var lastLocalLLM: LocalLLM?
+    @Published private(set) var localLLMObservedAt: Date?
+    @Published private(set) var localAITransportFailedAt: Date?
+    private var localAINextRequestID: UInt64 = 0
+    private var localAILastOutcomeID: UInt64 = 0
     // Shared by every Ma'at root/detail; remounting a workspace cannot reset
     // the guard or lose an invocation's result. Go retains effect authority.
     let fabricProjection: FabricProjectionStore
     let maatCaseOperations: MaatCaseOperationStore
 
     init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
-         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil) {
+         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil,
+         routerBoardURL: URL? = nil) {
         self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
+        self.routerBoardPath = routerBoardURL?.path ?? (("~/.sirsi/router-board.json") as NSString).expandingTildeInPath
         self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
@@ -924,7 +962,7 @@ final class SirsiEngine: ObservableObject {
     // Non-nil when the fleet read itself failed. Rendering an empty board on a
     // failed read would say "no work" when the truth is "we could not look".
     @Published var fleetError: String?
-    private let routerBoardPath = (("~/.sirsi/router-board.json") as NSString).expandingTildeInPath
+    private let routerBoardPath: String
 
     // ── Owner-facing run report (local sovereignty, owner directive
     // 2026-07-23): what the fabric DID — the supervisor/conduit write
@@ -1157,21 +1195,21 @@ final class SirsiEngine: ObservableObject {
         // against a live fabric of 17 (owner, 2026-07-22). Cache use shares the
         // display's 30-second bound; explicit refresh always reads live state.
         let attrs = try? FileManager.default.attributesOfItem(atPath: routerBoardPath)
-        let fresh = Self.routerCacheIsUsable(modified: attrs?[.modificationDate] as? Date,
+        let fileObservedAt = attrs?[.modificationDate] as? Date
+        let fresh = Self.routerCacheIsUsable(modified: fileObservedAt,
                                             at: Date(), force: force)
         let fileBoard = FileManager.default.contents(atPath: routerBoardPath)
             .flatMap { try? JSONDecoder().decode(RouterBoard.self, from: $0) }
         if fresh, let board = fileBoard {
             routerBoard = board
-            routerReadAt = attrs?[.modificationDate] as? Date
+            routerReadAt = fileObservedAt
             routerReadError = nil
+            observeLocalAI(board.localLLM, at: fileObservedAt)
             return true
         }
-        // Stale or missing board — read the live fabric directly (runJSON
-        // captures stdout only so a banner can't corrupt the JSON). node-status
-        // does NOT carry local_llm (conduit-enriched only), so graft the file's
-        // block onto the live read: pending counts stay honest-live while the
-        // Ask Sirsi panel keeps its last-known on-device state.
+        // Ra's live read and the file's local-model block have independent
+        // observation times. Forced refresh bypasses the Ra cache, not the
+        // file's own model timestamp.
         let read: JSONCommandRead
         if let readJSON {
             read = await readJSON(Self.routerBoardReadArguments)
@@ -1184,13 +1222,15 @@ final class SirsiEngine: ObservableObject {
         // let the existing defer release loading so a fresh task can retry.
         guard !Task.isCancelled else { return false }
         if read.exitStatus == 0, !read.timedOut, read.launchError == nil,
-           var board = try? JSONDecoder().decode(RouterBoard.self, from: read.data) {
-            if board.localLLM == nil { board.localLLM = fileBoard?.localLLM }
+           let board = try? JSONDecoder().decode(RouterBoard.self, from: read.data) {
             routerBoard = board
             routerReadAt = Date()
             routerReadError = nil
+            if let local = board.localLLM { observeLocalAI(local, at: routerReadAt) }
+            else if let fileBoard { observeLocalAI(fileBoard.localLLM, at: fileObservedAt) }
             return true
         } else {
+            if let fileBoard { observeLocalAI(fileBoard.localLLM, at: fileObservedAt) }
             let failure: String
             if read.timedOut {
                 failure = "Ra refresh exceeded its 12-second read budget."
@@ -2028,7 +2068,44 @@ final class SirsiEngine: ObservableObject {
         }
     }
 
-    var localLLM: LocalLLM? { routerBoard?.localLLM }
+    private func observeLocalAI(_ observation: LocalLLM?, at time: Date?) {
+        if let time, time.timeIntervalSinceNow > 2 { return }
+        if let previous = localLLMObservedAt, let time, time < previous { return }
+        if localLLMObservedAt != nil && time == nil { return }
+        lastLocalLLM = observation
+        localLLMObservedAt = time
+    }
+
+    func localAIStatus(at now: Date) -> LocalAIStatus {
+        guard let time = localLLMObservedAt, pantheonObservationIsCurrent(time, at: now, maxAge: 30),
+              let observation = lastLocalLLM,
+              localAITransportFailedAt.map({ time > $0 }) ?? true else { return .unknown }
+        switch observation.healthy {
+        case true: return .reportedOnline
+        case false: return .reportedOffline
+        case nil: return .unknown
+        }
+    }
+
+    var localLLM: LocalLLM? {
+        localAIStatus(at: Date()) == .unknown ? nil : lastLocalLLM
+    }
+
+    private func localAIRequestURL(at now: Date) -> URL? {
+        guard let observation = lastLocalLLM, let endpoint = observation.endpoint,
+              let url = URL(string: endpoint + (observation.queryAPI ?? "/v1/chat/completions")),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.user == nil, parts.password == nil else { return nil }
+        if localAIStatus(at: now) != .reportedOnline {
+            // A retained route is only offered as an explicit user attempt and
+            // must remain on loopback when current health is not established.
+            guard ["localhost", "127.0.0.1", "::1", "[::1]"].contains(parts.host?.lowercased() ?? "") else { return nil }
+        }
+        return url
+    }
+
+    func canAttemptLocalAI(at now: Date) -> Bool { localAIRequestURL(at: now) != nil }
 
     private func askSirsiSystemPrompt() -> String {
         """
@@ -2157,7 +2234,7 @@ final class SirsiEngine: ObservableObject {
         lines.append("Project root: \(projectRoot ?? "unknown")")
         if let name = projectName { lines.append("Current project: \(name)") }
 
-        if let board = routerBoard {
+        if routerObservationIsCurrent(at: Date()), let board = routerBoard {
             lines.append("Ra pending total: \(board.totalPending ?? 0)")
             lines.append("Live thread count: \(board.liveThreadCount ?? threadsTotal)")
             let pending = (board.pendingByAgent ?? [:])
@@ -2186,17 +2263,17 @@ final class SirsiEngine: ObservableObject {
         }
 
         if let llm = localLLM {
-            lines.append("Local AI health: \(llm.healthy == true ? "online" : "offline")")
+            lines.append("Local AI last reported health: \(llm.healthy == true ? "online" : "offline")")
             if let rss = llm.rssMB { lines.append("Local AI memory: \(SirsiEngine.human(Int64(rss) * 1_048_576))") }
             if let uptime = llm.uptime { lines.append("Local AI uptime: \(uptime)") }
-        }
+        } else { lines.append("Local AI current health: unknown") }
 
         lines.append("""
         KNOWLEDGE SURFACES TO MENTION WHEN RELEVANT
         CLI: sirsi, ctr, router, thread, workstream, setup, seba, hapi, thoth, maat, anubis, ka.
         TUI: terminal-guided Sirsi operation when no IDE/app surface is active.
         Menubar: local Mac operator surface for health, Ra fabric, owner actions, cleanup, Ask Sirsi, and thread visibility.
-        Local model: Gemma/MLX is the Tier-0 reasoning engine; cloud/frontier agents bind or review where needed.
+        Local model: on-device inference is optional; runtime readiness requires current evidence.
         Acceleration doctrine: ANE + MLX/GPU + Metal + multithreaded CPU are AND lanes, governed by Hapi admission.
         """)
         lines.append(askSirsiCanonPack())
@@ -2214,13 +2291,13 @@ final class SirsiEngine: ObservableObject {
             "Portfolio: Sirsi Nexus, Pantheon, FinalWishes, Assiduous, Ask Eliot, Porch and Alley, and the Sirsi deck.",
             "User: Cylton Collymore, founder/operator of Sirsi.",
         ]
-        if let board = routerBoard {
+        if routerObservationIsCurrent(at: Date()), let board = routerBoard {
             lines.append("Live Ra pending total: \(board.totalPending ?? 0); live threads: \(board.liveThreadCount ?? threadsTotal).")
         }
         return lines.joined(separator: "\n")
     }
 
-    func askLocalAIKnowledgeReport() async -> String {
+    func askLocalAIKnowledgeReport() async -> LocalAIResult {
         await askLocalAI("""
         Report what you know about Sirsi now in exactly six bullets, max 18 words each:
         identity; Pantheon; router/CTR and Claude/Codex threads; Hypergraph/Sirsi IO;
@@ -2234,18 +2311,18 @@ final class SirsiEngine: ObservableObject {
     // endpoint, we never hardcode a port). Quirks handled per the conduit's live
     // verification: the model may spend tokens in a `reasoning` field, but the
     // UI must render only final `content`; first token can lag during a model
-    // swap (90s timeout, and a timeout reads as "busy loading", not an error).
+    // swap. A 90-second timeout leaves availability unknown.
     // All copy is brand-level ("Local AI") — never a model name.
-    func askLocalAI(_ question: String, includeCanon: Bool = true) async -> String {
-        guard let llm = localLLM, let endpoint = llm.endpoint else {
-            return "Local AI state hasn't loaded yet — try again in a moment."
+    func askLocalAI(_ question: String, includeCanon: Bool = true,
+                    send: ((URLRequest, Bool) async throws -> (Data, URLResponse))? = nil) async -> LocalAIResult {
+        let now = Date()
+        guard let llm = lastLocalLLM, let url = localAIRequestURL(at: now) else {
+            return .failure("Local AI status or a usable local endpoint is unavailable. Refresh status and try again.")
         }
-        guard llm.healthy == true else {
-            return "Local AI is offline — Sirsi restores it automatically each cycle."
-        }
-        guard let url = URL(string: endpoint + (llm.queryAPI ?? "/v1/chat/completions")) else {
-            return "Local AI endpoint is malformed in the board feed."
-        }
+        localAINextRequestID &+= 1
+        let requestID = localAINextRequestID
+        let observedAt = localLLMObservedAt
+        let unverifiedRoute = localAIStatus(at: now) != .reportedOnline
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -2263,33 +2340,54 @@ final class SirsiEngine: ObservableObject {
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let data: Data
+            let response: URLResponse
+            if let send {
+                (data, response) = try await send(req, unverifiedRoute)
+            } else if unverifiedRoute {
+                let session = URLSession(configuration: .ephemeral, delegate: LocalAINoRedirect(), delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
+                (data, response) = try await session.data(for: req)
+            } else {
+                (data, response) = try await URLSession.shared.data(for: req)
+            }
             let parsed = Self.parseLocalAIResponse(data)
             if case let .answer(content) = parsed,
                let http = response as? HTTPURLResponse,
                (200...299).contains(http.statusCode) {
-                return content
+                recordLocalAITransport(failed: false, observation: llm, observedAt: observedAt, requestID: requestID)
+                return .answer(content)
             }
             // The full live/canon pack is deliberately rich. Some small local
             // backends reject it at their context boundary or return an error
             // envelope rather than a choices array. Retry exactly once with the
             // compact state pack before presenting the real provider failure.
             if includeCanon {
-                return await askLocalAI(question, includeCanon: false)
+                return await askLocalAI(question, includeCanon: false, send: send)
             }
+            recordLocalAITransport(failed: true, observation: llm, observedAt: observedAt, requestID: requestID)
             switch parsed {
             case .answer:
-                return "Local AI returned an answer with an unsuccessful HTTP response."
+                return .failure("Local AI returned an answer with an unsuccessful HTTP response.")
             case let .failure(message):
-                return "Local AI couldn't answer: \(message)"
+                return .failure("Local AI couldn't answer: \(message)")
             case .empty:
-                return "Local AI returned no final answer. It did not expose hidden reasoning."
+                return .failure("Local AI returned no final answer. It did not expose hidden reasoning.")
             }
         } catch let e as URLError where e.code == .timedOut {
-            return "Local AI is busy loading a model — try again shortly."
+            recordLocalAITransport(failed: true, observation: llm, observedAt: observedAt, requestID: requestID)
+            return .failure("Local AI did not answer before the timeout. Its availability is unverified.")
         } catch {
-            return "Couldn't reach Local AI: \(error.localizedDescription)"
+            recordLocalAITransport(failed: true, observation: llm, observedAt: observedAt, requestID: requestID)
+            return .failure("Couldn't reach Local AI: \(error.localizedDescription)")
         }
+    }
+
+    private func recordLocalAITransport(failed: Bool, observation: LocalLLM, observedAt: Date?, requestID: UInt64) {
+        guard lastLocalLLM == observation, localLLMObservedAt == observedAt,
+              requestID >= localAILastOutcomeID else { return }
+        localAILastOutcomeID = requestID
+        localAITransportFailedAt = failed ? Date() : nil
     }
 
     private enum LocalAIResponse {

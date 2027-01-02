@@ -65,9 +65,9 @@ func runSnapshotMode(outDir: String, width: CGFloat = 380, appearance: ColorSche
         // and preload it into the rendered Ask Sirsi screen so visual QA proves
         // the final answer path, not an empty prompt shell.
         let askSirsiProbe = await engine.askLocalAIKnowledgeReport()
-        try? askSirsiProbe.write(toFile: outDir + "/ask-sirsi-learned-report.txt",
+        try? askSirsiProbe.message.write(toFile: outDir + "/ask-sirsi-learned-report.txt",
                                  atomically: true, encoding: .utf8)
-        FileHandle.standardOutput.write(Data("ask-sirsi learned report: \(askSirsiProbe.prefix(240))\n".utf8))
+        FileHandle.standardOutput.write(Data("ask-sirsi learned report: \(askSirsiProbe.message.prefix(240))\n".utf8))
 
         // EVERY top-level drill-in renders here — a screen the harness doesn't
         // draw is a screen that can ship broken past a "walked" sign-off (the
@@ -99,7 +99,7 @@ func runSnapshotMode(outDir: String, width: CGFloat = 380, appearance: ColorSche
             ("activity", AnyView(ActivityView(engine: engine))),
             ("ghosts-leftover-apps", AnyView(GhostsView(engine: engine))),
             ("scan-clean", AnyView(ScanCleanView(engine: engine))),
-            ("ask-sirsi", AnyView(AskSirsiView(engine: engine, preloadedAnswer: askSirsiProbe))),
+            ("ask-sirsi", AnyView(AskSirsiView(engine: engine, preloadedResult: askSirsiProbe))),
         ]
         // Owner-gated screens render only when the live board has items — the
         // detail view gets its body preloaded (ImageRenderer never runs .task).
