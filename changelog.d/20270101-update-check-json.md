@@ -1,1 +1,0 @@
-- Update check: return a versioned JSON report for `sirsi update --json`, distinguishing an available release from an incomplete release catalog without implying installation.

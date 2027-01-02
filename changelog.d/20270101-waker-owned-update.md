@@ -1,6 +1,0 @@
-- Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.
-- Added a disposable PostgreSQL contention control for the injected waker's update-only thread predicate.
-- Fence injected updates against the complete observed thread row and retry lost races from a fresh read, preserving unrelated payload fields.
-- Require matching native runtime identity for injected lifecycle writes; document and test the unresolved large-payload spool limit before rollout.
-- Carry a fixed-size observed-payload digest under a locked update transaction. V4 passes one exact legacy 4 MiB spool boundary control; parity for every metadata shape and direct-request boundary remains unverified.
-- The fence protects injected writes from earlier concurrent changes; legacy whole-row writers can still overwrite a later injected result. Mixed-version rollout needs coordination.
