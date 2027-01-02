@@ -1,1 +1,1 @@
-- Preserve each main and develop push's CI run while continuing to supersede older runs of the same pull request.
+- Preserve each main and develop push's CI and Docs Canon runs while continuing to supersede older runs of the same pull request.
