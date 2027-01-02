@@ -51,6 +51,15 @@ var maatKnownFailuresMatchCmd = &cobra.Command{
 			text += a + " "
 		}
 		ms := knownfail.Match(text)
+		if JsonOutput || maatJSON {
+			if _, err := knownfail.Load(); err != nil {
+				return err
+			}
+			if ms == nil {
+				ms = []knownfail.Entry{}
+			}
+			return emitJSON(ms)
+		}
 		if len(ms) == 0 {
 			fmt.Println("no known failure matches; if it is new and recurring, register it: sirsi maat known-failures register")
 			return nil
