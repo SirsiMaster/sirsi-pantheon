@@ -11,11 +11,24 @@ struct MaatKnownFailureCatalogReview: View {
 
     struct Catalog: Decodable {
         struct Entry: Decodable, Identifiable {
+            struct Fix: Decodable {
+                let text: String
+                let fixedIn: String
+                let ref: String
+                enum CodingKeys: String, CodingKey { case text, ref; case fixedIn = "fixed_in" }
+            }
+            struct Guard: Decodable { let kind: String; let ref: String }
             let id: String
             let title: String
             let signature: String
             let cause: String
             let status: String
+            let fix: Fix?
+            let guardRecord: Guard?
+            enum CodingKeys: String, CodingKey {
+                case id, title, signature, cause, status, fix
+                case guardRecord = "guard"
+            }
         }
         let schema: String
         let catalogSHA256: String
@@ -41,6 +54,14 @@ struct MaatKnownFailureCatalogReview: View {
                   !entry.cause.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   ["open", "resolved"].contains(entry.status), ids.insert(entry.id).inserted
             else { return nil }
+            if entry.status == "resolved" {
+                guard let fix = entry.fix, let guardRecord = entry.guardRecord,
+                      !fix.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !fix.fixedIn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      ["test", "script", "cross-repo-script"].contains(guardRecord.kind),
+                      !guardRecord.ref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { return nil }
+            }
         }
         return catalog
     }
@@ -83,8 +104,14 @@ struct MaatKnownFailureCatalogReview: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(entry.title.isEmpty ? entry.id : entry.title).sirsiFont(.subheadline, weight: .semibold)
                         Text("\(entry.id) · \(entry.status)").sirsiFont(.caption)
+                        if entry.id == proposal.id { Text("Same ID as proposal — compare the evidence.").sirsiFont(.caption, weight: .semibold) }
                         Text(entry.cause).sirsiFont(.caption)
                         Text("Signature: \(entry.signature)").sirsiFont(.caption, design: .monospaced).textSelection(.enabled)
+                        if entry.status == "resolved", let fix = entry.fix, let guardRecord = entry.guardRecord {
+                            Text("Fix (\(fix.fixedIn)): \(fix.text)").sirsiFont(.caption)
+                            Text("Guard: \(guardRecord.ref)").sirsiFont(.caption, design: .monospaced).textSelection(.enabled)
+                            if !fix.ref.isEmpty { Text("Reference: \(fix.ref)").sirsiFont(.caption).textSelection(.enabled) }
+                        }
                     }
                 }
                 if visibleEntries.isEmpty { Text("No catalog entries match this filter.").sirsiFont(.caption) }

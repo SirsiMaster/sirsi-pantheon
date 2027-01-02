@@ -27,6 +27,10 @@ import XCTest
         ] {
             XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(Data(replacement.utf8))))
         }
+        let unresolvedFix = json.replacingOccurrences(of: "\"status\":\"open\"", with: "\"status\":\"resolved\"")
+        XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(Data(unresolvedFix.utf8))))
+        let resolved = json.replacingOccurrences(of: "\"status\":\"open\"", with: "\"status\":\"resolved\",\"fix\":{\"text\":\"repair\",\"fixed_in\":\"1.0\",\"ref\":\"PR 1\"},\"guard\":{\"kind\":\"test\",\"ref\":\"TestFix\"}")
+        XCTAssertEqual(MaatKnownFailureCatalogReview.decode(read(Data(resolved.utf8)))?.entries.first?.guardRecord?.ref, "TestFix")
     }
 
     func testTitledProposalStillShowsItsID() {
