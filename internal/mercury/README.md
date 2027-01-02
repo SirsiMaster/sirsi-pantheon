@@ -15,6 +15,9 @@ v1 path and pass the same private-address policy. There is no discovery or
 public endpoint fallback. Native reads `sirsi mercury --json`; the web console
 uses the same reader through GET `/api/mercury`. Native Ra/admission and hardware
 transport sections remain separately labelled evidence, not Mercury samples.
+In the native workspace, the live snapshot appears and refreshes independently
+of those supporting reads, which can take longer or fail on their own. The
+workspace still expires retained snapshot values using their original freshness.
 
 The reader performs GET only, rejects redirects, disables environment proxies
 and keep-alives, revalidates every resolved address at dial time, and bounds a
