@@ -58,7 +58,7 @@ final class MercuryParityTests: XCTestCase {
         XCTAssertEqual(mercuryCableStateLabel("up", current: true), "up")
         XCTAssertEqual(mercuryCableStateLabel("up", current: false), "Last reported: up")
     }
-    private func summaryProjection(state: String = "ok", number: String = "12", cables: Int = 1) throws -> MercuryMonitorProjection {
+    private func summaryProjection(state: String = "ok", number: String = "12", cables: Int = 1, reportedLinks: String = "") throws -> MercuryMonitorProjection {
         let json = """
         {"state":"\(state)","message":"fixture",
          "snapshot":{"generated_at":100,"source":{"host":"a","build":"fixture"},
@@ -66,9 +66,30 @@ final class MercuryParityTests: XCTestCase {
                     {"id":"b","name":"B","state":"live","observed_at":100,"age_s":0,"freshness_s":3,"gpu":{},"cpu":{}}],
            "links":[{"id":"c","state":"up","directions":[{"from":"a","to":"b","wire_gbs":0.012,"observed_at":100},{"from":"b","to":"a","wire_gbs":0.012,"observed_at":100}]}]},
          "scene":{"cables":[{"id":"c","state":"up","iface":"en1","directions":[{"from":"a","to":"b","rate":"12 MB/s"},{"from":"b","to":"a","rate":"12 MB/s"}]}]},
-         "headline":{"wire":{"number":"\(number)","unit":"MB/s"},"compressed":{"number":"—","unit":""},"gain":{"number":"—","unit":""},"context":"fixture","cables":\(cables)}}
+         "headline":{"wire":{"number":"\(number)","unit":"MB/s"},"compressed":{"number":"—","unit":""},"gain":{"number":"—","unit":""},"context":"fixture","cables":\(cables)\(reportedLinks)}}
         """
         return try JSONDecoder().decode(MercuryMonitorProjection.self, from: Data(json.utf8))
+    }
+
+    func testReportedLinkCountIsSeparateFromRateAndExpires() throws {
+        XCTAssertEqual(mercuryReportedLinksLabel(1), "1 link reported in snapshot")
+        XCTAssertEqual(mercuryReportedLinksLabel(4), "4 links reported in snapshot")
+        XCTAssertEqual(mercuryReportedLinksLabel(nil), "Link count not available yet")
+        let quiet = try summaryProjection(number: "—", cables: 0, reportedLinks: ",\"reported_links\":1")
+        XCTAssertEqual(quiet.reportedLinkCount(readSucceeded: true, readCompletedAt: 100, elapsed: 0), 1)
+        XCTAssertNil(quiet.reportedLinkCount(readSucceeded: false, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(quiet.reportedLinkCount(readSucceeded: true, readCompletedAt: 100, elapsed: 60))
+        XCTAssertNil(try summaryProjection().reportedLinkCount(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(try summaryProjection(reportedLinks: ",\"reported_links\":0").reportedLinkCount(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        for linksField in ["", ",\"links\":null"] {
+            let data = Data("""
+            {"state":"ok","message":"fixture","snapshot":{"generated_at":100,"nodes":[]\(linksField)},
+             "headline":{"wire":{"number":"—","unit":""},"compressed":{"number":"—","unit":""},
+             "gain":{"number":"—","unit":""},"context":"fixture","reported_links":0}}
+            """.utf8)
+            let missing = try JSONDecoder().decode(MercuryMonitorProjection.self, from: data)
+            XCTAssertNil(missing.reportedLinkCount(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        }
     }
 
     func testSummaryRequiresCompleteFreshActivity() throws {
@@ -130,6 +151,9 @@ final class MercuryParityTests: XCTestCase {
         XCTAssertLessThanOrEqual(data.count, 1024 * 1024)
         let p = try JSONDecoder().decode(MercuryMonitorProjection.self, from: data)
         let snapshot = try XCTUnwrap(p.snapshot), completedAt = try XCTUnwrap(snapshot.generated_at)
+        XCTAssertGreaterThan(snapshot.links.count, 0)
+        XCTAssertEqual(p.reportedLinkCount(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0), snapshot.links.count)
+        XCTAssertNil(p.reportedLinkCount(readSucceeded: true, readCompletedAt: completedAt, elapsed: 60))
         XCTAssertEqual(p.state, "partial")
         XCTAssertEqual(p.displayState(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0), "PARTIAL")
         XCTAssertEqual(p.runStatus(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0),

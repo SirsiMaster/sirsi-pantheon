@@ -174,6 +174,15 @@ struct MercuryMonitorProjection: Decodable {
         return status
     }
 
+    // Older producers do not provide this count; never turn absence into zero.
+    func reportedLinkCount(readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> Int? {
+        guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
+              let count = headline?.reported_links, count >= 0,
+              let dashboard = snapshot, dashboard.linksWerePresent,
+              count == dashboard.links.count else { return nil }
+        return count
+    }
+
     // The Go reader already decided the aggregate. This only expires it as
     // the displayed snapshot ages; it never adds rates or manufactures gain.
     func aggregateIsCurrent(readCompletedAt: Double?, elapsed: Double?) -> Bool {
@@ -213,6 +222,7 @@ struct MercuryMonitorDashboard: Decodable {
     let run: MercuryMonitorRun?
     let nodes: [MercuryMonitorNode]
     let links: [MercuryMonitorLink]
+    let linksWerePresent: Bool
 
     private enum CodingKeys: String, CodingKey { case generated_at, generation, source, run, nodes, links }
 
@@ -223,7 +233,9 @@ struct MercuryMonitorDashboard: Decodable {
         source = try container.decodeIfPresent(MercuryMonitorSource.self, forKey: .source)
         run = try container.decodeIfPresent(MercuryMonitorRun.self, forKey: .run)
         nodes = try container.decode([MercuryMonitorNode].self, forKey: .nodes)
-        links = try container.decodeIfPresent([MercuryMonitorLink].self, forKey: .links) ?? []
+        let decodedLinks = try container.decodeIfPresent([MercuryMonitorLink].self, forKey: .links)
+        linksWerePresent = decodedLinks != nil
+        links = decodedLinks ?? []
     }
 
     var envelopeFreshnessWindow: Double {
@@ -302,7 +314,7 @@ struct MercuryMonitorCell: Decodable { let number: String; let unit: String; let
 struct MercuryMonitorLamp: Decodable { let label: String; let on: Bool }
 struct MercuryMonitorHeadline: Decodable {
     let wire: MercuryMonitorCell; let compressed: MercuryMonitorCell; let gain: MercuryMonitorCell
-    let context: String; let lamps: [MercuryMonitorLamp]?; let cables: Int?
+    let context: String; let lamps: [MercuryMonitorLamp]?; let cables: Int?; let reported_links: Int?
     let node_order: [String]?; let run_status: String?
 }
 

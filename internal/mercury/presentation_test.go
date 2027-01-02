@@ -134,6 +134,21 @@ func TestApprovedRateUnits(t *testing.T) {
 	}
 }
 
+func TestHeadlineReportsTopologySeparatelyFromActiveCableCount(t *testing.T) {
+	d, err := Decode(fixtureBodies["idle"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := projectHeadline(d, fixtureFreshness(d))
+	if len(d.Links) == 0 || h.Wire.Number != "—" || h.Cables != 0 || h.ReportedLinks != len(d.Links) {
+		t.Fatalf("idle topology and rate count: links=%d headline=%+v", len(d.Links), h)
+	}
+	b, err := json.Marshal(h)
+	if err != nil || !strings.Contains(string(b), `"reported_links":`) {
+		t.Fatalf("reported link count missing from wire: %s %v", b, err)
+	}
+}
+
 // The RDMA pool reports phase "running" with no live cable list; the counted
 // active links must survive (live M5 11-28: 3 cables up, headline said 0).
 func TestRunningRunWithoutLiveListKeepsCountedCables(t *testing.T) {
