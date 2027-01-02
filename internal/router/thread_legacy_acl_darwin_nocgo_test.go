@@ -33,3 +33,18 @@ func TestLegacyNoCGOLifecycle(t *testing.T) {
 		t.Fatalf("lifecycle did not persist: %v", err)
 	}
 }
+
+func BenchmarkLegacyNoCGOSave(b *testing.B) {
+	b.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := b.TempDir()
+	reg := &ThreadRegistry{Threads: map[string]*Thread{}}
+	if err := SaveThreadRegistry(root, reg); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := SaveThreadRegistry(root, reg); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
