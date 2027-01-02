@@ -2420,44 +2420,44 @@ struct MaatKnowledgeView: View {
 
     private var searchField: some View {
         VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("Filter knowledge", text: $query)
-                .textFieldStyle(.plain)
-                .accessibilityLabel("Filter Ma'at knowledge")
-                .disabled(showWithheld)
-                .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
-                .onSubmit { Task { await load(query: query) } }
-            Button { Task { await load(query: query) } } label: {
-                Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Search local knowledge")
-            .disabled(showWithheld)
-            Button {
-                showWithheld.toggle()
-                query = ""
-                Task { await load(query: "") }
-            } label: {
-                Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(showWithheld ? .orange : .secondary)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
-            if !query.isEmpty {
-                Button { query = ""; Task { await load(query: "") } } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Filter knowledge", text: $query)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel("Filter Ma'at knowledge")
+                    .disabled(showWithheld)
+                    .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
+                    .onSubmit { Task { await load(query: query) } }
+                Button { Task { await load(query: query) } } label: {
+                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Clear filter")
+                .accessibilityLabel("Search local knowledge")
+                .disabled(showWithheld)
+                Button {
+                    showWithheld.toggle()
+                    query = ""
+                    Task { await load(query: "") }
+                } label: {
+                    Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(showWithheld ? .orange : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
+                if !query.isEmpty {
+                    Button { query = ""; Task { await load(query: "") } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clear filter")
+                }
             }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
-        .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+            .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
             if showWithheld {
                 Text("Search is unavailable while viewing withheld items.")
                     .sirsiFont(.caption)
