@@ -540,6 +540,12 @@ struct CommandDeckView: View {
         if owner > 0 {
             return CommandDeckSignal(title: "Context", detail: "\(owner) owner decision\(owner == 1 ? "" : "s")", tint: .yellow)
         }
+        if engine.threadsReadError {
+            return CommandDeckSignal(title: "Context", detail: "Thread status unavailable", tint: .secondary)
+        }
+        if !engine.threadsHasSnapshot {
+            return CommandDeckSignal(title: "Context", detail: "Thread status not read", tint: .secondary)
+        }
         if engine.threadsTotal > 0 {
             return CommandDeckSignal(title: "Context", detail: "\(engine.threadsTotal) live threads", tint: .green)
         }
@@ -4916,7 +4922,22 @@ struct ThreadsView: View {
     @ObservedObject var engine: SirsiEngine
     @State private var question = ""
     @State private var answer: String?
+    @State private var answerGeneration: UInt64?
+    @State private var answerHadSnapshot = false
     @State private var asking = false
+
+    static func answerText(_ text: String, answerGeneration: UInt64?, currentGeneration: UInt64,
+                           answerHadSnapshot: Bool) -> String {
+        guard !answerHadSnapshot, let answerGeneration, answerGeneration != currentGeneration else { return text }
+        return "Thread status was checked again. Ask again for the latest result."
+    }
+
+    static func answerContextLabel(answerGeneration: UInt64?, currentGeneration: UInt64,
+                                   answerHadSnapshot: Bool, hasSnapshot: Bool) -> String? {
+        guard answerHadSnapshot, let answerGeneration, answerGeneration != currentGeneration else { return nil }
+        return hasSnapshot ? "Thread status was checked again. Ask again for the latest result."
+            : "Thread status was checked again and is unavailable."
+    }
 
     private func ago(_ s: Double) -> String {
         if s < 60 { return "\(Int(s))s ago" }
@@ -4928,10 +4949,15 @@ struct ThreadsView: View {
         VStack(spacing: 0) {
             BackBar(title: "Threads — Heartbeat")
             HStack(spacing: 6) {
-                Text("\(engine.threadsTotal)").sirsiFont(22, weight: .bold).foregroundStyle(.green)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("live thread\(engine.threadsTotal == 1 ? "" : "s")").sirsiFont(.caption).foregroundStyle(.primary)
-                    Text("\(engine.threadRoster.count) agent\(engine.threadRoster.count == 1 ? "" : "s") on the fabric").sirsiFont(.caption2).foregroundStyle(.secondary)
+                if engine.threadsHasSnapshot {
+                    Text("\(engine.threadsTotal)").sirsiFont(22, weight: .bold).foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("live thread\(engine.threadsTotal == 1 ? "" : "s")").sirsiFont(.caption).foregroundStyle(.primary)
+                        Text("\(engine.threadRoster.count) agent\(engine.threadRoster.count == 1 ? "" : "s") on the fabric").sirsiFont(.caption2).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(engine.threadsReadError ? "Thread status unavailable" : "Checking thread status…")
+                        .sirsiFont(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }.padding(.horizontal, 16).padding(.vertical, 10)
@@ -4939,7 +4965,9 @@ struct ThreadsView: View {
             if engine.threadRoster.isEmpty {
                 VStack(spacing: 8) {
                     if engine.threadsLoading { ProgressView() }
-                    Text(engine.threadsLoading ? "Reading the fabric…" : "No live threads right now.")
+                    Text(engine.threadsLoading ? "Reading the fabric…" :
+                         engine.threadsReadError ? (engine.threadsReadMessage ?? "Could not read threads. Try Refresh.") :
+                         engine.threadsHasSnapshot ? "No live threads right now." : "Thread status has not been read yet.")
                         .sirsiFont(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
             } else {
@@ -4985,10 +5013,18 @@ struct ThreadsView: View {
                     }
                 }
                 if let answer {
-                    Text(answer).sirsiFont(.caption).foregroundStyle(.primary)
+                    Text(Self.answerText(answer, answerGeneration: answerGeneration,
+                                         currentGeneration: engine.threadsReadGeneration,
+                                         answerHadSnapshot: answerHadSnapshot))
+                        .sirsiFont(.caption).foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("answered on-device by Sirsi — no cloud").sirsiFont(.caption2).foregroundStyle(.tertiary)
+                    if let label = Self.answerContextLabel(answerGeneration: answerGeneration,
+                                                           currentGeneration: engine.threadsReadGeneration,
+                                                           answerHadSnapshot: answerHadSnapshot,
+                                                           hasSnapshot: engine.threadsHasSnapshot) {
+                        Text(label).sirsiFont(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }.padding(.horizontal, 14).padding(.vertical, 8)
 
@@ -5009,7 +5045,9 @@ struct ThreadsView: View {
         asking = true
         Task {
             let a = await engine.askAboutThreads(q)
-            answer = a
+            answer = a.text
+            answerGeneration = a.requestGeneration
+            answerHadSnapshot = a.observationGeneration != nil
             asking = false
         }
     }

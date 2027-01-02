@@ -1004,15 +1004,58 @@ final class SirsiEngine: ObservableObject {
     @Published var threadRoster: [AgentHeartbeat] = []
     @Published var threadsLoading = false
     @Published var threadsTotal = 0   // total live threads across all agents
+    @Published var threadsReadError = false
+    @Published var threadsHasSnapshot = false
+    @Published var threadsReadMessage: String?
+    @Published var threadsReadGeneration: UInt64 = 0
+    private var threadsLoadTask: Task<Void, Never>?
 
     // loadThreads reads the live CTR board (`sirsi thread list --json`) and rolls
     // it up per agent for the ambient roster. Read-only; never blocks the UI.
-    func loadThreads() async {
+    func loadThreads(using reader: @escaping @Sendable () async -> JSONCommandRead = {
+        await SirsiEngine.runJSONRead(args: ["thread", "list", "--json"])
+    }) async {
+        if let task = threadsLoadTask {
+            await task.value
+            return
+        }
         threadsLoading = true
-        defer { threadsLoading = false }
-        let out = await Self.runJSON(args: ["thread", "list", "--json"])
-        guard let rows = try? JSONDecoder().decode([TWRow].self, from: out) else {
+        // This shared read is not owned by a particular view's task. Navigating
+        // away must not cancel it and poison the shared roster for other views.
+        let task = Task { [weak self] in
+            let read = await reader()
+            guard let self else { return }
+            self.applyThreadRead(read)
+            self.threadsLoading = false
+            self.threadsLoadTask = nil
+        }
+        threadsLoadTask = task
+        await task.value
+    }
+
+    // A failed or incomplete read is not an empty roster. Clear both derived
+    // values together so no consumer can combine a stale count with no rows.
+    func applyThreadRead(_ read: JSONCommandRead) {
+        threadsReadGeneration &+= 1
+        func unavailable(_ message: String) {
             threadRoster = []
+            threadsTotal = 0
+            threadsHasSnapshot = false
+            threadsReadError = true
+            threadsReadMessage = message
+        }
+        guard read.exitStatus == 0, !read.timedOut, read.launchError == nil,
+              !read.childExitUnknown,
+              let rows = try? JSONDecoder().decode([TWRow].self, from: read.data) else {
+            unavailable("Could not read threads. Try Refresh.")
+            return
+        }
+        // The CLI derives this value from Go's time.Duration. Reject future
+        // heartbeats and values outside that range rather than hiding clock
+        // skew or allowing a later Double-to-Int conversion to trap.
+        let maxDurationSeconds = Double(Int64.max) / 1_000_000_000
+        guard rows.allSatisfy({ $0.idleSeconds.isFinite && $0.idleSeconds >= 0 && $0.idleSeconds <= maxDurationSeconds }) else {
+            unavailable("Thread timing is invalid or a heartbeat is in the future. Check machine clocks, then refresh.")
             return
         }
         // Aggregate by agent. "live" = active & fresh; "stale" honors the CLI's
@@ -1043,6 +1086,15 @@ final class SirsiEngine: ObservableObject {
             return $0.freshestIdle < $1.freshestIdle
         }
         threadsTotal = roster.reduce(0) { $0 + $1.live }
+        threadsHasSnapshot = true
+        threadsReadError = false
+        threadsReadMessage = nil
+    }
+
+    static func threadContextLines(rosterCount: Int?) -> [String] {
+        // The board producer can emit zero when its thread read failed; only
+        // the explicitly successful roster read is evidence for this count.
+        ["Thread roster live count: \(rosterCount.map(String.init) ?? "unavailable")"]
     }
 
     // Blockers = CURRENT, fixable conditions only (feedback_surfaces_current_
@@ -2264,7 +2316,7 @@ final class SirsiEngine: ObservableObject {
 
         if let board = routerBoard {
             lines.append("Ra pending total: \(board.totalPending ?? 0)")
-            lines.append("Live thread count: \(board.liveThreadCount ?? threadsTotal)")
+            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil))
             let pending = (board.pendingByAgent ?? [:])
                 .filter { !$0.value.isEmpty }
                 .sorted { $0.key < $1.key }
@@ -2320,7 +2372,8 @@ final class SirsiEngine: ObservableObject {
             "User: Cylton Collymore, founder/operator of Sirsi.",
         ]
         if let board = routerBoard {
-            lines.append("Live Ra pending total: \(board.totalPending ?? 0); live threads: \(board.liveThreadCount ?? threadsTotal).")
+            lines.append("Live Ra pending total: \(board.totalPending ?? 0).")
+            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil))
         }
         return lines.joined(separator: "\n")
     }
@@ -2448,13 +2501,28 @@ final class SirsiEngine: ObservableObject {
 
     // askAboutThreads answers an NL question about the live fabric using the
     // current roster as context — on-device, zero cloud tokens.
-    func askAboutThreads(_ question: String) async -> String {
+    struct ThreadAskResponse {
+        let text: String
+        let observationGeneration: UInt64?
+        let requestGeneration: UInt64
+    }
+
+    func askAboutThreads(_ question: String,
+                         run: @escaping @Sendable (String, String) async -> String = {
+                             await SirsiEngine.runGemma(prompt: $0, system: $1)
+                         }) async -> ThreadAskResponse {
+        let generation = threadsReadGeneration
+        guard threadsHasSnapshot, !threadsReadError else {
+            return ThreadAskResponse(text: "Thread status is unavailable. Refresh the fabric before asking about it.",
+                                     observationGeneration: nil, requestGeneration: generation)
+        }
         let ctx = threadRoster.map { a in
             "\(a.agent): \(a.live) live, \(a.idle) idle, \(a.staleN) stale; freshest seen \(Int(a.freshestIdle))s ago; surfaces \(a.surfaces.joined(separator: "/"))"
         }.joined(separator: "\n")
         let system = "You answer questions about the Sirsi Ra work fabric concisely (2-4 sentences), using ONLY the live state provided. If the state doesn't contain the answer, say so plainly."
         let prompt = "Live thread fabric (\(threadsTotal) live threads across \(threadRoster.count) agents):\n\(ctx.isEmpty ? "(no agents)" : ctx)\n\nQuestion: \(question)"
-        return await Self.runGemma(prompt: prompt, system: system)
+        return ThreadAskResponse(text: await run(prompt, system), observationGeneration: generation,
+                                 requestGeneration: generation)
     }
 
     // JSONCommandRead retains the execution boundary for a typed CLI read.
