@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import SirsiMenubar
 
 @MainActor final class MaatKnownFailureCatalogReviewTests: XCTestCase {
@@ -37,6 +38,17 @@ import XCTest
         let proposal = MaatKnownFailureProposal(schema: "schema", id: "distinct-id", title: "A title", signature: "x", cause: "y", status: "proposed", createdAtUTC: "now", catalogSHA256: "hash", catalogRelation: nil)
         XCTAssertEqual(proposal.titleOrID, "A title")
         XCTAssertEqual(MaatKnownFailureCatalogReview.identityLabel(proposal), "ID: distinct-id")
+    }
+
+    func testInstalledSourceCatalogShapeCanBeRead() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bytes = try Data(contentsOf: root.appendingPathComponent("internal/maat/knownfail/catalog.json"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        json["catalog_sha256"] = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let projected = try JSONSerialization.data(withJSONObject: json)
+        let result = SirsiEngine.JSONCommandRead(data: projected, exitStatus: 0, timedOut: false, launchError: nil)
+        let catalog = try XCTUnwrap(MaatKnownFailureCatalogReview.decode(result))
+        XCTAssertFalse(catalog.entries.isEmpty)
     }
 
     func testOlderOrDismissedReadsCannotReplaceCurrentResult() throws {
