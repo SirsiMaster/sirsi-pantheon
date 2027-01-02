@@ -445,6 +445,81 @@ import XCTest
         XCTAssertEqual(checked, 1)
     }
 
+    func testUpdaterBridgeRejectsChangedMemoryDuringQualificationBeforeInvoke() async throws {
+        let fixture = MaatDiagnosticCorrelationFixture(), memory = fixture.model()
+        let entered = expectation(description: "inert qualification entered")
+        let held = HeldRead(entered); defer { held.release() }
+        var invokes = 0
+        let bridge = LegacyRelayInstallerCapture(qualify: {
+            await held.wait(); return "/usr/bin/true"
+        }, invoke: { _, _, _, _ in
+            invokes += 1
+            return CommandExecution(childState: .notStarted)
+        })
+        let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { args, authorize in
+            await bridge.capture(args: args, authorize: authorize)
+        })
+        await model.review(.update)?.value
+        let approval = try XCTUnwrap(model.approval)
+        let pending = try XCTUnwrap(model.confirm(approval))
+        await fulfillment(of: [entered], timeout: 2)
+        fixture.override = { args in
+            guard args == MaatDiagnosticRecordModel.inspectArguments else { return nil }
+            var status = fixture.ready; status["incomplete_attempt"] = true
+            return MaatDiagnosticCorrelationFixture.reply(status)
+        }
+        let latest = await memory.inspectForManagedAction()
+        XCTAssertEqual(latest?.incompleteAttempt, true)
+        held.release(); await pending.value
+        XCTAssertEqual(invokes, 0)
+        XCTAssertEqual(model.commandReceipt?.childState, .notStarted)
+        XCTAssertNil(model.approval)
+    }
+
+    func testUpdaterBridgeFencesActualInertProcessLaunchAfterMemoryChange() async throws {
+        for invalidate in [false, true] {
+            let fixture = MaatDiagnosticCorrelationFixture(), memory = fixture.model()
+            var invocations = 0
+            var captured: CommandExecution?
+            let bridge = LegacyRelayInstallerCapture(qualify: { "/usr/bin/true" }, invoke: { path, args, remaining, authorize in
+                XCTAssertEqual(path, "/usr/bin/true")
+                XCTAssertEqual(args, ["update", "--app"])
+                invocations += 1
+                if invalidate {
+                    fixture.override = { args in
+                        guard args == MaatDiagnosticRecordModel.inspectArguments else { return nil }
+                        var status = fixture.ready; status["incomplete_attempt"] = true
+                        return MaatDiagnosticCorrelationFixture.reply(status)
+                    }
+                    let latest = await memory.inspectForManagedAction()
+                    XCTAssertEqual(latest?.incompleteAttempt, true)
+                }
+                // The real capture/Process.run gate is exercised against an inert
+                // system binary, never the Pantheon CLI or an installer.
+                let result = await SirsiEngine.captureProcess(executable: path, args: [], timeout: min(remaining, 5), authorize: authorize)
+                captured = result
+                return result
+            })
+            let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { args, authorize in
+                await bridge.capture(args: args, authorize: authorize)
+            })
+            await model.review(.update)?.value
+            let approval = try XCTUnwrap(model.approval)
+            await model.confirm(approval)?.value
+            XCTAssertEqual(invocations, 1)
+            let result = try XCTUnwrap(captured)
+            XCTAssertEqual(result.childState, invalidate ? .notStarted : .exitConfirmed)
+            if invalidate {
+                XCTAssertNil(result.exitCode)
+                XCTAssertNotNil(result.launchError)
+                XCTAssertEqual(model.commandReceipt?.childState, .notStarted)
+            } else {
+                XCTAssertEqual(result.exitCode, 0)
+                XCTAssertTrue(result.complete)
+            }
+        }
+    }
+
     func testStructuredReceiptDisplayStripsStderrEscapesWithoutChangingEvidence() throws {
         let json = Data(#"{"summary":"\u001b[31mstructured\u001b[0m","errors":["\u001b[31merror\u001b[0m"]}"#.utf8)
         let stderr = Data("\u{1b}[31mneeds attention\u{1b}[0m".utf8)
