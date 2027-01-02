@@ -8,6 +8,31 @@ struct MercuryRefreshIdentity: Hashable {
     let request: UUID
 }
 
+// This is the default local monitor, not a discovery result or a claim that
+// the configured dashboard endpoint has a run selector.
+struct MercuryLocalControlsSection: View {
+    static let url = URL(string: "http://127.0.0.1:8099/")!
+    let open: (URL) -> Void
+
+    func openPage() { open(Self.url) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Run controls").sirsiFont(.headline, weight: .semibold)
+            Text("Choose a route or manage a run in Mercury's browser page when its run selector is enabled. This opens the default monitor on this Mac; it may not be available if Mercury uses another address.")
+                .sirsiFont(.subheadline).foregroundStyle(PantheonTheme.mutedText)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Run and Stop can affect shared Macs and other work. Check the selected run in Mercury.")
+                .sirsiFont(.caption).foregroundStyle(PantheonTheme.mutedText)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: openPage) { Label("Open Mercury on this Mac", systemImage: "arrow.up.right.square") }
+                .buttonStyle(.bordered).tint(PantheonTheme.gold)
+        }
+        .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(PantheonTheme.panel))
+    }
+}
+
 // Mercury's canonical Go dashboard read owns metrics and scene truth. The
 // adjacent Ra lane/admission and host transport receipts remain separate
 // evidence; none establishes a Mercury assignment or rail reservation.
@@ -15,6 +40,7 @@ struct MercuryWorkspaceView: View {
     @ObservedObject var engine: SirsiEngine
     @StateObject private var monitor = MercuryMonitor()
     @Environment(\.openPantheonWorkspace) private var openWorkspace
+    @Environment(\.openURL) private var openURL
     @Environment(\.snapshotMode) private var snapshotMode
     @State private var lane: MercuryLanePing?
     @State private var machines: [MercuryMachine]?
@@ -78,6 +104,7 @@ struct MercuryWorkspaceView: View {
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 12) {
                     MercuryLiveMachinesView(monitor: monitor)
+                    MercuryLocalControlsSection { openURL($0) }
                     routesSection
                     // Precise sources stay one click away, never in the headline.
                     DisclosureGroup("Details: where these numbers come from") {
@@ -104,7 +131,7 @@ struct MercuryWorkspaceView: View {
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText)
                 Spacer()
-                Text("Read only: this page never changes your Macs")
+                Text("Pantheon view is read only")
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText.opacity(0.75))
             }

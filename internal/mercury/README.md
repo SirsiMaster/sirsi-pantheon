@@ -15,6 +15,9 @@ v1 path and pass the same private-address policy. There is no discovery or
 public endpoint fallback. Native reads `sirsi mercury --json`; the web console
 uses the same reader through GET `/api/mercury`. Native Ra/admission and hardware
 transport sections remain separately labelled evidence, not Mercury samples.
+The native workspace also offers a user-initiated browser link to the default
+local Mercury page at `http://127.0.0.1:8099/`. It does not discover or control
+a selector, and does not infer that the configured dashboard URL is local.
 In the native workspace, the live snapshot appears and refreshes independently
 of those supporting reads, which can take longer or fail on their own. The
 workspace still expires retained snapshot values using their original freshness.
