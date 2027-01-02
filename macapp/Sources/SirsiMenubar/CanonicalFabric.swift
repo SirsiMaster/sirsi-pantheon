@@ -72,6 +72,8 @@ struct FabricContentProjection {
     @Published private(set) var board: CanonicalFabricBoard?
     @Published private(set) var error: String?
     @Published private(set) var loading = false
+    var initialReadInProgress: Bool { loading && board == nil && error == nil }
+    var awaitingFirstObservation: Bool { board == nil && error == nil }
     private let read: Reader
     init(read: Reader? = nil) { self.read = read ?? { await SirsiEngine.runJSONRead(args:$0,timeoutSeconds:20) } }
     func current(at now: Date) -> Bool {
@@ -86,6 +88,10 @@ struct FabricContentProjection {
             lines.append(contentsOf:board.health.issues.prefix(8))
             if board.health.issues.count > 8 {lines.append("More host issues in the full Fabric detail")}
             if lines.isEmpty {lines.append("No attention entries supplied; absence is not a host-health verdict")}
+        } else if initialReadInProgress {
+            lines.append("Reading fabric — no observation received yet")
+        } else if awaitingFirstObservation {
+            lines.append("No fabric observation received yet")
         } else {lines.append("Fabric unavailable — no observation received")}
         return FabricContentProjection(attention:lines,showsDetails:!compact,offersDetail:compact)
     }
@@ -152,6 +158,10 @@ struct FabricContentProjection {
                     }
                 }
                 Text("\(board.generated_at) · \(board.build)").sirsiFont(.caption).foregroundStyle(.secondary)
+            } else if store.initialReadInProgress {
+                Text("Reading fabric — task and message counts have not been received yet.").sirsiFont(.caption)
+            } else if store.awaitingFirstObservation {
+                Text("No fabric observation received yet. Refresh to read task and message counts.").sirsiFont(.caption)
             } else {
                 Text("Fabric unavailable — no task or message counts observed.").sirsiFont(.caption)
                 ForEach(Array(projection.attention.enumerated()),id:\.offset) {_,line in Text(line).sirsiFont(.caption)}

@@ -1,0 +1,1 @@
+- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified. New results show canonical absolute paths; scans report skipped symlink and oversized sources and retain their previous snapshots.

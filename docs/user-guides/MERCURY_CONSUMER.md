@@ -33,6 +33,11 @@ number inside that snapshot. Eligibility is evaluated at response completion;
 expired or excessively future observations cannot animate traffic or contribute
 to a current aggregate. Unavailable measurements are not labelled idle, and an
 incomplete aggregate is not presented as a complete total.
+The native link count is the number of links reported in the retained
+snapshot, not the smaller number contributing to a throughput rate. It is
+withheld if the snapshot has expired, the read failed, an older reader does not
+provide the count, or the count disagrees with the snapshot. The count does
+not certify that a cable is currently up or transferring data.
 `read_at` records when the request started; it is not a measurement timestamp.
 Producer `generated_at` and observation timestamps remain the measurement
 evidence, and freshness is assessed once after the response is decoded.

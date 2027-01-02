@@ -17,12 +17,11 @@ Creates `.thoth/` in your project root with:
 
 ### Sync memory
 ```bash
-sirsi thoth sync                              # Full sync from source + git
-sirsi thoth sync --since "48 hours ago"       # Sync recent changes only
-sirsi thoth sync --dry-run                    # Preview what would change
+sirsi thoth sync                              # Refresh native statistics or run external sync
+sirsi thoth sync --dry-run                    # Preview native statistics without writes
 ```
 
-Auto-detects: project type, language, dependencies, recent git history, and updates `memory.yaml`.
+The native sync writes `.thoth/stats.generated.yaml` and leaves authored `memory.yaml` and the journal unchanged. When an external `thoth-sync` is available, the command may delegate to it; its file changes are not verified. Dry-run previews only the native projection and never invokes the delegate. An explicit `--since` is unsupported and returns an error without syncing.
 
 ### Compact before context loss
 ```bash
@@ -66,7 +65,7 @@ Compatible with: Claude Code, Cursor, Windsurf, VS Code + Continue.
 ## How It Works
 
 1. `thoth init` scans your project and creates a knowledge base
-2. `thoth sync` updates it from git history and source files
+2. `thoth sync` refreshes derived source statistics, or delegates to an external sync
 3. Your AI IDE reads `.thoth/memory.yaml` via MCP
 4. The AI starts every session with full project context
 5. `thoth compact` saves session learnings before context compression

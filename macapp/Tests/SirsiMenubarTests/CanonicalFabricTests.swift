@@ -40,6 +40,28 @@ import XCTest
         let other = FabricProjectionStore {_ in malformed};await other.load()
         XCTAssertNil(other.board);XCTAssertNotNil(other.error)
     }
+    func testInitialReadIsLoadingRatherThanAnUnavailableVerdict() async throws {
+        let failed = try reply(fixture(), exit: 1)
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        let store = FabricProjectionStore { _ in await withCheckedContinuation { held = $0 } }
+        XCTAssertTrue(store.awaitingFirstObservation)
+        XCTAssertEqual(store.presentation(compact: false, at: Date()).attention, ["No fabric observation received yet"])
+        let task = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let continuation = held else {
+            task.cancel()
+            XCTFail("Fabric reader did not start")
+            return
+        }
+        XCTAssertTrue(store.initialReadInProgress)
+        XCTAssertEqual(store.presentation(compact: false, at: Date()).attention,
+                       ["Reading fabric — no observation received yet"])
+        continuation.resume(returning: failed); held = nil; await task.value
+        XCTAssertFalse(store.initialReadInProgress)
+        XCTAssertFalse(store.awaitingFirstObservation)
+        XCTAssertNotNil(store.error)
+        XCTAssertTrue(store.presentation(compact: false, at: Date()).attention.contains { $0.contains("unavailable") })
+    }
     func testCancelledReadCannotPublishLateFabricOrLeaveLoading() async throws {
         let good = try reply(fixture())
         var held: CheckedContinuation<SirsiEngine.JSONCommandRead,Never>?
@@ -48,6 +70,7 @@ import XCTest
         for _ in 0..<1000 where held == nil {await Task.yield()}
         XCTAssertNotNil(held);task.cancel();held?.resume(returning:good);held=nil;await task.value
         XCTAssertNil(store.board);XCTAssertNil(store.error);XCTAssertFalse(store.loading)
+        XCTAssertTrue(store.awaitingFirstObservation)
     }
     func testEngineOwnsOneCanonicalProjectionForCompactAndFullNativeViews() throws {
         var reads=0

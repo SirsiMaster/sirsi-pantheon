@@ -1112,8 +1112,16 @@ func handleCodeIndex(args map[string]interface{}) (*ToolResult, error) {
 		"chunks": fmt.Sprintf("%d", stats.ChunksCreated),
 	})
 
-	return textResult(fmt.Sprintf("Code index built: %d files, %d chunks in %s.\nUse code_search to query.",
-		stats.FilesIndexed, stats.ChunksCreated, stats.Duration), false), nil
+	var detail strings.Builder
+	fmt.Fprintf(&detail, "Code index built: %d files, %d chunks in %s.\n", stats.FilesIndexed, stats.ChunksCreated, stats.Duration)
+	if stats.SkippedCount > len(stats.Skipped) {
+		fmt.Fprintf(&detail, "Skipped %d sources; showing the first %d\n", stats.SkippedCount, len(stats.Skipped))
+	}
+	for _, path := range stats.Skipped {
+		fmt.Fprintf(&detail, "Skipped source %q (symlink or over size limit); prior snapshot retained if present\n", path)
+	}
+	detail.WriteString("Use code_search to query.")
+	return textResult(detail.String(), false), nil
 }
 
 func handleCodeSearch(args map[string]interface{}) (*ToolResult, error) {
@@ -1148,6 +1156,11 @@ func handleCodeSearch(args map[string]interface{}) (*ToolResult, error) {
 		label := c.File
 		if c.Name != "" {
 			label = fmt.Sprintf("%s:%s (%s)", c.File, c.Name, c.Kind)
+		}
+		if c.Legacy {
+			label += " [legacy: origin and freshness unverified]"
+		} else {
+			label += " [indexed snapshot: freshness unverified]"
 		}
 		sb.WriteString(fmt.Sprintf("── %s [lines %d-%d] ──\n", label, c.StartLine, c.EndLine))
 		sb.WriteString(c.Content)
