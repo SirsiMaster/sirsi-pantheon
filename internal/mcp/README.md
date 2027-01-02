@@ -121,3 +121,9 @@ The router submission tools preserve a known committed or deduplicated item ID
 when local audit projection fails and advise reconciliation instead of retrying.
 Errors without an ID can have an unknown outcome; they are not labeled as a
 definite refusal. This does not make a lost MCP response observable to a client.
+
+`maat_known_failures` exposes the canonical embedded Ma’at known-failure
+catalog and matching logic as a read-only MCP tool. Catalog mode reports the
+same schema, digest and entries as the CLI catalog projection. Match mode
+returns a JSON array and does not echo submitted failure text. It performs no
+proposal, catalog or repair mutation.

@@ -49,6 +49,15 @@ func registerTools(s *Server) {
 		},
 	}, handleMaatCasebook)
 
+	s.RegisterTool(Tool{
+		Name:        "maat_known_failures",
+		Description: "Read Ma’at’s installed known-failure catalog or match failure text against it. Read-only; never creates a proposal, changes a rule, or applies a fix.",
+		InputSchema: InputSchema{Type: "object", Properties: map[string]SchemaField{
+			"mode": {Type: "string", Description: "catalog (default) or match"},
+			"text": {Type: "string", Description: "Failure text for match mode; never echoed."},
+		}},
+	}, handleMaatKnownFailures)
+
 	registerMaatHistoricalReceiptTool(s)
 
 	s.RegisterTool(Tool{
