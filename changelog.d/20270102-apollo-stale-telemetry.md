@@ -1,0 +1,1 @@
+- Show an unknown Apollo status when telemetry is stale instead of incorrectly claiming that Apollo is idle.
