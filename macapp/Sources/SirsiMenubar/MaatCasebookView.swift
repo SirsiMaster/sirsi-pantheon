@@ -2255,11 +2255,13 @@ struct MaatKnowledgeView: View {
     private let maximumLoadedKnowledgeItems = 100
     @ObservedObject var engine: SirsiEngine
     let showsBackBar: Bool
-    @State private var knowledge: MaatKnowledgeProjection?
+    @StateObject private var readStore: MaatKnowledgeReadStore
     @State private var query = ""
-    @State private var showWithheld = false
-    @State private var loading = true
-    @State private var loadError: String?
+    private var showWithheld: Bool { readStore.desiredFilter.isWithheld }
+    private var knowledge: MaatKnowledgeProjection? { readStore.knowledge }
+    private var loadedFilter: MaatKnowledgeFilter { readStore.filter }
+    private var loading: Bool { readStore.loading }
+    private var loadError: String? { readStore.error }
     @State private var confirmKnowledgeRefresh = false
     @State private var knowledgeRefreshInFlight = false
     @State private var knowledgeRefreshResult: String?
@@ -2268,11 +2270,14 @@ struct MaatKnowledgeView: View {
     @State private var knowledgeProjectionReceipt: MaatKnowledgeProjectionReceipt?
     @State private var knowledgeProjectionError: String?
 
-    init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true) {
+    init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true,
+         initialFilter: MaatKnowledgeFilter = .all) {
         self.engine = engine
         self.showsBackBar = showsBackBar
-        _knowledge = State(initialValue: preloaded)
-        _loading = State(initialValue: preloaded == nil)
+        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter) { filter, cursor in
+            await Self.fetch(query: filter.query, cursor: cursor, withheld: filter.isWithheld)
+        })
+        _query = State(initialValue: initialFilter.query)
     }
 
     var body: some View {
@@ -2343,11 +2348,11 @@ struct MaatKnowledgeView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Local knowledge")
                             .sirsiFont(.title3, weight: .bold)
-                        Text(knowledge.total == 0 ? "No local knowledge has been ingested." : "\(knowledge.total) retained item\(knowledge.total == 1 ? "" : "s") available to Ma'at.")
+                        Text(loadedFilter.summary(total: knowledge.total))
                             .sirsiFont(.subheadline)
                             .foregroundStyle(.secondary)
                         if knowledge.withheld > 0 {
-                            Label("\(knowledge.withheld) sensitive item\(knowledge.withheld == 1 ? " was" : "s were") withheld from this view", systemImage: "lock.fill")
+                            Label("\(knowledge.withheld) sensitive item\(knowledge.withheld == 1 ? " is" : "s are") withheld from searchable knowledge", systemImage: "lock.fill")
                                 .sirsiFont(.caption, weight: .semibold)
                                 .foregroundStyle(.orange)
                         }
@@ -2382,7 +2387,7 @@ struct MaatKnowledgeView: View {
                     }
                     knowledgeRefreshControl
                     searchField
-                    knowledgeList(knowledge.items)
+                    knowledgeList(knowledge)
                     if let cursor = knowledge.nextCursor {
                         Button("Load next stable page") { Task { await loadNext(cursor) } }
                             .buttonStyle(.bordered)
@@ -2413,40 +2418,9 @@ struct MaatKnowledgeView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("Filter knowledge", text: $query)
-                .textFieldStyle(.plain)
-                .accessibilityLabel("Filter Ma'at knowledge")
-                .onSubmit { Task { await load(query: query) } }
-            Button { Task { await load(query: query) } } label: {
-                Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Search local knowledge")
-            Button {
-                showWithheld.toggle()
-                query = ""
-                Task { await load(query: "") }
-            } label: {
-                Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(showWithheld ? .orange : .secondary)
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
-            if !query.isEmpty {
-                Button { query = ""; Task { await load(query: "") } } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Clear filter")
-            }
+        MaatKnowledgeSearchField(query: $query, readStore: readStore) { text in
+            Task { await load(query: text) }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
     }
 
     private var knowledgeRefreshControl: some View {
@@ -2490,12 +2464,13 @@ struct MaatKnowledgeView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
     }
 
-    @ViewBuilder private func knowledgeList(_ items: [MaatKnowledgeItem]) -> some View {
+    @ViewBuilder private func knowledgeList(_ knowledge: MaatKnowledgeProjection) -> some View {
+        let items = knowledge.items
         if items.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(query.isEmpty ? "Nothing in the local library" : "No matching knowledge")
+                Text(knowledge.total > 0 ? "No items on this page" : loadedFilter.emptyTitle)
                     .sirsiFont(.headline)
-                Text(query.isEmpty ? "Use the confirmed local refresh to read the enabled transcript source." : "Try a broader term or clear the filter.")
+                Text(knowledge.total > 0 ? "Check source coverage or restart the search." : loadedFilter.emptyDetail)
                     .sirsiFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2546,44 +2521,23 @@ struct MaatKnowledgeView: View {
     }
 
     @MainActor private func load(query requestedQuery: String? = nil) async {
-        loading = true
-        loadError = nil
-        let result = await Self.fetch(query: showWithheld ? "" : requestedQuery ?? query, withheld: showWithheld)
-        if let result {
-            knowledge = result
-        } else {
-            loadError = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
-        }
-        loading = false
+        let filter = MaatKnowledgeFilter(query: requestedQuery ?? query, withheld: showWithheld)
+        await readStore.load(filter)
     }
 
     @MainActor private func loadNext(_ cursor: String) async {
-        guard let knowledge else { return }
-        loading = true
-        loadError = nil
-        let result = await Self.fetch(query: showWithheld ? "" : query, cursor: cursor, withheld: showWithheld)
-        if let result {
-            let boundedItems = Array((knowledge.items + result.items).prefix(maximumLoadedKnowledgeItems))
-            self.knowledge = MaatKnowledgeProjection(
-                items: boundedItems, total: result.total, withheld: result.withheld,
-                coverage: result.coverage,
-                nextCursor: boundedItems.count < maximumLoadedKnowledgeItems ? result.nextCursor : nil,
-                state: result.state
-            )
-        } else {
-            loadError = "Ma'at could not continue this stable archive page. Restart the search and try again."
-        }
-        loading = false
+        await readStore.loadNext(cursor)
     }
 
     @MainActor private func refreshKnowledge() async {
         knowledgeRefreshInFlight = true
         knowledgeRefreshResult = nil
         knowledgeRefreshError = nil
+        readStore.invalidatePending()
         let result = await SirsiEngine.runResult(args: ["maat", "knowledge", "refresh"])
         if let result, result.ok {
             knowledgeRefreshResult = result.summary
-            await load()
+            await readStore.reloadLatest()
         } else {
             let detail = result?.errors.first ?? "No typed completion receipt was returned."
             knowledgeRefreshError = Self.refreshFailureMessage(
@@ -2598,10 +2552,11 @@ struct MaatKnowledgeView: View {
         knowledgeProjectionInFlight = true
         knowledgeProjectionReceipt = nil
         knowledgeProjectionError = nil
+        readStore.invalidatePending()
         let result = await SirsiEngine.runResult(args: ["maat", "knowledge", "reconcile-projections"])
         if let result, let receipt = MaatKnowledgeProjectionReceipt(commandResult: result) {
             knowledgeProjectionReceipt = receipt
-            await load()
+            await readStore.reloadLatest()
         } else {
             knowledgeProjectionError = "Ma'at could not confirm the Casebook projection receipt. Check current knowledge status before deciding whether to retry."
         }
@@ -2631,6 +2586,184 @@ struct MaatKnowledgeView: View {
     nonisolated static func decodeProjection(_ read: SirsiEngine.JSONCommandRead) -> MaatKnowledgeProjection? {
         guard read.exitStatus == 0, !read.timedOut, read.launchError == nil else { return nil }
         return try? JSONDecoder().decode(MaatKnowledgeProjection.self, from: read.data)
+    }
+}
+
+// Shared view action for the search and withheld controls.
+struct MaatKnowledgeSearchField: View {
+    @Binding var query: String
+    @ObservedObject var readStore: MaatKnowledgeReadStore
+    let search: (String) -> Void
+    private var showWithheld: Bool { readStore.desiredFilter.isWithheld }
+
+    @MainActor func toggleWithheld() async {
+        let target: MaatKnowledgeFilter = showWithheld ? .all : .withheld
+        if await readStore.load(target) == .applied {
+            query = readStore.filter.query
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Filter knowledge", text: $query)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel("Filter Ma'at knowledge")
+                    .disabled(showWithheld)
+                    .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
+                    .onSubmit { search(query) }
+                Button { search(query) } label: {
+                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Search local knowledge")
+                .disabled(showWithheld)
+                Button {
+                    Task { await toggleWithheld() }
+                } label: {
+                    Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(showWithheld ? .orange : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
+                if !query.isEmpty {
+                    Button { query = ""; search("") } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clear filter")
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+            .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
+            if showWithheld {
+                Text("Search is unavailable while viewing withheld items.")
+                    .sirsiFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+}
+
+// The view and all asynchronous reads share one generation. A late completion
+// can neither replace a newer projection nor clear its loading/error state.
+@MainActor
+final class MaatKnowledgeReadStore: ObservableObject {
+    enum LoadOutcome: Equatable { case applied, failed, superseded }
+    typealias Loader = (MaatKnowledgeFilter, String?) async -> MaatKnowledgeProjection?
+    @Published private(set) var knowledge: MaatKnowledgeProjection?
+    @Published private(set) var filter: MaatKnowledgeFilter
+    @Published private(set) var desiredFilter: MaatKnowledgeFilter
+    @Published private(set) var loading: Bool
+    @Published private(set) var error: String?
+    private let loader: Loader
+    private var generation: UInt64 = 0
+    private let maximumItems = 100
+
+    init(preloaded: MaatKnowledgeProjection? = nil, filter: MaatKnowledgeFilter = .all, loader: @escaping Loader) {
+        self.knowledge = preloaded
+        self.filter = filter
+        self.desiredFilter = filter
+        self.loading = preloaded == nil
+        self.loader = loader
+    }
+
+    @discardableResult func invalidatePending() -> UInt64 {
+        generation &+= 1
+        loading = false
+        return generation
+    }
+
+    func reloadLatest() async {
+        await load(desiredFilter)
+    }
+
+    @discardableResult func load(_ requested: MaatKnowledgeFilter) async -> LoadOutcome {
+        let ticket = invalidatePending()
+        desiredFilter = requested
+        loading = true
+        error = nil
+        let result = await loader(requested, nil)
+        guard ticket == generation else { return .superseded }
+        if let result {
+            knowledge = result
+            filter = requested
+        } else {
+            desiredFilter = filter
+            error = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
+            loading = false
+            return .failed
+        }
+        loading = false
+        return .applied
+    }
+
+    func loadNext(_ cursor: String) async {
+        guard let previous = knowledge, previous.nextCursor == cursor else { return }
+        let requested = filter
+        let ticket = invalidatePending()
+        loading = true
+        error = nil
+        let result = await loader(requested, cursor)
+        guard ticket == generation else { return }
+        if let result {
+            let items = Array((previous.items + result.items).prefix(maximumItems))
+            knowledge = MaatKnowledgeProjection(items: items, total: result.total, withheld: result.withheld,
+                coverage: result.coverage, nextCursor: items.count < maximumItems ? result.nextCursor : nil, state: result.state)
+        } else {
+            error = "Ma'at could not continue this stable archive page. Restart the search and try again."
+        }
+        loading = false
+    }
+}
+
+// This describes the successfully loaded projection, not the editable search field.
+enum MaatKnowledgeFilter: Equatable {
+    case all, search(String), withheld
+
+    init(query: String, withheld: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self = withheld ? .withheld : (trimmed.isEmpty ? .all : .search(trimmed))
+    }
+
+    var query: String {
+        if case .search(let text) = self { return text }
+        return ""
+    }
+    var isWithheld: Bool { self == .withheld }
+
+    func summary(total: Int) -> String {
+        let suffix = total == 1 ? "" : "s"
+        switch self {
+        case .all:
+            return total == 0 ? "No searchable knowledge is currently available." : "\(total) searchable retained item\(suffix) available to Ma'at."
+        case .search:
+            return "\(total) matching item\(suffix)."
+        case .withheld:
+            return "\(total) withheld item\(suffix)."
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .all: return "No searchable knowledge available"
+        case .search: return "No matching knowledge"
+        case .withheld: return "No withheld items"
+        }
+    }
+
+    var emptyDetail: String {
+        switch self {
+        case .all: return "Review source coverage or use the confirmed local refresh to read the enabled transcript source."
+        case .search: return "Try a broader term or clear the filter."
+        case .withheld: return "No withheld items were returned by this view."
+        }
     }
 }
 
