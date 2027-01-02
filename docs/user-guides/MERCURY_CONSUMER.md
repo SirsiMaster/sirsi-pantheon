@@ -72,6 +72,23 @@ aborts its own fetch. In-app endpoint editing remains the original documented
 follow-up: use the existing explicit deployment configuration and ordinary Ra
 connectivity/service inspection, not a new discovery or privilege path.
 
+## Start a one-way run
+
+In the native Mercury workspace, choose a current reported cable route, TCP or
+RDMA, and a duration, then confirm **Start run**. Mercury checks its current
+cable graph and admission again; it can refuse the request or queue it behind
+existing work. “Accepted” does not mean measurements have started. If the
+route changes before confirmation, choose it again. If the outcome is unknown,
+check Mercury before trying again, including after an app restart.
+
+The explicit `sirsi mercury start` command provides the same mutating action;
+see `sirsi mercury start --help` for its sender, receiver, cable and duration
+flags. Each confirmed request can queue a separate run. The initial native
+control is one-way, uses Mercury with CPU decode and includes all offered cables
+for the selected route. Native Stop, multi-city and round-trip controls remain
+unavailable. Older Mercury forwarding monitors may mishandle a Stop request, so
+the presence of Start does not certify Stop safety on an installed fleet.
+
 ## Method and release
 
 Stack Lab recipe: `contracts/stacklab/mercury-consumer-recipe-v1.json`.
