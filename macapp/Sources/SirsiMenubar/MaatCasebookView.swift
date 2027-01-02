@@ -2258,6 +2258,7 @@ struct MaatKnowledgeView: View {
     @State private var knowledge: MaatKnowledgeProjection?
     @State private var query = ""
     @State private var showWithheld = false
+    @State private var loadedFilter: MaatKnowledgeFilter = .all
     @State private var loading = true
     @State private var loadError: String?
     @State private var confirmKnowledgeRefresh = false
@@ -2268,11 +2269,15 @@ struct MaatKnowledgeView: View {
     @State private var knowledgeProjectionReceipt: MaatKnowledgeProjectionReceipt?
     @State private var knowledgeProjectionError: String?
 
-    init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true) {
+    init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true,
+         initialFilter: MaatKnowledgeFilter = .all) {
         self.engine = engine
         self.showsBackBar = showsBackBar
         _knowledge = State(initialValue: preloaded)
         _loading = State(initialValue: preloaded == nil)
+        _loadedFilter = State(initialValue: initialFilter)
+        _query = State(initialValue: initialFilter.query)
+        _showWithheld = State(initialValue: initialFilter.isWithheld)
     }
 
     var body: some View {
@@ -2343,11 +2348,11 @@ struct MaatKnowledgeView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Local knowledge")
                             .sirsiFont(.title3, weight: .bold)
-                        Text(knowledge.total == 0 ? "No local knowledge has been ingested." : "\(knowledge.total) retained item\(knowledge.total == 1 ? "" : "s") available to Ma'at.")
+                        Text(loadedFilter.summary(total: knowledge.total))
                             .sirsiFont(.subheadline)
                             .foregroundStyle(.secondary)
                         if knowledge.withheld > 0 {
-                            Label("\(knowledge.withheld) sensitive item\(knowledge.withheld == 1 ? " was" : "s were") withheld from this view", systemImage: "lock.fill")
+                            Label("\(knowledge.withheld) sensitive item\(knowledge.withheld == 1 ? " is" : "s are") withheld from searchable knowledge", systemImage: "lock.fill")
                                 .sirsiFont(.caption, weight: .semibold)
                                 .foregroundStyle(.orange)
                         }
@@ -2493,9 +2498,9 @@ struct MaatKnowledgeView: View {
     @ViewBuilder private func knowledgeList(_ items: [MaatKnowledgeItem]) -> some View {
         if items.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(query.isEmpty ? "Nothing in the local library" : "No matching knowledge")
+                Text(loadedFilter.emptyTitle)
                     .sirsiFont(.headline)
-                Text(query.isEmpty ? "Use the confirmed local refresh to read the enabled transcript source." : "Try a broader term or clear the filter.")
+                Text(loadedFilter.emptyDetail)
                     .sirsiFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2548,9 +2553,11 @@ struct MaatKnowledgeView: View {
     @MainActor private func load(query requestedQuery: String? = nil) async {
         loading = true
         loadError = nil
-        let result = await Self.fetch(query: showWithheld ? "" : requestedQuery ?? query, withheld: showWithheld)
+        let filter = MaatKnowledgeFilter(query: requestedQuery ?? query, withheld: showWithheld)
+        let result = await Self.fetch(query: filter.query, withheld: filter.isWithheld)
         if let result {
             knowledge = result
+            loadedFilter = filter
         } else {
             loadError = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
         }
@@ -2561,7 +2568,7 @@ struct MaatKnowledgeView: View {
         guard let knowledge else { return }
         loading = true
         loadError = nil
-        let result = await Self.fetch(query: showWithheld ? "" : query, cursor: cursor, withheld: showWithheld)
+        let result = await Self.fetch(query: loadedFilter.query, cursor: cursor, withheld: loadedFilter.isWithheld)
         if let result {
             let boundedItems = Array((knowledge.items + result.items).prefix(maximumLoadedKnowledgeItems))
             self.knowledge = MaatKnowledgeProjection(
@@ -2631,6 +2638,50 @@ struct MaatKnowledgeView: View {
     nonisolated static func decodeProjection(_ read: SirsiEngine.JSONCommandRead) -> MaatKnowledgeProjection? {
         guard read.exitStatus == 0, !read.timedOut, read.launchError == nil else { return nil }
         return try? JSONDecoder().decode(MaatKnowledgeProjection.self, from: read.data)
+    }
+}
+
+// This describes the successfully loaded projection, not the editable search field.
+enum MaatKnowledgeFilter: Equatable {
+    case all, search(String), withheld
+
+    init(query: String, withheld: Bool) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self = withheld ? .withheld : (trimmed.isEmpty ? .all : .search(trimmed))
+    }
+
+    var query: String {
+        if case .search(let text) = self { return text }
+        return ""
+    }
+    var isWithheld: Bool { self == .withheld }
+
+    func summary(total: Int) -> String {
+        let suffix = total == 1 ? "" : "s"
+        switch self {
+        case .all:
+            return total == 0 ? "No searchable knowledge is currently available." : "\(total) searchable retained item\(suffix) available to Ma'at."
+        case .search:
+            return "\(total) matching item\(suffix)."
+        case .withheld:
+            return "\(total) withheld item\(suffix)."
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .all: return "No searchable knowledge available"
+        case .search: return "No matching knowledge"
+        case .withheld: return "No withheld items"
+        }
+    }
+
+    var emptyDetail: String {
+        switch self {
+        case .all: return "Review source coverage or use the confirmed local refresh to read the enabled transcript source."
+        case .search: return "Try a broader term or clear the filter."
+        case .withheld: return "No withheld items were returned by this view."
+        }
     }
 }
 
