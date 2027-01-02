@@ -34,6 +34,8 @@ def require_job_safe_command(argv, depth=0):
     """
     if depth > 12 or not argv:
         raise Refused('Unverifiable stop-command wrapper; use owner-mediated job control')
+    if depth == 0:
+        require_launchctl_read_only(argv)
     words = list(argv)
     name = Path(words[0]).name
     if name == 'sirsi-maat-run':
@@ -55,10 +57,7 @@ def require_job_safe_command(argv, depth=0):
          any(word in ('stop', 'restart', 'kill') for word in words[2:]))):
         raise Refused('Compute admission does not authorize service retirement/restart; '
                       'route the exact service instance to its lifecycle controller')
-    if name == 'launchctl' and words[1:2] not in (['print'], ['list']):
-        raise Refused('Compute admission allows only launchctl print and list; '
-                      'route service changes to the lifecycle controller')
-    if name in ('env','command', 'exec', 'nohup', 'sudo', 'timeout'):
+    if name in ('env', 'command', 'exec', 'nohup', 'sudo', 'timeout'):
         tail = words[1:]
         while tail and (tail[0].startswith('-') or '=' in tail[0]):
             tail.pop(0)
@@ -89,35 +88,98 @@ def require_job_safe_command(argv, depth=0):
                     if not segment and token in ('{', 'then', 'do', 'else', '!'):
                         continue
                     segment.append(token)
-            if 'launchctl' in words[2]:
-                require_launchctl_safe_lines(words[2], depth)
 
 
-def require_launchctl_safe_lines(body, depth):
-    """The word lexer above reads a newline as a space; recheck line starts."""
-    lexer = shlex.shlex(body.replace('\\\n', ' '), posix=True,
-                        punctuation_chars=';&|()<>\n')
-    lexer.whitespace = ' \t\r'
-    lexer.whitespace_split = True
-    lexer.commenters = ''
-    try:
-        tokens = list(lexer)
-    except ValueError as error:
-        raise Refused('Malformed shell payload') from error
-    segment = []
-    for token in tokens + [';']:
-        if token and set(token) <= set(';&|()<>\n'):
-            while segment and (segment[0] in ('{', 'if', 'elif', 'while', 'until', 'then',
-                                              'do', 'else', '!', 'time') or
-                               ('=' in segment[0] and not segment[0].startswith('/'))):
-                segment.pop(0)
-            if segment and Path(segment[0]).name in (
-                    'launchctl', 'env', 'command', 'exec', 'nohup', 'sudo', 'timeout',
-                    'sh', 'bash', 'zsh', 'dash', 'ksh', 'sirsi-maat-run'):
-                require_job_safe_command(segment, depth + 1)
-            segment = []
-        else:
-            segment.append(token)
+SHELLS = ('sh', 'bash', 'zsh', 'dash', 'ksh')
+CONTROL_WORDS = ('{', 'if', 'elif', 'while', 'until', 'then', 'do', 'else', '!', 'time')
+HEREDOC = re.compile(r"""<<(-?)[ \t]*\\?(['"]?)([A-Za-z_][\w.-]*)\2""")
+SHELL_WORD = re.compile(r"(?:^|[\s/;&|(])(?:sh|bash|zsh|dash|ksh)(?=$|[\s;&|)<])")
+
+
+def shell_code(body):
+    """Shell text without comments or data heredoc bodies; quotes stay intact.
+
+    A heredoc body is kept when its opening line names a shell.
+    """
+    lines = body.split('\n')
+    kept, pending, quote = [], [], ''
+    for number, line in enumerate(lines):
+        if pending:
+            end, dash, feeds_shell = pending[0]
+            if (line.lstrip('\t') if dash else line) == end:
+                pending.pop(0)
+            elif feeds_shell:
+                kept.append(line)
+            continue
+        i = 0
+        while i < len(line):
+            char = line[i]
+            if char == '\\' and quote != "'":
+                i += 1
+            elif quote:
+                quote = '' if char == quote else quote
+            elif char in ("'", '"'):
+                quote = char
+            elif char == '#' and (i == 0 or line[i - 1] in ' \t;&|()'):
+                line = line[:i]
+                break
+            elif line.startswith('<<<', i):
+                i += 2
+            else:
+                match = HEREDOC.match(line, i)
+                if match:
+                    dash, end = match.group(1), match.group(3)
+                    # No terminator (or shift arithmetic): hide nothing.
+                    if any(rest.strip() == end for rest in lines[number + 1:]):
+                        pending.append((end, dash, bool(SHELL_WORD.search(line))))
+                    i = match.end() - 1  # the shared += 1 lands after the delimiter
+            i += 1
+        kept.append(line)
+    return '\n'.join(kept)
+
+
+def require_launchctl_read_only(argv, depth=0):
+    """A payload may use launchctl only for print and list, wrapped or not."""
+    if depth > 12 or not argv:
+        return
+    words = list(argv)
+    name = Path(words[0]).name
+    if name == 'launchctl':
+        if words[1:2] not in (['print'], ['list']):
+            raise Refused('Compute admission allows only launchctl print and list; '
+                          'route service changes to the lifecycle controller')
+    elif name == 'sirsi-maat-run':
+        if '--' in words:
+            require_launchctl_read_only(words[words.index('--') + 1:], depth + 1)
+    elif name in ('env', 'command', 'exec', 'nohup', 'sudo', 'timeout'):
+        tail = words[1:]
+        while tail and (tail[0].startswith('-') or '=' in tail[0]):
+            tail.pop(0)
+        if name == 'timeout' and tail:
+            tail.pop(0)
+        require_launchctl_read_only(tail, depth + 1)
+    elif (name in SHELLS and len(words) > 2 and words[1].startswith('-') and
+          'c' in words[1] and 'launchctl' in words[2]):
+        # Newline is punctuation here: every line starts a command.
+        lexer = shlex.shlex(shell_code(words[2].replace('\\' + '\n', ' ')),
+                            posix=True, punctuation_chars=';&|()<>' + '\n')
+        lexer.whitespace = ' ' + '\t' + '\r'
+        lexer.whitespace_split = True
+        lexer.commenters = ''
+        try:
+            tokens = list(lexer)
+        except ValueError as error:
+            raise Refused('Malformed shell payload') from error
+        segment = []
+        for token in tokens + [';']:
+            if token and set(token) <= set(';&|()<>' + '\n'):
+                while segment and (segment[0] in CONTROL_WORDS or
+                                   ('=' in segment[0] and not segment[0].startswith('/'))):
+                    segment.pop(0)
+                require_launchctl_read_only(segment, depth + 1)
+                segment = []
+            else:
+                segment.append(token)
 
 
 class TransientTransport(Refused):
