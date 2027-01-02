@@ -61,11 +61,14 @@ sirsi clean --confirm         # Actually move artifacts to Trash
 For automation, `sirsi anubis clean --dry-run --only /path --json` returns a
 single JSON preview with the selected scan findings in `targets`, including
 their paths, severities and estimated sizes. An empty selection returns an
-empty array. A missing or unreadable latest scan returns a JSON error and a
+empty array. A missing, unreadable, or malformed latest scan (including a
+missing or null `findings` array) returns a JSON error and a
 nonzero exit; run `sirsi scan` before retrying. A preview describes the saved
 scan and does not guarantee that the same files will be present later. JSON
-previews above 10,000 targets or 4 MiB of target data return a nonzero error;
-use `--only` to request a smaller selection.
+previews above 10,000 targets or 4 MiB for the complete JSON output return a
+nonzero error; use `--only` to request a smaller selection. Interactive
+`--confirm --json` is refused: review the preview first, then use
+`--confirm --yes --json` only after separately confirming the selection.
 
 Always runs in `--dry-run` mode unless you explicitly confirm. Safe by design.
 

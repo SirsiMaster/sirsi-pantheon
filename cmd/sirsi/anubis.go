@@ -431,6 +431,10 @@ func decideCleanAction(dryRun, confirm, yes bool) cleanAction {
 func runJudge(ctx context.Context) error {
 	start := time.Now()
 	action := decideCleanAction(anubisDryRun, anubisConfirm, anubisYes)
+	if JsonOutput && action == cleanActionPrompt {
+		message := "Interactive cleanup confirmation is unavailable with --json. Review the preview, then use --confirm --yes only after separately confirming the selection."
+		return reportCleanJSONError(start, message, errors.New("interactive confirmation unavailable in JSON mode"))
+	}
 	if !JsonOutput {
 		output.Banner()
 		output.Header("Cleanup")
@@ -444,21 +448,18 @@ func runJudge(ctx context.Context) error {
 
 	// Load latest scan results.
 	persisted, err := jackal.LoadLatest()
+	if err == nil && persisted.Findings == nil {
+		err = errors.New("invalid scan: missing findings array")
+	}
 	if err != nil {
-		if JsonOutput {
-			message := "The latest scan could not be read or parsed. Run `sirsi scan` to refresh."
-			if errors.Is(err, os.ErrNotExist) {
-				message = "No scan results found. Run `sirsi scan` first."
-			}
-			report := &output.CommandResult{Command: "sirsi clean", Status: "error", Summary: message, Duration: time.Since(start)}
-			report.AddError("%s", message)
-			report.AddNextAction("sirsi scan", "Run a scan before requesting a cleanup preview")
-			if writeErr := json.NewEncoder(os.Stdout).Encode(report); writeErr != nil {
-				return fmt.Errorf("write clean error JSON: %w", writeErr)
-			}
-			return cleanJSONReportedError{err: fmt.Errorf("load findings: %w", err)}
+		message := "The latest scan could not be read or parsed. Run `sirsi scan` to refresh."
+		if errors.Is(err, os.ErrNotExist) {
+			message = "No scan results found. Run `sirsi scan` first."
 		}
-		output.Error("No scan results found. Run `sirsi scan` first.")
+		if JsonOutput {
+			return reportCleanJSONError(start, message, fmt.Errorf("load findings: %w", err))
+		}
+		output.Error("%s", message)
 		return fmt.Errorf("load findings: %w", err)
 	}
 
@@ -623,12 +624,16 @@ const (
 
 func cleanPreviewTooLarge(start time.Time) error {
 	message := "The preview is too large to return as JSON; narrow the selection with --only."
+	return reportCleanJSONError(start, message, errors.New("clean preview exceeds JSON limit"))
+}
+
+func reportCleanJSONError(start time.Time, message string, cause error) error {
 	report := &output.CommandResult{Command: "sirsi clean", Status: "error", Summary: message, Duration: time.Since(start)}
 	report.AddError("%s", message)
 	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
 		return fmt.Errorf("write clean error JSON: %w", err)
 	}
-	return cleanJSONReportedError{err: errors.New("clean preview exceeds JSON limit")}
+	return cleanJSONReportedError{err: cause}
 }
 
 func renderEmptyCleanJSON(action cleanAction, start time.Time, message string) error {
@@ -681,7 +686,17 @@ func renderCleanPreviewJSON(target []jackal.Finding, total int64, start time.Tim
 	}
 	_ = rows.WriteByte(']')
 	object["targets"] = rows.Bytes()
-	return json.NewEncoder(os.Stdout).Encode(object)
+	document, err := json.Marshal(object)
+	if err != nil {
+		return fmt.Errorf("marshal clean preview: %w", err)
+	}
+	// The native caller caps stdout and stderr together at 4 MiB. JSON mode
+	// writes no human diagnostics, and the newline is part of stdout's budget.
+	if len(document)+1 > maxCleanPreviewBytes {
+		return cleanPreviewTooLarge(start)
+	}
+	_, err = os.Stdout.Write(append(document, '\n'))
+	return err
 }
 
 // cleanApplyOutcome reports operation results without treating a move to Trash
