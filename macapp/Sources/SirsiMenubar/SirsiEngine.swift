@@ -985,6 +985,7 @@ final class SirsiEngine: ObservableObject {
     @Published var threadsTotal = 0   // total live threads across all agents
     @Published var threadsReadError = false
     @Published var threadsHasSnapshot = false
+    @Published var threadsReadMessage: String?
 
     // loadThreads reads the live CTR board (`sirsi thread list --json`) and rolls
     // it up per agent for the ambient roster. Read-only; never blocks the UI.
@@ -998,13 +999,24 @@ final class SirsiEngine: ObservableObject {
     // A failed or incomplete read is not an empty roster. Clear both derived
     // values together so no consumer can combine a stale count with no rows.
     func applyThreadRead(_ read: JSONCommandRead) {
-        guard read.exitStatus == 0, !read.timedOut, read.launchError == nil,
-              !read.childExitUnknown,
-              let rows = try? JSONDecoder().decode([TWRow].self, from: read.data) else {
+        func unavailable(_ message: String) {
             threadRoster = []
             threadsTotal = 0
             threadsHasSnapshot = false
             threadsReadError = true
+            threadsReadMessage = message
+        }
+        guard read.exitStatus == 0, !read.timedOut, read.launchError == nil,
+              !read.childExitUnknown,
+              let rows = try? JSONDecoder().decode([TWRow].self, from: read.data) else {
+            unavailable("Could not read threads. Try Refresh.")
+            return
+        }
+        // The CLI derives this value from Go's time.Duration. Reject future
+        // heartbeats and values outside that range rather than hiding clock
+        // skew or allowing a later Double-to-Int conversion to trap.
+        guard rows.allSatisfy({ $0.idleSeconds.isFinite && $0.idleSeconds >= 0 && $0.idleSeconds <= 9_223_372_037 }) else {
+            unavailable("Thread timing is invalid or a heartbeat is in the future. Check machine clocks, then refresh.")
             return
         }
         // Aggregate by agent. "live" = active & fresh; "stale" honors the CLI's
@@ -1037,6 +1049,7 @@ final class SirsiEngine: ObservableObject {
         threadsTotal = roster.reduce(0) { $0 + $1.live }
         threadsHasSnapshot = true
         threadsReadError = false
+        threadsReadMessage = nil
     }
 
     // Blockers = CURRENT, fixable conditions only (feedback_surfaces_current_

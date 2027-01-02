@@ -4908,7 +4908,7 @@ struct ThreadsView: View {
                 VStack(spacing: 8) {
                     if engine.threadsLoading { ProgressView() }
                     Text(engine.threadsLoading ? "Reading the fabric…" :
-                         engine.threadsReadError ? "Could not read threads. Try Refresh." :
+                         engine.threadsReadError ? (engine.threadsReadMessage ?? "Could not read threads. Try Refresh.") :
                          engine.threadsHasSnapshot ? "No live threads right now." : "Thread status has not been read yet.")
                         .sirsiFont(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)

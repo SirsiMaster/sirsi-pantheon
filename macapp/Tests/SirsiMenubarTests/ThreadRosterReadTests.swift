@@ -45,4 +45,26 @@ import XCTest
             XCTAssertEqual(engine.threadsTotal, 0)
         }
     }
+
+    func testThreadTimingRejectsFutureAndOutOfRangeWithoutHidingSkew() async {
+        let engine = SirsiEngine()
+        func row(_ idle: String) -> String {
+            #"[{"idle_seconds":\#(idle),"stale":false,"thread":{"agent_id":"fixture","surface":"test","status":"active"}}]"#
+        }
+        for value in ["0", "5.25", "9223372036"] {
+            engine.applyThreadRead(read(row(value)))
+            XCTAssertTrue(engine.threadsHasSnapshot, "valid idle \(value)")
+            XCTAssertNil(engine.threadsReadMessage)
+        }
+        for value in ["-0.25", "1e100", "-1e100", "9223372038"] {
+            engine.applyThreadRead(read(row(value)))
+            XCTAssertFalse(engine.threadsHasSnapshot, "invalid idle \(value)")
+            XCTAssertTrue(engine.threadsReadError)
+            XCTAssertTrue(engine.threadsReadMessage?.contains("timing") == true)
+            XCTAssertEqual(engine.threadsTotal, 0)
+            XCTAssertTrue(engine.threadRoster.isEmpty)
+            let answer = await engine.askAboutThreads("status?")
+            XCTAssertTrue(answer.contains("unavailable"))
+        }
+    }
 }
