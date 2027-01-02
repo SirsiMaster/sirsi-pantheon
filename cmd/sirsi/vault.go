@@ -261,6 +261,12 @@ func runVaultIndex(_ *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("Code index built: %d files, %d chunks in %s\n", stats.FilesIndexed, stats.ChunksCreated, stats.Duration)
+	if stats.SkippedCount > len(stats.Skipped) {
+		fmt.Printf("Skipped %d sources; showing the first %d\n", stats.SkippedCount, len(stats.Skipped))
+	}
+	for _, path := range stats.Skipped {
+		fmt.Printf("Skipped source %q (symlink or over size limit); prior snapshot retained if present\n", path)
+	}
 	return nil
 }
 

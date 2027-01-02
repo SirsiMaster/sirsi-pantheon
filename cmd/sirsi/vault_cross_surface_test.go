@@ -64,6 +64,18 @@ func TestVaultMCPIndexCLIRefreshParity(t *testing.T) {
 	if got := call("code_search", map[string]interface{}{"query": "CrossOldMarker"}); strings.Contains(got, "0 results") {
 		t.Fatalf("old marker missing: %s", got)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), hangBound(20*time.Second))
+	missing := exec.CommandContext(ctx, testBinary, "vault", "index", filepath.Join(root, "absent"))
+	missing.Dir = root
+	missing.Env = sirsiTestEnv(root, filepath.Join(home, "router.db"), "HOME="+home)
+	if output, err := missing.CombinedOutput(); err == nil || !strings.Contains(string(output), "index:") {
+		cancel()
+		t.Fatalf("missing root did not fail clearly: %v %s", err, output)
+	}
+	cancel()
+	if got := call("code_search", map[string]interface{}{"query": "CrossOldMarker"}); strings.Contains(got, "0 results") {
+		t.Fatalf("missing-root CLI changed the index: %s", got)
+	}
 	write("CrossNewMarker")
 	run(nil, "vault", "index", root)
 	if got := call("code_search", map[string]interface{}{"query": "CrossOldMarker"}); !strings.Contains(got, "0 results") {
@@ -71,5 +83,14 @@ func TestVaultMCPIndexCLIRefreshParity(t *testing.T) {
 	}
 	if got := call("code_search", map[string]interface{}{"query": "CrossNewMarker"}); strings.Contains(got, "0 results") || !strings.Contains(got, "CrossNewMarker") {
 		t.Fatalf("new marker missing: %s", got)
+	}
+	if err := os.Symlink("main.go", filepath.Join(root, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("code_index", map[string]interface{}{"path": root}); !strings.Contains(got, "Skipped source") || !strings.Contains(got, "link.go") {
+		t.Fatalf("MCP did not report skipped link: %s", got)
+	}
+	if got := string(run(nil, "vault", "index", root)); !strings.Contains(got, "Skipped source") || !strings.Contains(got, "link.go") {
+		t.Fatalf("CLI did not report skipped link: %s", got)
 	}
 }

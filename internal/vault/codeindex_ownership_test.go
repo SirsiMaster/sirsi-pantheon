@@ -1,10 +1,16 @@
 package vault
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCodeIndexRootRefreshReplacesOnlyOwnedRows(t *testing.T) {
@@ -366,11 +372,206 @@ func TestCodeIndexSourceSymlinkDoesNotSilentlyDropSnapshot(t *testing.T) {
 	if err := os.Symlink("somewhere-else", path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ci.IndexDir(root); err == nil {
-		t.Fatal("source symlink silently accepted")
+	stats, err := ci.IndexDir(root)
+	if err != nil || len(stats.Skipped) != 1 {
+		t.Fatalf("source symlink not reported: %v %v", stats, err)
 	}
 	rows, err := ci.Search("PriorSymlinkMarker", 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("prior snapshot lost: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexPreservesExplicitFileInExcludedDirectory(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	vendor := filepath.Join(root, "vendor")
+	if err := os.Mkdir(vendor, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(vendor, "main.go")
+	source := []byte("package main\nfunc ExplicitVendorMarker() {}\n")
+	if err := os.WriteFile(path, source, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ci.IndexFile(path, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ci.Search("ExplicitVendorMarker", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("explicit excluded file lost: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexOversizeSourceRetainsAndReportsSnapshot(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	path := filepath.Join(root, "main.go")
+	if err := os.WriteFile(path, []byte("package main\nfunc BeforeOversizeMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", 500*1024+1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := ci.IndexDir(root)
+	if err != nil || len(stats.Skipped) != 1 {
+		t.Fatalf("oversize not reported: %v %v", stats, err)
+	}
+	rows, err := ci.Search("BeforeOversizeMarker", 10)
+	if err != nil || len(rows) != 1 || rows[0].Freshness != "indexed_snapshot_unverified" {
+		t.Fatalf("old snapshot lost or mislabeled: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexSkippedReportIsBounded(t *testing.T) {
+	var stats IndexStats
+	for i := 0; i < 105; i++ {
+		stats.recordSkipped(fmt.Sprintf("file-%d", i))
+	}
+	if stats.SkippedCount != 105 || len(stats.Skipped) != 100 {
+		t.Fatalf("unexpected skipped summary: %+v", stats)
+	}
+}
+
+func TestCodeIndexConcurrentWritersWaitForTransaction(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "index.db")
+	first, err := OpenCodeIndex(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := OpenCodeIndex(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	tx, err := first.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE code_ownership SET scope = scope WHERE rowid = -1`); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc ConcurrentMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := second.IndexDir(root); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("writer did not wait: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("writer did not finish")
+	}
+}
+
+func TestCodeIndexConcurrentProcessWaitsForTransaction(t *testing.T) {
+	if os.Getenv("SIRSI_INDEX_PROCESS_FIXTURE") == "child" && len(os.Args) == 2 && os.Args[1] == "-test.run=^TestCodeIndexConcurrentProcessWaitsForTransaction$" {
+		ci, err := OpenCodeIndex(os.Getenv("SIRSI_INDEX_FIXTURE_DB"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ci.Close()
+		fmt.Println("fixture-ready")
+		if _, err := bufio.NewReader(os.Stdin).ReadByte(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ci.IndexDir(os.Getenv("SIRSI_INDEX_FIXTURE_ROOT")); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	dir := t.TempDir()
+	db := filepath.Join(dir, "index.db")
+	root := filepath.Join(dir, "project")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc ProcessMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ci, err := OpenCodeIndex(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodeIndexConcurrentProcessWaitsForTransaction$")
+	cmd.Env = append(os.Environ(), "SIRSI_INDEX_PROCESS_FIXTURE=child", "SIRSI_INDEX_FIXTURE_DB="+db, "SIRSI_INDEX_FIXTURE_ROOT="+root)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil || ready != "fixture-ready\n" {
+		t.Fatalf("child readiness %q: %v", ready, err)
+	}
+	tx, err := ci.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE code_ownership SET scope = scope WHERE rowid = -1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		t.Fatalf("child did not wait: %v %s", err, stderr.String())
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("child failed: %v %s", err, stderr.String())
+		}
+	case <-ctx.Done():
+		t.Fatal("child timed out")
 	}
 }

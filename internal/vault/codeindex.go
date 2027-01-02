@@ -29,10 +29,19 @@ type CodeChunk struct {
 
 // IndexStats holds metrics about the indexing operation.
 type IndexStats struct {
-	FilesIndexed  int    `json:"filesIndexed"`
-	ChunksCreated int    `json:"chunksCreated"`
-	TotalTokens   int64  `json:"totalTokens"`
-	Duration      string `json:"duration"`
+	FilesIndexed  int      `json:"filesIndexed"`
+	ChunksCreated int      `json:"chunksCreated"`
+	TotalTokens   int64    `json:"totalTokens"`
+	Duration      string   `json:"duration"`
+	Skipped       []string `json:"skipped,omitempty"`
+	SkippedCount  int      `json:"skippedCount,omitempty"`
+}
+
+func (s *IndexStats) recordSkipped(path string) {
+	s.SkippedCount++
+	if len(s.Skipped) < 100 {
+		s.Skipped = append(s.Skipped, path)
+	}
 }
 
 // CodeIndex manages the FTS5-backed code search index.
@@ -56,6 +65,13 @@ func OpenCodeIndex(path string) (*CodeIndex, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open code index db: %w", err)
+	}
+	// PRAGMAs are per connection. Keep one connection per Store so the
+	// timeout is applied to all of its transactions.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("set busy timeout: %w", err)
 	}
 
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
@@ -173,16 +189,13 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 		return nil, fmt.Errorf("begin index: %w", err)
 	}
 	defer tx.Rollback()
+	// Acquire the writer lock before any reads, avoiding a stale WAL snapshot
+	// upgrade when another process is already indexing the same database.
+	if _, err := tx.Exec("UPDATE code_ownership SET scope = scope WHERE rowid = -1"); err != nil {
+		return nil, fmt.Errorf("acquire index writer: %w", err)
+	}
 	previous, err := ownedPathsUnderRoot(tx, absolute)
 	if err != nil {
-		return nil, err
-	}
-	if err := deleteScope(tx, scope); err != nil {
-		return nil, err
-	}
-	// A directory scan supersedes standalone file snapshots in that tree,
-	// including files removed since their standalone indexing.
-	if err := deleteStandaloneUnderRoot(tx, absolute); err != nil {
 		return nil, err
 	}
 	stats := &IndexStats{}
@@ -199,13 +212,18 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 		if !sourceExtensions[strings.ToLower(filepath.Ext(path))] {
 			return nil
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			stats.recordSkipped(path)
+			return nil
+		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("cannot index non-regular source %s; previous snapshot retained", path)
 		}
 		if info.Size() > 500*1024 {
+			stats.recordSkipped(path)
 			return nil
 		}
-		file, err := os.Open(path)
+		file, err := openCodeSource(path, info)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
@@ -276,38 +294,6 @@ func ownedPathsUnderRoot(tx *sql.Tx, root string) ([]string, error) {
 		return nil, err
 	}
 	return paths, nil
-}
-
-func deleteStandaloneUnderRoot(tx *sql.Tx, root string) error {
-	rows, err := tx.Query("SELECT DISTINCT scope FROM code_ownership WHERE substr(scope, 1, 5) = 'file:'")
-	if err != nil {
-		return fmt.Errorf("list standalone snapshots: %w", err)
-	}
-	var scopes []string
-	for rows.Next() {
-		var scope string
-		if err := rows.Scan(&scope); err != nil {
-			rows.Close()
-			return err
-		}
-		rel, err := filepath.Rel(root, strings.TrimPrefix(scope, "file:"))
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			scopes = append(scopes, scope)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, scope := range scopes {
-		if err := deleteScope(tx, scope); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func deleteOwnedFile(tx *sql.Tx, path string) error {
