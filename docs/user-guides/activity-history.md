@@ -11,6 +11,6 @@ session and warns that it may not persist. Do not repeat the underlying action
 just to create an Activity entry. Inspect the existing history and the action's
 own evidence first.
 
-This local file does not coordinate with older or other non-cooperating
-writers, and an interrupted write may have an unknown outcome. It is not a
+This local file does not coordinate concurrent writers, including older app
+versions, and an interrupted write may have an unknown outcome. It is not a
 substitute for Ma’at's durable receipts.
