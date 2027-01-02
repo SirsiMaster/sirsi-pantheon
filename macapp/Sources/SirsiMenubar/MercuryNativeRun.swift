@@ -69,7 +69,12 @@ private struct MercuryStartReply: Decodable { let state: String; let message: St
             uncertain = true; message = "The request outcome is unknown. Check Mercury before trying again."; return
         }
         switch reply.state {
-        case "accepted": message = "Mercury accepted the run; it may wait in the queue."
+        case "accepted":
+            guard let id = reply.job_id, !id.isEmpty, id.utf8.count <= 16,
+                  id.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else {
+                uncertain = true; message = "The request outcome is unknown. Check Mercury before trying again."; return
+            }
+            message = "Mercury accepted run \(id); it may wait in the queue."
         case "refused": message = "Mercury refused the run. Refresh the route and check its availability."
         case "invalid": message = "The route or Mercury configuration is invalid. Refresh and check it."
         default: uncertain = true; message = "The request outcome is unknown. Check Mercury before trying again."

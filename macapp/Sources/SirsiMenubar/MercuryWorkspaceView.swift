@@ -105,7 +105,7 @@ struct MercuryWorkspaceView: View {
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText)
                 Spacer()
-                Text("Read only: this page never changes your Macs")
+                Text("Starting a run can use resources on your Macs")
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText.opacity(0.75))
             }
