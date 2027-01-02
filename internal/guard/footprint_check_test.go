@@ -1,6 +1,12 @@
 package guard
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/platform"
+)
 
 // The 16 GB target machine must be exercisable from a 48 GB dev box, so the
 // thresholds are fractions of RAM rather than absolute bytes. This pins that a
@@ -48,27 +54,53 @@ func TestMemSizePrefersFootprint(t *testing.T) {
 	}
 }
 
-// The finding alarms on max(live, peak). The verb has to say which one, or the
-// sentence claims the present tense for a lifetime peak — "holds 41.5 GB" for a
-// process currently holding 15.5 GB, which is what the owner caught in the
-// standalone `sirsi ask` output before the V2 demo.
-func TestFootprintVerbNamesWhichMeasurement(t *testing.T) {
-	const gb = int64(1) << 30
-
-	// Live IS the worst: present tense is correct.
-	if got := footprintVerb(41*gb, 41*gb); got != "holds" {
-		t.Fatalf("live==worst must read as present tense, got %q", got)
+func TestProcessFootprintMeasuredAndUnavailable(t *testing.T) {
+	const gib = int64(1) << 30
+	cases := []struct {
+		name       string
+		ram        string
+		procs      []ProcessInfo
+		err        error
+		severity   DiagnosticSeverity
+		unverified bool
+		message    string
+		health     HealthStatus
+	}{
+		{"current high", "17179869184", []ProcessInfo{{PID: 1, Name: "live", Footprint: 9 * gib, PeakFootprint: 9 * gib}}, nil, SeverityCritical, false, "currently holds", HealthRed},
+		{"old peak only", "17179869184", []ProcessInfo{{PID: 1, Name: "old", Footprint: 2 * gib, PeakFootprint: 9 * gib}}, nil, SeverityWarn, false, "lifetime peak", HealthAmber},
+		{"current beats higher past peak", "17179869184", []ProcessInfo{{PID: 1, Name: "old", Footprint: gib, PeakFootprint: 12 * gib}, {PID: 2, Name: "live", Footprint: 9 * gib, PeakFootprint: 9 * gib}}, nil, SeverityCritical, false, "live (pid 2) currently holds", HealthRed},
+		{"small current", "17179869184", []ProcessInfo{{PID: 1, Name: "small", Footprint: gib, PeakFootprint: 2 * gib}}, nil, SeverityOK, false, "largest measured current", HealthGreen},
+		{"current warning", "17179869184", []ProcessInfo{{PID: 1, Name: "live", Footprint: 6 * gib, PeakFootprint: 6 * gib}}, nil, SeverityWarn, false, "currently holds", HealthAmber},
+		{"peak without current", "17179869184", []ProcessInfo{{PID: 1, Name: "old", PeakFootprint: 9 * gib}}, nil, SeverityWarn, true, "lifetime peak", HealthAmber},
+		{"small peak without current", "17179869184", []ProcessInfo{{PID: 1, Name: "old", PeakFootprint: gib}}, nil, SeverityWarn, true, "current process footprints unavailable", HealthAmber},
+		{"RAM unavailable", "-1", nil, nil, SeverityWarn, true, "RAM size unavailable", HealthAmber},
+		{"census failed", "17179869184", nil, errors.New("fixture failure"), SeverityWarn, true, "process list unavailable", HealthAmber},
+		{"empty census", "17179869184", nil, nil, SeverityWarn, true, "process list unavailable", HealthAmber},
+		{"footprints unavailable", "17179869184", []ProcessInfo{{PID: 1, Name: "unknown"}}, nil, SeverityWarn, true, "footprint unavailable", HealthAmber},
+		{"partial census", "17179869184", []ProcessInfo{{PID: 1, Name: "small", Footprint: gib}, {PID: 2, Name: "unknown"}}, nil, SeverityWarn, true, "largest measured current", HealthAmber},
+		{"current high despite missing", "17179869184", []ProcessInfo{{PID: 1, Name: "live", Footprint: 9 * gib}, {PID: 2, Name: "unknown"}}, nil, SeverityCritical, false, "currently holds", HealthRed},
 	}
-	// Peak exceeds live: the alarming number is historical.
-	if got := footprintVerb(15*gb, 41*gb); got != "peaked at" {
-		t.Fatalf("a peak above live must not be reported in the present tense, got %q", got)
-	}
-	// A process that has since exited entirely still peaked.
-	if got := footprintVerb(0, 41*gb); got != "peaked at" {
-		t.Fatalf("zero live with a real peak must read as a peak, got %q", got)
-	}
-	// Degenerate: nothing measured. Must not claim a peak.
-	if got := footprintVerb(0, 0); got != "holds" {
-		t.Fatalf("no measurement must not invent a peak claim, got %q", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &platform.Mock{CommandResults: map[string]string{"sysctl -n hw.memsize": tc.ram}}
+			var report DoctorReport
+			checkProcessFootprintWith(p, &report, func(platform.Platform) ([]ProcessInfo, error) { return tc.procs, tc.err })
+			if len(report.Findings) != 1 {
+				t.Fatalf("findings = %#v", report.Findings)
+			}
+			f := report.Findings[0]
+			if f.Severity != tc.severity || f.Unverified != tc.unverified || !strings.Contains(f.Message, tc.message) {
+				t.Fatalf("finding = %#v", f)
+			}
+			if strings.Contains(strings.ToLower(f.Message+f.Detail), "jetsam") {
+				t.Fatalf("unsupported claim: %#v", f)
+			}
+			if got := classifyHealth(report.Findings); got != tc.health {
+				t.Fatalf("health = %s, want %s", got, tc.health)
+			}
+			if f.Unverified && (remediationCommand(f) != "" || resolutionRoute(f) != ResolutionMaatReview) {
+				t.Fatalf("unverified remediation: %#v", f)
+			}
+		})
 	}
 }

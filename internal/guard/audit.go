@@ -324,6 +324,16 @@ func parseVMStatValue(line string) int64 {
 
 // getProcessListWith returns all running processes with memory info using the provided platform.
 func getProcessListWith(p platform.Platform) ([]ProcessInfo, error) {
+	return getProcessListWithBrokerMetrics(p, true)
+}
+
+// The footprint diagnostic needs physical process measurements, not a broker's
+// distinct MLX allocation metric. Other census consumers retain their behavior.
+func getPhysicalProcessListWith(p platform.Platform) ([]ProcessInfo, error) {
+	return getProcessListWithBrokerMetrics(p, false)
+}
+
+func getProcessListWithBrokerMetrics(p platform.Platform, useBrokerMetrics bool) ([]ProcessInfo, error) {
 	out, err := p.Command("ps", "-axo", "pid,rss,vsz,%cpu,user,comm")
 	if err != nil {
 		return nil, err
@@ -337,7 +347,10 @@ func getProcessListWith(p platform.Platform) ([]ProcessInfo, error) {
 	// (mlx_active_bytes from /health) for this PID ONLY. BrokerPID() is used
 	// rather than LoadBearingPIDs() so the worker PID (also load-bearing) does
 	// not receive the broker's /health numbers (Rule A35 — scope the check).
-	brokerPID := BrokerPID()
+	brokerPID := 0
+	if useBrokerMetrics {
+		brokerPID = BrokerPID()
+	}
 
 	for i, line := range lines {
 		if i == 0 { // Skip header
@@ -376,7 +389,9 @@ func getProcessListWith(p platform.Platform) ([]ProcessInfo, error) {
 		if pk, perr := vitals.PeakPhysFootprint(pid); perr == nil {
 			peak = int64(pk)
 		}
-		footprint, peak = applyBrokerTruth(brokerPID, pid, footprint, peak)
+		if useBrokerMetrics {
+			footprint, peak = applyBrokerTruth(brokerPID, pid, footprint, peak)
+		}
 
 		processes = append(processes, ProcessInfo{
 			PID:           pid,

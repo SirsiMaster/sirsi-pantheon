@@ -333,10 +333,8 @@ var liveCriticalChecks = map[string]bool{
 	"RAM Pressure":        true, // used RAM critically high → Jetsam kills imminent
 	"Disk Space":          true, // volume full → saves fail, system instability
 	"Memory Death Spiral": true, // swap exhausted + load runaway → the machine is dying NOW (94/100-during-spiral bug, 2026-07-16)
-	// A single process at half of RAM is act-now: the kernel Jetsams SOMETHING to
-	// survive it, and it does not get to pick a convenient victim. This machine
-	// OOM'd three times on 2026-07-27 while every check reported green, because
-	// they all sampled RSS and the offender was 39.9 GB compressed.
+	// A measured current footprint at half of RAM is a high-risk live finding.
+	// A lifetime peak alone is historical and must not force a red live state.
 	"Process Footprint": true,
 }
 
