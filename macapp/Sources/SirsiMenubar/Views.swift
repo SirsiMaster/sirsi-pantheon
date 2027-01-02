@@ -4043,7 +4043,7 @@ struct GhostsView: View {
                     Section { Text(r.summary).sirsiFont(.callout) } header: { Text("RESULT") }
                     if r.ghosts.isEmpty {
                         Section {
-                            Text("Nothing left behind — every uninstalled app cleaned up after itself.")
+                            Text("No leftovers were reported by this scan. Some locations may be unavailable.")
                                 .sirsiFont(.caption).foregroundStyle(.secondary)
                         }
                     } else {
@@ -4113,7 +4113,7 @@ struct GhostsView: View {
                     Text("recoverable").sirsiFont(.caption2).foregroundStyle(.tertiary)
                 }.padding(.horizontal, 14).padding(.vertical, 10)
                 if !cleanup.blocked && GhostReviewApproval.prepare(r) == nil {
-                    Text("This scan cannot be bound to a complete cleanup review. Refresh with a compatible Pantheon version.")
+                    Text("This scan cannot be bound to a complete cleanup review. Refresh with a compatible scanner or use a narrower --app preview in the CLI.")
                         .sirsiFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 14)
                 }
             }

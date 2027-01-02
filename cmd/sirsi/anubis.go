@@ -856,7 +856,8 @@ func runKaWith(ctx context.Context, scan func(context.Context, bool) ([]ka.Ghost
 		var snapshots map[string]ghostPathSnapshot
 		report.ReviewID, snapshots, err = ghostReview(ghosts, "", os.Lstat)
 		if err != nil {
-			return fmt.Errorf("ghost review unavailable: %w", err)
+			report.Warnings = append(report.Warnings, "A complete bounded cleanup review is unavailable. No cleanup can be authorized from this report; check permissions or narrow the scope.")
+			return enc.Encode(report)
 		}
 		for i := range report.Ghosts {
 			for j := range report.Ghosts[i].Residuals {

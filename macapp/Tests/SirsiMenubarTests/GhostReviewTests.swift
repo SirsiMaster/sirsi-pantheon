@@ -48,6 +48,15 @@ final class GhostReviewTests: XCTestCase {
         XCTAssertNil(ghostReviewChangedNotice(unknown), "an unknown child cannot be presented as a no-move refusal")
     }
 
+    @MainActor func testPartialResultDoesNotClaimNothingMoved() {
+        let receipt = CommandExecution(stdout: Data("{\"status\":\"error\",\"summary\":\"Moved 1 item\"}".utf8),
+                                       stderr: Data("ghost cleanup incomplete".utf8), exitCode: 1, childState: .exitConfirmed)
+        let notice = ghostCleanupNotice(receipt)
+        XCTAssertEqual(notice.kind, .failed)
+        XCTAssertFalse(notice.message.lowercased().contains("nothing"))
+        XCTAssertTrue(notice.message.contains("rescan"))
+    }
+
     func testFailedReadNeverRecoversOldReport() throws {
         let data = Data("{\"summary\":\"Synthetic\",\"ghost_count\":0,\"total_waste\":\"0 B\",\"ghosts\":[]}".utf8)
         XCTAssertNotNil(decodeGhostReport(.init(data: data, exitStatus: 0, timedOut: false, launchError: nil)))

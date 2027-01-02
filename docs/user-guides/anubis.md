@@ -99,7 +99,9 @@ To review and move ghost remnants, first run `sirsi ghosts clean` (optionally wi
 After checking the paths, run `sirsi ghosts clean --confirm --review-id ID`
 with the same `--app` argument, if used. A missing or changed review ID refuses
 cleanup. Pantheon's Leftover Apps screen carries its displayed review ID for you;
-if a fresh scan differs, it refuses the move and refreshes the list.
+if a fresh scan differs, it refuses the move and refreshes the list. A scan can
+remain readable without a review ID when a complete bounded review cannot be
+formed; cleanup remains unavailable until the issue is resolved.
 
 The review shows bounded folder descendants and compares their observed file
 identities and findings before any move, then checks each tree again before its

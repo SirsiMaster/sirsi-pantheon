@@ -370,3 +370,31 @@ func TestGhostReviewRejectsOverlappingResidualRoots(t *testing.T) {
 		t.Fatalf("overlap not refused: %v", err)
 	}
 }
+
+func TestGhostJSONPreservesUnreviewableFindingsWithoutAuthorization(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "disappeared")
+	ghosts := []ka.Ghost{{AppName: "Synthetic", BundleID: "com.synthetic", TotalSize: 3, TotalFiles: 1, Residuals: []ka.Residual{{Path: missing, Type: ka.ResidualCaches, SizeBytes: 3, FileCount: 1}}}}
+	oldJSON, oldSudo, oldOut := JsonOutput, anubisSudo, os.Stdout
+	defer func() { JsonOutput, anubisSudo, os.Stdout = oldJSON, oldSudo, oldOut }()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	JsonOutput, anubisSudo, os.Stdout = true, false, w
+	err = runKaWith(context.Background(), func(context.Context, bool) ([]ka.Ghost, error) { return ghosts, nil })
+	_ = w.Close()
+	os.Stdout = oldOut
+	data, readErr := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || readErr != nil {
+		t.Fatalf("scan err=%v read=%v", err, readErr)
+	}
+	var report ghostReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.ReviewID != "" || len(report.Warnings) != 1 || len(report.Ghosts) != 1 || report.Ghosts[0].Residuals[0].Path != missing {
+		t.Fatalf("unreviewable report: %+v", report)
+	}
+}
