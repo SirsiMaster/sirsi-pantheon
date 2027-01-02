@@ -283,6 +283,11 @@ func runVaultCodeSearch(_ *cobra.Command, args []string) error {
 		if c.Name != "" {
 			label = fmt.Sprintf("%s:%s (%s)", c.File, c.Name, c.Kind)
 		}
+		if c.Legacy {
+			label += " [legacy: origin and freshness unverified]"
+		} else {
+			label += " [indexed snapshot: freshness unverified]"
+		}
 		fmt.Printf("── %s [lines %d-%d] ──\n%s\n\n", label, c.StartLine, c.EndLine, c.Content)
 	}
 	return nil

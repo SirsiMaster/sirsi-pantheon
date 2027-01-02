@@ -1,0 +1,1 @@
+- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified.

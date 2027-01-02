@@ -3,6 +3,7 @@ package vault
 import (
 	"database/sql"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,8 @@ type CodeChunk struct {
 	Content   string  `json:"content"`
 	Tokens    int     `json:"tokens"`
 	Rank      float64 `json:"rank,omitempty"`
+	Legacy    bool    `json:"legacy,omitempty"`
+	Freshness string  `json:"freshness,omitempty"`
 }
 
 // IndexStats holds metrics about the indexing operation.
@@ -84,6 +87,18 @@ func initCodeSchema(db *sql.DB) error {
 			tokens INTEGER DEFAULT 0,
 			indexed_at TEXT DEFAULT (datetime('now'))
 		);
+		CREATE VIRTUAL TABLE IF NOT EXISTS code_fts_v2 USING fts5(
+			file, name, kind, content, tokenize = 'porter unicode61'
+		);
+		CREATE TABLE IF NOT EXISTS code_meta_v2 (
+			rowid INTEGER PRIMARY KEY, start_line INTEGER, end_line INTEGER,
+			tokens INTEGER DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS code_ownership (
+			rowid INTEGER PRIMARY KEY,
+			scope TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS code_ownership_scope ON code_ownership(scope);
 		CREATE TABLE IF NOT EXISTS code_files (
 			path TEXT PRIMARY KEY,
 			mod_time INTEGER,
@@ -131,114 +146,285 @@ var skipDirs = map[string]bool{
 	"target":       true,
 }
 
-// IndexDir walks a directory and indexes all recognized source files.
+// IndexDir atomically replaces the index for one canonical project root. Legacy
+// rows have no reliable root attribution and remain visible as unverified.
 func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 	start := time.Now()
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve index root: %w", err)
+	}
+	absolute, err = filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("resolve index root: %w", err)
+	}
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("stat index root: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("index root is not a directory: %s", absolute)
+	}
+	scope := "dir:" + absolute
+	tx, err := ci.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("begin index: %w", err)
+	}
+	defer tx.Rollback()
+	previous, err := ownedPathsUnderRoot(tx, absolute)
+	if err != nil {
+		return nil, err
+	}
+	if err := deleteScope(tx, scope); err != nil {
+		return nil, err
+	}
+	// A directory scan supersedes standalone file snapshots in that tree,
+	// including files removed since their standalone indexing.
+	if err := deleteStandaloneUnderRoot(tx, absolute); err != nil {
+		return nil, err
+	}
 	stats := &IndexStats{}
-
-	goChunker := &GoChunker{}
-	genericChunker := &GenericChunker{MaxChunkLines: 50, Overlap: 25}
-
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil // skip unreadable
+	err = filepath.Walk(absolute, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("walk %s: %w", path, walkErr)
 		}
 		if info.IsDir() {
-			if skipDirs[info.Name()] {
+			if path != absolute && skipDirs[info.Name()] {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-
-		ext := strings.ToLower(filepath.Ext(path))
-		if !sourceExtensions[ext] {
+		if !info.Mode().IsRegular() || !sourceExtensions[strings.ToLower(filepath.Ext(path))] || info.Size() > 500*1024 {
 			return nil
 		}
-
-		// Skip large files (>500KB).
-		if info.Size() > 500*1024 {
-			return nil
-		}
-
-		content, err := os.ReadFile(path)
+		file, err := os.Open(path)
 		if err != nil {
-			return nil
+			return fmt.Errorf("read %s: %w", path, err)
 		}
-
-		relPath, _ := filepath.Rel(root, path)
-		if relPath == "" {
-			relPath = path
+		content, readErr := io.ReadAll(io.LimitReader(file, 500*1024+1))
+		closeErr := file.Close()
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", path, readErr)
 		}
-
-		var chunker Chunker
-		if ext == ".go" {
-			chunker = goChunker
-		} else {
-			chunker = genericChunker
+		if closeErr != nil {
+			return fmt.Errorf("close %s: %w", path, closeErr)
 		}
-
-		chunks, err := chunker.Chunk(relPath, content)
+		if len(content) > 500*1024 {
+			return fmt.Errorf("file exceeded index limit while reading: %s", path)
+		}
+		chunks, err := chunkFile(path, content)
 		if err != nil {
-			return nil
+			return fmt.Errorf("chunk %s: %w", path, err)
 		}
-
+		if err := replaceOwnedFile(tx, scope, path, chunks); err != nil {
+			return err
+		}
 		for _, chunk := range chunks {
-			if err := ci.insertChunk(chunk); err != nil {
-				return nil // skip individual failures
-			}
 			stats.ChunksCreated++
+			stats.TotalTokens += int64(chunk.Tokens)
 		}
 		stats.FilesIndexed++
-
-		// Record file mod time for refresh.
-		_, _ = ci.db.Exec(
-			"INSERT OR REPLACE INTO code_files(path, mod_time) VALUES (?, ?)",
-			relPath, info.ModTime().Unix(),
-		)
-
 		return nil
 	})
-
+	if err != nil {
+		return nil, err
+	}
+	// A removed path can also belong to a nested indexed root. Its source no
+	// longer exists, so retaining any of its owned snapshots would be stale.
+	for _, path := range previous {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			if err := deleteOwnedFile(tx, path); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, fmt.Errorf("recheck indexed path %s: %w", path, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit index: %w", err)
+	}
 	stats.Duration = time.Since(start).String()
-	return stats, err
+	return stats, nil
 }
 
-func (ci *CodeIndex) insertChunk(chunk CodeChunk) error {
-	res, err := ci.db.Exec(
-		"INSERT INTO code_fts(file, name, kind, content) VALUES (?, ?, ?, ?)",
-		chunk.File, chunk.Name, chunk.Kind, chunk.Content,
-	)
+func ownedPathsUnderRoot(tx *sql.Tx, root string) ([]string, error) {
+	rows, err := tx.Query("SELECT DISTINCT f.file FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid")
+	if err != nil {
+		return nil, fmt.Errorf("list indexed paths: %w", err)
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			paths = append(paths, path)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return paths, nil
+}
+
+func deleteStandaloneUnderRoot(tx *sql.Tx, root string) error {
+	rows, err := tx.Query("SELECT DISTINCT scope FROM code_ownership WHERE substr(scope, 1, 5) = 'file:'")
+	if err != nil {
+		return fmt.Errorf("list standalone snapshots: %w", err)
+	}
+	var scopes []string
+	for rows.Next() {
+		var scope string
+		if err := rows.Scan(&scope); err != nil {
+			rows.Close()
+			return err
+		}
+		rel, err := filepath.Rel(root, strings.TrimPrefix(scope, "file:"))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			scopes = append(scopes, scope)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		if err := deleteScope(tx, scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteOwnedFile(tx *sql.Tx, path string) error {
+	for _, q := range []string{
+		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT f.rowid FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid WHERE f.file = ?)",
+		"DELETE FROM code_ownership WHERE rowid IN (SELECT rowid FROM code_fts_v2 WHERE file = ?)",
+		"DELETE FROM code_fts_v2 WHERE file = ?",
+	} {
+		if _, err := tx.Exec(q, path); err != nil {
+			return fmt.Errorf("replace indexed file: %w", err)
+		}
+	}
+	return nil
+}
+
+// Refreshing the same physical path also updates any overlapping project
+// membership; unrelated paths and their owners remain untouched.
+func replaceOwnedFile(tx *sql.Tx, preferred, path string, chunks []CodeChunk) error {
+	rows, err := tx.Query("SELECT DISTINCT o.scope FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid WHERE f.file = ?", path)
+	if err != nil {
+		return fmt.Errorf("read file ownership: %w", err)
+	}
+	scopes := map[string]bool{}
+	for rows.Next() {
+		var scope string
+		if err := rows.Scan(&scope); err != nil {
+			rows.Close()
+			return err
+		}
+		if strings.HasPrefix(scope, "dir:") {
+			scopes[scope] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if strings.HasPrefix(preferred, "dir:") || len(scopes) == 0 {
+		scopes[preferred] = true
+	}
+	if err := deleteOwnedFile(tx, path); err != nil {
+		return err
+	}
+	for scope := range scopes {
+		for _, chunk := range chunks {
+			if err := insertOwnedChunk(tx, scope, chunk); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func deleteScope(tx *sql.Tx, scope string) error {
+	for _, q := range []string{
+		"DELETE FROM code_fts_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE scope = ?)",
+		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE scope = ?)",
+		"DELETE FROM code_ownership WHERE scope = ?",
+	} {
+		if _, err := tx.Exec(q, scope); err != nil {
+			return fmt.Errorf("replace index scope: %w", err)
+		}
+	}
+	return nil
+}
+
+func insertOwnedChunk(tx *sql.Tx, scope string, chunk CodeChunk) error {
+	res, err := tx.Exec("INSERT INTO code_fts_v2(file, name, kind, content) VALUES (?, ?, ?, ?)", chunk.File, chunk.Name, chunk.Kind, chunk.Content)
 	if err != nil {
 		return fmt.Errorf("insert code chunk: %w", err)
 	}
-	rowid, _ := res.LastInsertId()
-
-	_, err = ci.db.Exec(
-		"INSERT INTO code_meta(rowid, start_line, end_line, tokens) VALUES (?, ?, ?, ?)",
-		rowid, chunk.StartLine, chunk.EndLine, chunk.Tokens,
-	)
-	return err
+	rowid, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("code chunk identity: %w", err)
+	}
+	if _, err = tx.Exec("INSERT INTO code_meta_v2(rowid, start_line, end_line, tokens) VALUES (?, ?, ?, ?)", rowid, chunk.StartLine, chunk.EndLine, chunk.Tokens); err != nil {
+		return fmt.Errorf("insert code metadata: %w", err)
+	}
+	if _, err = tx.Exec("INSERT INTO code_ownership(rowid, scope) VALUES (?, ?)", rowid, scope); err != nil {
+		return fmt.Errorf("insert code ownership: %w", err)
+	}
+	return nil
 }
 
-// IndexFile indexes a single file.
-func (ci *CodeIndex) IndexFile(path string, content []byte) error {
-	ext := strings.ToLower(filepath.Ext(path))
-	var chunker Chunker
-	if ext == ".go" {
+func chunkFile(path string, content []byte) ([]CodeChunk, error) {
+	var chunker Chunker = &GenericChunker{MaxChunkLines: 50, Overlap: 25}
+	if strings.EqualFold(filepath.Ext(path), ".go") {
 		chunker = &GoChunker{}
-	} else {
-		chunker = &GenericChunker{MaxChunkLines: 50, Overlap: 25}
 	}
+	return chunker.Chunk(path, content)
+}
 
-	chunks, err := chunker.Chunk(path, content)
+// IndexFile replaces the independently indexed file, without touching roots.
+func (ci *CodeIndex) IndexFile(path string, content []byte) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve file: %w", err)
+	}
+	// Resolve symlinked ancestors even for an as-yet nonexistent file.
+	if resolved, e := filepath.EvalSymlinks(absolute); e == nil {
+		absolute = resolved
+	} else if parent, e := filepath.EvalSymlinks(filepath.Dir(absolute)); e == nil {
+		absolute = filepath.Join(parent, filepath.Base(absolute))
+	}
+	chunks, err := chunkFile(absolute, content)
 	if err != nil {
 		return fmt.Errorf("chunk file %s: %w", path, err)
 	}
-
-	for _, chunk := range chunks {
-		if err := ci.insertChunk(chunk); err != nil {
-			return err
-		}
+	tx, err := ci.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin index: %w", err)
+	}
+	defer tx.Rollback()
+	scope := "file:" + absolute
+	if err := deleteScope(tx, scope); err != nil {
+		return err
+	}
+	if err := replaceOwnedFile(tx, scope, absolute, chunks); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit index: %w", err)
 	}
 	return nil
 }
@@ -250,15 +436,20 @@ func (ci *CodeIndex) Search(query string, limit int) ([]CodeChunk, error) {
 	}
 
 	rows, err := ci.db.Query(`
-		SELECT f.rowid, f.file, f.name, f.kind,
-			snippet(code_fts, 3, '»', '«', '…', 40) as snip,
-			m.start_line, m.end_line, m.tokens, rank
-		FROM code_fts f
-		JOIN code_meta m ON m.rowid = f.rowid
-		WHERE code_fts MATCH ?
-		ORDER BY rank
-		LIMIT ?
-	`, query, limit)
+        SELECT f.rowid, f.file, f.name, f.kind,
+            snippet(code_fts, 3, '»', '«', '…', 40),
+            m.start_line, m.end_line, m.tokens, rank, 1 AS legacy
+        FROM code_fts f JOIN code_meta m ON m.rowid = f.rowid
+        WHERE code_fts MATCH ?
+        UNION ALL
+        SELECT f.rowid, f.file, f.name, f.kind,
+            snippet(code_fts_v2, 3, '»', '«', '…', 40),
+            m.start_line, m.end_line, m.tokens, rank, 0 AS legacy
+        FROM code_fts_v2 f JOIN code_meta_v2 m ON m.rowid = f.rowid
+        JOIN code_ownership o ON o.rowid = f.rowid
+        WHERE code_fts_v2 MATCH ?
+        ORDER BY rank LIMIT ?
+    `, query, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("code search: %w", err)
 	}
@@ -267,29 +458,32 @@ func (ci *CodeIndex) Search(query string, limit int) ([]CodeChunk, error) {
 	var chunks []CodeChunk
 	for rows.Next() {
 		var c CodeChunk
-		if err := rows.Scan(&c.ID, &c.File, &c.Name, &c.Kind, &c.Content, &c.StartLine, &c.EndLine, &c.Tokens, &c.Rank); err != nil {
+		if err := rows.Scan(&c.ID, &c.File, &c.Name, &c.Kind, &c.Content, &c.StartLine, &c.EndLine, &c.Tokens, &c.Rank, &c.Legacy); err != nil {
 			return nil, fmt.Errorf("scan code chunk: %w", err)
+		}
+		c.Freshness = "indexed_snapshot_unverified"
+		if c.Legacy {
+			c.Freshness = "legacy_origin_unverified"
 		}
 		chunks = append(chunks, c)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read code search: %w", err)
+	}
 	return chunks, nil
 }
 
 // Refresh re-indexes files that have changed since last index.
 func (ci *CodeIndex) Refresh(root string) (*IndexStats, error) {
-	// Clear existing index and rebuild.
-	_, _ = ci.db.Exec("DELETE FROM code_fts")
-	_, _ = ci.db.Exec("DELETE FROM code_meta")
-	_, _ = ci.db.Exec("DELETE FROM code_files")
 	return ci.IndexDir(root)
 }
 
 // Stats returns code index statistics.
 func (ci *CodeIndex) Stats() (*IndexStats, error) {
 	var stats IndexStats
-	_ = ci.db.QueryRow("SELECT COUNT(DISTINCT file) FROM code_fts").Scan(&stats.FilesIndexed)
-	_ = ci.db.QueryRow("SELECT COUNT(*) FROM code_fts").Scan(&stats.ChunksCreated)
+	_ = ci.db.QueryRow("SELECT COUNT(DISTINCT file) FROM (SELECT file FROM code_fts UNION ALL SELECT file FROM code_fts_v2)").Scan(&stats.FilesIndexed)
+	_ = ci.db.QueryRow("SELECT (SELECT COUNT(*) FROM code_fts) + (SELECT COUNT(*) FROM code_fts_v2)").Scan(&stats.ChunksCreated)
 	return &stats, nil
 }
 

@@ -1,0 +1,289 @@
+package vault
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCodeIndexRootRefreshReplacesOnlyOwnedRows(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	a, b := t.TempDir(), t.TempDir()
+	write := func(root, name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc "+name+"() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(q string) []CodeChunk {
+		t.Helper()
+		rows, err := ci.Search(q, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	write(a, "AlphaOldMarker")
+	write(b, "BetaMarker")
+	if _, err := ci.IndexDir(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(b); err != nil {
+		t.Fatal(err)
+	}
+	if len(find("AlphaOldMarker")) != 1 || len(find("BetaMarker")) != 1 {
+		t.Fatal("initial rows missing")
+	}
+	ca, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if find("AlphaOldMarker")[0].File != filepath.Join(ca, "main.go") || find("BetaMarker")[0].File != filepath.Join(cb, "main.go") {
+		t.Fatal("project origins missing")
+	}
+	write(a, "AlphaNewMarker")
+	if _, err := ci.IndexDir(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(find("AlphaOldMarker")) != 0 || len(find("AlphaNewMarker")) != 1 || len(find("BetaMarker")) != 1 {
+		t.Fatal("refresh failed to replace only project A")
+	}
+	if err := os.Remove(filepath.Join(a, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(a); err != nil {
+		t.Fatal(err)
+	}
+	if len(find("AlphaNewMarker")) != 0 || len(find("BetaMarker")) != 1 {
+		t.Fatal("deleted file or other project mishandled")
+	}
+}
+
+func TestCodeIndexFailureRetainsOldSnapshotAndOtherRoots(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	a, b := t.TempDir(), t.TempDir()
+	write := func(dir, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc "+text+"() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(a, "OriginalMarker")
+	write(b, "OtherMarker")
+	if _, err = ci.IndexDir(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ci.IndexDir(b); err != nil {
+		t.Fatal(err)
+	}
+	write(a, "ReplacementMarker")
+	if _, err = ci.db.Exec(`CREATE TRIGGER reject_index BEFORE INSERT ON code_meta_v2 BEGIN SELECT RAISE(FAIL, 'fixture rejection'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ci.IndexDir(a); err == nil {
+		t.Fatal("expected database failure")
+	}
+	for _, q := range []string{"OriginalMarker", "OtherMarker"} {
+		rows, e := ci.Search(q, 20)
+		if e != nil || len(rows) != 1 {
+			t.Fatalf("%s lost: %v %v", q, rows, e)
+		}
+	}
+	rows, err := ci.Search("ReplacementMarker", 20)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("partial new rows: %v %v", rows, err)
+	}
+	if _, err = ci.IndexDir(filepath.Join(a, "missing")); err == nil {
+		t.Fatal("expected missing root error")
+	}
+}
+
+func TestCodeIndexLegacyAndSingleFileReplacement(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	res, err := ci.db.Exec(`INSERT INTO code_fts(file,name,kind,content) VALUES ('main.go','HistoricalMarker','function','HistoricalMarker')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ci.db.Exec(`INSERT INTO code_meta(rowid,start_line,end_line,tokens) VALUES (?,1,1,1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "main.go")
+	for _, name := range []string{"SingleOldMarker", "SingleNewMarker"} {
+		if err := ci.IndexFile(path, []byte("package main\nfunc "+name+"() {}\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, err := ci.Search("SingleOldMarker", 10)
+	if err != nil || len(old) != 0 {
+		t.Fatalf("old single-file result: %v %v", old, err)
+	}
+	current, err := ci.Search("SingleNewMarker", 10)
+	if err != nil || len(current) != 1 || current[0].Legacy {
+		t.Fatalf("current: %v %v", current, err)
+	}
+	legacy, err := ci.Search("HistoricalMarker", 10)
+	if err != nil || len(legacy) != 1 || !legacy[0].Legacy {
+		t.Fatalf("legacy: %v %v", legacy, err)
+	}
+	// A still-installed old binary may clear and rewrite its tables, reusing
+	// rowids. Its legacy changes must never alter v2 ownership or data.
+	if _, err = ci.db.Exec(`DELETE FROM code_fts; DELETE FROM code_meta; INSERT INTO code_fts(file,name,kind,content) VALUES ('other.go','OldClientMarker','function','OldClientMarker'); INSERT INTO code_meta(rowid,start_line,end_line,tokens) VALUES (1,1,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err = ci.Search("OldClientMarker", 10)
+	if err != nil || len(legacy) != 1 || !legacy[0].Legacy {
+		t.Fatalf("old client data mislabeled: %v %v", legacy, err)
+	}
+	current, err = ci.Search("SingleNewMarker", 10)
+	if err != nil || len(current) != 1 || current[0].Legacy {
+		t.Fatalf("old client affected current data: %v %v", current, err)
+	}
+}
+
+func TestCodeIndexUnreadableFilePreservesSnapshot(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	file := filepath.Join(root, "main.go")
+	if err := os.WriteFile(file, []byte("package main\nfunc ReadFailureMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(file, 0600)
+	if _, err := os.ReadFile(file); err == nil {
+		t.Skip("test user can read mode-000 fixture")
+	}
+	if _, err := ci.IndexDir(root); err == nil {
+		t.Fatal("unreadable source accepted")
+	}
+	rows, err := ci.Search("ReadFailureMarker", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("prior snapshot lost: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexFileAndDirectoryRefreshConverge(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	path := filepath.Join(root, "main.go")
+	if err := ci.IndexFile(path, []byte("package main\nfunc FileOldMarker() {}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("package main\nfunc DirNewMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ci.Search("FileOldMarker", 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("single-file stale after directory scan: %v %v", rows, err)
+	}
+	if err := ci.IndexFile(path, []byte("package main\nfunc FileNewMarker() {}\n")); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = ci.Search("DirNewMarker", 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("directory stale after single-file update: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexMissingAndInaccessibleRootsPreserveOtherData(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	source := filepath.Join(root, "main.go")
+	if err := os.WriteFile(source, []byte("package main\nfunc KeptRootMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(filepath.Join(root, "does-not-exist")); err == nil {
+		t.Fatal("missing root accepted")
+	}
+	if rows, err := ci.Search("KeptRootMarker", 10); err != nil || len(rows) != 1 {
+		t.Fatalf("missing root changed index: %v %v", rows, err)
+	}
+	if err := os.Chmod(root, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0700)
+	if _, err := os.ReadDir(root); err == nil {
+		t.Skip("test user can read mode-000 fixture root")
+	}
+	if _, err := ci.IndexDir(root); err == nil {
+		t.Fatal("inaccessible root accepted")
+	}
+	if rows, err := ci.Search("KeptRootMarker", 10); err != nil || len(rows) != 1 {
+		t.Fatalf("inaccessible root changed index: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexOverlappingRootsRemoveDeletedFile(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	parent := t.TempDir()
+	nested := filepath.Join(parent, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(nested, "main.go")
+	if err := os.WriteFile(file, []byte("package main\nfunc NestedGoneMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(nested); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(parent); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ci.Search("NestedGoneMarker", 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("deleted nested file retained: %v %v", rows, err)
+	}
+}

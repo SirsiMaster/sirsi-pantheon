@@ -1149,6 +1149,11 @@ func handleCodeSearch(args map[string]interface{}) (*ToolResult, error) {
 		if c.Name != "" {
 			label = fmt.Sprintf("%s:%s (%s)", c.File, c.Name, c.Kind)
 		}
+		if c.Legacy {
+			label += " [legacy: origin and freshness unverified]"
+		} else {
+			label += " [indexed snapshot: freshness unverified]"
+		}
 		sb.WriteString(fmt.Sprintf("── %s [lines %d-%d] ──\n", label, c.StartLine, c.EndLine))
 		sb.WriteString(c.Content)
 		sb.WriteString("\n\n")
