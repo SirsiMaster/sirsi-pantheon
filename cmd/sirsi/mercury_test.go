@@ -74,3 +74,20 @@ func TestMercuryCommandRejectsPositionals(t *testing.T) {
 		t.Fatal("positional argument refusal happened after a Mercury read")
 	}
 }
+
+func TestMercuryStartPassesExplicitRoute(t *testing.T) {
+	var got mercury.StartRequest
+	cmd := newMercuryStartCmd(func(_ context.Context, req mercury.StartRequest) mercury.StartResult {
+		got = req
+		return mercury.StartResult{State: "accepted", Message: "accepted", JobID: "run9"}
+	})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--from", "M1", "--to", "M5", "--cable", "en1", "--cable", "en2", "--seconds", "60", "--transport", "tcp"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got.From != "M1" || got.To != "M5" || got.Seconds != 60 || got.Transport != "tcp" || len(got.Cables) != 2 || got.Cables[1] != "en2" || !strings.Contains(out.String(), `"job_id":"run9"`) {
+		t.Fatalf("request %+v response %q", got, out.String())
+	}
+}

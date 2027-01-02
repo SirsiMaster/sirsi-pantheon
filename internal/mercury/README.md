@@ -5,7 +5,7 @@ native Mercury workspace. It consumes Mercury's
 versioned dashboard v1 snapshot and projects one `Read` DTO; consumers should
 render that DTO rather than sample or recompute producer metrics. Display-time
 expiry may only withhold a previously eligible value, never promote one or
-complete an aggregate. This package never starts, stops, or configures a run.
+complete an aggregate. The dashboard reader remains read-only. The separate `start` operation sends one explicitly requested, one-way cable run to the monitor; the monitor revalidates the route and may queue it. It never retries an uncertain result.
 
 Mercury v1.2 can report publisher-derived activity even when the run selector
 is not configured. That status is labelled separately from a conductor run:
@@ -59,3 +59,20 @@ while incomplete aggregates stay unknown. Native manual/periodic reads share
 one visibility-bound task, and the web cancels only its own fetch on navigation.
 This restored source still requires independent fixture/visual/installed
 qualification; compilation or a CLI read alone does not close original parity.
+
+Native Start offers current, reported paired routes from the validated dashboard.
+It sends the chosen sender interfaces through the existing private HTTP transport
+and asks for confirmation before one POST. An accepted response means queued or
+accepted, not that measurements started; a lost response is unknown and requires
+checking Mercury before trying again. Stop is not exposed by this control: the
+current fleet may include older forwarding monitors with unsafe Stop behavior.
+The initial control supports one-way Mercury/CPU runs over TCP or RDMA; round trips,
+multi-city routes, individual cable selection, and native Stop remain future work.
+The native in-flight/unknown guard is shared within one app process; it is not a
+durable cross-process idempotency mechanism. A user must check Mercury after an
+unknown result, including after an app restart, before starting another run.
+
+`sirsi mercury start` is a mutating control, not a diagnostic read. Each
+explicit invocation can queue a distinct run, including after an earlier 202.
+Callers must have authority for the requested measurement and must not invoke it
+as a probe or automatically repeat it after an uncertain response.
