@@ -439,7 +439,11 @@ func loadThreadRegistryStoreContextWithImport(ctx context.Context, routerRoot st
 		return nil, err
 	}
 	if importLegacy && len(records) == 0 {
-		if legacy, legacyErr := loadLegacyThreadRegistry(routerRoot); legacyErr == nil && len(legacy.Threads) > 0 {
+		legacy, legacyErr := loadLegacyThreadRegistry(routerRoot)
+		if legacyErr != nil {
+			return nil, fmt.Errorf("read legacy threads before import: %w", legacyErr)
+		}
+		if len(legacy.Threads) > 0 {
 			seed, seedErr := threadRecords(legacy)
 			if seedErr != nil {
 				return nil, seedErr

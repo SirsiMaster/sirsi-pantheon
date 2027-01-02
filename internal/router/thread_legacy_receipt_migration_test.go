@@ -190,3 +190,33 @@ func TestLegacySaveRejectsAmbiguousThreadKeys(t *testing.T) {
 		t.Fatalf("refusal changed original file: %v", err)
 	}
 }
+
+func TestLegacyImportRejectsAmbiguousRegistry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "1")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv("SIRSI_AGENT_ID", "fixture-lane")
+	root := t.TempDir()
+	original := []byte(`{"threads":{},"Threads":{"one":{"thread_id":"one"}}}`)
+	if err := os.WriteFile(filepath.Join(root, "threads.json"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "fixture.db")
+	t.Setenv("SIRSI_ROUTER_DB", db)
+	if _, err := LoadThreadRegistry(root); err == nil {
+		t.Fatal("ambiguous legacy file was silently skipped")
+	}
+	store, err := routerstore.OpenPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	rows, err := store.ListThreads()
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("ambiguous import changed store: %+v %v", rows, err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "threads.json"))
+	if err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("ambiguous import changed file: %v", err)
+	}
+}

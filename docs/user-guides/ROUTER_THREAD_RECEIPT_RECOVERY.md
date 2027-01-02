@@ -79,3 +79,6 @@ If replacing a known nested field could discard data unknown to this binary,
 the save refuses instead. Already-created malformed receipts without an
 observation are not silently repaired: their missing original fields cannot be
 reconstructed, and recovery reports the error for manual reconciliation.
+Ambiguous case variants of known thread keys are refused during rewrite, and
+an unreadable or ambiguous legacy registry is reported as an import error
+rather than silently treated as an empty store.
