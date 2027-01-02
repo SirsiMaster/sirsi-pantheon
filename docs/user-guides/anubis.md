@@ -58,6 +58,18 @@ sirsi clean                   # Dry-run by default — shows what would be clean
 sirsi clean --confirm         # Actually move artifacts to Trash
 ```
 
+For automation, `sirsi anubis clean --dry-run --only /path --json` returns a
+single JSON preview with the selected scan findings in `targets`, including
+their paths, severities and estimated sizes. An empty selection returns an
+empty array. A missing, unreadable, or malformed latest scan (including a
+missing or null `findings` array) returns a JSON error and a
+nonzero exit; run `sirsi scan` before retrying. A preview describes the saved
+scan and does not guarantee that the same files will be present later. JSON
+previews above 10,000 targets or 4 MiB for the complete JSON output return a
+nonzero error; use `--only` to request a smaller selection. Interactive
+`--confirm --json` is refused: review the preview first, then use
+`--confirm --yes --json` only after separately confirming the selection.
+
 Always runs in `--dry-run` mode unless you explicitly confirm. Safe by design.
 
 In the app, use the checkboxes to choose scan findings or Trash entries. Selecting an entry does not move or delete it: review and confirm the scoped operation separately. Changing a Trash browse page clears that page's selection.
