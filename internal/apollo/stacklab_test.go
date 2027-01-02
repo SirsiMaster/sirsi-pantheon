@@ -69,4 +69,7 @@ func TestReadStackLabStore(t *testing.T) {
 	if len(s.RecentCopies) != 1 || len(s.Engines) != 2 || s.Engines[1].Name != "Apple MLX 0.32.4" {
 		t.Fatalf("copies %+v engines %+v", s.RecentCopies, s.Engines)
 	}
+	if strings.Contains(strings.ToLower(s.Engines[0].Description), "same answer every time") {
+		t.Fatalf("engine description makes an unqualified repeatability claim: %q", s.Engines[0].Description)
+	}
 }

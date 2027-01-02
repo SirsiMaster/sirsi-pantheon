@@ -84,10 +84,10 @@ type OverviewMachine struct {
 // apolloModes are every Apollo mode, in display order. A Mac lists the ones
 // its installed models can run (modesByBackend).
 var apolloModes = []OverviewMode{
-	{ID: "plain", Name: "Plain", Detail: "Standard mode. Same answer every time."},
-	{ID: "flash", Name: "Flash", Detail: "Faster. Drafts ahead, and gives the same answer as Plain."},
-	{ID: "flash-max", Name: "Flash-Max", Detail: "Fastest; same answer every time, but not identical to Apple's MLX."},
-	{ID: "mlx-certified", Name: "MLX-certified", Detail: "Matches Apple's MLX output exactly, for checking results."},
+	{ID: "plain", Name: "Plain", Detail: "Standard decoding mode."},
+	{ID: "flash", Name: "Flash", Detail: "Draft-assisted decoding mode."},
+	{ID: "flash-max", Name: "Flash-Max", Detail: "Flash-Max decoding mode."},
+	{ID: "mlx-certified", Name: "MLX-certified", Detail: "Mode for checking results against Apple's MLX."},
 }
 
 // modesByBackend: Apollo's Gemma engine ("apollo") runs Plain and Flash; its

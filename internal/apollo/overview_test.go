@@ -66,6 +66,11 @@ func TestReadOverviewFromRouter(t *testing.T) {
 	var names []string
 	for _, m := range o.Modes {
 		names = append(names, m.Name)
+		for _, claim := range []string{"same answer", "every time", "matches apple's mlx output exactly", "identical to apple's mlx"} {
+			if strings.Contains(strings.ToLower(m.Detail), claim) {
+				t.Errorf("mode %s makes an unqualified output claim: %q", m.ID, m.Detail)
+			}
+		}
 	}
 	if strings.Join(names, ",") != "Plain,Flash,Flash-Max,MLX-certified" || !o.Modes[1].Default || o.Modes[0].Default ||
 		strings.Join(o.Modes[0].For, ",") != "Gemma,Qwen" || strings.Join(o.Modes[2].For, ",") != "Qwen" {

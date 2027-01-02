@@ -243,7 +243,7 @@ func readEngines() []StoreEngine {
 	for _, e := range engines.Data {
 		desc := "Comparison engine. Its answers can differ run to run."
 		if e.Exact {
-			desc = "Apollo's own engine. Same answer every time."
+			desc = "Apollo's own engine."
 		} else if e.Kind == "mlx-lm" {
 			desc = "Apple's MLX, the reference Apollo is checked against."
 		}
