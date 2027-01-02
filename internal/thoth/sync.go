@@ -17,8 +17,8 @@ type SyncOptions struct {
 	UpdateDate bool
 }
 
-// Sync performs the auto-sync of project memory (memory.yaml).
-// It discovers facts from the source code and updates the identity section.
+// Sync writes a derived statistics projection for an initialized project.
+// Authored memory.yaml is a presence guard and is not modified.
 func Sync(opts SyncOptions) error {
 	repoRoot := opts.RepoRoot
 	if repoRoot == "" {
