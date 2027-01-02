@@ -7,7 +7,7 @@ import XCTest
 
 final class MercuryParityTests: XCTestCase {
     private func runProjection(state: String = "partial", generatedAt: Double = 100, updated: Double? = nil,
-                               status: String = "Publisher sample freshness unverified") throws -> MercuryMonitorProjection {
+                               status: String = "Reported run status (state freshness unverified): Publisher sample freshness unverified") throws -> MercuryMonitorProjection {
         var run: [String: Any] = ["phase": "running"]
         if let updated { run["updated"] = updated }
         let raw: [String: Any] = [
@@ -28,7 +28,7 @@ final class MercuryParityTests: XCTestCase {
                        "Reported run status (state freshness unverified): Publisher sample freshness unverified")
         for updated in [nil, 1.0, 100.0, 103.0] as [Double?] {
             for reported in ["Leg 1 of 1 · M1 → M5", "Stopped · Leg 1 of 1"] {
-                let label = try runProjection(updated: updated, status: reported)
+                let label = try runProjection(updated: updated, status: "Reported run status (state freshness unverified): \(reported)")
                     .runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0)
                 XCTAssertEqual(label, "Reported run status (state freshness unverified): \(reported)")
             }

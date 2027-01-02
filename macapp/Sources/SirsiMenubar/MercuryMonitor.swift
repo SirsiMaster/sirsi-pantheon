@@ -171,7 +171,7 @@ struct MercuryMonitorProjection: Decodable {
     func runStatus(readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> String? {
         guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
               let status = headline?.run_status, !status.isEmpty else { return nil }
-        return "Reported run status (state freshness unverified): \(status)"
+        return status
     }
 
     // The Go reader already decided the aggregate. This only expires it as

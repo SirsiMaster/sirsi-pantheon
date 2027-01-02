@@ -12,8 +12,9 @@ is not configured. That status is labelled separately from a conductor run:
 the producer can derive it from older counters, so it does not establish fresh
 activity. Native displays run status from a fresh snapshot even when unrelated
 rate observations are partial; failed or expired reads withhold it. A fresh
-envelope does not prove the conductor's retained state is fresh, so its reported
-status is explicitly labelled as unverified regardless of `run.updated`.
+envelope does not prove the conductor's retained state is fresh, so the shared
+Go projection labels reported state as unverified regardless of `run.updated`
+and withholds projected status for an expired envelope in every consumer.
 
 Configuration comes from `SIRSI_MERCURY_DASHBOARD_URL`. If the variable is
 unset, `NewConfigured` uses the fixed local endpoint

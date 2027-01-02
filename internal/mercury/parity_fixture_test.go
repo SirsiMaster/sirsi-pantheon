@@ -35,7 +35,7 @@ func TestExportMixedFreshnessParityFixture(t *testing.T) {
 	if r.State != "partial" || r.Total != nil || r.Incoming != nil || r.Headline.Wire.Number != "—" {
 		t.Fatalf("incomplete aggregate promoted: %+v", r)
 	}
-	if r.Headline.RunStatus != "Publisher-reported activity · M5 → M5-Studio · sample freshness unverified" {
+	if r.Headline.RunStatus != "Reported run status (state freshness unverified): Publisher-reported activity · M5 → M5-Studio · sample freshness unverified" {
 		t.Fatalf("publisher status lost: %q", r.Headline.RunStatus)
 	}
 	var mixed *SceneCable
