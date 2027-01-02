@@ -42,6 +42,7 @@ final class MaatKnowledgeRenderingTests: XCTestCase {
         let withheld = try text(filter: .withheld, total: 0, withheld: 0)
         XCTAssertTrue(withheld.contains("withheld items."), withheld)
         XCTAssertTrue(withheld.contains("no withheld items"), withheld)
+        XCTAssertTrue(withheld.contains("search is unavailable while viewing withheld items"), withheld)
         XCTAssertFalse(withheld.contains("no local knowledge has been ingested"), withheld)
         let partial = try text(filter: .all, total: 0, withheld: 1, partial: true)
         XCTAssertTrue(partial.contains("partial"), partial)

@@ -2255,12 +2255,13 @@ struct MaatKnowledgeView: View {
     private let maximumLoadedKnowledgeItems = 100
     @ObservedObject var engine: SirsiEngine
     let showsBackBar: Bool
-    @State private var knowledge: MaatKnowledgeProjection?
+    @StateObject private var readStore: MaatKnowledgeReadStore
     @State private var query = ""
     @State private var showWithheld = false
-    @State private var loadedFilter: MaatKnowledgeFilter = .all
-    @State private var loading = true
-    @State private var loadError: String?
+    private var knowledge: MaatKnowledgeProjection? { readStore.knowledge }
+    private var loadedFilter: MaatKnowledgeFilter { readStore.filter }
+    private var loading: Bool { readStore.loading }
+    private var loadError: String? { readStore.error }
     @State private var confirmKnowledgeRefresh = false
     @State private var knowledgeRefreshInFlight = false
     @State private var knowledgeRefreshResult: String?
@@ -2273,9 +2274,9 @@ struct MaatKnowledgeView: View {
          initialFilter: MaatKnowledgeFilter = .all) {
         self.engine = engine
         self.showsBackBar = showsBackBar
-        _knowledge = State(initialValue: preloaded)
-        _loading = State(initialValue: preloaded == nil)
-        _loadedFilter = State(initialValue: initialFilter)
+        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter) { filter, cursor in
+            await Self.fetch(query: filter.query, cursor: cursor, withheld: filter.isWithheld)
+        })
         _query = State(initialValue: initialFilter.query)
         _showWithheld = State(initialValue: initialFilter.isWithheld)
     }
@@ -2418,18 +2419,22 @@ struct MaatKnowledgeView: View {
     }
 
     private var searchField: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
             TextField("Filter knowledge", text: $query)
                 .textFieldStyle(.plain)
                 .accessibilityLabel("Filter Ma'at knowledge")
+                .disabled(showWithheld)
+                .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
                 .onSubmit { Task { await load(query: query) } }
             Button { Task { await load(query: query) } } label: {
                 Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Search local knowledge")
+            .disabled(showWithheld)
             Button {
                 showWithheld.toggle()
                 query = ""
@@ -2452,6 +2457,13 @@ struct MaatKnowledgeView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+        .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
+            if showWithheld {
+                Text("Search is unavailable while viewing withheld items.")
+                    .sirsiFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private var knowledgeRefreshControl: some View {
@@ -2552,46 +2564,24 @@ struct MaatKnowledgeView: View {
     }
 
     @MainActor private func load(query requestedQuery: String? = nil) async {
-        loading = true
-        loadError = nil
         let filter = MaatKnowledgeFilter(query: requestedQuery ?? query, withheld: showWithheld)
-        let result = await Self.fetch(query: filter.query, withheld: filter.isWithheld)
-        if let result {
-            knowledge = result
-            loadedFilter = filter
-        } else {
-            loadError = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
-        }
-        loading = false
+        await readStore.load(filter)
     }
 
     @MainActor private func loadNext(_ cursor: String) async {
-        guard let knowledge else { return }
-        loading = true
-        loadError = nil
-        let result = await Self.fetch(query: loadedFilter.query, cursor: cursor, withheld: loadedFilter.isWithheld)
-        if let result {
-            let boundedItems = Array((knowledge.items + result.items).prefix(maximumLoadedKnowledgeItems))
-            self.knowledge = MaatKnowledgeProjection(
-                items: boundedItems, total: result.total, withheld: result.withheld,
-                coverage: result.coverage,
-                nextCursor: boundedItems.count < maximumLoadedKnowledgeItems ? result.nextCursor : nil,
-                state: result.state
-            )
-        } else {
-            loadError = "Ma'at could not continue this stable archive page. Restart the search and try again."
-        }
-        loading = false
+        await readStore.loadNext(cursor)
     }
 
     @MainActor private func refreshKnowledge() async {
         knowledgeRefreshInFlight = true
         knowledgeRefreshResult = nil
         knowledgeRefreshError = nil
+        let ticket = readStore.invalidatePending()
+        let filter = MaatKnowledgeFilter(query: query, withheld: showWithheld)
         let result = await SirsiEngine.runResult(args: ["maat", "knowledge", "refresh"])
         if let result, result.ok {
             knowledgeRefreshResult = result.summary
-            await load()
+            await readStore.reloadIfCurrent(ticket, filter: filter)
         } else {
             let detail = result?.errors.first ?? "No typed completion receipt was returned."
             knowledgeRefreshError = Self.refreshFailureMessage(
@@ -2606,10 +2596,12 @@ struct MaatKnowledgeView: View {
         knowledgeProjectionInFlight = true
         knowledgeProjectionReceipt = nil
         knowledgeProjectionError = nil
+        let ticket = readStore.invalidatePending()
+        let filter = MaatKnowledgeFilter(query: query, withheld: showWithheld)
         let result = await SirsiEngine.runResult(args: ["maat", "knowledge", "reconcile-projections"])
         if let result, let receipt = MaatKnowledgeProjectionReceipt(commandResult: result) {
             knowledgeProjectionReceipt = receipt
-            await load()
+            await readStore.reloadIfCurrent(ticket, filter: filter)
         } else {
             knowledgeProjectionError = "Ma'at could not confirm the Casebook projection receipt. Check current knowledge status before deciding whether to retry."
         }
@@ -2639,6 +2631,71 @@ struct MaatKnowledgeView: View {
     nonisolated static func decodeProjection(_ read: SirsiEngine.JSONCommandRead) -> MaatKnowledgeProjection? {
         guard read.exitStatus == 0, !read.timedOut, read.launchError == nil else { return nil }
         return try? JSONDecoder().decode(MaatKnowledgeProjection.self, from: read.data)
+    }
+}
+
+// The view and all asynchronous reads share one generation. A late completion
+// can neither replace a newer projection nor clear its loading/error state.
+@MainActor
+final class MaatKnowledgeReadStore: ObservableObject {
+    typealias Loader = (MaatKnowledgeFilter, String?) async -> MaatKnowledgeProjection?
+    @Published private(set) var knowledge: MaatKnowledgeProjection?
+    @Published private(set) var filter: MaatKnowledgeFilter
+    @Published private(set) var loading: Bool
+    @Published private(set) var error: String?
+    private let loader: Loader
+    private var generation: UInt64 = 0
+    private let maximumItems = 100
+
+    init(preloaded: MaatKnowledgeProjection? = nil, filter: MaatKnowledgeFilter = .all, loader: @escaping Loader) {
+        self.knowledge = preloaded
+        self.filter = filter
+        self.loading = preloaded == nil
+        self.loader = loader
+    }
+
+    @discardableResult func invalidatePending() -> UInt64 {
+        generation &+= 1
+        loading = false
+        return generation
+    }
+
+    func reloadIfCurrent(_ ticket: UInt64, filter: MaatKnowledgeFilter) async {
+        guard ticket == generation else { return }
+        await load(filter)
+    }
+
+    func load(_ requested: MaatKnowledgeFilter) async {
+        let ticket = invalidatePending()
+        loading = true
+        error = nil
+        let result = await loader(requested, nil)
+        guard ticket == generation else { return }
+        if let result {
+            knowledge = result
+            filter = requested
+        } else {
+            error = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
+        }
+        loading = false
+    }
+
+    func loadNext(_ cursor: String) async {
+        guard let previous = knowledge, previous.nextCursor == cursor else { return }
+        let requested = filter
+        let ticket = invalidatePending()
+        loading = true
+        error = nil
+        let result = await loader(requested, cursor)
+        guard ticket == generation else { return }
+        if let result {
+            let items = Array((previous.items + result.items).prefix(maximumItems))
+            knowledge = MaatKnowledgeProjection(items: items, total: result.total, withheld: result.withheld,
+                coverage: result.coverage, nextCursor: items.count < maximumItems ? result.nextCursor : nil, state: result.state)
+        } else {
+            error = "Ma'at could not continue this stable archive page. Restart the search and try again."
+        }
+        loading = false
     }
 }
 
