@@ -31,6 +31,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
 
+- Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
+
 ## [0.24.243] — 2027-01-01
 
 - Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.

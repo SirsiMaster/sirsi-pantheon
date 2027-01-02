@@ -16,6 +16,7 @@
 - Set the intended file modes explicitly in retirement-restore and private-peer permission test fixtures, including under umask 077.
 - Clarify that recovery depends on the action instead of claiming every Activity entry is reversible.
 - Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
+- Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
 
 ## 2027-01-01 — v0.24.243 release candidate
 
