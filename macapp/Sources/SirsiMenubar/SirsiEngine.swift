@@ -983,15 +983,28 @@ final class SirsiEngine: ObservableObject {
     @Published var threadRoster: [AgentHeartbeat] = []
     @Published var threadsLoading = false
     @Published var threadsTotal = 0   // total live threads across all agents
+    @Published var threadsReadError = false
+    @Published var threadsHasSnapshot = false
 
     // loadThreads reads the live CTR board (`sirsi thread list --json`) and rolls
     // it up per agent for the ambient roster. Read-only; never blocks the UI.
     func loadThreads() async {
+        guard !threadsLoading else { return }
         threadsLoading = true
         defer { threadsLoading = false }
-        let out = await Self.runJSON(args: ["thread", "list", "--json"])
-        guard let rows = try? JSONDecoder().decode([TWRow].self, from: out) else {
+        applyThreadRead(await Self.runJSONRead(args: ["thread", "list", "--json"]))
+    }
+
+    // A failed or incomplete read is not an empty roster. Clear both derived
+    // values together so no consumer can combine a stale count with no rows.
+    func applyThreadRead(_ read: JSONCommandRead) {
+        guard read.exitStatus == 0, !read.timedOut, read.launchError == nil,
+              !read.childExitUnknown,
+              let rows = try? JSONDecoder().decode([TWRow].self, from: read.data) else {
             threadRoster = []
+            threadsTotal = 0
+            threadsHasSnapshot = false
+            threadsReadError = true
             return
         }
         // Aggregate by agent. "live" = active & fresh; "stale" honors the CLI's
@@ -1022,6 +1035,8 @@ final class SirsiEngine: ObservableObject {
             return $0.freshestIdle < $1.freshestIdle
         }
         threadsTotal = roster.reduce(0) { $0 + $1.live }
+        threadsHasSnapshot = true
+        threadsReadError = false
     }
 
     // Blockers = CURRENT, fixable conditions only (feedback_surfaces_current_
@@ -2161,7 +2176,8 @@ final class SirsiEngine: ObservableObject {
 
         if let board = routerBoard {
             lines.append("Ra pending total: \(board.totalPending ?? 0)")
-            lines.append("Live thread count: \(board.liveThreadCount ?? threadsTotal)")
+            let liveThreads = board.liveThreadCount.map(String.init) ?? (threadsHasSnapshot ? String(threadsTotal) : "unavailable")
+            lines.append("Live thread count: \(liveThreads)")
             let pending = (board.pendingByAgent ?? [:])
                 .filter { !$0.value.isEmpty }
                 .sorted { $0.key < $1.key }
@@ -2217,7 +2233,8 @@ final class SirsiEngine: ObservableObject {
             "User: Cylton Collymore, founder/operator of Sirsi.",
         ]
         if let board = routerBoard {
-            lines.append("Live Ra pending total: \(board.totalPending ?? 0); live threads: \(board.liveThreadCount ?? threadsTotal).")
+            let liveThreads = board.liveThreadCount.map(String.init) ?? (threadsHasSnapshot ? String(threadsTotal) : "unavailable")
+            lines.append("Live Ra pending total: \(board.totalPending ?? 0); live threads: \(liveThreads).")
         }
         return lines.joined(separator: "\n")
     }
@@ -2346,6 +2363,9 @@ final class SirsiEngine: ObservableObject {
     // askAboutThreads answers an NL question about the live fabric using the
     // current roster as context — on-device, zero cloud tokens.
     func askAboutThreads(_ question: String) async -> String {
+        guard threadsHasSnapshot, !threadsReadError else {
+            return "Thread status is unavailable. Refresh the fabric before asking about it."
+        }
         let ctx = threadRoster.map { a in
             "\(a.agent): \(a.live) live, \(a.idle) idle, \(a.staleN) stale; freshest seen \(Int(a.freshestIdle))s ago; surfaces \(a.surfaces.joined(separator: "/"))"
         }.joined(separator: "\n")

@@ -540,6 +540,12 @@ struct CommandDeckView: View {
         if owner > 0 {
             return CommandDeckSignal(title: "Context", detail: "\(owner) owner decision\(owner == 1 ? "" : "s")", tint: .yellow)
         }
+        if engine.threadsReadError {
+            return CommandDeckSignal(title: "Context", detail: "Thread status unavailable", tint: .secondary)
+        }
+        if !engine.threadsHasSnapshot {
+            return CommandDeckSignal(title: "Context", detail: "Thread status not read", tint: .secondary)
+        }
         if engine.threadsTotal > 0 {
             return CommandDeckSignal(title: "Context", detail: "\(engine.threadsTotal) live threads", tint: .green)
         }
@@ -4885,10 +4891,15 @@ struct ThreadsView: View {
         VStack(spacing: 0) {
             BackBar(title: "Threads — Heartbeat")
             HStack(spacing: 6) {
-                Text("\(engine.threadsTotal)").sirsiFont(22, weight: .bold).foregroundStyle(.green)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("live thread\(engine.threadsTotal == 1 ? "" : "s")").sirsiFont(.caption).foregroundStyle(.primary)
-                    Text("\(engine.threadRoster.count) agent\(engine.threadRoster.count == 1 ? "" : "s") on the fabric").sirsiFont(.caption2).foregroundStyle(.secondary)
+                if engine.threadsHasSnapshot {
+                    Text("\(engine.threadsTotal)").sirsiFont(22, weight: .bold).foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("live thread\(engine.threadsTotal == 1 ? "" : "s")").sirsiFont(.caption).foregroundStyle(.primary)
+                        Text("\(engine.threadRoster.count) agent\(engine.threadRoster.count == 1 ? "" : "s") on the fabric").sirsiFont(.caption2).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text(engine.threadsReadError ? "Thread status unavailable" : "Checking thread status…")
+                        .sirsiFont(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
             }.padding(.horizontal, 16).padding(.vertical, 10)
@@ -4896,7 +4907,9 @@ struct ThreadsView: View {
             if engine.threadRoster.isEmpty {
                 VStack(spacing: 8) {
                     if engine.threadsLoading { ProgressView() }
-                    Text(engine.threadsLoading ? "Reading the fabric…" : "No live threads right now.")
+                    Text(engine.threadsLoading ? "Reading the fabric…" :
+                         engine.threadsReadError ? "Could not read threads. Try Refresh." :
+                         engine.threadsHasSnapshot ? "No live threads right now." : "Thread status has not been read yet.")
                         .sirsiFont(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
             } else {
@@ -4945,7 +4958,6 @@ struct ThreadsView: View {
                     Text(answer).sirsiFont(.caption).foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("answered on-device by Sirsi — no cloud").sirsiFont(.caption2).foregroundStyle(.tertiary)
                 }
             }.padding(.horizontal, 14).padding(.vertical, 8)
 
