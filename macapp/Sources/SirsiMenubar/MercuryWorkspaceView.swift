@@ -75,42 +75,32 @@ struct MercuryWorkspaceView: View {
             .padding(16)
             .background(PantheonTheme.sidebar)
 
-            if loading && lane == nil && machines == nil && links == nil {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("Reading Mercury…")
-                        .sirsiFont(.subheadline)
-                        .foregroundStyle(PantheonTheme.mutedText)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                MaybeScroll {
-                    VStack(alignment: .leading, spacing: 12) {
-                        MercuryLiveMachinesView(monitor: monitor)
-                        routesSection
-                        // Precise sources stay one click away, never in the headline.
-                        DisclosureGroup("Details: where these numbers come from") {
-                            VStack(alignment: .leading, spacing: 12) {
-                                truthNote
-                                TimelineView(.periodic(from: .now, by: 5)) { context in
-                                    laneSection(at: context.date)
-                                }
-                                machinesSection
-                                transportSection
-                                railSection
+            MaybeScroll {
+                VStack(alignment: .leading, spacing: 12) {
+                    MercuryLiveMachinesView(monitor: monitor)
+                    routesSection
+                    // Precise sources stay one click away, never in the headline.
+                    DisclosureGroup("Details: where these numbers come from") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            truthNote
+                            TimelineView(.periodic(from: .now, by: 5)) { context in
+                                laneSection(at: context.date)
                             }
-                            .padding(.top, 8)
+                            machinesSection
+                            transportSection
+                            railSection
                         }
-                        .sirsiFont(.subheadline, weight: .semibold)
-                        .tint(PantheonTheme.gold)
+                        .padding(.top, 8)
                     }
-                    .padding(16)
+                    .sirsiFont(.subheadline, weight: .semibold)
+                    .tint(PantheonTheme.gold)
                 }
+                .padding(16)
             }
 
             Divider().overlay(PantheonTheme.gold.opacity(0.18))
             HStack(spacing: 8) {
-                Text(refreshedAt.map { "Read \($0.formatted(date: .omitted, time: .shortened))" } ?? "No successful read yet")
+                Text(refreshedAt.map { "Details read \($0.formatted(date: .omitted, time: .shortened))" } ?? "Details not read yet")
                     .sirsiFont(.caption)
                     .foregroundStyle(PantheonTheme.mutedText)
                 Spacer()
@@ -124,13 +114,7 @@ struct MercuryWorkspaceView: View {
         .background(PantheonTheme.canvas)
         .task(id: MercuryRefreshIdentity(visible: engine.workspaceVisible, request: refreshRequest)) {
             guard !snapshotMode, engine.workspaceVisible else { return }
-            await refresh()
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) }
-                catch { return }
-                guard !Task.isCancelled else { return }
-                await monitor.refresh()
-            }
+            await mercuryRefreshWhileVisible(details: { await refresh() }, monitor: { await monitor.refresh() })
         }
         .navigationTitle("Mercury")
     }
@@ -522,12 +506,10 @@ struct MercuryWorkspaceView: View {
 
     @MainActor private func refresh() async {
         await refreshState.run(read: {
-            async let monitorRead: Void = monitor.refresh()
             async let laneRead = SirsiEngine.runJSONRead(args: laneArgs, timeoutSeconds: 8)
             async let machineRead = SirsiEngine.runJSONRead(args: machineArgs, timeoutSeconds: 8)
             async let transportRead = SirsiEngine.runJSONRead(args: transportArgs, timeoutSeconds: 8)
             let (laneResult, machineResult, transportResult) = await (laneRead, machineRead, transportRead)
-            _ = await monitorRead
             return (laneResult, machineResult, transportResult)
         }, publish: { results in
             let (laneResult, machineResult, transportResult) = results

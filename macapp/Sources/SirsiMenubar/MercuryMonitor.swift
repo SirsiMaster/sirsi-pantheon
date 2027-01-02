@@ -336,6 +336,9 @@ func mercuryCableStateLabel(_ state: String, current: Bool) -> String {
 
 // One plain-English sentence for the top of the Mercury page.
 func mercuryHealthSummary(_ projection: MercuryMonitorProjection?, readFailed: Bool, readCompletedAt: Double?, elapsed: Double?) -> (title: String, detail: String, healthy: Bool) {
+    if projection == nil && !readFailed {
+        return ("Reading Mercury…", "Waiting for the first snapshot.", false)
+    }
     guard !readFailed, let projection else {
         return ("Mercury is not answering",
                 "Pantheon could not read Mercury. Check the configured monitor and its service using the normal operator controls, then refresh.", false)
@@ -388,8 +391,6 @@ struct MercuryLiveMachinesView: View {
                 }
                 Text("Updates every 2 seconds while this page is open · \(projection.displayState(readSucceeded: monitor.error == nil, readCompletedAt: monitor.readCompletedAt, elapsed: elapsed).lowercased()) · \(projection.message)")
                     .sirsiFont(11).foregroundStyle(PantheonTheme.mutedText)
-            } else if monitor.error == nil {
-                Text("Reading Mercury…").sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
             }
           }
         }

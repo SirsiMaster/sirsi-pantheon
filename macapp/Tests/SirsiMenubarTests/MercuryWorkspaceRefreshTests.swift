@@ -1,7 +1,11 @@
 import XCTest
+import AppKit
+import SwiftUI
+import Vision
 @testable import SirsiMenubar
 
 @MainActor final class MercuryWorkspaceRefreshTests: XCTestCase {
+    private enum StopPolling: Error { case done }
     private struct Result: Equatable { let data: String; let error: String? }
     @MainActor private final class HeldRead {
         let entered: XCTestExpectation
@@ -83,5 +87,84 @@ import XCTest
         await owner.run(read: { Result(data: "fresh retry", error: nil) }, publish: { _ in publications += 1 })
         XCTAssertEqual(publications, 1)
         XCTAssertFalse(owner.loading)
+    }
+
+    func testLiveMonitorPublishesAndPollsWhileDetailsAreHeld() async {
+        let details = HeldRead(expectation(description: "diagnostics still pending"))
+        let polled = expectation(description: "second monitor snapshot")
+        let monitor = MercuryMonitor()
+        var reads = 0
+        var pauses = 0
+        var detailCompleted = false
+        let task = Task { @MainActor in
+            await mercuryRefreshWhileVisible(details: {
+                _ = await details.read()
+                detailCompleted = true
+            }, monitor: {
+                reads += 1
+                let message = "snapshot \(reads)"
+                await monitor.refresh {
+                    SirsiEngine.JSONCommandRead(data: Data("{\"state\":\"ok\",\"message\":\"\(message)\"}".utf8),
+                                                exitStatus: 0, timedOut: false, launchError: nil)
+                }
+                if reads == 2 { polled.fulfill() }
+            }, pause: {
+                pauses += 1
+                if pauses > 1 { throw StopPolling.done }
+            })
+        }
+        await fulfillment(of: [details.entered, polled], timeout: 2)
+        XCTAssertFalse(detailCompleted)
+        XCTAssertEqual(monitor.projection?.message, "snapshot 2")
+        XCTAssertNil(monitor.error)
+        details.release(Result(data: "details", error: nil))
+        await task.value
+        XCTAssertTrue(detailCompleted)
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testFirstSnapshotIsNotPresentedAsAReadFailure() {
+        let waiting = mercuryHealthSummary(nil, readFailed: false, readCompletedAt: nil, elapsed: nil)
+        XCTAssertEqual(waiting.title, "Reading Mercury…")
+        XCTAssertFalse(waiting.healthy)
+        let failure = mercuryHealthSummary(nil, readFailed: true, readCompletedAt: nil, elapsed: nil)
+        XCTAssertEqual(failure.title, "Mercury is not answering")
+    }
+
+    func testRenderedWorkspaceShowsSnapshotWhileDetailsAreLoading() throws {
+        _ = NSApplication.shared
+        let projection = try JSONDecoder().decode(MercuryMonitorProjection.self,
+            from: Data(#"{"state":"offline","message":"Fixture monitor offline"}"#.utf8))
+        let engine = SirsiEngine()
+        engine.workspaceVisible = false
+        let view = MercuryWorkspaceView(engine: engine, preloadedMonitor: projection)
+            .environmentObject(Nav())
+            .environment(\.snapshotMode, true)
+            .frame(width: 1000, height: 700)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
+        XCTAssertTrue(text.contains("fixture monitor offline"), "The snapshot status must be visible while supporting details are pending: \(text)")
+    }
+
+    func testCanceledVisibleLoopDoesNotPollAgain() async {
+        let details = HeldRead(expectation(description: "diagnostics pending"))
+        let paused = expectation(description: "poll sleeping")
+        var reads = 0
+        let task = Task { @MainActor in
+            await mercuryRefreshWhileVisible(details: { _ = await details.read() }, monitor: { reads += 1 }, pause: {
+                paused.fulfill()
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+            })
+        }
+        await fulfillment(of: [details.entered, paused], timeout: 2)
+        task.cancel()
+        details.release(Result(data: "done", error: nil))
+        await task.value
+        XCTAssertEqual(reads, 1)
     }
 }
