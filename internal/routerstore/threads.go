@@ -301,8 +301,64 @@ func validateRetirementReceipt(r ThreadRecord, before []byte) error {
 	var payload struct {
 		Receipt *ThreadRetirementReceipt `json:"retirement_receipt"`
 	}
-	if err := json.Unmarshal(r.Payload, &payload); err != nil || !bytes.Contains(r.Payload, []byte(`"retirement_receipt":`)) || payload.Receipt == nil || r.Status != "closed" || payload.Receipt.ID == "" || payload.Receipt.Data["thread_id"] != r.ThreadID || !bytes.Equal(payload.Receipt.Before, before) || !equalThreadSnapshot(payload.Receipt.Observed, r.Expected) {
+	var raw struct {
+		Receipt map[string]json.RawMessage `json:"retirement_receipt"`
+	}
+	if err := json.Unmarshal(r.Payload, &payload); err != nil || !bytes.Contains(r.Payload, []byte(`"retirement_receipt":`)) || payload.Receipt == nil || payload.Receipt.Acknowledged != nil || r.Status != "closed" || payload.Receipt.ID == "" || payload.Receipt.Data["thread_id"] != r.ThreadID || !bytes.Equal(payload.Receipt.Before, before) || !equalThreadSnapshot(payload.Receipt.Observed, r.Expected) {
 		return fmt.Errorf("%w: retirement receipt does not bind the observed row", ErrInvalidInput)
+	}
+	if json.Unmarshal(r.Payload, &raw) != nil {
+		return fmt.Errorf("%w: invalid retirement receipt", ErrInvalidInput)
+	}
+	for key := range raw.Receipt {
+		if strings.EqualFold(key, "acknowledged") {
+			return fmt.Errorf("%w: retirement cannot already be acknowledged", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+// A suspended sibling may retire only beside a structurally matching live
+// successor. The caller still supplies OS liveness; the service checks the
+// successor's current row under the same transaction, not a stale preflight.
+func (s *SQLiteStore) validateSuspendedSuccessor(tx *txHandle, r ThreadRecord, before []byte) error {
+	var desired struct {
+		Receipt *ThreadRetirementReceipt `json:"retirement_receipt"`
+	}
+	var prior struct {
+		Agent   string `json:"agent_id"`
+		Surface string `json:"surface"`
+		Machine string `json:"machine_id"`
+	}
+	if json.Unmarshal(r.Payload, &desired) != nil || desired.Receipt == nil || json.Unmarshal(before, &prior) != nil || prior.Agent != r.Agent || prior.Machine == "" {
+		return fmt.Errorf("%w: suspended retirement lacks a valid prior identity", ErrInvalidInput)
+	}
+	id := desired.Receipt.Data["superseded_by"]
+	if id == "" || id == r.ThreadID {
+		return fmt.Errorf("%w: suspended retirement needs a different successor", ErrInvalidInput)
+	}
+	lock := ""
+	if s.dialect().name == "postgres" {
+		lock = " FOR SHARE"
+	}
+	var agent, status, host string
+	var payload []byte
+	if err := tx.QueryRow(`SELECT agent,status,host,payload FROM threads WHERE thread_id=?`+lock, id).Scan(&agent, &status, &host, &payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: successor not found", ErrInvalidInput)
+		}
+		return fmt.Errorf("routerstore: read retirement successor: %w", err)
+	}
+	var successor struct {
+		ID      string `json:"thread_id"`
+		Agent   string `json:"agent_id"`
+		Status  string `json:"status"`
+		Surface string `json:"surface"`
+		Machine string `json:"machine_id"`
+		PID     int    `json:"pid"`
+	}
+	if json.Unmarshal(payload, &successor) != nil || successor.ID != id || agent != r.Agent || successor.Agent != agent || successor.Status != status || host != r.Host || successor.Surface != prior.Surface || successor.Machine != prior.Machine || successor.PID < 2 || (status != "active" && status != "idle" && status != "blocked" && status != "stale-heartbeat") {
+		return fmt.Errorf("%w: successor identity or state does not match", ErrInvalidInput)
 	}
 	return nil
 }
@@ -401,6 +457,14 @@ func (s *SQLiteStore) updateOwnedThreadCAS(r ThreadRecord) (bool, error) {
 	if r.RetireWithReceipt {
 		if err := validateRetirementReceipt(r, payload); err != nil {
 			return false, err
+		}
+		if status == "quarantined" {
+			return false, fmt.Errorf("%w: quarantined thread cannot be retired", ErrInvalidInput)
+		}
+		if status == "suspended" {
+			if err := s.validateSuspendedSuccessor(tx, r, payload); err != nil {
+				return false, err
+			}
 		}
 	}
 	if r.AcknowledgeReceipt {

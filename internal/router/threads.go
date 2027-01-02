@@ -2073,7 +2073,7 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		data, hasSalvage := straySalvage(t, anchor.ThreadID)
 		if hasSalvage || t.Status == ThreadStatusSuspended {
 			if !hasSalvage {
-				data = map[string]string{"thread_id": t.ThreadID}
+				data = map[string]string{"thread_id": t.ThreadID, "superseded_by": anchor.ThreadID}
 			}
 			before := reg.baseline[t.ThreadID].Payload
 			if before == nil {

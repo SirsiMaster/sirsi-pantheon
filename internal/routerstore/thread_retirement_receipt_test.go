@@ -375,3 +375,87 @@ func TestRetirementAcknowledgmentOldDecoderRefuses(t *testing.T) {
 		t.Fatal("conflicting retirement and acknowledgment accepted")
 	}
 }
+
+func TestRetirementReceiptRejectsPreAcknowledgment(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	old := ThreadRecord{ThreadID: "preack", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"preack"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	next := old
+	next.Status = "closed"
+	next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	next.UpdateOnlyAgent = old.Agent
+	next.Expected = SnapshotThread(old)
+	next.RetireWithReceipt = true
+	receipt := ThreadRetirementReceipt{ID: "op", Before: old.Payload, Observed: SnapshotThread(old), Data: map[string]string{"thread_id": old.ThreadID}, Acknowledged: &ThreadReceiptAcknowledgment{ReceiptID: "op", PriorPayloadSHA256: make([]byte, 32)}}
+	next.Payload, _ = json.Marshal(map[string]any{"thread_id": old.ThreadID, "retirement_receipt": receipt})
+	client := f.client("cloud-a")
+	defer client.Close()
+	if ok, err := client.UpsertThreadCAS(next); err == nil || ok {
+		t.Fatalf("preack accepted: %v %v", ok, err)
+	}
+	row, err := f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || row.Status != "active" || !bytes.Equal(row.Payload, old.Payload) {
+		t.Fatalf("preack changed row: %+v %v", row, err)
+	}
+}
+
+func TestRetirementReceiptParkedStateRequiresMatchingSuccessor(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, anchorAgent, anchorHost, anchorSurface, anchorMachine, anchorStatus string
+		anchorPID                                                                         int
+		want                                                                              bool
+	}{
+		{"matching", "suspended", "cloud-a", "cloud-host", "fixture-surface", "machine-a", "active", 42, true},
+		{"quarantined", "quarantined", "cloud-a", "cloud-host", "fixture-surface", "machine-a", "active", 42, false},
+		{"wrong-agent", "suspended", "other", "cloud-host", "fixture-surface", "machine-a", "active", 42, false},
+		{"wrong-host", "suspended", "cloud-a", "other-host", "fixture-surface", "machine-a", "active", 42, false},
+		{"wrong-surface", "suspended", "cloud-a", "cloud-host", "other-surface", "machine-a", "active", 42, false},
+		{"wrong-machine", "suspended", "cloud-a", "cloud-host", "fixture-surface", "machine-b", "active", 42, false},
+		{"parked-successor", "suspended", "cloud-a", "cloud-host", "fixture-surface", "machine-a", "suspended", 42, false},
+		{"pidless-successor", "suspended", "cloud-a", "cloud-host", "fixture-surface", "machine-a", "active", 0, false},
+		{"missing-successor", "suspended", "cloud-a", "cloud-host", "fixture-surface", "machine-a", "", 42, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newScopedFixture(t, []string{"cloud-a"})
+			body, _ := json.Marshal(map[string]any{"thread_id": "parked", "agent_id": "cloud-a", "surface": "fixture-surface", "machine_id": "machine-a"})
+			old := ThreadRecord{ThreadID: "parked", Agent: "cloud-a", Host: f.host, Status: tc.status, LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: body}
+			if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			anchorBody, _ := json.Marshal(map[string]any{"thread_id": "successor", "agent_id": tc.anchorAgent, "status": tc.anchorStatus, "surface": tc.anchorSurface, "machine_id": tc.anchorMachine, "pid": tc.anchorPID})
+			anchor := ThreadRecord{ThreadID: "successor", Agent: tc.anchorAgent, Host: tc.anchorHost, Status: tc.anchorStatus, LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: anchorBody}
+			if tc.anchorStatus != "" {
+				if ok, err := f.backend.UpsertThreadCAS(anchor); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			next := old
+			next.Status = "closed"
+			next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+			next.UpdateOnlyAgent = old.Agent
+			next.Expected = SnapshotThread(old)
+			next.RetireWithReceipt = true
+			receipt := ThreadRetirementReceipt{ID: "op", Before: old.Payload, Observed: SnapshotThread(old), Data: map[string]string{"thread_id": old.ThreadID, "superseded_by": "successor"}}
+			next.Payload, _ = json.Marshal(map[string]any{"thread_id": old.ThreadID, "retirement_receipt": receipt})
+			client := f.client("cloud-a")
+			defer client.Close()
+			applied, err := client.UpsertThreadCAS(next)
+			if tc.want {
+				if err != nil || !applied {
+					t.Fatalf("matching successor refused: %v %v", applied, err)
+				}
+			} else if err == nil || applied {
+				t.Fatalf("invalid successor accepted: %v %v", applied, err)
+			}
+			got, err := f.backend.GetThreadRecord(old.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.want && (got.Status != old.Status || !bytes.Equal(got.Payload, old.Payload)) {
+				t.Fatalf("refusal mutated row: %+v", got)
+			}
+		})
+	}
+}
