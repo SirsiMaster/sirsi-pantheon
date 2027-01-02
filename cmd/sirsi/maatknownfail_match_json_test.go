@@ -60,8 +60,16 @@ func TestKnownFailureMatchJSONAndText(t *testing.T) {
 func TestCheckedKnownFailureMatchesPropagatesCatalogFailure(t *testing.T) {
 	want := errors.New("catalog unavailable")
 	called := false
-	_, err := checkedKnownFailureMatches("text", func() (knownfail.Catalog, error) { return knownfail.Catalog{}, want }, func(string) []knownfail.Entry { called = true; return nil })
+	_, err := checkedKnownFailureMatches([]string{"text"}, func() (knownfail.Catalog, error) { return knownfail.Catalog{}, want }, func(string) []knownfail.Entry { called = true; return nil })
 	if !errors.Is(err, want) || called {
 		t.Fatalf("catalog failure lost: err=%v matcher called=%v", err, called)
+	}
+}
+
+func TestCheckedKnownFailureMatchesPreservesExactInput(t *testing.T) {
+	var got string
+	_, err := checkedKnownFailureMatches([]string{"first", "last"}, func() (knownfail.Catalog, error) { return knownfail.Catalog{}, nil }, func(text string) []knownfail.Entry { got = text; return nil })
+	if err != nil || got != "first last" {
+		t.Fatalf("unexpected matcher input %q: %v", got, err)
 	}
 }
