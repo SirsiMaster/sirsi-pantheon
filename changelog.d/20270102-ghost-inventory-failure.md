@@ -1,1 +1,1 @@
-- Refuse ghost detection and cleanup when the macOS installed-app inventory is incomplete or a scan is interrupted, instead of treating partial evidence as a completed scan.
+- Refuse ghost detection and cleanup after unreadable macOS app inventory, failed available Homebrew cask enumeration, or an interrupted scan; include deeply nested app bundles in the indexed directories.

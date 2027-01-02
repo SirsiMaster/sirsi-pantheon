@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -109,5 +110,53 @@ func TestScanCancellationDoesNotReturnPartialResult(t *testing.T) {
 	ghosts, err := s.Scan(ctx, false)
 	if !errors.Is(err, context.Canceled) || ghosts != nil {
 		t.Fatalf("canceled scan: ghosts=%v err=%v", ghosts, err)
+	}
+}
+
+func TestDarwinInventoryIncludesDeepInstalledApps(t *testing.T) {
+	root := t.TempDir()
+	apps := filepath.Join(root, "Applications")
+	deep := filepath.Join(apps, "one", "two", "three", "four", "Live.app")
+	if err := os.MkdirAll(deep, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := NewScanner()
+	s.Provider = &DarwinProvider{}
+	s.homeDir, s.appDirs, s.SkipBrew = root, []string{apps}, true
+	s.ReadBundleIDFn = func(_ context.Context, path string) (string, error) {
+		if path != deep {
+			t.Fatalf("unexpected app: %s", path)
+		}
+		return "com.example.live", nil
+	}
+	if err := s.Provider.BuildInstalledIndex(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.isInstalled("com.example.live", "com.example.live.plist") {
+		t.Fatal("deeply nested installed app was missed")
+	}
+}
+
+func TestDarwinInventoryRejectsFailedBrew(t *testing.T) {
+	s := NewScanner()
+	s.Provider = &DarwinProvider{}
+	s.homeDir, s.appDirs = t.TempDir(), nil
+	s.ExecCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "/usr/bin/false")
+	}
+	if err := s.Provider.BuildInstalledIndex(context.Background(), s); err == nil {
+		t.Fatal("failed cask enumeration must make inventory unavailable")
+	}
+}
+
+func TestDarwinInventoryAllowsAbsentBrewExecutable(t *testing.T) {
+	s := NewScanner()
+	s.Provider = &DarwinProvider{}
+	s.homeDir, s.appDirs = t.TempDir(), nil
+	s.ExecCommand = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "pantheon-fixture-brew-does-not-exist")
+	}
+	if err := s.Provider.BuildInstalledIndex(context.Background(), s); err != nil {
+		t.Fatalf("absent optional brew executable: %v", err)
 	}
 }

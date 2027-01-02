@@ -57,58 +57,68 @@ func (d *DarwinProvider) BuildInstalledIndex(ctx context.Context, s *Scanner) er
 				continue
 			}
 		}
-		if err := d.indexAppsIn(ctx, s, dir, 3); err != nil {
+		if err := d.indexAppsIn(ctx, s, dir); err != nil {
 			return fmt.Errorf("index installed applications: %w", err)
 		}
 	}
 
 	if !s.SkipBrew {
-		s.indexHomebrewCasks(ctx)
+		if _, err := s.indexHomebrewCasks(ctx); err != nil {
+			return fmt.Errorf("index Homebrew casks: %w", err)
+		}
 	}
 
 	return nil
 }
 
-// indexAppsIn recursively indexes .app bundles under dir, up to maxDepth levels
-// deep. Records every .app it finds AND descends into non-.app subdirectories
+// indexAppsIn indexes .app bundles under dir and descends into non-.app directories
 // — /Applications routinely contains both direct .app entries (Microsoft Word.app)
 // AND subfolders that hold apps (WhatsApp.localized/, Adobe Acrobat DC/,
 // Utilities/Adobe Sync/CoreSync/), and we want BOTH. Never descends into a
 // .app bundle's internal directories.
-func (d *DarwinProvider) indexAppsIn(ctx context.Context, s *Scanner, dir string, maxDepth int) error {
-	if maxDepth <= 0 {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	entries, err := s.DirReader(dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
+func (d *DarwinProvider) indexAppsIn(ctx context.Context, s *Scanner, dir string) error {
+	const maxDirectories = 100000
+	pending := []string{dir}
+	visited := 0
+	for len(pending) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		name := entry.Name()
-		if strings.HasSuffix(name, ".app") {
-			appPath := filepath.Join(dir, name)
-			appName := strings.TrimSuffix(name, ".app")
-			s.installedNames[strings.ToLower(appName)] = true
-			bundleID, err := s.ReadBundleIDFn(ctx, appPath)
-			if err != nil {
-				return fmt.Errorf("read app identity: %w", err)
-			}
-			if bundleID == "" {
-				return fmt.Errorf("read app identity: empty bundle identifier")
-			}
-			s.installedApps[bundleID] = true
-			s.knownBundleIDs[bundleID] = appName
-			continue // do not descend into the .app
+		visited++
+		if visited > maxDirectories {
+			return fmt.Errorf("application inventory exceeds directory limit")
 		}
-		if entry.IsDir() {
-			if err := d.indexAppsIn(ctx, s, filepath.Join(dir, name), maxDepth-1); err != nil {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		entries, err := s.DirReader(current)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
 				return err
+			}
+			name := entry.Name()
+			if strings.HasSuffix(name, ".app") {
+				appPath := filepath.Join(current, name)
+				appName := strings.TrimSuffix(name, ".app")
+				s.installedNames[strings.ToLower(appName)] = true
+				bundleID, err := s.ReadBundleIDFn(ctx, appPath)
+				if err != nil {
+					return fmt.Errorf("read app identity: %w", err)
+				}
+				if bundleID == "" {
+					return fmt.Errorf("read app identity: empty bundle identifier")
+				}
+				s.installedApps[bundleID] = true
+				s.knownBundleIDs[bundleID] = appName
+				continue // do not descend into the .app
+			}
+			if entry.IsDir() {
+				if len(pending) >= maxDirectories {
+					return fmt.Errorf("application inventory exceeds directory limit")
+				}
+				pending = append(pending, filepath.Join(current, name))
 			}
 		}
 	}
