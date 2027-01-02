@@ -68,7 +68,7 @@ func TestProcessFootprintMeasuredAndUnavailable(t *testing.T) {
 		health     HealthStatus
 	}{
 		{"current high", "17179869184", []ProcessInfo{{PID: 1, Name: "live", Footprint: 9 * gib, PeakFootprint: 9 * gib}}, nil, SeverityCritical, false, "currently holds", HealthRed},
-		{"old peak only", "17179869184", []ProcessInfo{{PID: 1, Name: "old", Footprint: 2 * gib, PeakFootprint: 9 * gib}}, nil, SeverityWarn, false, "lifetime peak", HealthAmber},
+		{"old peak only", "17179869184", []ProcessInfo{{PID: 1, Name: "old", Footprint: 2 * gib, PeakFootprint: 9 * gib}}, nil, SeverityInfo, false, "lifetime peak", HealthGreen},
 		{"current beats higher past peak", "17179869184", []ProcessInfo{{PID: 1, Name: "old", Footprint: gib, PeakFootprint: 12 * gib}, {PID: 2, Name: "live", Footprint: 9 * gib, PeakFootprint: 9 * gib}}, nil, SeverityCritical, false, "live (pid 2) currently holds", HealthRed},
 		{"small current", "17179869184", []ProcessInfo{{PID: 1, Name: "small", Footprint: gib, PeakFootprint: 2 * gib}}, nil, SeverityOK, false, "largest measured current", HealthGreen},
 		{"current warning", "17179869184", []ProcessInfo{{PID: 1, Name: "live", Footprint: 6 * gib, PeakFootprint: 6 * gib}}, nil, SeverityWarn, false, "currently holds", HealthAmber},
@@ -163,6 +163,9 @@ func TestFootprintPastPeakAndHealthyHaveNoRelief(t *testing.T) {
 			}
 			if decoded.Historical != tc.historical || remediationCommand(decoded) != tc.want {
 				t.Fatalf("round-trip finding = %#v, remediation = %q", decoded, remediationCommand(decoded))
+			}
+			if tc.historical && (classifyHealth([]DiagnosticFinding{decoded}) != HealthGreen || calculateScore([]DiagnosticFinding{decoded}) != 100 || resolutionRoute(decoded) != ResolutionInfo) {
+				t.Fatalf("past-only peak affected current health or route: %#v", decoded)
 			}
 		})
 	}
