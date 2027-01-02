@@ -79,10 +79,17 @@ func quarantineExitStatus(home: String) -> Int32? {
 }
 
 // Any command this app started and has not reaped, whoever started it.
-func hasChildProcess() -> Bool {
+func hasChildProcess(list: (pid_t, UnsafeMutableRawPointer?, Int32) -> Int32 = proc_listchildpids) -> Bool {
     var pids = [pid_t](repeating: 0, count: 64)
-    _ = proc_listchildpids(getpid(), &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-    return pids.contains { $0 != 0 }
+    // libproc can return zero for either no children or an error. Clear errno
+    // immediately before the call and keep unknown outcomes busy.
+    let (count, code) = pids.withUnsafeMutableBytes { buffer in
+        let pid = getpid()
+        errno = 0
+        let count = list(pid, buffer.baseAddress, Int32(buffer.count))
+        return (count, errno)
+    }
+    return count != 0 || code != 0 || pids.contains { $0 != 0 }
 }
 
 // SwiftUI text inputs are NSTextField/NSTextView underneath, and keep their

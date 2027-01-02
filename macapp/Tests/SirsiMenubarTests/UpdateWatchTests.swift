@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import XCTest
 @testable import SirsiMenubar
@@ -108,6 +109,40 @@ final class UpdateWatchTests: XCTestCase {
         try child.run()
         defer { child.terminate(); child.waitUntilExit() }
         XCTAssertTrue(hasChildProcess())
+    }
+
+    func testChildInspectionTreatsErrorsAsBusy() {
+        errno = EIO
+        XCTAssertFalse(hasChildProcess { _, _, _ in
+            XCTAssertEqual(errno, 0, "stale errno was not cleared")
+            return 0
+        })
+        XCTAssertTrue(hasChildProcess { _, _, _ in errno = EFAULT; return 0 })
+        XCTAssertTrue(hasChildProcess { _, _, _ in errno = EINTR; return -1 })
+        XCTAssertTrue(hasChildProcess { _, _, _ in return 1 })
+        XCTAssertTrue(hasChildProcess { _, buffer, _ in
+            buffer!.assumingMemoryBound(to: pid_t.self).pointee = 123
+            return 0
+        }, "a populated buffer must stay busy even with a zero count")
+        XCTAssertFalse(hasChildProcess { _, _, _ in return 0 }, "a later successful empty check should recover")
+    }
+
+    @MainActor func testUnknownChildInspectionBlocksSelfRestart() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("updater-child-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let flag = root.appendingPathComponent("quiet")
+        var exited = false
+        SelfRestart.perform(label: "ai.sirsi.pantheon", flag: flag, idle: {
+            !hasChildProcess { _, _, _ in errno = EFAULT; return 0 }
+        }, exit: { _ in exited = true })
+        XCTAssertFalse(exited)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flag.path))
+        SelfRestart.perform(label: "ai.sirsi.pantheon", flag: flag, idle: {
+            !hasChildProcess { _, _, _ in return 0 }
+        }, exit: { _ in exited = true })
+        XCTAssertTrue(exited, "a later clean check should allow the restart")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flag.path))
     }
 
     // The check relies on SwiftUI using native text views underneath.
