@@ -2387,7 +2387,7 @@ struct MaatKnowledgeView: View {
                     }
                     knowledgeRefreshControl
                     searchField
-                    knowledgeList(knowledge.items)
+                    knowledgeList(knowledge)
                     if let cursor = knowledge.nextCursor {
                         Button("Load next stable page") { Task { await loadNext(cursor) } }
                             .buttonStyle(.bordered)
@@ -2495,12 +2495,13 @@ struct MaatKnowledgeView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
     }
 
-    @ViewBuilder private func knowledgeList(_ items: [MaatKnowledgeItem]) -> some View {
+    @ViewBuilder private func knowledgeList(_ knowledge: MaatKnowledgeProjection) -> some View {
+        let items = knowledge.items
         if items.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text(loadedFilter.emptyTitle)
+                Text(knowledge.total > 0 ? "No items on this page" : loadedFilter.emptyTitle)
                     .sirsiFont(.headline)
-                Text(loadedFilter.emptyDetail)
+                Text(knowledge.total > 0 ? "Check source coverage or restart the search." : loadedFilter.emptyDetail)
                     .sirsiFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

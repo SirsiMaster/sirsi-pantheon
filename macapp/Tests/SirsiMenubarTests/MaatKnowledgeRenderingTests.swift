@@ -37,6 +37,8 @@ final class MaatKnowledgeRenderingTests: XCTestCase {
         XCTAssertFalse(filtered.contains("no local knowledge has been ingested"), filtered)
         let all = try text(filter: .all, total: 1969, withheld: 0)
         XCTAssertTrue(all.contains("1969 searchable retained items"), all)
+        XCTAssertTrue(all.contains("no items on this page"), all)
+        XCTAssertFalse(all.contains("no searchable knowledge available"), all)
         let withheld = try text(filter: .withheld, total: 0, withheld: 0)
         XCTAssertTrue(withheld.contains("withheld items."), withheld)
         XCTAssertTrue(withheld.contains("no withheld items"), withheld)
