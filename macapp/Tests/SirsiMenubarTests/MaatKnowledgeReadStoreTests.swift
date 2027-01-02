@@ -36,6 +36,7 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         await store.load(.search("new"))
         XCTAssertEqual(store.knowledge?.items.map(\.id), ["old"])
         XCTAssertEqual(store.filter, .all)
+        XCTAssertEqual(store.desiredFilter, .all)
         XCTAssertNotNil(store.error)
         XCTAssertFalse(store.loading)
     }
@@ -80,31 +81,59 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
-    func testSearchSupersedesARefreshAwaitingCompletion() async {
+    private func checkCommitReloadsLatestSearch(_ operation: String) async {
         let loader = Loader()
         let searchStarted = expectation(description: "new search started")
+        let reloadStarted = expectation(description: "post-commit reload started")
         loader.started = ["new|first": searchStarted]
         let store = MaatKnowledgeReadStore(preloaded: page("old"), loader: loader.fetch)
-        let refreshStarted = expectation(description: "refresh started")
-        var finishRefresh: CheckedContinuation<Void, Never>?
-        let refresh = Task {
-            let ticket = store.invalidatePending()
+        let operationStarted = expectation(description: "\(operation) started")
+        var finishOperation: CheckedContinuation<Void, Never>?
+        let mutation = Task {
+            store.invalidatePending()
             await withCheckedContinuation { continuation in
-                finishRefresh = continuation
-                refreshStarted.fulfill()
+                finishOperation = continuation
+                operationStarted.fulfill()
             }
-            await store.reloadIfCurrent(ticket, filter: .all)
+            await store.reloadLatest()
         }
-        await fulfillment(of: [refreshStarted], timeout: 5)
+        await fulfillment(of: [operationStarted], timeout: 5)
         let search = Task { await store.load(.search("new")) }
         await fulfillment(of: [searchStarted], timeout: 5)
-        loader.resolve("new|first", page("new"))
+        loader.resolve("new|first", page("before-commit"))
         await search.value
-        finishRefresh?.resume()
-        await refresh.value
-        XCTAssertEqual(loader.calls, ["new|first"])
-        XCTAssertEqual(store.knowledge?.items.map(\.id), ["new"])
+        loader.started["new|first"] = reloadStarted
+        finishOperation?.resume()
+        await fulfillment(of: [reloadStarted], timeout: 5)
+        loader.resolve("new|first", page("after-commit"))
+        await mutation.value
+        XCTAssertEqual(loader.calls, ["new|first", "new|first"])
+        XCTAssertEqual(store.knowledge?.items.map(\.id), ["after-commit"])
         XCTAssertEqual(store.filter, .search("new"))
+    }
+
+    func testRefreshCompletionReloadsTheLatestSearch() async {
+        await checkCommitReloadsLatestSearch("refresh")
+    }
+
+    func testReconciliationCompletionReloadsTheLatestSearch() async {
+        await checkCommitReloadsLatestSearch("reconciliation")
+    }
+
+    func testFailedWithheldToggleRestoresTheDisplayedMode() async {
+        let searchable = MaatKnowledgeReadStore(preloaded: page("visible"), loader: { _, _ in nil })
+        await searchable.load(.withheld)
+        XCTAssertEqual(searchable.filter, .all)
+        XCTAssertEqual(searchable.desiredFilter, .all)
+        XCTAssertEqual(searchable.knowledge?.items.map(\.id), ["visible"])
+        XCTAssertNotNil(searchable.error)
+
+        let withheld = MaatKnowledgeReadStore(preloaded: page("placeholder"), filter: .withheld, loader: { _, _ in nil })
+        await withheld.load(.all)
+        XCTAssertEqual(withheld.filter, .withheld)
+        XCTAssertEqual(withheld.desiredFilter, .withheld)
+        XCTAssertEqual(withheld.knowledge?.items.map(\.id), ["placeholder"])
+        XCTAssertNotNil(withheld.error)
     }
 
     func testRefreshInvalidatesPageAndKeepsReloadedProjection() async {
@@ -115,8 +144,8 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         let store = MaatKnowledgeReadStore(preloaded: page("old", cursor: "next"), loader: loader.fetch)
         let old = Task { await store.loadNext("next") }
         await fulfillment(of: [pageStarted], timeout: 5)
-        let ticket = store.invalidatePending()
-        let refresh = Task { await store.reloadIfCurrent(ticket, filter: .all) }
+        store.invalidatePending()
+        let refresh = Task { await store.reloadLatest() }
         await fulfillment(of: [reloadStarted], timeout: 5)
         loader.resolve("|first", page("refreshed"))
         await refresh.value
