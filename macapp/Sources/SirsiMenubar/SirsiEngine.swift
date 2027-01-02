@@ -32,6 +32,18 @@ struct ScanResult: Decodable {
     let findings: [Finding]
     let coverage: String?
 
+    var valid: Bool {
+        guard pantheonObservationDate(timestamp) != nil, totalSize >= 0, findings.count <= 250_000 else { return false }
+        var total: Int64 = 0
+        for finding in findings {
+            guard finding.sizeBytes >= 0 else { return false }
+            let (next, overflow) = total.addingReportingOverflow(finding.sizeBytes)
+            guard !overflow else { return false }
+            total = next
+        }
+        return total == totalSize
+    }
+
     var coverageWarning: String? {
         switch coverage {
         case "no_reported_errors": return nil
@@ -808,12 +820,17 @@ final class SirsiEngine: ObservableObject {
     @Published var totalSize: Int64 = 0
     @Published var scannedAt: String = ""
     @Published private(set) var savedScanState: SavedScanState = .unchecked
+    @Published private(set) var scanGeneration = UUID()
+    private var savedScanData: Data?
     @Published var scanCoverageWarning: String?
     @Published var busy = false
     @Published var lastError: String?
     @Published var lastScanError: String?
     @Published private(set) var scanInProgress = false
+    @Published private(set) var scanOutcomeUnknown = false
     private var scanTask: Task<Void, Never>?
+    private var scanAttempt = UUID()
+    private var scanExitObserved = false
 
     // Whether the app currently holds Full Disk Access. Drives whether the
     // "Grant Full Disk Access…" row is shown — once granted, the nag disappears.
@@ -1635,6 +1652,7 @@ final class SirsiEngine: ObservableObject {
 
     var hygieneSummary: (title: String, detail: String) {
         if scanInProgress { return ("Scan in progress", "Results will appear after the scan completes.") }
+        if scanOutcomeUnknown { return ("Scan exit unconfirmed", "Retry is blocked until the previous scan exits. Verify exit before restarting the app.") }
         if lastScanError != nil { return ("Last scan did not complete", "Any saved results may not reflect the latest scan.") }
         switch savedScanState {
         case .unchecked: return ("Checking for a saved scan", "Scan your Mac to find reclaimable items.")
@@ -1657,15 +1675,24 @@ final class SirsiEngine: ObservableObject {
 
     // Read only the saved result. Never expose path or decoder error details to UI.
     func reloadSavedScan() {
-        let data: Data
+        var data = Data()
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: scanPath))
+            let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: scanPath))
+            defer { try? file.close() }
+            let limit = 64 * 1024 * 1024
+            while data.count <= limit {
+                guard let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty else { break }
+                data.append(chunk)
+            }
+            guard data.count <= limit else { clearSavedScan(.unavailable); return }
         } catch {
             let e = error as NSError
-            clearSavedScan(e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError ? .missing : .unavailable)
+            let missing = (e.domain == NSCocoaErrorDomain && (e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError)) ||
+                (e.domain == NSPOSIXErrorDomain && e.code == Int(POSIXErrorCode.ENOENT.rawValue))
+            clearSavedScan(missing ? .missing : .unavailable)
             return
         }
-        guard let res = try? JSONDecoder().decode(ScanResult.self, from: data) else {
+        guard let res = try? JSONDecoder().decode(ScanResult.self, from: data), res.valid else {
             clearSavedScan(.unavailable)
             return
         }
@@ -1674,11 +1701,13 @@ final class SirsiEngine: ObservableObject {
         scannedAt = Self.prettyDate(res.timestamp)
         scanCoverageWarning = res.coverageWarning
         savedScanState = .available
+        if savedScanData != data { savedScanData = data; scanGeneration = UUID() }
         onTitle?(titleLabel())
     }
 
     private func clearSavedScan(_ state: SavedScanState) {
         findings = []; totalSize = 0; scannedAt = ""; scanCoverageWarning = nil
+        if savedScanData != nil { savedScanData = nil; scanGeneration = UUID() }
         savedScanState = state
         onTitle?("")
     }
@@ -1693,7 +1722,7 @@ final class SirsiEngine: ObservableObject {
     // "40 GB" beside a system-health glyph is easily and reasonably read as
     // memory pressure rather than disk space that Anubis can review.
     func titleLabel() -> String {
-        guard lastScanError == nil else { return "" }
+        guard !scanInProgress, !scanOutcomeUnknown, lastScanError == nil else { return "" }
         return safeBytes >= Self.wasteThreshold ? "Clean \(Self.human(safeBytes))" : ""
     }
 
@@ -1705,27 +1734,43 @@ final class SirsiEngine: ObservableObject {
 
     // The engine owns the task so navigation cannot create another scan or
     // lose the cancellation control while the original scan is still running.
-    func startScan(operation: (@MainActor () async -> Void)? = nil) {
-        guard !scanInProgress else { return }
+    func startScan(capture: ((@escaping @Sendable () -> Void) async -> CommandExecution)? = nil,
+                   afterScan: (() -> Void)? = nil,
+                   operation: (@MainActor () async -> Void)? = nil) {
+        guard !scanInProgress, !scanOutcomeUnknown else { return }
+        let attempt = UUID()
+        scanAttempt = attempt; scanExitObserved = false
         scanInProgress = true
+        onTitle?("")
         scanTask = Task {
-            if let operation { await operation() } else { await rescan() }
+            if let operation { await operation() } else { await rescan(attempt: attempt, capture: capture, afterScan: afterScan) }
             scanInProgress = false
             scanTask = nil
+            onTitle?(titleLabel())
         }
     }
 
     func cancelScan() { scanTask?.cancel() }
 
     // rescan runs a fresh `sirsi scan`, then reloads.
-    private func rescan() async {
+    private func rescan(attempt: UUID, capture: ((@escaping @Sendable () -> Void) async -> CommandExecution)?, afterScan: (() -> Void)?) async {
         busy = true; lastError = nil; lastScanError = nil
         // A full scan can traverse large development trees. It needs a longer
         // budget than ordinary short reads, while capture remains cancellable.
-        let receipt = await Self.runCaptured(args: ["scan"], timeout: 300)
+        let lateExit: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.scanAttempt == attempt else { return }
+                self.scanExitObserved = true
+                self.scanOutcomeUnknown = false
+            }
+        }
+        let receipt: CommandExecution
+        if let capture { receipt = await capture(lateExit) }
+        else { receipt = await Self.runCaptured(args: ["scan"], timeout: 300, lateExit: lateExit) }
+        if receipt.childState == .exitUnknown && !scanExitObserved { scanOutcomeUnknown = true }
         applyScanReceipt(receipt)
         busy = false
-        refresh()
+        if let afterScan { afterScan() } else { refresh() }
     }
 
     func applyScanReceipt(_ receipt: CommandExecution) {

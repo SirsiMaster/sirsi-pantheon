@@ -79,6 +79,15 @@ import XCTest
             XCTAssertNotNil(engine.scanCoverageWarning)
             XCTAssertTrue(engine.hygieneSummary.detail.contains(try XCTUnwrap(engine.scanCoverageWarning)))
         }
+        // Older producers omitted coverage and included warning/ghost findings
+        // in total_size; all severities remain part of the consistency check.
+        let legacy = #"{"timestamp":"2025-05-01T12:30:00-04:00","total_size":12,"findings":[{"path":"/synthetic/cache","size_bytes":2,"severity":"safe","description":"cache"},{"path":"/synthetic/ghost","size_bytes":3,"severity":"caution","description":"ghost","rule":"ka_ghost"},{"path":"/synthetic/data","size_bytes":7,"severity":"warning","description":"data"}]}"#
+        try Data(legacy.utf8).write(to: file)
+        engine.reloadSavedScan()
+        XCTAssertEqual(engine.savedScanState, .available)
+        XCTAssertEqual(engine.safeBytes, 2)
+        XCTAssertEqual(engine.cautionBytes, 3)
+        XCTAssertNotNil(engine.scanCoverageWarning)
     }
 
     func testFailedAndRunningScanDoNotShowCurrentZero() async throws {
@@ -86,12 +95,114 @@ import XCTest
         engine.reloadSavedScan()
         engine.applyScanReceipt(CommandExecution(timedOut: true, childState: .exitUnknown))
         XCTAssertEqual(engine.hygieneSummary.title, "Last scan did not complete")
-        engine.startScan { try? await Task.sleep(nanoseconds: 5_000_000_000) }
+        engine.startScan(operation: { try? await Task.sleep(nanoseconds: 5_000_000_000) })
         XCTAssertEqual(engine.hygieneSummary.title, "Scan in progress")
         engine.cancelScan()
         for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertFalse(engine.scanInProgress)
         XCTAssertEqual(engine.hygieneSummary.title, "Last scan did not complete")
+    }
+
+    func testMalformedSemanticScansClearPriorObservation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("scan.json")
+        let engine = SirsiEngine(scanURL: file)
+        let row = #"{"path":"/synthetic/a","size_bytes":1,"severity":"safe","description":"a"}"#
+        let valid = #"{"timestamp":"2027-01-01T00:00:00.123456789+00:00","total_size":1,"findings":["# + row + "]}"
+        let corrupt = [
+            #"{"timestamp":"not-a-date","total_size":0,"findings":[]}"#,
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":-1,"findings":[]}"#,
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":["# + row + "]}",
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":[{"path":"/synthetic/a","size_bytes":-1,"severity":"safe","description":"a"}]}"#,
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":9223372036854775807,"findings":[{"path":"/synthetic/a","size_bytes":9223372036854775807,"severity":"safe","description":"a"},"# + row + "]}",
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":null}"#
+        ]
+        for bad in corrupt {
+            try Data(valid.utf8).write(to: file); engine.reloadSavedScan()
+            XCTAssertEqual(engine.savedScanState, .available, "Legacy records without coverage remain readable")
+            XCTAssertEqual(engine.safe.count, 1)
+            let generation = engine.scanGeneration
+            engine.reloadSavedScan()
+            XCTAssertEqual(engine.scanGeneration, generation, "Identical reloads must not reset a review")
+            try Data(bad.utf8).write(to: file); engine.reloadSavedScan()
+            XCTAssertEqual(engine.savedScanState, .unavailable, bad)
+            XCTAssertTrue(engine.findings.isEmpty)
+            XCTAssertNotEqual(engine.scanGeneration, generation)
+            XCTAssertEqual(engine.titleLabel(), "")
+        }
+    }
+
+    func testSelectionReconcilesAndNothingSelectedIsNotACompletedMove() throws {
+        func finding(_ path: String) throws -> Finding {
+            try JSONDecoder().decode(Finding.self, from: JSONSerialization.data(withJSONObject: ["path":path,"size_bytes":1,"severity":"safe","description":"fixture"]))
+        }
+        let a = try finding("/synthetic/a"), b = try finding("/synthetic/b")
+        XCTAssertTrue(currentSelectedScanFindings([a.path], findings: [b]).isEmpty, "A stale path cannot enable or count a cleanup while view reconciliation is pending")
+        XCTAssertEqual(reconciledScanSelection([a.path], findings: [b]), [])
+        XCTAssertEqual(reconciledScanSelection([a.path, b.path], findings: [b]), [b.path])
+        XCTAssertEqual(reconciledScanSelection([a.path], findings: []), [])
+        XCTAssertEqual(scanCleanupResultDetail("Nothing selected.", failed: false), "No items were moved.")
+    }
+
+    func testUnknownOwnedChildFencesRetryUntilItsExitNotification() async throws {
+        let engine = SirsiEngine(scanURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var calls = 0
+        var finish: CheckedContinuation<CommandExecution, Never>?
+        var lateExit: (@Sendable () -> Void)?
+        engine.startScan(capture: { callback in
+            calls += 1; lateExit = callback
+            return await withCheckedContinuation { finish = $0 }
+        }, afterScan: {})
+        for _ in 0..<100 where finish == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 1)
+        engine.startScan(operation: { calls += 100 })
+        finish?.resume(returning: CommandExecution(timedOut: true, childState: .exitUnknown))
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(engine.scanOutcomeUnknown)
+        XCTAssertEqual(engine.hygieneSummary.title, "Scan exit unconfirmed")
+        engine.startScan(operation: { calls += 100 })
+        XCTAssertEqual(calls, 1)
+        try XCTUnwrap(lateExit)()
+        for _ in 0..<100 where engine.scanOutcomeUnknown { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(engine.scanOutcomeUnknown)
+        engine.startScan(operation: { calls += 1 })
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testEarlyAndObsoleteExitNotificationsCannotReleaseTheWrongAttempt() async throws {
+        let engine = SirsiEngine(scanURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var oldExit: (@Sendable () -> Void)?
+        engine.startScan(capture: { callback in
+            oldExit = callback
+            callback()
+            await Task.yield()
+            return CommandExecution(timedOut: true, childState: .exitUnknown)
+        }, afterScan: {})
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(engine.scanOutcomeUnknown, "An exit notification arriving before the receipt is retained")
+        engine.startScan(capture: { _ in CommandExecution(timedOut: true, childState: .exitUnknown) }, afterScan: {})
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(engine.scanOutcomeUnknown)
+        try XCTUnwrap(oldExit)()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertTrue(engine.scanOutcomeUnknown, "The previous child's exit cannot release a newer fence")
+    }
+
+    func testScanStartClearsPreviouslyAdvertisedMenuBarAmount() async throws {
+        let engine = SirsiEngine()
+        let finding = try JSONDecoder().decode(Finding.self, from: Data(#"{"path":"/synthetic/a","size_bytes":1073741824,"severity":"safe","description":"a"}"#.utf8))
+        engine.findings = [finding]
+        var title = engine.titleLabel()
+        XCTAssertFalse(title.isEmpty)
+        engine.onTitle = { title = $0 }
+        engine.startScan(operation: { try? await Task.sleep(nanoseconds: 5_000_000_000) })
+        XCTAssertEqual(title, "")
+        XCTAssertEqual(engine.titleLabel(), "")
+        engine.cancelScan()
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
     }
 
     func testSyntheticSummaryRenderingWhenExplicitlyRequested() throws {

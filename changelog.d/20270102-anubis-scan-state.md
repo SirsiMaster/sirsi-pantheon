@@ -1,1 +1,1 @@
-- Show when Anubis has no readable saved scan instead of reporting zero reclaimable items, and discard stale in-memory scan results when their saved source becomes unavailable.
+- Distinguish unavailable scans from empty results, clear stale selections when saved findings change, reject malformed scan totals, and prevent a scan retry while the app's previous child exit remains unconfirmed.

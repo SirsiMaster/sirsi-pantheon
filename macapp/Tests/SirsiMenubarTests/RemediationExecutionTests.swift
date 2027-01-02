@@ -2,6 +2,7 @@ import XCTest
 @testable import SirsiMenubar
 
 final class RemediationExecutionTests: XCTestCase {
+    @MainActor private final class ExitSignal { var observed = false }
     func testSavedScanCoverageIsHonestForPartialAndLegacyResults() throws {
         func scan(_ extra: String) throws -> ScanResult {
             let json = "{\"timestamp\":\"now\",\"total_size\":0,\"findings\":[]" + extra + "}"
@@ -26,11 +27,11 @@ final class RemediationExecutionTests: XCTestCase {
     @MainActor func testScanTaskRejectsDuplicateAndCanBeCancelled() async throws {
         let engine = SirsiEngine()
         var calls = 0
-        engine.startScan {
+        engine.startScan(operation: {
             calls += 1
             try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-        engine.startScan { calls += 100 }
+        })
+        engine.startScan(operation: { calls += 100 })
         for _ in 0..<100 where calls == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(calls, 1)
         XCTAssertTrue(engine.scanInProgress)
@@ -219,6 +220,31 @@ final class RemediationExecutionTests: XCTestCase {
             XCTAssertFalse(receipt.complete)
             XCTAssertNil(receipt.result)
         }
+    }
+
+    @MainActor func testOwnedCaptureLateExitNotificationIsBoundToTheChild() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let ready = root.appendingPathComponent("ready")
+        let release = root.appendingPathComponent("release")
+        let script = root.appendingPathComponent("owned-script.sh")
+        try Data("trap '' TERM\nprintf ready > \"$1\"\nwhile [ ! -f \"$2\" ]; do /bin/sleep 0.05; done\n".utf8).write(to: script)
+        defer { try? Data().write(to: release) }
+        let signal = ExitSignal()
+        let task = Task {
+            await SirsiEngine.captureProcess(executable: "/bin/sh", args: [script.path, ready.path, release.path], timeout: 5,
+                lateExit: { Task { @MainActor in signal.observed = true } })
+        }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: ready.path) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ready.path))
+        task.cancel()
+        let receipt = await task.value
+        XCTAssertEqual(receipt.childState, .exitUnknown)
+        XCTAssertFalse(signal.observed)
+        try Data().write(to: release)
+        for _ in 0..<200 where !signal.observed { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(signal.observed)
+        try? FileManager.default.removeItem(at: root)
     }
 
     // These are owned inert shell fixtures, never a bundled CLI, model or

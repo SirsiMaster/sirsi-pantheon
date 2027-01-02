@@ -210,12 +210,13 @@ extension SirsiEngine {
 
     nonisolated static func runCaptured(args: [String], stdin: String? = nil, directory: URL? = nil,
                                        timeout: TimeInterval = 30,
+                                       lateExit: (@Sendable () -> Void)? = nil,
                                        authorize: @escaping ProcessLaunchAuthorization = { true }) async -> CommandExecution {
         guard let binary = sirsiBinary() else {
             return CommandExecution(launchError: "Pantheon's bundled CLI is missing, linked, or not executable.")
         }
         return await captureProcess(executable: binary, args: args,
-            directory: directory ?? workingDirectory(for: args), stdin: stdin, timeout: timeout, authorize: authorize)
+            directory: directory ?? workingDirectory(for: args), stdin: stdin, timeout: timeout, lateExit: lateExit, authorize: authorize)
     }
 
     // Shared aggregate output budget, not 4 MiB per stream. outputLimit exists
@@ -223,6 +224,7 @@ extension SirsiEngine {
     nonisolated static func captureProcess(executable: String, args: [String], directory: URL? = nil,
         stdin: String? = nil, timeout: TimeInterval = 30, outputLimit: Int = 4 * 1024 * 1024,
         environment: [String: String]? = nil,
+        lateExit: (@Sendable () -> Void)? = nil,
         authorize: @escaping ProcessLaunchAuthorization = { true }) async -> CommandExecution {
         guard timeout.isFinite, timeout > 0, outputLimit > 0, outputLimit <= 4 * 1024 * 1024,
               (stdin?.utf8.count ?? 0) <= 64 * 1024 else {
@@ -333,6 +335,12 @@ extension SirsiEngine {
                         }
                     }
                     let exited = !process.isRunning
+                    if !exited, let lateExit {
+                        DispatchQueue.global(qos: .utility).async {
+                            process.waitUntilExit()
+                            lateExit()
+                        }
+                    }
                     continuation.resume(returning: CommandExecution(stdout: stdout, stderr: stderr,
                         exitCode: exited ? process.terminationStatus : nil,
                         timedOut: timedOut, cancelled: cancelled, overflow: overflow, captureError: captureError,
