@@ -287,3 +287,32 @@ func TestCodeIndexOverlappingRootsRemoveDeletedFile(t *testing.T) {
 		t.Fatalf("deleted nested file retained: %v %v", rows, err)
 	}
 }
+
+func TestCodeIndexLegacyAndOwnedResultIDsRemainDistinct(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	res, err := ci.db.Exec(`INSERT INTO code_fts(file,name,kind,content) VALUES ('legacy.go','SharedIdentityMarker','function','SharedIdentityMarker')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.db.Exec(`INSERT INTO code_meta(rowid,start_line,end_line,tokens) VALUES (?,1,1,1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := ci.IndexFile(filepath.Join(t.TempDir(), "current.go"), []byte("package main\nfunc SharedIdentityMarker() {}\n")); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ci.Search("SharedIdentityMarker", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID == rows[1].ID {
+		t.Fatalf("result identities are not distinct: %+v", rows)
+	}
+}

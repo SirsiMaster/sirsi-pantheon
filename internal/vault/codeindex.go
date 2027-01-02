@@ -14,7 +14,7 @@ import (
 
 // CodeChunk is a piece of source code indexed for retrieval.
 type CodeChunk struct {
-	ID        int64   `json:"id"`
+	ID        int64   `json:"id"` // legacy row IDs are positive; owned row IDs are negative
 	File      string  `json:"file"`
 	StartLine int     `json:"startLine"`
 	EndLine   int     `json:"endLine"`
@@ -442,7 +442,7 @@ func (ci *CodeIndex) Search(query string, limit int) ([]CodeChunk, error) {
         FROM code_fts f JOIN code_meta m ON m.rowid = f.rowid
         WHERE code_fts MATCH ?
         UNION ALL
-        SELECT f.rowid, f.file, f.name, f.kind,
+		SELECT -f.rowid, f.file, f.name, f.kind,
             snippet(code_fts_v2, 3, '»', '«', '…', 40),
             m.start_line, m.end_line, m.tokens, rank, 0 AS legacy
         FROM code_fts_v2 f JOIN code_meta_v2 m ON m.rowid = f.rowid
