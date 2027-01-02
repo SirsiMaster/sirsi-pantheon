@@ -264,7 +264,7 @@ func TestLegacyDuplicateKeysRefuseSweepAndImport(t *testing.T) {
 				t.Fatal(err)
 			}
 			if _, err := ReapStrayThreads(root); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
-				t.Fatalf("sweep did not reject duplicate keys: %v", err)
+				t.Errorf("sweep did not reject duplicate keys: %v", err)
 			}
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
 				t.Fatalf("sweep changed file: %v", err)
@@ -278,7 +278,7 @@ func TestLegacyDuplicateKeysRefuseSweepAndImport(t *testing.T) {
 			}
 			defer store.Close()
 			if _, err := loadThreadRegistryStoreContextWithImport(context.Background(), root, store, true); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
-				t.Fatalf("import did not reject duplicate keys: %v", err)
+				t.Errorf("import did not reject duplicate keys: %v", err)
 			}
 			rows, err := store.ListThreads()
 			if err != nil || len(rows) != 0 {
