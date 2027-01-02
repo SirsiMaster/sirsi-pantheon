@@ -146,6 +146,7 @@
       "type": "object", "additionalProperties": false, "required": ["configured", "phase", "elapsed", "updated"],
       "properties": {
         "configured": { "type": "boolean" },
+        "source": { "enum": ["conductor", "publishers"] },
         "phase": { "enum": ["idle", "queued", "running", "done", "failed", "stopped", "stop-failed"] },
         "job_id": { "type": "string" },
         "kind": { "type": "string" },

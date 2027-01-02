@@ -7,6 +7,12 @@ render that DTO rather than sample or recompute producer metrics. Display-time
 expiry may only withhold a previously eligible value, never promote one or
 complete an aggregate. This package never starts, stops, or configures a run.
 
+Mercury v1.2 can report publisher-derived activity even when the run selector
+is not configured. That status is labelled separately from a conductor run:
+the producer can derive it from older counters, so it does not establish fresh
+activity. Native displays run status from a fresh snapshot even when unrelated
+rate observations are partial; failed or expired reads withhold it.
+
 Configuration comes from `SIRSI_MERCURY_DASHBOARD_URL`. If the variable is
 unset, `NewConfigured` uses the fixed local endpoint
 `http://127.0.0.1:8099/api/v1/dashboard`. If it is explicitly empty, the reader

@@ -1,13 +1,64 @@
 package mercury
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
 func fixtureFreshness(d Dashboard) freshnessAssessment {
 	return assessFreshness(d, time.Unix(1792339200, 0))
+}
+
+func TestPublisherRunSurvivesPartialSnapshotWithoutConductor(t *testing.T) {
+	var body map[string]any
+	if err := json.Unmarshal(fixtureBodies["live"], &body); err != nil {
+		t.Fatal(err)
+	}
+	body["schema_version"] = "1.2.0"
+	body["run"] = map[string]any{
+		"configured": false, "source": "publishers", "phase": "running",
+		"kind": "mercury", "engine": "mercury", "transport": "rdma",
+		"leg": 1, "legs": []any{map[string]any{"path": []string{"M5", "M5-Studio"}}},
+		"elapsed": 0, "updated": body["generated_at"],
+	}
+	// An unrelated expired direction makes the aggregate partial; the producer
+	// can also derive a run from old counters, so its freshness is not asserted.
+	links := body["links"].([]any)
+	links[0].(map[string]any)["directions"].([]any)[0].(map[string]any)["observed_at"] = 1792339180.0
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := fixtureClient(data).Read(context.Background())
+	if read.State != "partial" || read.Snapshot == nil || read.Snapshot.Run.Source != "publishers" {
+		t.Fatalf("publisher source or partial state lost: %+v", read)
+	}
+	want := "Publisher-reported activity · M5 → M5-Studio · sample freshness unverified"
+	if read.Headline == nil || read.Headline.RunStatus != want || read.Total != nil {
+		t.Fatalf("run/aggregate projection: %+v", read)
+	}
+	wire, err := json.Marshal(read)
+	if err != nil || !strings.Contains(string(wire), `"source":"publishers"`) {
+		t.Fatalf("source not retained in output: %v", err)
+	}
+}
+
+func TestPublisherRunDoesNotInventConductorOrTimer(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		r := DashRun{Configured: configured, Source: "publishers", Phase: "running"}
+		if got := runText(r); got != "Publisher-reported activity · sample freshness unverified" {
+			t.Fatalf("configured=%v: %q", configured, got)
+		}
+	}
+	for _, r := range []DashRun{{Phase: "running"}, {Source: "future", Phase: "running"}, {Source: "publishers", Phase: "idle"}} {
+		if got := runText(r); got != "" {
+			t.Fatalf("unconfigured non-publisher run: %q", got)
+		}
+	}
 }
 
 func TestApprovedHeadlineProjection(t *testing.T) {

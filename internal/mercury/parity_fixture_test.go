@@ -18,6 +18,9 @@ func TestExportMixedFreshnessParityFixture(t *testing.T) {
 	// exactly one direction. Its healthy reverse must survive the partial read.
 	stamp := float64(at.Unix())
 	d.GeneratedAt = stamp
+	d.SchemaVersion = "1.2.0"
+	d.Run = DashRun{Source: "publishers", Phase: "running", Leg: 1,
+		Legs: []DashLeg{{Path: []string{"M5", "M5-Studio"}}}, Updated: stamp}
 	for i := range d.Nodes {
 		d.Nodes[i].ObservedAt = &stamp
 	}
@@ -31,6 +34,9 @@ func TestExportMixedFreshnessParityFixture(t *testing.T) {
 	r := readDashboardAt(t, d, at, at)
 	if r.State != "partial" || r.Total != nil || r.Incoming != nil || r.Headline.Wire.Number != "—" {
 		t.Fatalf("incomplete aggregate promoted: %+v", r)
+	}
+	if r.Headline.RunStatus != "Publisher-reported activity · M5 → M5-Studio · sample freshness unverified" {
+		t.Fatalf("publisher status lost: %q", r.Headline.RunStatus)
 	}
 	var mixed *SceneCable
 	for i := range r.Scene.Cables {

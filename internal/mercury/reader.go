@@ -155,6 +155,7 @@ type DashDir struct {
 
 type DashRun struct {
 	Configured bool            `json:"configured"`
+	Source     string          `json:"source,omitempty"`
 	Phase      string          `json:"phase"`
 	JobID      string          `json:"job_id,omitempty"`
 	Kind       string          `json:"kind,omitempty"`

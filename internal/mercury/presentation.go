@@ -48,6 +48,15 @@ func clockText(seconds float64) string {
 	return fmt.Sprintf("%d:%02d", n/60, n%60)
 }
 func runText(r DashRun) string {
+	// In v1.2 the monitor can derive activity from publisher counters even
+	// without a conductor. Those counters can be older than the snapshot.
+	if r.Source == "publishers" && r.Phase == "running" {
+		s := "Publisher-reported activity"
+		if r.Leg > 0 && r.Leg <= len(r.Legs) && len(r.Legs[r.Leg-1].Path) > 0 {
+			s += " · " + strings.Join(r.Legs[r.Leg-1].Path, " → ")
+		}
+		return s + " · sample freshness unverified"
+	}
 	if !r.Configured {
 		return ""
 	}

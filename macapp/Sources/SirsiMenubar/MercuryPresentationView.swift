@@ -30,9 +30,6 @@ struct MercurySnapshotPresentation: View {
                     Text(currentAggregate ? (cables == 1 ? "1 cable reported in snapshot" : "\(cables) cables reported in snapshot") : "Cable count not available yet")
                         .sirsiFont(.caption2).foregroundStyle(.secondary)
                 }
-                if let run = h.run_status, !run.isEmpty, currentAggregate {
-                    Text("Run status at snapshot: \(run)").sirsiFont(.callout)
-                }
             }
             if let dashboard = projection.snapshot {
                 if let geometry = projection.scene?.geometry, geometry.isUsable,

@@ -1,8 +1,48 @@
 import Foundation
+import AppKit
+import SwiftUI
+import Vision
 import XCTest
 @testable import SirsiMenubar
 
 final class MercuryParityTests: XCTestCase {
+    private func runProjection(state: String = "partial", generatedAt: Double = 100) throws -> MercuryMonitorProjection {
+        let raw: [String: Any] = [
+            "state": state, "message": "fixture",
+            "snapshot": ["generated_at": generatedAt,
+                         "nodes": [["id": "m1", "name": "M1", "state": "stale", "gpu": [:], "cpu": [:]]], "links": []],
+            "headline": ["wire": ["number": "—", "unit": ""], "compressed": ["number": "—", "unit": ""],
+                         "gain": ["number": "—", "unit": ""], "context": "fixture",
+                         "run_status": "Publisher sample freshness unverified"]
+        ]
+        return try JSONDecoder().decode(MercuryMonitorProjection.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+
+    func testRunStatusUsesSnapshotFreshnessNotAggregateCompleteness() throws {
+        let projection = try runProjection()
+        XCTAssertFalse(projection.aggregateIsCurrent(readCompletedAt: 100, elapsed: 0))
+        XCTAssertEqual(projection.runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0),
+                       "Publisher sample freshness unverified")
+        XCTAssertNil(projection.runStatus(readSucceeded: false, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(projection.runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 7))
+        XCTAssertNil(projection.runStatus(readSucceeded: true, readCompletedAt: nil, elapsed: 0))
+        XCTAssertNil(try runProjection(state: "stale").runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(try runProjection(generatedAt: 103).runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+    }
+
+    @MainActor func testPartialSnapshotRendersRunStatusWithoutCompleteRates() throws {
+        _ = NSApplication.shared
+        let projection = try runProjection(generatedAt: Date().timeIntervalSince1970)
+        let monitor = MercuryMonitor(preloaded: projection)
+        let renderer = ImageRenderer(content: MercuryLiveMachinesView(monitor: monitor).frame(width: 800, height: 300))
+        renderer.scale = 2
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: try XCTUnwrap(renderer.cgImage)).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
+        XCTAssertTrue(text.contains("publisher sample"), "Run status must be visible in a partial snapshot: \(text)")
+    }
+
     func testUnknownTransportAndHistoricalCableLabels() {
         XCTAssertEqual(mercuryTransportSentence([]), "No active transport indicator reported.")
         XCTAssertEqual(mercuryCableStateLabel("up", current: true), "up")
@@ -82,6 +122,10 @@ final class MercuryParityTests: XCTestCase {
         let snapshot = try XCTUnwrap(p.snapshot), completedAt = try XCTUnwrap(snapshot.generated_at)
         XCTAssertEqual(p.state, "partial")
         XCTAssertEqual(p.displayState(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0), "PARTIAL")
+        XCTAssertEqual(p.runStatus(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0),
+                       "Publisher-reported activity · M5 → M5-Studio · sample freshness unverified")
+        XCTAssertNil(p.runStatus(readSucceeded: true, readCompletedAt: completedAt, elapsed: 7))
+        XCTAssertNil(p.runStatus(readSucceeded: false, readCompletedAt: completedAt, elapsed: 0))
         let freshNodes = snapshot.nodes.filter { $0.state == "live" }
         XCTAssertFalse(freshNodes.isEmpty)
         for node in freshNodes {
