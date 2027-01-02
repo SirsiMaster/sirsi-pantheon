@@ -174,6 +174,18 @@ struct MercuryMonitorProjection: Decodable {
         return status
     }
 
+    // The envelope can be current while the conductor state it contains is
+    // old. Match only the reported ID and identify the result as a report.
+    func reportedRunPhase(id: String, readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> String? {
+        guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
+              let run = snapshot?.run, run.configured == true, run.source == "conductor", run.job_id == id else { return nil }
+        switch run.phase {
+        case "queued", "running", "done", "failed", "stopped": return run.phase
+        case "stop-failed": return "stop not confirmed"
+        default: return nil
+        }
+    }
+
     // Older producers do not provide this count; never turn absence into zero.
     func reportedLinkCount(readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> Int? {
         guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
@@ -305,7 +317,10 @@ struct MercuryMonitorScene: Decodable {
 }
 
 struct MercuryMonitorSource: Decodable { let host: String; let build: String }
-struct MercuryMonitorRun: Decodable { let phase: String; let note: String?; let error: String? }
+struct MercuryMonitorRun: Decodable {
+    let phase: String; let note: String?; let error: String?
+    let configured: Bool?; let source: String?; let job_id: String?
+}
 struct MercuryMonitorCalibration: Decodable { let status: String; let id: String?; let source: String }
 struct MercuryMonitorDecode: Decodable { let mode: String?; let label: String?; let source: String? }
 struct MercuryMonitorSeal: Decodable { let state: String?; let label: String?; let source: String? }

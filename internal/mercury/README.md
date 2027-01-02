@@ -64,7 +64,9 @@ Native Start offers current, reported paired routes from the validated dashboard
 It sends the chosen sender interfaces through the existing private HTTP transport
 and asks for confirmation before one POST. An accepted response means queued or
 accepted, not that measurements started; the native view displays the run ID to
-help locate it. A missing or invalid accepted ID, like a lost response, is unknown
+help locate it. A matching conductor report in a current dashboard envelope is
+shown as a last report, with report freshness and source unverified; an absent
+match does not establish that the run stopped. A missing or invalid accepted ID, like a lost response, is unknown
 and requires checking Mercury before trying again. Stop is not exposed by this control: the
 current fleet may include older forwarding monitors with unsafe Stop behavior.
 The initial control supports one-way Mercury/CPU runs over TCP or RDMA; round trips,

@@ -40,6 +40,28 @@ final class MercuryParityTests: XCTestCase {
         XCTAssertNil(try runProjection(generatedAt: 103).runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0))
     }
 
+    func testReportedRunPhaseRequiresMatchingConductorAndCurrentEnvelope() throws {
+        func projection(id: String = "run9", source: String = "conductor", configured: Bool = true,
+                        phase: String = "running") throws -> MercuryMonitorProjection {
+            let raw: [String: Any] = ["state": "partial", "message": "fixture",
+                                      "snapshot": ["generated_at": 100, "nodes": [], "links": [],
+                                                   "run": ["phase": phase, "job_id": id, "source": source, "configured": configured]]]
+            return try JSONDecoder().decode(MercuryMonitorProjection.self, from: JSONSerialization.data(withJSONObject: raw))
+        }
+        let p = try projection()
+        XCTAssertEqual(p.reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), "running")
+        XCTAssertNil(p.reportedRunPhase(id: "other", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(p.reportedRunPhase(id: "run9", readSucceeded: false, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(p.reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 7))
+        XCTAssertNil(try projection(source: "publishers").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(try projection(configured: false).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        XCTAssertNil(try projection(phase: "unexpected").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        for phase in ["queued", "done", "failed", "stopped"] {
+            XCTAssertEqual(try projection(phase: phase).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), phase)
+        }
+        XCTAssertEqual(try projection(phase: "stop-failed").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), "stop not confirmed")
+    }
+
     @MainActor func testPartialSnapshotRendersRunStatusWithoutCompleteRates() throws {
         _ = NSApplication.shared
         let projection = try runProjection(generatedAt: Date().timeIntervalSince1970)

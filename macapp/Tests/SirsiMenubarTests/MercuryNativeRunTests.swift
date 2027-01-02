@@ -45,6 +45,7 @@ final class MercuryNativeRunTests: XCTestCase {
         await first.value
         XCTAssertFalse(action.starting)
         XCTAssertFalse(action.uncertain)
+        XCTAssertEqual(action.acceptedID, "run9")
         XCTAssertEqual(action.message, "Mercury accepted run run9; it may wait in the queue.")
     }
     @MainActor func testAcceptedResponseWithoutValidRunIDHasUnknownOutcome() async {
@@ -61,10 +62,24 @@ final class MercuryNativeRunTests: XCTestCase {
             }
             await action.start(route, seconds: 60, transport: "tcp")
             XCTAssertTrue(action.uncertain)
+            XCTAssertNil(action.acceptedID)
             XCTAssertFalse(action.message.contains("accepted"))
             await action.start(route, seconds: 60, transport: "tcp")
             XCTAssertEqual(calls, 1)
         }
+    }
+    @MainActor func testNextRunClearsPriorAcceptedID() async {
+        var calls = 0
+        let action = MercuryNativeRunAction { _ in
+            calls += 1
+            let json = calls == 1 ? #"{"state":"accepted","message":"accepted","job_id":"run9"}"# : #"{"state":"refused","message":"refused"}"#
+            return SirsiEngine.JSONCommandRead(data: Data(json.utf8), exitStatus: 0, timedOut: false, launchError: nil)
+        }
+        let route = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1"])
+        await action.start(route, seconds: 60, transport: "tcp")
+        XCTAssertEqual(action.acceptedID, "run9")
+        await action.start(route, seconds: 60, transport: "tcp")
+        XCTAssertNil(action.acceptedID)
     }
     func testConfirmationRefusesChangedRouteOrOptions() {
         let a = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1"])
