@@ -2,10 +2,12 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +242,114 @@ func TestLegacySaveAllowsKnownNestedReplacement(t *testing.T) {
 	got, err := LoadThreadRegistry(root)
 	if err != nil || got.Threads["one"].Lane.LastOutcome != "changed" {
 		t.Fatalf("update did not persist: %+v %v", got, err)
+	}
+}
+
+func TestLegacyDuplicateKeysRefuseSweepAndImport(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"envelope", `{"future":1,"future":2,"threads":{}}`},
+		{"duplicate-row", `{"threads":{"one":{"thread_id":"one"},"one":{"thread_id":"one"}}}`},
+		{"nested-row", `{"threads":{"one":{"thread_id":"one","lane":{"future":{"first":1},"future":{"second":2}}}}}`},
+		{"escaped-key-in-array", `{"threads":{"one":{"thread_id":"one","future":[{"a":1,"\u0061":2}]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("SIRSI_ROUTER_URL", "")
+			t.Setenv("SIRSI_ROUTER_TOKEN", "")
+			t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+			root := t.TempDir()
+			path := filepath.Join(root, "threads.json")
+			original := []byte(tc.source)
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReapStrayThreads(root); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+				t.Fatalf("sweep did not reject duplicate keys: %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("sweep changed file: %v", err)
+			}
+			db := filepath.Join(t.TempDir(), "fixture.db")
+			t.Setenv("SIRSI_ROUTER_STORE_WAKE", "1")
+			t.Setenv("SIRSI_ROUTER_DB", db)
+			store, err := routerstore.OpenPath(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if _, err := loadThreadRegistryStoreContextWithImport(context.Background(), root, store, true); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+				t.Fatalf("import did not reject duplicate keys: %v", err)
+			}
+			rows, err := store.ListThreads()
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("import changed store: %+v %v", rows, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("import changed file: %v", err)
+			}
+		})
+	}
+}
+
+func TestLegacySaveDoesNotWidenPermissions(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	for _, tc := range []struct{ before, after os.FileMode }{{0600, 0600}, {0400, 0400}, {0644, 0600}} {
+		t.Run(fmt.Sprintf("%04o", tc.before), func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "threads.json")
+			if err := os.WriteFile(path, []byte(`{"threads":{}}`), tc.before); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, tc.before); err != nil {
+				t.Fatal(err)
+			}
+			reg, err := LoadThreadRegistry(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := SaveThreadRegistry(root, reg); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != tc.after {
+				t.Fatalf("mode = %04o, want %04o", info.Mode().Perm(), tc.after)
+			}
+		})
+	}
+}
+
+func TestLegacySaveRejectsNewDuplicateAfterLoad(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	path := filepath.Join(root, "threads.json")
+	if err := os.WriteFile(path, []byte(`{"threads":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := []byte(`{"threads":{},"future":{"x":1,"x":2}}`)
+	if err := os.WriteFile(path, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), "duplicate JSON object key") {
+		t.Fatalf("save did not reject current duplicate: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("save changed rejected file: %v", err)
+	}
+}
+
+func TestValidateLegacyJSONAllowsDistinctObjects(t *testing.T) {
+	if err := validateLegacyJSON([]byte(`{"items":[{"x":1},{"x":2}],"huge":1e9999}`)); err != nil {
+		t.Fatal(err)
 	}
 }
 

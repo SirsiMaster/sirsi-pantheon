@@ -81,4 +81,10 @@ observation are not silently repaired: their missing original fields cannot be
 reconstructed, and recovery reports the error for manual reconciliation.
 Ambiguous case variants of known thread keys are refused during rewrite, and
 an unreadable or ambiguous legacy registry is reported as an import error
-rather than silently treated as an empty store.
+rather than silently treated as an empty store. Exact duplicate JSON object
+keys anywhere in the file, including nested objects and escaped key spellings,
+are rejected before a file sweep or import. Correct such a file only after
+preserving and reconciling its original contents. A file-mode save creates a
+replacement with owner-only permission bits, restricted further by the
+original file's permission bits; an existing symlink or non-regular registry
+file is refused. This does not preserve the original file's ACL or metadata.
