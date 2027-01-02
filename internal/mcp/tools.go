@@ -515,17 +515,35 @@ func handleMaatCasebook(args map[string]interface{}) (*ToolResult, error) {
 	}
 	journal, err := openMaatCasebookJournal()
 	if err != nil {
-		return textResult(fmt.Sprintf("Ma'at casebook unavailable: %v", err), true), nil
+		return maatHistoryErrorResult(err), nil
 	}
 	view, err := readMaatHistory(journal, query)
 	if err != nil {
-		return textResult("Ma'at history unavailable; restart the query if its snapshot changed", true), nil
+		return maatHistoryErrorResult(err), nil
 	}
 	raw, err := json.Marshal(view)
 	if err != nil {
 		return nil, fmt.Errorf("encode Ma'at casebook: %w", err)
 	}
 	return textResult(string(raw), false), nil
+}
+
+// maatHistoryErrorResult exposes only stable error categories, never journal details.
+func maatHistoryErrorResult(err error) *ToolResult {
+	deadline := errors.Is(err, context.DeadlineExceeded)
+	canceled := errors.Is(err, context.Canceled)
+	changed := errors.Is(err, maat.ErrHistorySnapshotChanged)
+	// Mixed causes are ambiguous, so do not recommend restarting a snapshot.
+	switch {
+	case deadline && !canceled && !changed:
+		return textResult("Ma'at history request timed out; retry the same request", true)
+	case canceled && !deadline && !changed:
+		return textResult("Ma'at history request canceled; retry if needed", true)
+	case changed && !deadline && !canceled:
+		return textResult("Ma'at history snapshot changed; restart the query", true)
+	default:
+		return textResult("Ma'at history unavailable; retry later", true)
+	}
 }
 
 // handleMaatKnowledge is the agent-facing projection of the same filtered
