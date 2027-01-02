@@ -532,15 +532,16 @@ func handleMaatCasebook(args map[string]interface{}) (*ToolResult, error) {
 func maatHistoryErrorResult(err error) *ToolResult {
 	deadline := errors.Is(err, context.DeadlineExceeded)
 	canceled := errors.Is(err, context.Canceled)
-	changed := errors.Is(err, maat.ErrHistorySnapshotChanged)
+	// The upstream sentinel also covers snapshot verification or reopen failures.
+	snapshotInvalid := errors.Is(err, maat.ErrHistorySnapshotChanged)
 	// Mixed causes are ambiguous, so do not recommend restarting a snapshot.
 	switch {
-	case deadline && !canceled && !changed:
+	case deadline && !canceled && !snapshotInvalid:
 		return textResult("Ma'at history request timed out; retry the same request", true)
-	case canceled && !deadline && !changed:
+	case canceled && !deadline && !snapshotInvalid:
 		return textResult("Ma'at history request canceled; retry if needed", true)
-	case changed && !deadline && !canceled:
-		return textResult("Ma'at history snapshot changed; restart the query", true)
+	case snapshotInvalid && !deadline && !canceled:
+		return textResult("Ma'at history snapshot changed or could not be verified; retry the request or restart the query if the snapshot changed", true)
 	default:
 		return textResult("Ma'at history unavailable; retry later", true)
 	}
