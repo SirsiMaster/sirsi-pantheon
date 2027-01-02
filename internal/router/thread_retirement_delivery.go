@@ -120,7 +120,7 @@ func validateRetainedRetirementReceipt(record routerstore.ThreadRecord, receipt 
 	return nil
 }
 
-func publishReceiptFile(dir, threadID, receiptID string, content []byte) error {
+func publishReceiptFile(dir, threadID, receiptID string, content []byte) (retErr error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -144,7 +144,13 @@ func publishReceiptFile(dir, threadID, receiptID string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	defer root.Remove(temp) // only the private temporary file created above
+	defer func() {
+		// The private temporary file is ours. Report cleanup failure so the
+		// caller does not acknowledge an operation with uncertain residue.
+		if err := root.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove temporary receipt: %w", err))
+		}
+	}()
 	if _, err = file.Write(content); err != nil {
 		_ = file.Close()
 		return err
