@@ -166,6 +166,14 @@ struct MercuryMonitorProjection: Decodable {
         return age >= -2 && age <= window && age + elapsed <= window
     }
 
+    // A fresh envelope does not establish that a retained conductor state or
+    // publisher sample is fresh. Describe both as reports, never live state.
+    func runStatus(readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> String? {
+        guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
+              let status = headline?.run_status, !status.isEmpty else { return nil }
+        return status
+    }
+
     // The Go reader already decided the aggregate. This only expires it as
     // the displayed snapshot ages; it never adds rates or manufactures gain.
     func aggregateIsCurrent(readCompletedAt: Double?, elapsed: Double?) -> Bool {
@@ -379,6 +387,10 @@ struct MercuryLiveMachinesView: View {
                 if monitor.reading { ProgressView().controlSize(.small) }
             }
             if let projection = monitor.projection {
+                if let run = projection.runStatus(readSucceeded: monitor.error == nil,
+                                                  readCompletedAt: monitor.readCompletedAt, elapsed: elapsed) {
+                    Text(run).sirsiFont(.callout)
+                }
                 if let snapshot = projection.snapshot, snapshot.nodes.isEmpty {
                     Text("No Mac observations are available in this reading.")
                         .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)

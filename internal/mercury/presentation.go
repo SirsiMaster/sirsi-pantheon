@@ -48,6 +48,18 @@ func clockText(seconds float64) string {
 	return fmt.Sprintf("%d:%02d", n/60, n%60)
 }
 func runText(r DashRun) string {
+	// In v1.2 the monitor can derive activity from publisher counters even
+	// without a conductor. Those counters can be older than the snapshot.
+	if r.Source == "publishers" {
+		if r.Phase != "running" {
+			return ""
+		}
+		s := "Publisher-reported activity"
+		if r.Leg > 0 && r.Leg <= len(r.Legs) && len(r.Legs[r.Leg-1].Path) > 0 {
+			s += " · " + strings.Join(r.Legs[r.Leg-1].Path, " → ")
+		}
+		return s + " · sample freshness unverified"
+	}
 	if !r.Configured {
 		return ""
 	}
@@ -94,7 +106,12 @@ func runText(r DashRun) string {
 }
 func projectHeadline(d Dashboard, freshness freshnessAssessment) *Headline {
 	unknown := Cell{Number: "—"}
-	h := &Headline{Wire: unknown, Compressed: unknown, Gain: unknown, RunStatus: runText(d.Run)}
+	h := &Headline{Wire: unknown, Compressed: unknown, Gain: unknown}
+	if freshness.envelopeFresh {
+		if status := runText(d.Run); status != "" {
+			h.RunStatus = "Reported run status (state freshness unverified): " + status
+		}
+	}
 	degrees := map[string]int{}
 	sourceLive := freshness.nodeEligible(d.Source.Host)
 	decode := ""

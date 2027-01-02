@@ -1,13 +1,82 @@
 package mercury
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
 func fixtureFreshness(d Dashboard) freshnessAssessment {
 	return assessFreshness(d, time.Unix(1792339200, 0))
+}
+
+func TestPublisherRunSurvivesPartialSnapshotWithoutConductor(t *testing.T) {
+	var body map[string]any
+	if err := json.Unmarshal(fixtureBodies["live"], &body); err != nil {
+		t.Fatal(err)
+	}
+	body["schema_version"] = "1.2.0"
+	body["run"] = map[string]any{
+		"configured": false, "source": "publishers", "phase": "running",
+		"kind": "mercury", "engine": "mercury", "transport": "rdma",
+		"leg": 1, "legs": []any{map[string]any{"path": []string{"M5", "M5-Studio"}}},
+		"elapsed": 0, "updated": body["generated_at"],
+	}
+	// An unrelated expired direction makes the aggregate partial; the producer
+	// can also derive a run from old counters, so its freshness is not asserted.
+	links := body["links"].([]any)
+	links[0].(map[string]any)["directions"].([]any)[0].(map[string]any)["observed_at"] = 1792339180.0
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := fixtureClient(data).Read(context.Background())
+	if read.State != "partial" || read.Snapshot == nil || read.Snapshot.Run.Source != "publishers" {
+		t.Fatalf("publisher source or partial state lost: %+v", read)
+	}
+	want := "Reported run status (state freshness unverified): Publisher-reported activity · M5 → M5-Studio · sample freshness unverified"
+	if read.Headline == nil || read.Headline.RunStatus != want || read.Total != nil {
+		t.Fatalf("run/aggregate projection: %+v", read)
+	}
+	wire, err := json.Marshal(read)
+	if err != nil || !strings.Contains(string(wire), `"source":"publishers"`) {
+		t.Fatalf("source not retained in output: %v", err)
+	}
+}
+
+func TestPublisherRunDoesNotInventConductorOrTimer(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		r := DashRun{Configured: configured, Source: "publishers", Phase: "running"}
+		if got := runText(r); got != "Publisher-reported activity · sample freshness unverified" {
+			t.Fatalf("configured=%v: %q", configured, got)
+		}
+		for _, phase := range []string{"idle", "done", "failed"} {
+			r.Phase = phase
+			if got := runText(r); got != "" {
+				t.Fatalf("configured=%v phase=%s: %q", configured, phase, got)
+			}
+		}
+	}
+	for _, r := range []DashRun{{Phase: "running"}, {Source: "future", Phase: "running"}} {
+		if got := runText(r); got != "" {
+			t.Fatalf("unconfigured non-publisher run: %q", got)
+		}
+	}
+}
+
+func TestStaleReadWithholdsConductorRunStatus(t *testing.T) {
+	client := fixtureClient(fixtureBodies["run-in-progress"])
+	client.Now = func() time.Time { return time.Unix(1792339210, 0) }
+	read := client.Read(context.Background())
+	if read.State != "stale" || read.Headline == nil || read.Headline.RunStatus != "" {
+		t.Fatalf("stale read exposed run status: %+v", read)
+	}
+	if read.Snapshot == nil || read.Snapshot.Run.Phase != "running" {
+		t.Fatal("raw retained snapshot must remain available as historical data")
+	}
 }
 
 func TestApprovedHeadlineProjection(t *testing.T) {
@@ -38,8 +107,19 @@ func TestApprovedHeadlineProjection(t *testing.T) {
 	}
 	d, _ = Decode(fixtureBodies["run-in-progress"])
 	h = projectHeadline(d, fixtureFreshness(d))
-	if h.RunStatus != "Leg 1 of 1 · M5 → M5-Studio · 3 cables · 0:22 / 1:00 · leg 1 of 1" {
+	if h.RunStatus != "Reported run status (state freshness unverified): Leg 1 of 1 · M5 → M5-Studio · 3 cables · 0:22 / 1:00 · leg 1 of 1" {
 		t.Fatal(h.RunStatus)
+	}
+	for _, updated := range []float64{0, 1, 1792339200, 1792339203} {
+		d.Run.Updated = updated
+		h = projectHeadline(d, fixtureFreshness(d))
+		if !strings.HasPrefix(h.RunStatus, "Reported run status (state freshness unverified): ") {
+			t.Fatalf("updated=%v status=%q", updated, h.RunStatus)
+		}
+	}
+	h = projectHeadline(d, assessFreshness(d, time.Unix(1792339210, 0)))
+	if h.RunStatus != "" {
+		t.Fatalf("stale snapshot retained run status: %q", h.RunStatus)
 	}
 }
 func TestApprovedRateUnits(t *testing.T) {

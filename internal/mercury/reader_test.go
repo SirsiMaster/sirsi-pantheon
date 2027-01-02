@@ -111,6 +111,8 @@ func TestConsumerCompatibilityAndInvalidData(t *testing.T) {
 	}{
 		{"future optional", func(x map[string]any) { x["future"] = true }, false},
 		{"future enum", func(x map[string]any) { x["run"].(map[string]any)["phase"] = "future-phase" }, false},
+		{"future run source", func(x map[string]any) { x["run"].(map[string]any)["source"] = "future-source" }, false},
+		{"invalid run source type", func(x map[string]any) { x["run"].(map[string]any)["source"] = 7 }, true},
 		{"missing", func(x map[string]any) { delete(x, "nodes") }, true},
 		{"null required", func(x map[string]any) { x["status"] = nil }, true},
 		{"wrong version", func(x map[string]any) { x["schema_version"] = "2.0.0" }, true},
