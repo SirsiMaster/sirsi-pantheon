@@ -180,6 +180,9 @@ jobs:
       - name: CI concurrency policy
         run: python3 -B scripts/test_ci_concurrency.py
 
+      - name: Fork runner policy
+        run: python3 -B scripts/test_ci_fork_runner_policy.py
+
       - name: bind A34 guards (GitHub + router rejection)
         run: |
           # Hermetic guards; the normal binder fixture doubles gh/sirsi/openssl (no keys/network).
@@ -198,6 +201,7 @@ jobs:
   # passes only when every shard and the extras job passed.
   test-go:
     name: Test go (${{ matrix.shard }})
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     timeout-minutes: 40
     # Owner 2026-11-27: Pantheon CI runs on the least-encumbered fabric Macs (label pantheon-ci:
     # studio-pantheon-ci-1..4 + m5-pantheon-ci-1, Nice 10). Hosted macOS queued shards 9-10 min.
@@ -274,6 +278,7 @@ jobs:
 
   test-extras:
     name: Test extras
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     timeout-minutes: 40
     # The menubar CLI guard builds the Swift app, which needs full Xcode; the
     # shell wrapper selects /Applications/Xcode.app per process (see there).
@@ -485,6 +490,7 @@ jobs:
     # The name is the exact status context branch protection requires. Not a
     # matrix: GitHub appends the matrix values to a matrix job's context.
     name: Build (self-hosted, macOS, ARM64, 1.25)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     timeout-minutes: 20
     runs-on: [self-hosted, macOS, ARM64, pantheon-ci]
     defaults:
