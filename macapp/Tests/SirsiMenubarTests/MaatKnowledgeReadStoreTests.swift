@@ -56,7 +56,7 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         XCTAssertTrue(store.loading)
         XCTAssertNil(store.error)
         loader.resolve("new|first", page("new"))
-        await search.value
+        _ = await search.value
         XCTAssertEqual(store.knowledge?.items.map(\.id), ["new"])
         XCTAssertEqual(store.filter, .search("new"))
         XCTAssertFalse(store.loading)
@@ -73,7 +73,7 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         let search = Task { await store.load(.search("new")) }
         await fulfillment(of: [searchStarted], timeout: 5)
         loader.resolve("new|first", page("new"))
-        await search.value
+        _ = await search.value
         loader.resolve("|next", page("stale"))
         await old.value
         XCTAssertEqual(store.knowledge?.items.map(\.id), ["new"])
@@ -101,7 +101,7 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         let search = Task { await store.load(.search("new")) }
         await fulfillment(of: [searchStarted], timeout: 5)
         loader.resolve("new|first", page("before-commit"))
-        await search.value
+        _ = await search.value
         loader.started["new|first"] = reloadStarted
         finishOperation?.resume()
         await fulfillment(of: [reloadStarted], timeout: 5)
