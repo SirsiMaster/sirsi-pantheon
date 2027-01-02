@@ -1616,6 +1616,7 @@ struct MaatKnownFailureProposalsView: View {
     @State private var proposalTitle = ""
     @State private var proposalSignature = ""
     @State private var proposalCause = ""
+    @State private var reviewProposal: MaatKnownFailureProposal?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1636,6 +1637,9 @@ struct MaatKnownFailureProposalsView: View {
         }
         .task { await load() }
         .sheet(isPresented: $showRecorder) { proposalRecorder }
+        .sheet(item: $reviewProposal) { proposal in
+            MaatKnownFailureCatalogReview(proposal: proposal)
+        }
         .confirmationDialog("Record this local proposal?", isPresented: $confirmRecord, titleVisibility: .visible) {
             Button("Record local proposal") { Task { await recordProposal() } }
             Button("Cancel", role: .cancel) {}
@@ -1692,10 +1696,6 @@ struct MaatKnownFailureProposalsView: View {
                         }
                     }
 
-                    NavLink { StackLabView(engine: engine) } label: {
-                        Label("Open Stack Lab review", systemImage: "cube.transparent")
-                    }
-                    .buttonStyle(.bordered)
                 }
                 .padding(16)
             }
@@ -1740,6 +1740,8 @@ struct MaatKnownFailureProposalsView: View {
             Text(proposal.catalogRelationLabel)
                 .sirsiFont(.caption2)
                 .foregroundStyle(.secondary)
+            Button("Review against current catalog") { reviewProposal = proposal }
+                .buttonStyle(.bordered)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
