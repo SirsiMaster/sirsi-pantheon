@@ -11,15 +11,34 @@ import (
 )
 
 func newMercuryCmd() *cobra.Command {
-	return newMercuryCmdWithRead(func(ctx context.Context) mercury.Read {
+	cmd := newMercuryCmdWithRead(func(ctx context.Context) mercury.Read {
 		return mercury.NewConfigured().Read(ctx)
 	})
+	cmd.AddCommand(newMercuryStartCmd(func(ctx context.Context, req mercury.StartRequest) mercury.StartResult {
+		return mercury.NewConfiguredControl().Start(ctx, req)
+	}))
+	return cmd
+}
+
+func newMercuryStartCmd(start func(context.Context, mercury.StartRequest) mercury.StartResult) *cobra.Command {
+	var req mercury.StartRequest
+	cmd := &cobra.Command{Use: "start", Short: "Request a one-way Mercury cable run", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(start(cmd.Context(), req))
+		},
+	}
+	cmd.Flags().StringVar(&req.From, "from", "", "sending Mac")
+	cmd.Flags().StringVar(&req.To, "to", "", "receiving Mac")
+	cmd.Flags().StringArrayVar(&req.Cables, "cable", nil, "sender interface (repeatable)")
+	cmd.Flags().IntVar(&req.Seconds, "seconds", 60, "run duration")
+	cmd.Flags().StringVar(&req.Transport, "transport", "tcp", "tcp or rdma")
+	return cmd
 }
 
 func newMercuryCmdWithRead(read func(context.Context) mercury.Read) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mercury",
-		Short: "Read Mercury interconnect activity without controlling a run",
+		Short: "Read Mercury activity or request a cable run",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result := read(cmd.Context())

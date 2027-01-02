@@ -1,4 +1,4 @@
-// Package mercury reads Mercury's versioned monitor contract; it never controls runs.
+// Package mercury reads Mercury's monitor contract and supports explicitly requested runs.
 package mercury
 
 import (
