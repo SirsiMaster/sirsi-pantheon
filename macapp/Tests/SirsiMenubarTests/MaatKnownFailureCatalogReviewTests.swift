@@ -51,6 +51,16 @@ import CryptoKit
         XCTAssertFalse(catalog.entries.isEmpty)
     }
 
+    func testSourceBuiltCLICatalogCanBeDecoded() throws {
+        guard let path = ProcessInfo.processInfo.environment["PANTHEON_CATALOG_FIXTURE"] else {
+            throw XCTSkip("No source-built CLI output was supplied")
+        }
+        let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+        let result = SirsiEngine.JSONCommandRead(data: bytes, exitStatus: 0, timedOut: false, launchError: nil)
+        let catalog = try XCTUnwrap(MaatKnownFailureCatalogReview.decode(result))
+        XCTAssertFalse(catalog.entries.isEmpty)
+    }
+
     func testOlderOrDismissedReadsCannotReplaceCurrentResult() throws {
         let bytes = Data("{\"schema\":\"sirsi.maat.known-failures.v1\",\"catalog_sha256\":\"\(String(repeating: "a", count: 64))\",\"entries\":[]}".utf8)
         let good = SirsiEngine.JSONCommandRead(data: bytes, exitStatus: 0, timedOut: false, launchError: nil)
