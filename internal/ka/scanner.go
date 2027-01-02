@@ -14,6 +14,7 @@ package ka
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -209,6 +210,11 @@ func (s *Scanner) Scan(ctx context.Context, includeSudo bool) ([]Ghost, error) {
 			logging.Warn("ka: Launch Services scan timed out or canceled")
 			lsGhosts = make(map[string]bool)
 		}
+	}
+
+	// A canceled scan is not an authoritative empty or partial result.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ghost scan interrupted: %w", err)
 	}
 
 	// Step 4: Merge orphans into Ghost structures
@@ -441,18 +447,20 @@ func hasBundlePrefix(child, parent string) bool {
 }
 
 // indexHomebrewCasks adds Homebrew cask apps to the installed app index.
-func (s *Scanner) indexHomebrewCasks(ctx context.Context) map[string]bool {
+func (s *Scanner) indexHomebrewCasks(ctx context.Context) (map[string]bool, error) {
 	casks := make(map[string]bool)
 
 	if s.SkipBrew {
-		return casks
+		return casks, nil
 	}
 
 	command := s.ExecCommand(ctx, "brew", "list", "--cask", "-1")
 	output, err := command.Output()
 	if err != nil {
-		logging.Debug("brew list --cask error", "err", err)
-		return casks
+		if errors.Is(err, exec.ErrNotFound) {
+			return casks, nil
+		}
+		return nil, err
 	}
 
 	scanner := bufio.NewScanner(strings.NewReader(string(output)))
@@ -464,7 +472,10 @@ func (s *Scanner) indexHomebrewCasks(ctx context.Context) map[string]bool {
 		}
 	}
 
-	return casks
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return casks, nil
 }
 
 // isSystemBundleID returns true if the bundle ID belongs to a macOS system

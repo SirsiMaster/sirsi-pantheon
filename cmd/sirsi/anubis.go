@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -737,10 +739,11 @@ func cleanupApplyPaused() bool {
 // field names match the dashboard's /api/ghosts shape (the established
 // structured-ghost convention in this repo).
 type ghostResidualJSON struct {
-	Path      string `json:"path"`
-	Type      string `json:"type"`
-	SizeBytes int64  `json:"size_bytes"`
-	FileCount int    `json:"file_count"`
+	Path      string   `json:"path"`
+	Type      string   `json:"type"`
+	SizeBytes int64    `json:"size_bytes"`
+	FileCount int      `json:"file_count"`
+	Members   []string `json:"members"`
 }
 
 // ghostJSON is one ghost app with its residuals.
@@ -764,6 +767,7 @@ type ghostReport struct {
 	TotalWasteBytes int64       `json:"total_waste_bytes"`
 	TotalWaste      string      `json:"total_waste"`
 	Ghosts          []ghostJSON `json:"ghosts"`
+	ReviewID        string      `json:"review_id,omitempty"`
 	Warnings        []string    `json:"warnings,omitempty"`
 }
 
@@ -791,6 +795,7 @@ func buildGhostReport(ghosts []ka.Ghost, scanErr error) ghostReport {
 				Type:      string(res.Type),
 				SizeBytes: res.SizeBytes,
 				FileCount: res.FileCount,
+				Members:   []string{},
 			})
 		}
 		r.Ghosts = append(r.Ghosts, gj)
@@ -816,6 +821,11 @@ func buildGhostReport(ghosts []ka.Ghost, scanErr error) ghostReport {
 }
 
 func runKa(ctx context.Context) error {
+	scanner := ka.NewScanner()
+	return runKaWith(ctx, scanner.Scan)
+}
+
+func runKaWith(ctx context.Context, scan func(context.Context, bool) ([]ka.Ghost, error)) error {
 	start := time.Now()
 	if !JsonOutput {
 		output.Banner()
@@ -823,11 +833,18 @@ func runKa(ctx context.Context) error {
 	}
 
 	stopSpin := output.Spinner("Detecting ghost app remnants...")
-	scanner := ka.NewScanner()
-	ghosts, err := scanner.Scan(ctx, anubisSudo)
+	ghosts, err := scan(ctx, anubisSudo)
 	stopSpin()
 	if err != nil {
-		output.Warn("Ghost scan error: %v", err)
+		return fmt.Errorf("ghost scan unavailable: %w", err)
+	}
+
+	var totalWaste int64
+	for _, g := range ghosts {
+		if g.TotalSize < 0 || g.TotalSize > math.MaxInt64-totalWaste {
+			return fmt.Errorf("ghost scan totals are invalid or too large")
+		}
+		totalWaste += g.TotalSize
 	}
 
 	// JSON mode — the structured contract (paths + kinds + sizes), not
@@ -835,12 +852,22 @@ func runKa(ctx context.Context) error {
 	if JsonOutput {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(buildGhostReport(ghosts, err))
-	}
-
-	var totalWaste int64
-	for _, g := range ghosts {
-		totalWaste += g.TotalSize
+		report := buildGhostReport(ghosts, nil)
+		var snapshots map[string]ghostPathSnapshot
+		report.ReviewID, snapshots, err = ghostReview(ghosts, "", os.Lstat)
+		if err != nil {
+			report.Warnings = append(report.Warnings, "A complete bounded cleanup review is unavailable. No cleanup can be authorized from this report; check permissions or narrow the scope.")
+			return enc.Encode(report)
+		}
+		for i := range report.Ghosts {
+			for j := range report.Ghosts[i].Residuals {
+				residual := &report.Ghosts[i].Residuals[j]
+				for _, member := range snapshots[residual.Path].Members {
+					residual.Members = append(residual.Members, member.Path)
+				}
+			}
+		}
+		return enc.Encode(report)
 	}
 
 	elapsed := time.Since(start)
@@ -856,9 +883,6 @@ func runKa(ctx context.Context) error {
 	}
 	result.AddEvidence("Ghost apps", fmt.Sprintf("%d", len(ghosts)))
 	result.AddEvidence("Waste", jackal.FormatSize(totalWaste))
-	if err != nil {
-		result.AddWarning("Scan completed with errors: %v", err)
-	}
 	for _, g := range ghosts {
 		result.AddEvidence(g.AppName, fmt.Sprintf("%d residuals, %s", len(g.Residuals), jackal.FormatSize(g.TotalSize)))
 	}
@@ -875,8 +899,9 @@ func runKa(ctx context.Context) error {
 // DRY-RUN by default (preview), trash-first (recoverable), protected-path aware,
 // and never touches a residual that needs admin rights.
 var (
-	ghostsCleanConfirm bool
-	ghostsCleanApp     string
+	ghostsCleanConfirm  bool
+	ghostsCleanApp      string
+	ghostsCleanReviewID string
 )
 
 var ghostsCleanCmd = &cobra.Command{
@@ -888,7 +913,7 @@ found. SAFE BY DEFAULT (Rule A1): previews unless --confirm; moves to Trash
 that needs admin rights.
 
   sirsi ghosts clean                 preview what would be trashed
-  sirsi ghosts clean --confirm       move the remnants to Trash
+  sirsi ghosts clean --confirm --review-id ID   move only the reviewed findings to Trash
   sirsi ghosts clean --app "Sky"     scope to one ghost app`,
 	RunE: runGhostsClean,
 }
@@ -896,8 +921,44 @@ that needs admin rights.
 // underProtected reports whether absPath is at/under any protected prefix — the
 // hardcoded safety set the cleaner uses (Rule A1: never removable by flag/input).
 func underProtected(absPath string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		prefix = filepath.Clean(prefix)
+		if absPath == prefix || strings.HasPrefix(absPath, strings.TrimRight(prefix, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ghostUnderProtected also resolves existing ancestors and fails closed if
+// they cannot be checked. The lexical helper remains useful for pure checks.
+func ghostUnderProtected(absPath string, prefixes []string) bool {
+	if !filepath.IsAbs(absPath) || filepath.Clean(absPath) != absPath {
+		return true
+	}
+	// Resolve ancestors, not the final component: moving a symlink moves the
+	// link itself. Unresolvable ancestors or protected prefixes fail closed.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(absPath))
+	if err != nil {
+		return true
+	}
+	resolved := filepath.Join(parent, filepath.Base(absPath))
+	within := func(path, prefix string) bool {
+		return path == prefix || strings.HasPrefix(path, strings.TrimRight(prefix, "/")+"/")
+	}
 	for _, p := range prefixes {
-		if absPath == p || strings.HasPrefix(absPath, strings.TrimRight(p, "/")+"/") {
+		p = filepath.Clean(p)
+		if !filepath.IsAbs(p) || within(absPath, p) || within(resolved, p) {
+			return true
+		}
+		canonical, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return true
+		}
+		if within(absPath, canonical) || within(resolved, canonical) {
 			return true
 		}
 	}
@@ -905,12 +966,21 @@ func underProtected(absPath string, prefixes []string) bool {
 }
 
 func runGhostsClean(cmd *cobra.Command, args []string) error {
-	start := time.Now()
 	scanner := ka.NewScanner()
-	ghosts, scanErr := scanner.Scan(cmd.Context(), false) // never sudo in the one-click path
+	return runGhostsCleanWith(cmd, scanner.Scan, platform.Current().MoveToTrash)
+}
 
-	plat := platform.Current()
-	protected := plat.ProtectedPrefixes()
+func runGhostsCleanWith(cmd *cobra.Command, scan func(context.Context, bool) ([]ka.Ghost, error), move func(string) error) error {
+	return runGhostsCleanWithPolicy(cmd, scan, move, platform.Current().ProtectedPrefixes())
+}
+
+func runGhostsCleanWithPolicy(cmd *cobra.Command, scan func(context.Context, bool) ([]ka.Ghost, error), move func(string) error, protected []string) error {
+	start := time.Now()
+	ghosts, scanErr := scan(cmd.Context(), false) // never sudo in the one-click path
+	if scanErr != nil {
+		return fmt.Errorf("ghost scan unavailable; no cleanup attempted: %w", scanErr)
+	}
+
 	var toTrash []ka.Residual
 	var skippedSudo, skippedProtected int
 	for _, g := range ghosts {
@@ -921,23 +991,35 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 			switch {
 			case r.RequiresSudo:
 				skippedSudo++
-			case underProtected(r.Path, protected):
+			case ghostUnderProtected(r.Path, protected):
 				skippedProtected++
 			default:
 				toTrash = append(toTrash, r)
 			}
 		}
 	}
+	reviewID, snapshots, err := ghostReview(ghosts, ghostsCleanApp, os.Lstat)
+	if err != nil {
+		return fmt.Errorf("ghost review unavailable; no cleanup attempted: %w", err)
+	}
+	if ghostsCleanConfirm {
+		if !validGhostReviewID(ghostsCleanReviewID) {
+			return fmt.Errorf("ghost review required; no cleanup attempted; preview and supply --review-id")
+		}
+		if ghostsCleanReviewID != reviewID {
+			return fmt.Errorf("ghost review changed; no cleanup attempted; refresh and review again")
+		}
+	}
 	var bytes int64
 	for _, r := range toTrash {
+		if r.SizeBytes > math.MaxInt64-bytes {
+			return fmt.Errorf("ghost cleanup totals overflow; no cleanup attempted")
+		}
 		bytes += r.SizeBytes
 	}
 
 	res := &output.CommandResult{Command: "sirsi ghosts clean", BriefTitle: "Clean Ghost Remnants", Status: "ok"}
 	res.Duration = time.Since(start)
-	if scanErr != nil {
-		res.AddWarning("Scan completed with errors: %v", scanErr)
-	}
 
 	if len(toTrash) == 0 {
 		res.Summary = "No safe ghost remnants to clean — nothing to do."
@@ -950,20 +1032,18 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 
 	if !ghostsCleanConfirm {
 		// DRY-RUN (default): show what WOULD move to Trash.
-		res.Summary = fmt.Sprintf("Would move %d ghost remnant(s) to Trash — %s reclaimable. Re-run with --confirm to apply.", len(toTrash), jackal.FormatSize(bytes))
-		for i, r := range toTrash {
-			if i >= 50 {
-				res.AddEvidence("…", fmt.Sprintf("+%d more", len(toTrash)-50))
-				break
+		res.Summary = fmt.Sprintf("Would move %d ghost remnant(s) to Trash — %s reclaimable. Review every path, then use --confirm --review-id with the ID shown and the same --app scope, if any.", len(toTrash), jackal.FormatSize(bytes))
+		res.AddEvidence("Review ID", reviewID)
+		for _, r := range toTrash {
+			res.AddEvidence(r.Path, jackal.FormatSize(r.SizeBytes))
+			for _, member := range snapshots[r.Path].Members {
+				res.AddEvidence(member.Path, "inside reviewed folder")
 			}
-			res.AddEvidence(output.ShortenPath(r.Path), jackal.FormatSize(r.SizeBytes))
 		}
 		if skippedProtected+skippedSudo > 0 {
 			res.AddWarning("%d item(s) will be left alone (protected path or need admin rights).", skippedProtected+skippedSudo)
 		}
-		res.NextActions = append(res.NextActions,
-			output.NextAction{Label: "Move to Trash", Command: "sirsi ghosts clean --confirm", Description: "Move these remnants to Trash — recoverable until you empty it."},
-		)
+		res.AddWarning("After reviewing the complete list, use --confirm --review-id with this ID and the same --app scope, if any.")
 		res.Render()
 		return nil
 	}
@@ -973,7 +1053,16 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 	var trashed int
 	var freed int64
 	for _, r := range toTrash {
-		if err := plat.MoveToTrash(r.Path); err != nil {
+		if ghostUnderProtected(r.Path, protected) {
+			res.AddError("A reviewed path is protected or could not be resolved; stop and rescan.")
+			break
+		}
+		current, snapshotErr := ghostRecheckPath(r.Path, os.Lstat)
+		if snapshotErr != nil || !reflect.DeepEqual(current, snapshots[r.Path]) {
+			res.AddError("A reviewed residual or its contents changed; stop and rescan.")
+			break
+		}
+		if err := move(r.Path); err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", output.ShortenPath(r.Path), err))
 			continue
 		}
@@ -991,6 +1080,9 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 		output.NextAction{Label: "Re-scan", Command: "sirsi ghosts", Description: "Confirm the remnants are gone."},
 	)
 	res.Render()
+	if len(res.Errors) > 0 {
+		return fmt.Errorf("ghost cleanup incomplete; inspect the result and rescan")
+	}
 	return nil
 }
 

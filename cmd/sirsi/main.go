@@ -869,6 +869,7 @@ func init() {
 	// Safe ghost-clean lever (Rule A1): dry-run default, trash-first, protected-aware.
 	ghostsCleanCmd.Flags().BoolVar(&ghostsCleanConfirm, "confirm", false, "Actually move remnants to Trash (default is a dry-run preview)")
 	ghostsCleanCmd.Flags().StringVar(&ghostsCleanApp, "app", "", "Scope the clean to a single ghost app by name")
+	ghostsCleanCmd.Flags().StringVar(&ghostsCleanReviewID, "review-id", "", "Exact review ID from the latest ghost preview (required with --confirm)")
 	ghostsCmd.AddCommand(ghostsCleanCmd)
 	judgeCmd.Flags().BoolVar(&anubisDryRun, "dry-run", true, "Preview mode")
 	judgeCmd.Flags().BoolVar(&anubisConfirm, "confirm", false, "Confirm and apply")

@@ -1,0 +1,1 @@
+- Refuse ghost detection and cleanup after unreadable macOS app inventory, failed available Homebrew cask enumeration, or an interrupted scan; include deeply nested app bundles in the indexed directories.
