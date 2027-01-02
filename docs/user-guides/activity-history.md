@@ -17,6 +17,9 @@ session. Select **Retry saving** to retry the same entry; do not repeat the
 underlying action. If its retry window has expired, the result is unknown:
 inspect Activity and the action's own evidence rather than assuming it failed.
 Session-only entries may be lost if the app exits before they are saved.
+If an entry exceeds a storage limit, the warning asks you to record its evidence
+elsewhere. Pantheon continues trying other pending entries independently; it
+does not repeat the underlying actions.
 
 New writers coordinate using a private directory lock. The store retains bounded
 reconciliation receipts and rotates them as it fills; an old unresolved retry is

@@ -858,11 +858,12 @@ final class SirsiEngine: ObservableObject {
     // Provenance ledger — actions taken from the UI, newest first.
     @Published var activity: [ActivityEntry] = []
     @Published private(set) var activityWarning: String?
-    private struct PendingActivity { let entry: ActivityEntry; var ticket: UUID?; var manual = false }
+    private enum ManualActivityReason { case uncertain, entryTooLarge, snapshotTooLarge }
+    private struct PendingActivity { let entry: ActivityEntry; var ticket: UUID?; var manual: ManualActivityReason? }
     private var unsavedActivity: [PendingActivity] = []
-    private var activityNeedsManualReconciliation = false
     var hasPendingActivity: Bool { !unsavedActivity.isEmpty }
     private let activityPath: String
+    private let activityStoreFactory: (URL) -> ActivityPrivateStore
 
     func checkFDA() { hasFDA = Self.probeFullDiskAccess() }
 
@@ -909,8 +910,9 @@ final class SirsiEngine: ObservableObject {
     let maatCaseOperations: MaatCaseOperationStore
 
     init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
-         activityURL: URL? = nil) {
+         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil) {
         self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
+        self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
     }
@@ -1816,26 +1818,30 @@ final class SirsiEngine: ObservableObject {
         var messages: [String] = []
         var current: [ActivityEntry] = []
         var legacy: [ActivityEntry] = []
-        do { current = try ActivityPrivateStore(legacyURL: url).load() }
+        do { current = try activityStoreFactory(url).load() }
         catch { messages.append("Current Activity history is unavailable. Inspect the private Activity store before relying on this view.") }
         do { legacy = try ActivityHistoryStore(url: url).read() }
         catch ActivityHistoryStore.Failure.tooLarge { messages.append("Older Activity history exceeds the 20 MiB display limit; its existing file was left untouched.") }
         catch { messages.append("Older Activity history could not be read; its existing file was left untouched.") }
         let savedIDs = Set(current.map(\.id))
         activity = unsavedActivity.map(\.entry).filter { !savedIDs.contains($0.id) } + current.reversed() + legacy.reversed()
-        if !unsavedActivity.isEmpty {
-            messages.append(activityNeedsManualReconciliation
-                ? "An older save has an unknown outcome. Inspect Activity and the action's evidence; do not repeat the action. This entry stays visible only during this session."
-                : "Some actions could not be confirmed saved. Select Retry saving; do not repeat the actions.")
+        if unsavedActivity.contains(where: { $0.manual == .uncertain }) {
+            messages.append("An older save has an unknown outcome. Inspect Activity and the action's evidence; do not repeat the action. This entry stays visible only during this session.")
+        }
+        if unsavedActivity.contains(where: { $0.manual == .entryTooLarge || $0.manual == .snapshotTooLarge }) {
+            messages.append("Some entries exceed Activity storage limits and cannot be saved. Their details are visible only during this session; record the evidence elsewhere. Do not repeat the actions.")
+        }
+        if unsavedActivity.contains(where: { $0.manual == nil }) {
+            messages.append("Some actions could not be confirmed saved. Select Retry saving; do not repeat the actions.")
         }
         activityWarning = messages.isEmpty ? nil : messages.joined(separator: " ")
     }
 
     func retryActivity() {
-        let store = ActivityPrivateStore(legacyURL: URL(fileURLWithPath: activityPath))
+        let store = activityStoreFactory(URL(fileURLWithPath: activityPath))
         // Retry the same IDs, oldest first. A retained receipt makes replay safe.
         for pending in unsavedActivity.reversed() {
-            if pending.manual { activityNeedsManualReconciliation = true; continue }
+            if pending.manual != nil { continue }
             do {
                 let ticket: UUID
                 if let existing = pending.ticket { ticket = existing }
@@ -1848,16 +1854,19 @@ final class SirsiEngine: ObservableObject {
                 _ = try store.save(pending.entry, ticket: ticket)
                 unsavedActivity.removeAll { $0.entry.id == pending.entry.id }
             } catch ActivityPrivateStore.Failure.expired {
-                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = true }
-                activityNeedsManualReconciliation = true
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .uncertain }
                 continue
             } catch ActivityPrivateStore.Failure.replaced {
-                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = true }
-                activityNeedsManualReconciliation = true
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .uncertain }
                 break
+            } catch ActivityPrivateStore.Failure.entryTooLarge {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .entryTooLarge }
+                continue
+            } catch ActivityPrivateStore.Failure.snapshotTooLarge {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .snapshotTooLarge }
+                continue
             } catch { break }
         }
-        if unsavedActivity.isEmpty { activityNeedsManualReconciliation = false }
         loadActivity()
     }
 
@@ -1866,7 +1875,7 @@ final class SirsiEngine: ObservableObject {
         let entry = ActivityEntry(title: title, command: command, when: Self.nowStamp(),
                                   result: capturedRepair?.evidence ?? nonreceiptActivityEvidence(result),
                                   executionOutcome: capturedRepair?.outcome)
-        let store = ActivityPrivateStore(legacyURL: URL(fileURLWithPath: activityPath))
+        let store = activityStoreFactory(URL(fileURLWithPath: activityPath))
         var ticket: UUID?
         do {
             let issued = try store.ticket()
@@ -1874,14 +1883,15 @@ final class SirsiEngine: ObservableObject {
             _ = try store.save(entry, ticket: issued)
             loadActivity()
         } catch {
-            let replaced: Bool
-            if case ActivityPrivateStore.Failure.replaced = error { replaced = true } else { replaced = false }
-            unsavedActivity.insert(PendingActivity(entry: entry, ticket: ticket, manual: replaced), at: 0)
-            activity.insert(entry, at: 0)
-            activityNeedsManualReconciliation = activityNeedsManualReconciliation || replaced
-            activityWarning = replaced
-                ? "The Activity store changed during saving. Inspect the store and action evidence; do not repeat the action."
-                : "This action could not be confirmed saved to Activity. Select Retry saving; do not repeat the action."
+            let manual: ManualActivityReason?
+            switch error {
+            case ActivityPrivateStore.Failure.replaced, ActivityPrivateStore.Failure.expired: manual = .uncertain
+            case ActivityPrivateStore.Failure.entryTooLarge: manual = .entryTooLarge
+            case ActivityPrivateStore.Failure.snapshotTooLarge: manual = .snapshotTooLarge
+            default: manual = nil
+            }
+            unsavedActivity.insert(PendingActivity(entry: entry, ticket: ticket, manual: manual), at: 0)
+            loadActivity()
         }
     }
 

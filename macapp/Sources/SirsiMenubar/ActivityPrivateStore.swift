@@ -5,7 +5,7 @@ import CryptoKit
 // New writers never modify the legacy file. All cooperating writers lock the
 // same private directory before reading or replacing its bounded snapshot.
 struct ActivityPrivateStore {
-    enum Failure: Error { case unsafePath, corrupt, full, busy, conflict, expired, replaced, io(Int32), path(String, Int32), uncertain }
+    enum Failure: Error { case unsafePath, corrupt, entryTooLarge, snapshotTooLarge, busy, conflict, expired, replaced, io(Int32), path(String, Int32), uncertain }
     struct Receipt: Codable { let id: UUID; let digest: String }
     struct Snapshot: Codable {
         var version = 1
@@ -21,14 +21,16 @@ struct ActivityPrivateStore {
     var operations = Operations()
     var maxEntries = 200
     var maxReceipts = 4096
-    private let maxBytes = 20 * 1024 * 1024
+    private let maxBytes: Int
     private let name = "history.json"
 
-    init(legacyURL: URL, operations: Operations = Operations(), maxEntries: Int = 200, maxReceipts: Int = 4096) {
+    init(legacyURL: URL, operations: Operations = Operations(), maxEntries: Int = 200, maxReceipts: Int = 4096,
+         maxBytes: Int = 20 * 1024 * 1024) {
         self.legacyURL = legacyURL
         self.operations = operations
         self.maxEntries = maxEntries
         self.maxReceipts = maxReceipts
+        self.maxBytes = maxBytes
     }
 
     // Open each ancestor without following symlinks. Missing directories are
@@ -161,7 +163,7 @@ struct ActivityPrivateStore {
     // refused unless its exact row remains visible: absence is not proof.
     func save(_ entry: ActivityEntry, ticket: UUID) throws -> [ActivityEntry] {
         guard entry.title.utf8.count <= 4096, entry.command.utf8.count <= 8192,
-              entry.result.utf8.count <= 65536 else { throw Failure.full }
+              entry.result.utf8.count <= 65536 else { throw Failure.entryTooLarge }
         return try locked { dir in
             var state = try read(dir)
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -187,7 +189,7 @@ struct ActivityPrivateStore {
             if state.entries.count > maxEntries { state.entries.removeFirst(state.entries.count - maxEntries) }
             state.receipts.append(Receipt(id: entry.id, digest: digest))
             let data = try encoder.encode(state)
-            guard data.count <= maxBytes else { throw Failure.full }
+            guard data.count <= maxBytes else { throw Failure.snapshotTooLarge }
             let temp = ".history.tmp"
             try removeAbandonedStage(dir, name: temp)
             let fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)

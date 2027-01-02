@@ -176,4 +176,102 @@ final class ActivityHistoryStoreTests: XCTestCase {
         XCTAssertNotNil(engine.activityWarning)
         XCTAssertEqual(try ActivityPrivateStore(legacyURL: url).load().map(\.title), ["new"])
     }
+
+    @MainActor func testRetrySkipsOversizedOldestAndSavesLaterPendingEntry() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        let store = ActivityPrivateStore(legacyURL: url)
+        _ = try store.ticket()
+        let engine = SirsiEngine(activityURL: url)
+        let fd = open(dir.appendingPathComponent("activity-v2").path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let largeTitle = String(repeating: "x", count: 4097)
+        engine.recordActivity(title: largeTitle, command: "fixture", result: "fixture")
+        engine.recordActivity(title: "later", command: "fixture", result: "fixture")
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+
+        engine.retryActivity()
+        XCTAssertEqual(try store.load().map(\.title), ["later"])
+        XCTAssertTrue(engine.activity.contains { $0.title == largeTitle })
+        XCTAssertTrue(engine.activityWarning?.contains("exceed Activity storage limits") == true)
+        XCTAssertTrue(engine.activityWarning?.contains("record the evidence elsewhere") == true)
+    }
+
+    @MainActor func testRetrySkipsSnapshotCapacityFailureAndSavesSmallerPendingEntry() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        let factory: (URL) -> ActivityPrivateStore = { ActivityPrivateStore(legacyURL: $0, maxBytes: 2200) }
+        let store = factory(url)
+        let engine = SirsiEngine(activityURL: url, activityStoreFactory: factory)
+        engine.recordActivity(title: "seed", command: "fixture", result: String(repeating: "s", count: 1200))
+        XCTAssertEqual(try store.load().map(\.title), ["seed"])
+        let fd = open(dir.appendingPathComponent("activity-v2").path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        engine.recordActivity(title: "too-large-for-snapshot", command: "fixture", result: String(repeating: "b", count: 1200))
+        engine.recordActivity(title: "later-small", command: "fixture", result: "ok")
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+
+        engine.retryActivity()
+        XCTAssertEqual(try store.load().map(\.title), ["seed", "later-small"])
+        XCTAssertTrue(engine.activity.contains { $0.title == "too-large-for-snapshot" })
+        XCTAssertTrue(engine.activityWarning?.contains("exceed Activity storage limits") == true)
+    }
+
+    @MainActor func testFullSnapshotKeepsAllUnsaveableEntriesVisible() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        let initial = ActivityPrivateStore(legacyURL: url)
+        _ = try initial.save(entry("seed"), ticket: initial.ticket())
+        let path = dir.appendingPathComponent("activity-v2/history.json")
+        let original = try Data(contentsOf: path)
+        let factory: (URL) -> ActivityPrivateStore = { ActivityPrivateStore(legacyURL: $0, maxBytes: original.count + 20) }
+        let engine = SirsiEngine(activityURL: url, activityStoreFactory: factory)
+        let fd = open(dir.appendingPathComponent("activity-v2").path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        engine.recordActivity(title: "first", command: "fixture", result: "ok")
+        engine.recordActivity(title: "second", command: "fixture", result: "ok")
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+
+        engine.retryActivity()
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        XCTAssertEqual(Set(engine.activity.map(\.title)), Set(["seed", "first", "second"]))
+        XCTAssertTrue(engine.activityWarning?.contains("record the evidence elsewhere") == true)
+    }
+
+    @MainActor func testRetryReconcilesUncertainWriteBeforeLaterEntryWithoutDuplication() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        var syncs = 0
+        let operations = ActivityPrivateStore.Operations(sync: { fd in
+            syncs += 1
+            if syncs == 2 { errno = EIO; return -1 }
+            return fsync(fd)
+        })
+        let factory: (URL) -> ActivityPrivateStore = { ActivityPrivateStore(legacyURL: $0, operations: operations) }
+        let store = factory(url)
+        let engine = SirsiEngine(activityURL: url, activityStoreFactory: factory)
+        engine.recordActivity(title: "uncertain", command: "fixture", result: "ok")
+        XCTAssertTrue(engine.activityWarning?.contains("could not be confirmed") == true)
+        let fd = open(dir.appendingPathComponent("activity-v2").path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        engine.recordActivity(title: "later", command: "fixture", result: "ok")
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+
+        engine.retryActivity()
+        XCTAssertEqual(try store.load().map(\.title), ["uncertain", "later"])
+        XCTAssertNil(engine.activityWarning)
+        XCTAssertFalse(engine.hasPendingActivity)
+    }
 }

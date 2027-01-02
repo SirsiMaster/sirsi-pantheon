@@ -25,6 +25,8 @@ Activity reads the legacy `menubar-activity.json` without writing it. New app
 instances use a separate `activity-v2` private directory, a cooperative directory
 lock, atomic snapshot replacement and bounded generation-scoped retry receipts.
 An expired retry is ambiguous and must not be replayed automatically. The store
-does not coordinate processes that mutate or replace its private directory, and
-session-only failures do not survive process exit. See
+reports per-entry and snapshot-size refusals before replacing the snapshot;
+retry keeps those entries session-only while attempting other pending entries.
+The store does not coordinate processes that mutate or replace its private
+directory, and session-only failures do not survive process exit. See
 `docs/user-guides/activity-history.md` for the user-facing recovery behavior.
