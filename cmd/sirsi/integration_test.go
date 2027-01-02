@@ -58,6 +58,14 @@ func TestCleanOutcomeHelperInvocation(t *testing.T) {
 }
 
 func TestMain(m *testing.M) {
+	// The isolated casebook helper exercises the real root and exits itself;
+	// it does not use the integration binary or the parent test store.
+	if len(os.Args) == 2 && os.Args[1] == "-test.run=^TestCasebookJSONFailureProcess$" {
+		switch os.Getenv("SIRSI_CASEBOOK_JSON_HELPER") {
+		case "cursor", "cursor-root", "read", "open", "status", "success", "success-root", "human":
+			os.Exit(m.Run())
+		}
+	}
 	// This exact subprocess exercises root Cobra dispatch with an isolated HOME.
 	// It needs neither the integration binary nor the normal test-store setup.
 	if os.Getenv("PANTHEON_GEMMA_STATUS_FIXTURE") == "1" && len(os.Args) == 2 && os.Args[1] == "-test.run=^TestGemmaStatusActualRootJSON$" {
