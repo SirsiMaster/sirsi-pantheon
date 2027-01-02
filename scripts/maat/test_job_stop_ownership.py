@@ -109,6 +109,28 @@ class StopOwnership(unittest.TestCase):
                      ['brew', 'services', 'list']):
             runner.require_job_safe_command(argv)
 
+    def test_launchctl_allows_only_print_and_list(self):
+        for verb in ('submit', 'bootstrap', 'load', 'enable', 'disable', 'kickstart',
+                     'start', 'asuser', 'setenv'):
+            with self.subTest(verb=verb), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(['launchctl', verb, 'x'])
+        for argv in (['launchctl'],
+                     ['/bin/launchctl', 'load', 'x.plist'],
+                     ['env', 'A=b', 'launchctl', 'submit', '-l', 'x'],
+                     ['sh', '-c', 'launchctl bootstrap gui/501 x.plist'],
+                     ['bash', '-lc', 'echo a && /bin/launchctl enable gui/501/x'],
+                     ['sh', '-c', 'echo a\nlaunchctl load x.plist'],
+                     ['sh', '-c', '# note\nif ! launchctl load x; then :; fi'],
+                     ['zsh', '-c', 'true\nA=b env launchctl submit -l x'],
+                     ['sirsi-maat-run', '--', 'sh', '-c', 'launchctl load x']):
+            with self.subTest(argv=argv), self.assertRaises(runner.Refused):
+                runner.require_job_safe_command(argv)
+        for argv in (['launchctl', 'list'], ['/bin/launchctl', 'print', 'system'],
+                     ['sh', '-c', 'launchctl list >/dev/null 2>&1\nlaunchctl print \\\n system'],
+                     ['sh', '-c', 'echo launchctl load']):
+            with self.subTest(argv=argv):
+                runner.require_job_safe_command(argv)
+
     def test_file_tools_defer_to_existing_file_guard(self):
         for tool in ('Write', 'Edit', 'NotebookEdit', 'Read'):
             runner.check_tool_stop({'tool_name': tool, 'tool_input': {

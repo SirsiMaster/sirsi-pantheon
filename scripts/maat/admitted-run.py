@@ -55,7 +55,10 @@ def require_job_safe_command(argv, depth=0):
          any(word in ('stop', 'restart', 'kill') for word in words[2:]))):
         raise Refused('Compute admission does not authorize service retirement/restart; '
                       'route the exact service instance to its lifecycle controller')
-    if name in ('env', 'command', 'exec', 'nohup', 'sudo', 'timeout'):
+    if name == 'launchctl' and words[1:2] not in (['print'], ['list']):
+        raise Refused('Compute admission allows only launchctl print and list; '
+                      'route service changes to the lifecycle controller')
+    if name in ('env','command', 'exec', 'nohup', 'sudo', 'timeout'):
         tail = words[1:]
         while tail and (tail[0].startswith('-') or '=' in tail[0]):
             tail.pop(0)
@@ -86,6 +89,35 @@ def require_job_safe_command(argv, depth=0):
                     if not segment and token in ('{', 'then', 'do', 'else', '!'):
                         continue
                     segment.append(token)
+            if 'launchctl' in words[2]:
+                require_launchctl_safe_lines(words[2], depth)
+
+
+def require_launchctl_safe_lines(body, depth):
+    """The word lexer above reads a newline as a space; recheck line starts."""
+    lexer = shlex.shlex(body.replace('\\\n', ' '), posix=True,
+                        punctuation_chars=';&|()<>\n')
+    lexer.whitespace = ' \t\r'
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    try:
+        tokens = list(lexer)
+    except ValueError as error:
+        raise Refused('Malformed shell payload') from error
+    segment = []
+    for token in tokens + [';']:
+        if token and set(token) <= set(';&|()<>\n'):
+            while segment and (segment[0] in ('{', 'if', 'elif', 'while', 'until', 'then',
+                                              'do', 'else', '!', 'time') or
+                               ('=' in segment[0] and not segment[0].startswith('/'))):
+                segment.pop(0)
+            if segment and Path(segment[0]).name in (
+                    'launchctl', 'env', 'command', 'exec', 'nohup', 'sudo', 'timeout',
+                    'sh', 'bash', 'zsh', 'dash', 'ksh', 'sirsi-maat-run'):
+                require_job_safe_command(segment, depth + 1)
+            segment = []
+        else:
+            segment.append(token)
 
 
 class TransientTransport(Refused):
