@@ -19,7 +19,7 @@ final class MaatKnowledgeToggleViewTests: XCTestCase {
             return nil
         })
             .environmentObject(Nav())
-            .environment(\.snapshotMode, true)
+            .environment(\.snapshotMode, false)
             .frame(width: 1100, height: 1000)
         let host = NSHostingView(rootView: view)
         let window = NSPanel(contentRect: NSRect(x: -10000, y: -10000, width: 1100, height: 1000),
@@ -32,7 +32,7 @@ final class MaatKnowledgeToggleViewTests: XCTestCase {
 
         func elements() -> [any NSAccessibilityProtocol] {
             var result: [any NSAccessibilityProtocol] = []
-            var pending: [Any] = [host]
+            var pending: [Any] = [window]
             var visited: Set<ObjectIdentifier> = []
             while let object = pending.popLast() as? NSObject {
                 guard visited.insert(ObjectIdentifier(object)).inserted,
