@@ -2,6 +2,23 @@ import XCTest
 @testable import SirsiMenubar
 
 final class MaatKnowledgeArchiveTests: XCTestCase {
+    func testKnowledgeCountsDescribeTheAppliedProjection() {
+        let all = MaatKnowledgeFilter(query: " ", withheld: false)
+        let search = MaatKnowledgeFilter(query: " nonexistent ", withheld: false)
+        let withheld = MaatKnowledgeFilter(query: "ignored", withheld: true)
+        XCTAssertEqual(all.summary(total: 1969), "1969 searchable retained items available to Ma'at.")
+        XCTAssertEqual(search.summary(total: 0), "0 matching items.")
+        XCTAssertEqual(search.emptyTitle, "No matching knowledge")
+        XCTAssertEqual(search.query, "nonexistent")
+        XCTAssertEqual(withheld.summary(total: 0), "0 withheld items.")
+        XCTAssertEqual(withheld.emptyTitle, "No withheld items")
+        XCTAssertTrue(withheld.isWithheld)
+        XCTAssertEqual(withheld.query, "")
+        XCTAssertEqual(all.summary(total: 0), "No searchable knowledge is currently available.")
+        XCTAssertFalse(all.emptyTitle.contains("local library"))
+        XCTAssertEqual(MaatKnowledgeFilter(query: "", withheld: false), all)
+    }
+
     func testGoShapedKnowledgeProjectionRetainsCoverageDebtCursorDigestAndOptionalOrigin() throws {
         let raw = #"""
         {
