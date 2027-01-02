@@ -2,6 +2,29 @@ import Foundation
 import XCTest
 @testable import SirsiMenubar
 
+private actor ThreadReadGate {
+    private var started: CheckedContinuation<Void, Never>?
+    private var result: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+    private(set) var calls = 0
+
+    func read() async -> SirsiEngine.JSONCommandRead {
+        calls += 1
+        started?.resume()
+        started = nil
+        return await withCheckedContinuation { result = $0 }
+    }
+
+    func waitUntilStarted() async {
+        if calls > 0 { return }
+        await withCheckedContinuation { started = $0 }
+    }
+
+    func finish(_ read: SirsiEngine.JSONCommandRead) {
+        result?.resume(returning: read)
+        result = nil
+    }
+}
+
 @MainActor final class ThreadRosterReadTests: XCTestCase {
     private func read(_ text: String, exit: Int32? = 0, timedOut: Bool = false,
                       error: String? = nil, unknown: Bool = false) -> SirsiEngine.JSONCommandRead {
@@ -56,7 +79,7 @@ import XCTest
             XCTAssertTrue(engine.threadsHasSnapshot, "valid idle \(value)")
             XCTAssertNil(engine.threadsReadMessage)
         }
-        for value in ["-0.25", "1e100", "-1e100", "9223372038"] {
+        for value in ["-0.25", "1e100", "-1e100", "9223372036.9", "9223372038"] {
             engine.applyThreadRead(read(row(value)))
             XCTAssertFalse(engine.threadsHasSnapshot, "invalid idle \(value)")
             XCTAssertTrue(engine.threadsReadError)
@@ -66,5 +89,49 @@ import XCTest
             let answer = await engine.askAboutThreads("status?")
             XCTAssertTrue(answer.contains("unavailable"))
         }
+    }
+
+    func testCanceledCallerDoesNotCancelSharedReadOrLoseJoiningRefresh() async {
+        let engine = SirsiEngine()
+        let gate = ThreadReadGate()
+        engine.applyThreadRead(read("[]"))
+        let first = Task { await engine.loadThreads(using: { await gate.read() }) }
+        await gate.waitUntilStarted()
+        var joined = false
+        let second = Task {
+            joined = true
+            await engine.loadThreads(using: { await gate.read() })
+        }
+        for _ in 0..<1000 {
+            if joined { break }
+            await Task.yield()
+        }
+        if !joined {
+            await gate.finish(read("[]"))
+            XCTFail("second refresh did not start")
+            return
+        }
+        first.cancel()
+        await gate.finish(read("[]"))
+        await first.value
+        await second.value
+        let calls = await gate.calls
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(engine.threadsHasSnapshot)
+        XCTAssertFalse(engine.threadsReadError)
+        XCTAssertFalse(engine.threadsLoading)
+    }
+
+    func testAskContextKeepsRosterAndBoardObservationsSeparate() {
+        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: nil, boardCount: 8, boardCurrent: false),
+                       ["Thread roster live count: unavailable"])
+        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: 2, boardCount: 8, boardCurrent: true),
+                       ["Thread roster live count: 2", "Separately observed Ra board thread count: 8"])
+    }
+
+    func testThreadAnswerLabelsEarlierObservation() {
+        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 3, hasSnapshot: true))
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: true)?.contains("earlier") == true)
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: false)?.contains("unavailable") == true)
     }
 }

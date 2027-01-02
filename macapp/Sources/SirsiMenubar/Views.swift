@@ -4879,7 +4879,14 @@ struct ThreadsView: View {
     @ObservedObject var engine: SirsiEngine
     @State private var question = ""
     @State private var answer: String?
+    @State private var answerGeneration: UInt64?
     @State private var asking = false
+
+    static func answerContextLabel(answerGeneration: UInt64?, currentGeneration: UInt64, hasSnapshot: Bool) -> String? {
+        guard let answerGeneration, answerGeneration != currentGeneration else { return nil }
+        return hasSnapshot ? "Based on an earlier thread snapshot. Ask again for current status."
+            : "Based on an earlier thread snapshot. Current thread status is unavailable."
+    }
 
     private func ago(_ s: Double) -> String {
         if s < 60 { return "\(Int(s))s ago" }
@@ -4958,6 +4965,11 @@ struct ThreadsView: View {
                     Text(answer).sirsiFont(.caption).foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let label = Self.answerContextLabel(answerGeneration: answerGeneration,
+                                                           currentGeneration: engine.threadsReadGeneration,
+                                                           hasSnapshot: engine.threadsHasSnapshot) {
+                        Text(label).sirsiFont(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }.padding(.horizontal, 14).padding(.vertical, 8)
 
@@ -4976,9 +4988,11 @@ struct ThreadsView: View {
         let q = question.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, !asking else { return }
         asking = true
+        let generation = engine.threadsReadGeneration
         Task {
             let a = await engine.askAboutThreads(q)
             answer = a
+            answerGeneration = generation
             asking = false
         }
     }
