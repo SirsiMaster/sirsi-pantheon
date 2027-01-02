@@ -1,1 +1,0 @@
-Mercury's native workspace offers an explicitly confirmed one-way cable run on a current reported route. Mercury validates the route and may queue the run; an uncertain response is never retried automatically. Native Stop remains unavailable until fleet compatibility is qualified.

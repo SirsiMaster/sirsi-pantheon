@@ -1,5 +1,24 @@
 # Changelog — Pantheon PT canon
 
+## 2027-01-01 — v0.24.244 release candidate
+
+- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified. New results show canonical absolute paths; scans report skipped symlink and oversized sources and retain their previous snapshots.
+- Report native Thoth sync's derived statistics and journal outcomes accurately, without claiming authored memory changed or assuming a delegate's file effects.
+- Correct `sirsi thoth sync` help and completion messages; make dry-run a read-only native preview and reject unsupported `--since` instead of ignoring it.
+- Show Mercury's publisher-reported activity and snapshot run status when other
+  link measurements are incomplete. Publisher sample freshness remains explicitly
+  unverified. Native labels reported state freshness as unverified and withholds
+  status when the snapshot read fails or expires.
+- The native Mercury workspace now shows and refreshes its live dashboard while
+  supporting Ra and hardware details are still loading. Slow supporting reads no
+  longer hide the dashboard or delay its next refresh.
+- Require complete, current Ma’at memory evidence for managed update consent and strip terminal escapes from displayed updater stderr while retaining the original receipt.
+- Set the intended file modes explicitly in retirement-restore and private-peer permission test fixtures, including under umask 077.
+- Clarify that recovery depends on the action instead of claiming every Activity entry is reversible.
+- Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
+- Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
+- Mercury's native workspace offers an explicitly confirmed one-way cable run on a current reported route. Mercury validates the route and may queue the run; an uncertain response is never retried automatically. Native Stop remains unavailable until fleet compatibility is qualified.
+
 ## 2027-01-01 — v0.24.243 release candidate
 
 - Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.
