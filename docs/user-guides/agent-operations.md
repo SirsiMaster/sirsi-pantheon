@@ -62,9 +62,8 @@ Ask Sirsi execution, model routing, permissions, schemas, or knowledge-root look
 Ask Sirsi labels local-model health as a report, and its status becomes unknown
 when the model observation is older than 30 seconds or a query fails. A Ra refresh
 does not make an older model report current. Use **Refresh status** to read again.
-If the last reported endpoint is on loopback, you may explicitly try a question
-while status is unknown; the endpoint may have changed. The app refuses redirects
-for this unverified attempt. A successful answer does not refresh the old report.
-No status label proves the identity of the process serving a local port.
+Questions are temporarily unavailable until a verified local-only route is
+available. A local address or health report does not establish whether a router
+can forward a prompt or preempt another request.
 If a question cannot be answered, the result is shown as a failure with a
 status-refresh action; a connection error is not presented as a generated answer.

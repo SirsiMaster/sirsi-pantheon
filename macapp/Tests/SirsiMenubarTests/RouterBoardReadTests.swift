@@ -25,7 +25,7 @@ final class RouterBoardReadTests: XCTestCase {
         XCTAssertEqual(engine.routerBoard?.totalPending, 7)
         XCTAssertNil(engine.localLLM, "stale file must not establish current model health")
         XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
-        XCTAssertTrue(engine.canAttemptLocalAI(at: Date()), "a user may explicitly try the last loopback endpoint")
+        XCTAssertFalse(engine.canAttemptLocalAI(at: Date()), "an unqualified endpoint cannot receive a prompt")
     }
 
     func testForcedRefreshUsesLiveNodeAndRetainsIndependentlyFreshModel() async throws {
@@ -196,7 +196,21 @@ final class RouterBoardReadTests: XCTestCase {
         _ = await engine.loadRouterBoard()
         XCTAssertEqual(engine.localAIStatus(at: Date()), .unknown)
         XCTAssertNil(engine.localLLM)
-        XCTAssertTrue(engine.canAttemptLocalAI(at: Date()))
+        XCTAssertFalse(engine.canAttemptLocalAI(at: Date()))
+    }
+
+    func testUnqualifiedRouterCannotReceivePromptEvenWhenReportedOnline() async throws {
+        let file = try localModelFixture(modified: Date())
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        for port in [8520, 8521, 9999] {
+            try Data("{\"local_llm\":{\"healthy\":true,\"endpoint\":\"http://127.0.0.1:\(port)\"}}".utf8).write(to: file)
+            let engine = SirsiEngine(routerBoardURL: file)
+            _ = await engine.loadRouterBoard()
+            XCTAssertEqual(engine.localAIStatus(at: Date()), .reportedOnline)
+            XCTAssertFalse(engine.canAttemptLocalAI(at: Date()))
+            let result = await engine.askLocalAI("private context", includeCanon: false)
+            XCTAssertEqual(result, .failure("Local AI requests are unavailable until a verified local-only route is available."))
+        }
     }
 
     func testLateTransportFailureDoesNotInvalidateNewerModelObservation() async throws {

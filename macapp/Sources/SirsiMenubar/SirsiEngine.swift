@@ -2105,7 +2105,10 @@ final class SirsiEngine: ObservableObject {
         return url
     }
 
-    func canAttemptLocalAI(at now: Date) -> Bool { localAIRequestURL(at: now) != nil }
+    // Board health and endpoint strings do not prove that a router will keep
+    // prompts local or avoid preempting peer work. Enable production requests
+    // only after a supported capability contract has been integrated.
+    func canAttemptLocalAI(at now: Date) -> Bool { false }
 
     private func askSirsiSystemPrompt() -> String {
         """
@@ -2315,6 +2318,11 @@ final class SirsiEngine: ObservableObject {
     // All copy is brand-level ("Local AI") — never a model name.
     func askLocalAI(_ question: String, includeCanon: Bool = true,
                     send: ((URLRequest, Bool) async throws -> (Data, URLResponse))? = nil) async -> LocalAIResult {
+        // The injected sender is used solely by isolated tests. The installed
+        // client has no qualified local-only, non-preemptive route yet.
+        guard send != nil else {
+            return .failure("Local AI requests are unavailable until a verified local-only route is available.")
+        }
         let now = Date()
         guard let llm = lastLocalLLM, let url = localAIRequestURL(at: now) else {
             return .failure("Local AI status or a usable local endpoint is unavailable. Refresh status and try again.")

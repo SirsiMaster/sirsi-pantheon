@@ -4708,9 +4708,7 @@ struct AskSirsiView: View {
         case .reportedOffline:
             return "LAST REPORT: OFFLINE"
         case .unknown:
-            return engine.canAttemptLocalAI(at: now)
-                ? "STATUS UNKNOWN · You can try the last reported local endpoint."
-                : "STATUS UNKNOWN · Refresh to check the reported endpoint."
+            return "STATUS UNKNOWN · Refresh to check the reported endpoint."
         }
     }
     init(engine: SirsiEngine, preloadedResult: LocalAIResult? = nil) {
@@ -4776,6 +4774,9 @@ struct AskSirsiView: View {
                         .foregroundStyle(status == .reportedOnline ? .green : .orange)
                 }
                 Text(liveStatus(at: now))
+                    .sirsiFont(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Questions are unavailable until a verified local-only route is available.")
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
                 if !snapshotMode {
