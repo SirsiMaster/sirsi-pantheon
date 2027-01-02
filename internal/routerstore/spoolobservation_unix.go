@@ -20,6 +20,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// NoExtendedACL reports true only when the platform probe establishes that
+// the open file has no extended access ACL. Unknown or unsupported is false.
+func NoExtendedACL(fd int) bool { return relayObservationNoACL(fd) }
+
 type relayObservationRoot struct {
 	path       string
 	parent, fd int

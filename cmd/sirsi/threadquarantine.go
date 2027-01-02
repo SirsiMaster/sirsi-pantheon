@@ -50,11 +50,25 @@ Only records owned by this host are changed. Undo with "sirsi thread unquarantin
 		}
 		root := filepath.Join(repoRoot, ".agents", "idea-router")
 		changes, err := router.QuarantineThreadsOpts(root, threadQuarThread, threadQuarStaleAfter, quarantineActor(), threadQuarReason, threadQuarDryRun, threadQuarOrphans)
-		if err != nil {
-			return err
-		}
-		return renderQuarantine(cmd.OutOrStdout(), changes, threadQuarDryRun)
+		return renderQuarantineResult(cmd.OutOrStdout(), changes, threadQuarDryRun, err)
 	},
+}
+
+// A later row may fail after earlier rows committed. Emit only the confirmed
+// partial outcomes and preserve the error, including in machine-readable mode.
+func renderQuarantineResult(w io.Writer, changes []router.QuarantineChange, dryRun bool, runErr error) error {
+	if runErr == nil {
+		return renderQuarantine(w, changes, dryRun)
+	}
+	if JsonOutput {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return errors.Join(runErr, enc.Encode(map[string]any{"dry_run": dryRun, "changes": changes, "error": runErr.Error()}))
+	}
+	if len(changes) == 0 {
+		return runErr // do not print "no stale threads" on an incomplete pass
+	}
+	return errors.Join(runErr, renderQuarantine(w, changes, dryRun))
 }
 
 var threadUnquarantineCmd = &cobra.Command{

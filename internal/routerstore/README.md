@@ -198,3 +198,75 @@ Before deploying a G2 writer to canonical storage, Ra/SSA must establish the
 compatible G1 server/direct-writer and rollback floor, including in-flight and
 rejoining writers. A new app or a successful disposable-store test does not
 prove that deployment condition. Do not prune live sessions to qualify this fix.
+
+## Source candidate: current thread snapshot writers
+
+Current registry-based writers must compare the exact row they observed before
+replacing an existing row and use insert-only for a row absent from that read.
+The comparison includes owner, status, timestamp, host and a payload digest.
+The caller reports a lost fence and only a mutation explicitly designed to
+reload and re-derive its intent may retry. A later heartbeat timestamp is not
+proof that the writer observed an intervening update. Payload fields unknown to
+the writer are retained; an attempted replacement of a known nested object that
+contains unknown data is refused. Cloud-orphan quarantine/release uses the same
+observed-row fence and the existing server-side owner-Ra exception.
+
+This does not prevent an older client from issuing its legacy unversioned
+whole-row write after a fenced write. The new client also deliberately fails
+closed against a server that does not understand the versioned restriction;
+there is no silent fallback. Legacy file-backed registry saves, unversioned
+bulk/RPC writers, `ResumeThreadCAS` and `DeleteThreadCAS` retain their existing
+separate contracts and are not made full-row comparisons by this change. A
+store row whose envelope owner disagrees with its payload/intent, or has no
+usable owner, is refused for review. Compatibility of any claimed ownership
+transfer requires its own explicit authority and test, not a blind row rewrite.
+A coordinated rollout must account for the older writer population and the
+service version before claiming mixed-version overwrite protection.
+
+### Retired thread receipt recovery
+
+Receipt-aware retirement retains the original observed payload atomically with
+closing the row. Publication writes a deterministic private local file and
+syncs it before a snapshot-fenced acknowledgment. The acknowledgment witnesses
+that local operation, not downstream consumption or replicated custody; both
+acknowledged and unacknowledged receipt rows remain in the store and are refused
+by the ordinary prune API. There is no automatic receipt deletion or retention
+ceiling. See `docs/user-guides/ROUTER_THREAD_RECEIPT_RECOVERY.md`.
+
+Discovery uses one lane-scoped, context-cancelable keyset page, returning at
+most 64 closed IDs. It decodes top-level JSON keys, including case and escape
+variants, instead of relying on a literal byte spelling. Malformed, non-object,
+invalid UTF-8 and over-4-MiB payloads are retained and returned for inspection;
+they can stop recovery until an operator resolves them. At most 4 MiB per row
+is transferred from the database to the service for classification (up to
+256 MiB for a 64-row page); database and driver buffering are not bounded by
+that figure. Pruning checks the inspected payload again in the update predicate
+so a concurrent change cannot clear a newly added receipt. On SQLite the
+fence compares both storage class and exact bytes, including legacy TEXT.
+It requires the separately prepared `(agent,status,thread_id)` index and
+refuses an absent or invalid index. SQLite forces that index; PostgreSQL has its
+own planner and MVCC, so the page bound is not a hard bound on all engine work.
+A later full pass must restart at the empty cursor to find concurrent earlier
+insertions. Acknowledged IDs are skipped, not revalidated against local files.
+Publication preserves unrecognized receipt fields, including nested extensions.
+It retains the earlier encoding when the typed receipt represents every field,
+so existing deterministic files remain replayable. A conflicting existing file
+or ambiguous JSON causes refusal, not acknowledgment.
+
+The service-only opt-in `--require-fenced-thread-writes` rejects legacy served
+whole-row writes, old resumes and imports after migration. It leaves default
+legacy RPC compatibility intact and cannot govern direct-store or file writers.
+Current suspended-to-active updates use a separately versioned payload snapshot
+fence; older services refuse that wire version before writing. Do not cut over
+until the writer inventory and any one-time import are complete.
+The resume fence prevents a stale row replacement; it does not add durable
+resume-result delivery after a lost response. That separate pre-existing outcome
+limit must not be described as solved by retirement-receipt recovery.
+
+A `legacy-file` receipt declares a file observation; its digest binds the exact
+row bytes retained in the receipt, not a server-attested or transactionally
+fenced observation. Legacy file writes and migration preserve unknown JSON
+fields semantically, while the receipt retains exact source-row bytes. They do
+not preserve whitespace or object key order in the rewritten registry. An old
+malformed receipt without an observation is refused rather than assigned a
+fabricated snapshot.

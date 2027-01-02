@@ -4,7 +4,10 @@
 
 package routerstore
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 func (rs *RemoteStore) AckItem(id string) error {
 	return rs.call("AckItem", []any{id})
@@ -261,6 +264,11 @@ func (rs *RemoteStore) ListThreads() ([]ThreadRecord, error) {
 	var o0 []ThreadRecord
 	err := rs.call("ListThreads", nil, &o0)
 	return o0, err
+}
+func (rs *RemoteStore) ScanRetirementReceiptIDs(ctx context.Context, agent, after string, limit int) (RetirementReceiptIDPage, error) {
+	var out RetirementReceiptIDPage
+	err := rs.callCtx(ctx, "ScanRetirementReceiptIDs", []any{agent, after, limit}, &out)
+	return out, err
 }
 func (rs *RemoteStore) ListNonTerminalThreads() ([]ThreadRecord, error) {
 	var o0 []ThreadRecord

@@ -1,0 +1,1 @@
+- Preserve exact legacy thread-row observations in file-mode retirement receipts and retain unknown registry and thread fields through file updates and import.

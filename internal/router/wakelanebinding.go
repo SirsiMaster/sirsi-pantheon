@@ -197,25 +197,90 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 	if r.Agent != s.agent {
 		return false, fmt.Errorf("injected wake thread owner changed")
 	}
+	merged, err := mergeThreadPayload(s.baseline, r.Payload)
+	if err != nil {
+		return false, err
+	}
+	r.Payload = merged
+	r.UpdateOnlyAgent = s.agent
+	r.Expected = routerstore.SnapshotThread(s.baseline)
+	return s.Store.UpsertThreadCAS(r)
+}
+
+// mergeLegacyThreadPayload refuses aliases of known keys: Go's decoder accepts
+// case-folded names, but a map rewrite can change their ordering and meaning.
+func mergeLegacyThreadPayload(original, payload []byte) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(original, &fields); err != nil {
+		return nil, err
+	}
+	typ := reflect.TypeOf(Thread{})
+	for key := range fields {
+		for i := 0; i < typ.NumField(); i++ {
+			field := typ.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := strings.Split(field.Tag.Get("json"), ",")[0]
+			if name != "" && name != "-" && key != name && strings.EqualFold(key, name) {
+				return nil, fmt.Errorf("legacy thread key %q aliases %q; refusing rewrite", key, name)
+			}
+		}
+	}
+	return mergeThreadPayload(routerstore.ThreadRecord{Payload: original}, payload)
+}
+
+// mergeThreadPayload preserves fields this binary cannot interpret while
+// applying known changes; replacing an unknown nested value fails closed.
+func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]byte, error) {
 	// Preserve fields introduced by another writer that this binary does not
 	// understand. Apply only the changes represented by our Thread mutation.
 	var original, before, after map[string]json.RawMessage
 	var thread Thread
-	if err := json.Unmarshal(s.baseline.Payload, &original); err != nil {
-		return false, err
+	if err := validateLegacyJSON(baseline.Payload); err != nil {
+		return nil, fmt.Errorf("invalid observed thread payload: %w", err)
 	}
-	if err := json.Unmarshal(s.baseline.Payload, &thread); err != nil {
-		return false, err
+	if err := json.Unmarshal(baseline.Payload, &original); err != nil {
+		return nil, err
+	}
+	// encoding/json matches field names case-insensitively. Normalize a single
+	// recognized alias before merging so a clear cannot leave the old value
+	// behind; refuse ambiguous aliases instead of guessing their order.
+	typ := reflect.TypeOf(Thread{})
+	for i := 0; i < typ.NumField(); i++ {
+		name := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		var matched string
+		for key := range original {
+			if strings.EqualFold(key, name) {
+				if matched != "" {
+					return nil, fmt.Errorf("ambiguous aliases for thread field %q", name)
+				}
+				matched = key
+			}
+		}
+		if matched != "" && matched != name {
+			original[name] = original[matched]
+			delete(original, matched)
+		}
+	}
+	if err := json.Unmarshal(baseline.Payload, &thread); err != nil {
+		return nil, err
 	}
 	canonical, err := json.Marshal(&thread)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := json.Unmarshal(canonical, &before); err != nil {
-		return false, err
+		return nil, err
 	}
-	if err := json.Unmarshal(r.Payload, &after); err != nil {
-		return false, err
+	if err := json.Unmarshal(payload, &after); err != nil {
+		return nil, err
+	}
+	if original == nil || before == nil || after == nil {
+		return nil, fmt.Errorf("thread payload must be a JSON object")
 	}
 	for key, old := range before {
 		value, exists := after[key]
@@ -224,12 +289,18 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 			// data from a newer writer. Refuse unless the old nested value is
 			// fully represented by this binary's canonical Thread encoding.
 			if raw, present := original[key]; present {
-				equal, err := sameJSONValue(raw, old)
-				if err != nil {
-					return false, err
-				}
-				if !equal {
-					return false, fmt.Errorf("injected wake field %q contains unrecognized data; refusing replacement", key)
+				trimmed := bytes.TrimSpace(raw)
+				// Scalar fields have no hidden nested values. In particular,
+				// legacy timestamps can have a different JSON spelling for
+				// the same decoded time without carrying unknown fields.
+				if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+					equal, err := representedJSONValue(raw, old)
+					if err != nil {
+						return nil, err
+					}
+					if !equal {
+						return nil, fmt.Errorf("thread field %q contains unrecognized data; refusing replacement", key)
+					}
 				}
 			}
 			if !exists {
@@ -244,16 +315,10 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 			original[key] = value
 		}
 	}
-	r.Payload, err = json.Marshal(original)
-	if err != nil {
-		return false, err
-	}
-	r.UpdateOnlyAgent = s.agent
-	r.Expected = routerstore.SnapshotThread(s.baseline)
-	return s.Store.UpsertThreadCAS(r)
+	return json.Marshal(original)
 }
 
-func sameJSONValue(a, b []byte) (bool, error) {
+func representedJSONValue(a, b []byte) (bool, error) {
 	var left, right any
 	decode := func(raw []byte, out *any) error {
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -266,5 +331,41 @@ func sameJSONValue(a, b []byte) (bool, error) {
 	if err := decode(b, &right); err != nil {
 		return false, err
 	}
-	return reflect.DeepEqual(left, right), nil
+	// Known types may encode default-valued fields that were absent in an
+	// older object. Only the fields actually present in the observation need
+	// to be represented; extra observed fields still cause a refusal. Arrays
+	// keep exact length and order. Iterate to avoid recursive depth limits.
+	type pair struct{ observed, known any }
+	pending := []pair{{left, right}}
+	for len(pending) > 0 {
+		item := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		switch observed := item.observed.(type) {
+		case map[string]any:
+			known, ok := item.known.(map[string]any)
+			if !ok {
+				return false, nil
+			}
+			for key, value := range observed {
+				other, exists := known[key]
+				if !exists {
+					return false, nil
+				}
+				pending = append(pending, pair{value, other})
+			}
+		case []any:
+			known, ok := item.known.([]any)
+			if !ok || len(observed) != len(known) {
+				return false, nil
+			}
+			for i := range observed {
+				pending = append(pending, pair{observed[i], known[i]})
+			}
+		default:
+			if !reflect.DeepEqual(item.observed, item.known) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }

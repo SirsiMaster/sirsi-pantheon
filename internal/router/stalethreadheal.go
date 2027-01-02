@@ -26,6 +26,8 @@
 package router
 
 import (
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -41,8 +43,21 @@ func RunStaleThreadReconcileDuty(routerRoot, repoRoot string) error {
 	// staleness. Records that are "active" with a dead PID become "reaped" here;
 	// EffectiveStale and IsStale both skip reaped records, so the reconcile pass
 	// below only sees genuinely-stale live-PID or no-PID records.
-	_, _ = ReapDeadThreads(routerRoot)
+	reaped, err := ReapDeadThreads(routerRoot)
+	if err != nil {
+		return fmt.Errorf("stale-thread reconcile: reaper incomplete after %d confirmed retirements: %w", len(reaped), err)
+	}
+	var confirmed []string
+	err = retryOnLostFenceErr(func() error {
+		return reconcileStaleThreadsOnce(routerRoot, repoRoot, &confirmed)
+	})
+	if err != nil && len(confirmed) != 0 {
+		return fmt.Errorf("stale-thread reconcile incomplete after confirmed updates %s: %w", strings.Join(confirmed, ", "), err)
+	}
+	return err
+}
 
+func reconcileStaleThreadsOnce(routerRoot, repoRoot string, confirmed *[]string) error {
 	// Live rows only: a reaped record yields no mutation here (retro below returns ok=false for it), and
 	// closed ones are skipped, so the terminal history is never needed.
 	reg, err := loadSweepRegistry(routerRoot, "")
@@ -106,7 +121,7 @@ func RunStaleThreadReconcileDuty(routerRoot, repoRoot string) error {
 	}
 
 	if len(changed) > 0 {
-		return saveSweptRows(routerRoot, reg, changed)
+		return saveSweptRowsEach(routerRoot, reg, changed, func(id string) { *confirmed = append(*confirmed, id) })
 	}
 	return nil
 }
