@@ -74,40 +74,53 @@ private final class FabricReadDemand: @unchecked Sendable {
     func add(_ id: UUID) {lock.lock(); active.insert(id); lock.unlock()}
     func remove(_ id: UUID) {lock.lock(); active.remove(id); lock.unlock()}
     var hasActive: Bool {lock.lock(); defer {lock.unlock()}; return !active.isEmpty}
+    // Cancellation and the plain-state commit use the same lock. A cancel
+    // that removes the last demand first prevents publication; a commit that
+    // acquires it first completes before that cancellation can return.
+    func commitIfActive(_ commit: () -> Void) {
+        lock.lock(); defer {lock.unlock()}
+        if !active.isEmpty {commit()}
+    }
 }
 
 @MainActor final class FabricProjectionStore: ObservableObject {
     typealias Reader = @MainActor ([String]) async -> SirsiEngine.JSONCommandRead
     static let arguments = ["router","fabric","--json"]
     static let unconfirmedMessage = "A previous Fabric read may still be running. Verify it has exited before restarting the app or retrying."
-    @Published private(set) var board: CanonicalFabricBoard?
-    @Published private(set) var error: String?
+    private var visibleBoard: CanonicalFabricBoard?
+    private var visibleError: String?
+    var board: CanonicalFabricBoard? {visibleBoard}
+    var error: String? {visibleError}
     @Published private(set) var loading = false
     var initialReadInProgress: Bool { loading && board == nil && error == nil }
     var awaitingFirstObservation: Bool { board == nil && error == nil }
     private let read: Reader
+    private let beforePublication: (@MainActor () async -> Void)?
     private let demand = FabricReadDemand()
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var unconfirmedExit = false
     var waitingReadCount: Int {waiters.count}
     var canRefresh: Bool {!loading && !unconfirmedExit}
     var readNeedsVerification: Bool {unconfirmedExit}
-    init(read: Reader? = nil) { self.read = read ?? { await SirsiEngine.runJSONRead(args:$0,timeoutSeconds:20) } }
+    init(read: Reader? = nil, beforePublication: (@MainActor () async -> Void)? = nil) {
+        self.read = read ?? { await SirsiEngine.runJSONRead(args:$0,timeoutSeconds:20) }
+        self.beforePublication = beforePublication
+    }
     func current(at now: Date) -> Bool {
         !unconfirmedExit && error == nil && pantheonObservationIsCurrent(pantheonObservationDate(board?.generated_at),at:now,maxAge:30)
     }
     func presentation(compact: Bool, at now: Date) -> FabricContentProjection {
         var lines: [String] = []
         if let error { lines.append(error) }
+        if unconfirmedExit && error != Self.unconfirmedMessage {lines.append(Self.unconfirmedMessage)}
         if let board {
-            if unconfirmedExit && error == nil {lines.append(Self.unconfirmedMessage)}
             if !current(at:now) {lines.append("Retained observation — current Fabric state unavailable")}
             if !board.runtime_available {lines.append("Runtime classification unavailable")}
             lines.append(contentsOf:board.health.issues.prefix(8))
             if board.health.issues.count > 8 {lines.append("More host issues in the full Fabric detail")}
             if lines.isEmpty {lines.append("No attention entries supplied; absence is not a host-health verdict")}
         } else if unconfirmedExit {
-            if error == nil {lines.append(Self.unconfirmedMessage)}
+            // The uncertainty message was already added above.
         } else if initialReadInProgress {
             lines.append("Reading fabric — no observation received yet")
         } else if awaitingFirstObservation {
@@ -117,10 +130,7 @@ private final class FabricReadDemand: @unchecked Sendable {
     }
     func load() async {
         guard !Task.isCancelled else {return}
-        if unconfirmedExit {
-            error = Self.unconfirmedMessage
-            return
-        }
+        if unconfirmedExit {return}
         let id = UUID()
         let demand = self.demand
         await withTaskCancellationHandler {
@@ -147,14 +157,24 @@ private final class FabricReadDemand: @unchecked Sendable {
             let result = await read(Self.arguments)
             if result.childExitUnknown {unconfirmedExit = true}
             if demand.hasActive {
-                if result.childExitUnknown {
-                    error = Self.unconfirmedMessage
-                } else if !result.timedOut, result.launchError == nil, result.exitStatus == 0,
+                let value: CanonicalFabricBoard?
+                if !result.childExitUnknown, !result.timedOut, result.launchError == nil, result.exitStatus == 0,
                    result.data.count <= 8*1024*1024,
-                   let value = try? JSONDecoder().decode(CanonicalFabricBoard.self,from:result.data), value.valid {
-                    if demand.hasActive {board = value; error = nil}
-                } else if demand.hasActive {
-                    error = "Fabric refresh unavailable. Any retained task/message/runtime/host facts belong to the previous observation; refresh to retry."
+                   let decoded = try? JSONDecoder().decode(CanonicalFabricBoard.self,from:result.data), decoded.valid {
+                    value = decoded
+                } else {value = nil}
+                if let beforePublication {await beforePublication()}
+                // Notify outside the lock: observers may synchronously cancel a
+                // caller, and no observer callback may run inside the boundary.
+                objectWillChange.send()
+                demand.commitIfActive {
+                    if result.childExitUnknown {
+                        visibleError = Self.unconfirmedMessage
+                    } else if let value {
+                        visibleBoard = value; visibleError = nil
+                    } else {
+                        visibleError = "Fabric refresh unavailable. Any retained task/message/runtime/host facts belong to the previous observation; refresh to retry."
+                    }
                 }
             }
         }

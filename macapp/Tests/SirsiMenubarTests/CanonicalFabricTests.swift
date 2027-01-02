@@ -1,5 +1,6 @@
 import SwiftUI
 import XCTest
+import Combine
 @testable import SirsiMenubar
 
 @MainActor final class CanonicalFabricTests: XCTestCase {
@@ -68,6 +69,78 @@ import XCTest
             await Task.yield()
         }
         return condition()
+    }
+    func testCancellationBeforePublicationCannotPublishBoardOrError() async throws {
+        let good = try reply(fixture()), failed = try reply(fixture(), exit: 1)
+        for result in [good, failed] {
+            var gate: CheckedContinuation<Void, Never>?
+            let store = FabricProjectionStore(read: { _ in result }, beforePublication: {
+                await withCheckedContinuation { gate = $0 }
+            })
+            let caller = Task { @MainActor in await store.load() }
+            guard await waitUntil({ gate != nil }), let continuation = gate else {
+                caller.cancel(); if let pending = gate {gate = nil; pending.resume()}
+                XCTFail("publication gate not reached"); return
+            }
+            await Task.detached {caller.cancel()}.value
+            await caller.value
+            gate = nil; continuation.resume()
+            let settled = await waitUntil({ !store.loading })
+            XCTAssertTrue(settled)
+            XCTAssertNil(store.board)
+            XCTAssertNil(store.error)
+            XCTAssertEqual(store.waitingReadCount, 0)
+        }
+    }
+    func testSurvivingCallerStillReceivesResultAtPublicationBoundary() async throws {
+        let good = try reply(fixture())
+        var gate: CheckedContinuation<Void, Never>?
+        var reads = 0
+        let store = FabricProjectionStore(read: { _ in reads += 1; return good }, beforePublication: {
+            await withCheckedContinuation { gate = $0 }
+        })
+        let owner = Task { @MainActor in await store.load() }
+        guard await waitUntil({ gate != nil }), let continuation = gate else {
+            owner.cancel(); if let pending = gate {gate = nil; pending.resume()}
+            XCTFail("publication gate not reached"); return
+        }
+        let survivor = Task { @MainActor in await store.load() }
+        guard await waitUntil({ store.waitingReadCount == 2 }) else {
+            owner.cancel(); survivor.cancel(); gate = nil; continuation.resume()
+            XCTFail("survivor did not join"); return
+        }
+        await Task.detached {owner.cancel()}.value
+        await owner.value
+        gate = nil; continuation.resume()
+        await survivor.value
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(store.board?.generated_at, at)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.waitingReadCount, 0)
+    }
+    func testObserverCanCancelBeforePublicationWithoutDeadlock() async throws {
+        let good = try reply(fixture())
+        var gate: CheckedContinuation<Void, Never>?
+        let store = FabricProjectionStore(read: { _ in good }, beforePublication: {
+            await withCheckedContinuation { gate = $0 }
+        })
+        var armed = false
+        var caller: Task<Void, Never>?
+        let observation = store.objectWillChange.sink { _ in
+            MainActor.assumeIsolated { if armed {caller?.cancel()} }
+        }
+        caller = Task { @MainActor in await store.load() }
+        guard await waitUntil({ gate != nil }), let continuation = gate else {
+            caller?.cancel(); if let pending = gate {gate = nil; pending.resume()}
+            XCTFail("publication gate not reached"); return
+        }
+        armed = true
+        gate = nil; continuation.resume()
+        await caller?.value
+        let settled = await waitUntil({ !store.loading })
+        XCTAssertTrue(settled)
+        XCTAssertNil(store.board); XCTAssertNil(store.error)
+        withExtendedLifetime(observation) {}
     }
     func testCancelledReadCannotPublishLateFabricOrLeaveLoading() async throws {
         let good = try reply(fixture())
@@ -243,7 +316,7 @@ import XCTest
         XCTAssertNil(store.board); XCTAssertNil(store.error)
         await store.load()
         XCTAssertEqual(reads, 1); XCTAssertFalse(store.canRefresh)
-        XCTAssertTrue(store.error?.contains("may still be running") ?? false)
+        XCTAssertTrue(store.presentation(compact: true, at: Date()).attention.contains { $0.contains("may still be running") })
     }
     func testJSONReadPreservesUnknownChildExit() {
         XCTAssertTrue(CommandExecution(timedOut: true, childState: .exitUnknown).jsonRead.childExitUnknown)
