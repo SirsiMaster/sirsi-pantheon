@@ -5,11 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 func TestReviewUnknownReceiptFieldSurvivesPublication(t *testing.T) {

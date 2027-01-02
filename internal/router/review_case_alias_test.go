@@ -2,11 +2,12 @@ package router
 
 import (
 	"encoding/json"
-	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 )
 
 func TestReviewStoreCaseAliasMutationDoesNotReportFalseSuccess(t *testing.T) {
