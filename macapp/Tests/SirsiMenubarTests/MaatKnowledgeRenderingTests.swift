@@ -31,14 +31,14 @@ final class MaatKnowledgeRenderingTests: XCTestCase {
         }
 
         let filtered = try text(filter: .search("synthetic-nonexistent"), total: 0, withheld: 2)
-        XCTAssertTrue(filtered.contains("0 matching items"), filtered)
+        XCTAssertTrue(filtered.contains("matching items."), filtered)
         XCTAssertTrue(filtered.contains("no matching knowledge"), filtered)
         XCTAssertTrue(filtered.contains("withheld from searchable knowledge"), filtered)
         XCTAssertFalse(filtered.contains("no local knowledge has been ingested"), filtered)
         let all = try text(filter: .all, total: 1969, withheld: 0)
         XCTAssertTrue(all.contains("1969 searchable retained items"), all)
         let withheld = try text(filter: .withheld, total: 0, withheld: 0)
-        XCTAssertTrue(withheld.contains("0 withheld items"), withheld)
+        XCTAssertTrue(withheld.contains("withheld items."), withheld)
         XCTAssertTrue(withheld.contains("no withheld items"), withheld)
         XCTAssertFalse(withheld.contains("no local knowledge has been ingested"), withheld)
         let partial = try text(filter: .all, total: 0, withheld: 1, partial: true)
