@@ -4033,7 +4033,7 @@ struct GhostsView: View {
             if loading {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("Scanning for remnants of uninstalled apps…")
+                    Text("Scanning for possible app remnants…")
                         .sirsiFont(.callout).foregroundStyle(.secondary)
                     Text("This can take a minute.").sirsiFont(.caption2).foregroundStyle(.tertiary)
                 }
@@ -4128,7 +4128,7 @@ struct GhostsView: View {
             }
             Button("Cancel", role: .cancel) { approval = nil }
         } message: {
-            Text("Only the findings shown in this review can move to Trash. A changed rescan prevents cleanup. If a path changes during cleanup, it stops; earlier items may already have moved. Protected paths and items needing admin rights are left alone.")
+            Text("Check each path: apps installed outside scanned locations may be missed. A changed rescan prevents cleanup, but a concurrent change can still race a move. If a later change is detected, cleanup stops and earlier items may already have moved. Protected paths and items needing admin rights are left alone.")
         }
     }
 
