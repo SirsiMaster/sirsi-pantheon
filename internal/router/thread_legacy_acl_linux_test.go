@@ -57,8 +57,22 @@ func TestLegacySaveRefusesLinuxACL(t *testing.T) {
 				}
 				t.Fatalf("set disposable ACL: %v", err)
 			}
-			if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), "ACL present or unverifiable") {
+			var stagedSize int64 = -1
+			probe := func(f *os.File) bool {
+				if inherited && strings.HasPrefix(filepath.Base(f.Name()), ".threads.json-") && stagedSize < 0 {
+					if info, err := f.Stat(); err == nil {
+						stagedSize = info.Size()
+					} else {
+						t.Errorf("stat staged fixture: %v", err)
+					}
+				}
+				return legacyNoExtendedACL(f)
+			}
+			if err := saveLegacyThreadRegistryWithACL(root, reg, probe); err == nil || !strings.Contains(err.Error(), "ACL present or unverifiable") {
 				t.Fatalf("save did not refuse ACL: %v", err)
+			}
+			if inherited && stagedSize != 0 {
+				t.Fatalf("inherited ACL was checked after writing %d bytes", stagedSize)
 			}
 			got, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(got, original) {
