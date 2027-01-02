@@ -8,9 +8,9 @@ In Pantheon's Fleet view, the first read is shown as loading until it
 completes. A failed read is shown as unavailable; an earlier successful board,
 if present, is labeled as retained rather than current.
 
-In Ra's Fabric view, the task/message/host snapshot and the router/relay status
+In Ra's Fabric view, the task/message/host snapshot and the router board
 below it are separate reads with separate refresh controls and observation
-times. One may be retained while the other is current; refreshing either does
+times. Relay evidence within the board has its own freshness and coverage. One may be retained while the other is current; refreshing either does
 not certify the other.
 
 The command passes its cancellation and deadline context through the producer

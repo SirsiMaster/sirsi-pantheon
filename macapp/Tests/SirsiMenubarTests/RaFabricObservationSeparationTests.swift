@@ -14,37 +14,87 @@ import XCTest
         return .init(data:try JSONSerialization.data(withJSONObject:object),exitStatus:0,timedOut:false,launchError:nil)
     }
 
-    func testRaLabelsSeparateIndependentObservationFreshness() async throws {
-        let now = try XCTUnwrap(pantheonObservationDate("2027-01-02T03:00:00Z"))
-        let staleReply = try fabricReply(generated:"2027-01-02T02:29:00Z")
-        var requested: [[String]] = []
-        let staleStore = FabricProjectionStore {args in requested.append(args); return staleReply}
-        await staleStore.load()
-        let engine = SirsiEngine(fabricProjection:staleStore)
-        engine.routerBoard = try JSONDecoder().decode(RouterBoard.self,from:Data(#"{"schema_version":"1.0.0","total_pending":7,"live_thread_count":2}"#.utf8))
-        engine.routerReadAt = now.addingTimeInterval(-120)
-        engine.routerReadError = "Ra refresh exceeded its 12-second read budget."
-        XCTAssertFalse(engine.routerObservationIsCurrent(at:now))
-        // Model a later successful router read; the separate FabricBoard stays untouched.
-        engine.routerReadAt = now
-        engine.routerReadError = nil
-        XCTAssertEqual(requested, [["router","fabric","--json"]])
-        XCTAssertNotEqual(FabricProjectionStore.arguments, SirsiEngine.routerBoardReadArguments)
-        XCTAssertFalse(staleStore.current(at:now))
-        XCTAssertEqual(staleStore.board?.generated_at, "2027-01-02T02:29:00Z")
-        XCTAssertTrue(engine.routerObservationIsCurrent(at:now))
-        XCTAssertTrue(staleStore.presentation(compact:true,at:now).attention.contains { $0.contains("Retained observation") })
-        XCTAssertEqual(RaFabricView.routerSectionTitle(current:engine.routerObservationIsCurrent(at:now)), "ROUTER AND RELAY STATUS — CURRENT")
-        XCTAssertTrue(RaFabricView.snapshotExplanation.contains("independently"))
-        XCTAssertEqual(RaFabricView.routerRefreshLabel, "Refresh router and relay status")
-        XCTAssertTrue(RaFabricView(engine:engine).engine.fabricProjection === staleStore)
+    func testReadersKeepTheirOwnObservationsAndRelayEvidenceExpires() async throws {
+        let now = Date()
+        let stamp = ISO8601DateFormatter()
+        let oldStamp = stamp.string(from: now.addingTimeInterval(-120))
+        let freshStamp = stamp.string(from: now)
+        var fabricReads: [[String]] = []
+        var fabricResult = try fabricReply(generated: oldStamp)
+        let store = FabricProjectionStore { args in
+            fabricReads.append(args)
+            return fabricResult
+        }
+        // No reads, even fallback reads, may touch the real host cache.
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("router-board.json")
+        let engine = SirsiEngine(fabricProjection: store, routerBoardURL: cacheURL)
+        var routerReads: [[String]] = []
+        let expiredRelay = """
+        {"schema_version":"1.0.0","total_pending":7,"live_thread_count":2,
+         "outbox":[{"agent":"fixture","unreadable":true,"observer_access":"service-private",
+          "retry_state":"observed","retry_count":2,"retry_source":"relay-producer",
+          "retry_started_at":"\(oldStamp)","retry_observed_at":"\(oldStamp)"}],
+         "outbox_coverage":{"complete":true,"source":"relay-producer",
+          "started_at":"\(oldStamp)","observed_at":"\(oldStamp)"}}
+        """
+        let routerReply = SirsiEngine.JSONCommandRead(data: Data(expiredRelay.utf8), exitStatus: 0, timedOut: false, launchError: nil)
+        await store.load()
+        XCTAssertNil(engine.routerBoard)
+        XCTAssertNil(engine.routerReadAt)
+        let oldFabric = try XCTUnwrap(store.board?.generated_at)
+        XCTAssertFalse(store.current(at: now))
 
-        let freshReply = try fabricReply(generated:"2027-01-02T03:00:00Z")
-        let freshStore = FabricProjectionStore {_ in freshReply}
-        await freshStore.load()
-        engine.routerReadAt = now.addingTimeInterval(-120)
-        XCTAssertTrue(freshStore.current(at:now))
-        XCTAssertFalse(engine.routerObservationIsCurrent(at:now))
-        XCTAssertEqual(RaFabricView.routerSectionTitle(current:engine.routerObservationIsCurrent(at:now)), "ROUTER AND RELAY STATUS — LAST OBSERVATION")
+        let timedOut = await engine.loadRouterBoard(force: true, readJSON: { args in
+            routerReads.append(args)
+            return .init(data: Data(), exitStatus: nil, timedOut: true, launchError: nil)
+        })
+        XCTAssertFalse(timedOut)
+        XCTAssertNil(engine.routerBoard)
+        XCTAssertNotNil(engine.routerReadError)
+        XCTAssertEqual(store.board?.generated_at, oldFabric)
+        XCTAssertNil(store.error)
+
+        let succeeded = await engine.loadRouterBoard(force: true, readJSON: { args in
+            routerReads.append(args)
+            return routerReply
+        })
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(engine.routerBoard?.totalPending, 7)
+        XCTAssertTrue(engine.routerObservationIsCurrent(at: Date()))
+        XCTAssertFalse(try XCTUnwrap(engine.routerBoard?.outbox?.first).serviceObservationIsCurrent(at: Date()))
+        XCTAssertFalse(try XCTUnwrap(engine.routerBoard?.outboxCoverage).isCurrent(at: Date()))
+        XCTAssertTrue(engine.routerOutboxCoverageUnknown)
+        XCTAssertEqual(engine.routerOutboxBlockers.count, 1)
+        XCTAssertEqual(store.board?.generated_at, oldFabric)
+        XCTAssertFalse(store.current(at: Date()))
+        XCTAssertTrue(store.presentation(compact: true, at: Date()).attention.contains { $0.contains("Retained observation") })
+        XCTAssertEqual(RaFabricView.routerSectionTitle(current: engine.routerObservationIsCurrent(at: Date())), "ROUTER BOARD — CURRENT OBSERVATION")
+
+        let boardAt = try XCTUnwrap(engine.routerReadAt)
+        fabricResult = try fabricReply(generated: freshStamp)
+        await store.load()
+        XCTAssertTrue(store.current(at: Date()))
+        XCTAssertEqual(engine.routerReadAt, boardAt)
+        XCTAssertEqual(engine.routerBoard?.totalPending, 7)
+        XCTAssertNil(engine.routerReadError)
+        XCTAssertFalse(try XCTUnwrap(engine.routerBoard?.outboxCoverage).isCurrent(at: Date()))
+        let secondFailure = await engine.loadRouterBoard(force: true, readJSON: { args in
+            routerReads.append(args)
+            return .init(data: Data(), exitStatus: nil, timedOut: true, launchError: nil)
+        })
+        XCTAssertFalse(secondFailure)
+        XCTAssertFalse(engine.routerObservationIsCurrent(at: Date()))
+        XCTAssertEqual(engine.routerReadAt, boardAt)
+        XCTAssertEqual(engine.routerBoard?.totalPending, 7)
+        XCTAssertTrue(store.current(at: Date()))
+        XCTAssertEqual(store.board?.generated_at, freshStamp)
+        XCTAssertEqual(fabricReads, [FabricProjectionStore.arguments, FabricProjectionStore.arguments])
+        XCTAssertEqual(routerReads, [SirsiEngine.routerBoardReadArguments, SirsiEngine.routerBoardReadArguments, SirsiEngine.routerBoardReadArguments])
+        XCTAssertNotEqual(FabricProjectionStore.arguments, SirsiEngine.routerBoardReadArguments)
+        XCTAssertEqual(RaFabricView.routerSectionTitle(current: false), "ROUTER BOARD — LAST OBSERVATION")
+        XCTAssertTrue(RaFabricView.snapshotExplanation.contains("Relay evidence has its own freshness"))
+        XCTAssertEqual(RaFabricView.routerRefreshLabel, "Refresh router board")
+        XCTAssertTrue(RaFabricView(engine: engine).engine.fabricProjection === store)
     }
 }

@@ -1979,10 +1979,10 @@ struct RaFabricView: View {
     @State private var showingHandoff = false
     @Environment(\.snapshotMode) private var snapshotMode
 
-    static let snapshotExplanation = "The task, message and host snapshot refreshes independently from the router and relay status below."
-    static let routerRefreshLabel = "Refresh router and relay status"
+    static let snapshotExplanation = "The task, message and host snapshot refreshes independently from the router board below. Relay evidence has its own freshness."
+    static let routerRefreshLabel = "Refresh router board"
     static func routerSectionTitle(current: Bool) -> String {
-        current ? "ROUTER AND RELAY STATUS — CURRENT" : "ROUTER AND RELAY STATUS — LAST OBSERVATION"
+        current ? "ROUTER BOARD — CURRENT OBSERVATION" : "ROUTER BOARD — LAST OBSERVATION"
     }
 
     // ImageRenderer draws ScrollView viewports EMPTY — swap for a plain stack

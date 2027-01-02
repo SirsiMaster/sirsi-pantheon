@@ -910,9 +910,11 @@ final class SirsiEngine: ObservableObject {
     let maatCaseOperations: MaatCaseOperationStore
 
     init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
-         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil) {
+         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil,
+         routerBoardURL: URL? = nil) {
         self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
         self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
+        self.routerBoardPath = routerBoardURL?.path ?? (("~/.sirsi/router-board.json") as NSString).expandingTildeInPath
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
     }
@@ -924,7 +926,7 @@ final class SirsiEngine: ObservableObject {
     // Non-nil when the fleet read itself failed. Rendering an empty board on a
     // failed read would say "no work" when the truth is "we could not look".
     @Published var fleetError: String?
-    private let routerBoardPath = (("~/.sirsi/router-board.json") as NSString).expandingTildeInPath
+    private let routerBoardPath: String
 
     // ── Owner-facing run report (local sovereignty, owner directive
     // 2026-07-23): what the fabric DID — the supervisor/conduit write
