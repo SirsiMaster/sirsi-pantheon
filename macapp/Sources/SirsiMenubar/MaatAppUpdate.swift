@@ -24,6 +24,7 @@ import Foundation
     struct Approval: Equatable {
         let action: Action
         let storeUUID: String
+        let memoryGeneration: UUID
         let generation: UUID
         let maintenanceEpoch: UUID
     }
@@ -51,7 +52,7 @@ import Foundation
     }
     private func readyStore(_ status: MaatFailureMemoryStatus?) -> String? {
         guard let status, status.state == "ready", let store = status.storeUUID,
-              MaatDiagnosticWire.uuid(store), !status.incompleteAttempt, !status.projectionDebt,
+              MaatDiagnosticWire.uuid(store), status.debtEvidenceComplete, !status.incompleteAttempt, !status.projectionDebt,
               status.preparedPreflight == nil, status.receiptRecoveryError == nil else { return nil }
         return store
     }
@@ -68,17 +69,19 @@ import Foundation
         message = "Inspecting local memory before reviewing \(action.title). No update or Installer command has started."
         let task = Task { @MainActor in
             defer { self.busy = false; self.work = nil }
-            let status = await self.memory.inspectForManagedAction()
+            let inspected = await self.memory.inspectForManagedActionBound()
             guard self.generation == token, !Task.isCancelled else { return }
             guard !self.maintenance.busy, self.maintenance.managedConsentEpoch == epoch else {
                 self.message = "Another app/legacy operation ran during inspection. Review this request again after its cleanup."
                 return
             }
-            guard let store = self.readyStore(status) else {
+            guard let inspected, !self.memory.busy, self.memory.inspectionGeneration == inspected.generation,
+                  let store = self.readyStore(inspected.status) else {
                 self.message = "Local memory is not ready. Use the initialization or recovery controls below, then recheck this saved update. Nothing was installed."
                 return
             }
-            self.approval = Approval(action: action, storeUUID: store, generation: token, maintenanceEpoch: epoch)
+            self.approval = Approval(action: action, storeUUID: store, memoryGeneration: inspected.generation,
+                                     generation: token, maintenanceEpoch: epoch)
             self.message = "Local memory was read back. Review \(action.title) and give fresh confirmation; Go still performs its complete preflight and retained-attempt checks."
         }
         work = task; return task
@@ -88,7 +91,12 @@ import Foundation
         return review(pendingAction)
     }
     func confirm(_ approved: Approval) -> Task<Void, Never>? {
-        guard !busy, !memory.busy, approval == approved, generation == approved.generation else { return nil }
+        guard !busy, approval == approved, generation == approved.generation else { return nil }
+        guard !memory.busy, memory.inspectionGeneration == approved.memoryGeneration else {
+            approval = nil
+            message = "Local memory inspection changed. Review this request again; nothing was submitted."
+            return nil
+        }
         let token = generation
         guard let lease = maintenance.beginManagedAppRequest(expectedEpoch: approved.maintenanceEpoch, cancel: { [weak self] in self?.cancel() }) else {
             approval = nil
@@ -100,18 +108,25 @@ import Foundation
         message = "Rechecking the reviewed memory store before the canonical app-update command…"
         let task = Task { @MainActor in
             defer { self.maintenance.finishManagedAppRequest(lease); self.busy = false; self.work = nil }
-            let status = await self.memory.inspectForManagedAction()
+            let inspected = await self.memory.inspectForManagedActionBound()
             guard self.generation == token, self.maintenance.managedRequestIsCurrent(lease), !Task.isCancelled else { return }
-            guard self.readyStore(status) == approved.storeUUID else {
+            guard let inspected, !self.memory.busy, self.memory.inspectionGeneration == inspected.generation,
+                  self.readyStore(inspected.status) == approved.storeUUID else {
                 self.message = "Memory changed or is not verifiable. No update command was submitted; inspect recovery and review again."
                 return
             }
+            let memoryGeneration = inspected.generation
             let result = await self.capture(approved.action.arguments, {
-                self.generation == token && self.maintenance.managedRequestIsCurrent(lease) && !Task.isCancelled
+                self.generation == token && self.maintenance.managedRequestIsCurrent(lease) && !Task.isCancelled &&
+                    !self.memory.busy && self.memory.inspectionGeneration == memoryGeneration
             })
             self.commandReceipt = result
             guard self.generation == token, self.maintenance.managedRequestIsCurrent(lease), !Task.isCancelled else {
                 self.message = "The request was canceled. Read its retained attempt before another review; cancellation is not proof of installation or rollback."
+                return
+            }
+            if result.childState == .notStarted && (self.memory.busy || self.memory.inspectionGeneration != memoryGeneration) {
+                self.message = "Local memory inspection changed before launch. No update command was submitted; review again."
                 return
             }
             self.message = result.complete && result.exitCode == 0
@@ -158,6 +173,7 @@ import Foundation
     @State private var confirming = false
     var memoryControl: MaatDiagnosticRecordView { MaatDiagnosticRecordView(model: model.memory, refresh: {}) }
     var recoveryControl: MaatWorkspaceMemoryEntry { MaatWorkspaceMemoryEntry(model: model.recovery) }
+    static func displayStderr(_ receipt: CommandExecution) -> String { SirsiEngine.stripANSI(receipt.stderr) }
     func reviewUpdate() -> Task<Void, Never>? { model.review(.update) }
     func reviewRollback(_ selection: AppRollbackSelection) -> Task<Void, Never>? { model.review(.rollback(selection)) }
     func reviewSavedAction() -> Task<Void, Never>? { model.reviewSavedAction() }
@@ -187,7 +203,7 @@ import Foundation
                 if let receipt = model.commandReceipt {
                     Text("Last command receipt · \(receipt.complete ? "terminal" : "unverified") · exit \(receipt.exitCode.map { String($0) } ?? "unknown")")
                         .sirsiFont(.caption)
-                    if !receipt.stderr.isEmpty { Text(receipt.stderr).sirsiFont(.caption).textSelection(.enabled) }
+                    if !receipt.stderr.isEmpty { Text(Self.displayStderr(receipt)).sirsiFont(.caption).textSelection(.enabled) }
                 }
                 Button("Read retained app attempt") { _ = self.model.inspectAttempt() }
                     .buttonStyle(.bordered).disabled(model.busy)

@@ -1,0 +1,1 @@
+- Require complete, current Ma’at memory evidence for managed update consent and strip terminal escapes from displayed updater stderr while retaining the original receipt.
