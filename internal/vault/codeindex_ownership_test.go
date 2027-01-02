@@ -3,6 +3,7 @@ package vault
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -314,5 +315,33 @@ func TestCodeIndexLegacyAndOwnedResultIDsRemainDistinct(t *testing.T) {
 	}
 	if len(rows) != 2 || rows[0].ID == rows[1].ID {
 		t.Fatalf("result identities are not distinct: %+v", rows)
+	}
+}
+
+func TestCodeIndexOwnedPathLookupUsesIndex(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	rows, err := ci.db.Query(`EXPLAIN QUERY PLAN SELECT rowid FROM code_ownership WHERE path = ?`, "/fixture/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var detail string
+	for rows.Next() {
+		var id, parent, unused int
+		var line string
+		if err := rows.Scan(&id, &parent, &unused, &line); err != nil {
+			t.Fatal(err)
+		}
+		detail += line
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "code_ownership_path") {
+		t.Fatalf("file lookup lacks path index: %s", detail)
 	}
 }

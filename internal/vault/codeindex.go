@@ -96,9 +96,11 @@ func initCodeSchema(db *sql.DB) error {
 		);
 		CREATE TABLE IF NOT EXISTS code_ownership (
 			rowid INTEGER PRIMARY KEY,
-			scope TEXT NOT NULL
+			scope TEXT NOT NULL,
+			path TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS code_ownership_scope ON code_ownership(scope);
+		CREATE INDEX IF NOT EXISTS code_ownership_path ON code_ownership(path);
 		CREATE TABLE IF NOT EXISTS code_files (
 			path TEXT PRIMARY KEY,
 			mod_time INTEGER,
@@ -248,7 +250,7 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 }
 
 func ownedPathsUnderRoot(tx *sql.Tx, root string) ([]string, error) {
-	rows, err := tx.Query("SELECT DISTINCT f.file FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid")
+	rows, err := tx.Query("SELECT DISTINCT path FROM code_ownership")
 	if err != nil {
 		return nil, fmt.Errorf("list indexed paths: %w", err)
 	}
@@ -304,9 +306,9 @@ func deleteStandaloneUnderRoot(tx *sql.Tx, root string) error {
 
 func deleteOwnedFile(tx *sql.Tx, path string) error {
 	for _, q := range []string{
-		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT f.rowid FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid WHERE f.file = ?)",
-		"DELETE FROM code_ownership WHERE rowid IN (SELECT rowid FROM code_fts_v2 WHERE file = ?)",
-		"DELETE FROM code_fts_v2 WHERE file = ?",
+		"DELETE FROM code_fts_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE path = ?)",
+		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE path = ?)",
+		"DELETE FROM code_ownership WHERE path = ?",
 	} {
 		if _, err := tx.Exec(q, path); err != nil {
 			return fmt.Errorf("replace indexed file: %w", err)
@@ -318,7 +320,7 @@ func deleteOwnedFile(tx *sql.Tx, path string) error {
 // Refreshing the same physical path also updates any overlapping project
 // membership; unrelated paths and their owners remain untouched.
 func replaceOwnedFile(tx *sql.Tx, preferred, path string, chunks []CodeChunk) error {
-	rows, err := tx.Query("SELECT DISTINCT o.scope FROM code_fts_v2 f JOIN code_ownership o ON o.rowid = f.rowid WHERE f.file = ?", path)
+	rows, err := tx.Query("SELECT DISTINCT scope FROM code_ownership WHERE path = ?", path)
 	if err != nil {
 		return fmt.Errorf("read file ownership: %w", err)
 	}
@@ -381,7 +383,7 @@ func insertOwnedChunk(tx *sql.Tx, scope string, chunk CodeChunk) error {
 	if _, err = tx.Exec("INSERT INTO code_meta_v2(rowid, start_line, end_line, tokens) VALUES (?, ?, ?, ?)", rowid, chunk.StartLine, chunk.EndLine, chunk.Tokens); err != nil {
 		return fmt.Errorf("insert code metadata: %w", err)
 	}
-	if _, err = tx.Exec("INSERT INTO code_ownership(rowid, scope) VALUES (?, ?)", rowid, scope); err != nil {
+	if _, err = tx.Exec("INSERT INTO code_ownership(rowid, scope, path) VALUES (?, ?, ?)", rowid, scope, chunk.File); err != nil {
 		return fmt.Errorf("insert code ownership: %w", err)
 	}
 	return nil
