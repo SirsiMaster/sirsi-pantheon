@@ -10,14 +10,15 @@ import (
 // Headline follows Mercury edb9046a DASHBOARD-RENDER-MAPPING-v1. Surfaces
 // render these values; they do not independently infer activity or gain.
 type Headline struct {
-	Wire       Cell     `json:"wire"`
-	Compressed Cell     `json:"compressed"`
-	Gain       Cell     `json:"gain"`
-	Context    string   `json:"context"`
-	Lamps      []Lamp   `json:"lamps"`
-	Cables     int      `json:"cables"`
-	NodeOrder  []string `json:"node_order"`
-	RunStatus  string   `json:"run_status"`
+	Wire          Cell     `json:"wire"`
+	Compressed    Cell     `json:"compressed"`
+	Gain          Cell     `json:"gain"`
+	Context       string   `json:"context"`
+	Lamps         []Lamp   `json:"lamps"`
+	Cables        int      `json:"cables"`
+	ReportedLinks int      `json:"reported_links"`
+	NodeOrder     []string `json:"node_order"`
+	RunStatus     string   `json:"run_status"`
 }
 type Cell struct {
 	Number string `json:"number"`
@@ -106,7 +107,7 @@ func runText(r DashRun) string {
 }
 func projectHeadline(d Dashboard, freshness freshnessAssessment) *Headline {
 	unknown := Cell{Number: "—"}
-	h := &Headline{Wire: unknown, Compressed: unknown, Gain: unknown}
+	h := &Headline{Wire: unknown, Compressed: unknown, Gain: unknown, ReportedLinks: len(d.Links)}
 	if freshness.envelopeFresh {
 		if status := runText(d.Run); status != "" {
 			h.RunStatus = "Reported run status (state freshness unverified): " + status
