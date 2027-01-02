@@ -8,6 +8,11 @@ In Pantheon's Fleet view, the first read is shown as loading until it
 completes. A failed read is shown as unavailable; an earlier successful board,
 if present, is labeled as retained rather than current.
 
+In Ra's Fabric view, the task/message/host snapshot and the router/relay status
+below it are separate reads with separate refresh controls and observation
+times. One may be retained while the other is current; refreshing either does
+not certify the other.
+
 The command passes its cancellation and deadline context through the producer
 and underlying contextual ledger, router and runtime reads. If a deadline or
 cancellation is observed during acquisition, the error names a fixed stage

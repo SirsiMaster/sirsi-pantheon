@@ -1,0 +1,1 @@
+- Distinguish Ra's independently refreshed task/message snapshot from router and relay status.

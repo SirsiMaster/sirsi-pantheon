@@ -1979,6 +1979,12 @@ struct RaFabricView: View {
     @State private var showingHandoff = false
     @Environment(\.snapshotMode) private var snapshotMode
 
+    static let snapshotExplanation = "The task, message and host snapshot refreshes independently from the router and relay status below."
+    static let routerRefreshLabel = "Refresh router and relay status"
+    static func routerSectionTitle(current: Bool) -> String {
+        current ? "ROUTER AND RELAY STATUS — CURRENT" : "ROUTER AND RELAY STATUS — LAST OBSERVATION"
+    }
+
     // ImageRenderer draws ScrollView viewports EMPTY — swap for a plain stack
     // under snapshot QA (same contract as HomeView.maybeScroll / ResultView).
     @ViewBuilder private func maybeScrollRouter<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -1998,6 +2004,8 @@ struct RaFabricView: View {
     private func fabricContent(at now: Date) -> some View {
         VStack(spacing: 0) {
             BackBar(title: "Ra — Fabric")
+            Text(Self.snapshotExplanation).sirsiFont(.caption).foregroundStyle(.secondary)
+                .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,16)
             CanonicalFabricView(store:engine.fabricProjection,compact:true).padding(.horizontal,16)
             maybeScrollRouter {
                 VStack(alignment: .leading, spacing: 14) {
@@ -2035,7 +2043,7 @@ struct RaFabricView: View {
                             Button {
                                 Task { await engine.loadRouterBoard(force: true) }
                             } label: {
-                                Label("Refresh fabric", systemImage: "arrow.clockwise")
+                                Label(Self.routerRefreshLabel, systemImage: "arrow.clockwise")
                             }.buttonStyle(.bordered).disabled(engine.routerLoading)
                         }
                     }
@@ -2059,7 +2067,7 @@ struct RaFabricView: View {
                                     Button {
                                         Task { await engine.loadRouterBoard(force: true) }
                                     } label: {
-                                        Label("Refresh fabric", systemImage: "arrow.clockwise")
+                                        Label(Self.routerRefreshLabel, systemImage: "arrow.clockwise")
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(gold)
@@ -2077,7 +2085,7 @@ struct RaFabricView: View {
 
                     // ── Fabric overview — the actual work map ───────────────
                     if let board = engine.routerBoard {
-                        SectionLabel(engine.routerObservationIsCurrent(at: now) ? "THE FABRIC RIGHT NOW" : "LAST FABRIC OBSERVATION")
+                        SectionLabel(Self.routerSectionTitle(current:engine.routerObservationIsCurrent(at: now)))
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("\(board.liveThreadCount ?? 0)").sirsiFont(22, weight: .bold).foregroundStyle(engine.routerObservationIsCurrent(at: now) ? .green : gold)
