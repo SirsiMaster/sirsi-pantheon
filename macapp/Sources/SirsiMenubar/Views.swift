@@ -4128,7 +4128,7 @@ struct GhostsView: View {
             }
             Button("Cancel", role: .cancel) { approval = nil }
         } message: {
-            Text("Only the findings shown in this review can move to Trash. If the findings change, this cleanup moves nothing and you can review the refreshed list. Protected paths and items needing admin rights are left alone.")
+            Text("Only the findings shown in this review can move to Trash. If the findings change before cleanup begins, nothing moves. If a path changes during cleanup, it stops; earlier items may already have moved. Protected paths and items needing admin rights are left alone.")
         }
     }
 
