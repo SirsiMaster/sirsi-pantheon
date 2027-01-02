@@ -261,6 +261,12 @@ func runVaultIndex(_ *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("Code index built: %d files, %d chunks in %s\n", stats.FilesIndexed, stats.ChunksCreated, stats.Duration)
+	if stats.SkippedCount > len(stats.Skipped) {
+		fmt.Printf("Skipped %d sources; showing the first %d\n", stats.SkippedCount, len(stats.Skipped))
+	}
+	for _, path := range stats.Skipped {
+		fmt.Printf("Skipped source %q (symlink or over size limit); prior snapshot retained if present\n", path)
+	}
 	return nil
 }
 
@@ -282,6 +288,11 @@ func runVaultCodeSearch(_ *cobra.Command, args []string) error {
 		label := c.File
 		if c.Name != "" {
 			label = fmt.Sprintf("%s:%s (%s)", c.File, c.Name, c.Kind)
+		}
+		if c.Legacy {
+			label += " [legacy: origin and freshness unverified]"
+		} else {
+			label += " [indexed snapshot: freshness unverified]"
 		}
 		fmt.Printf("── %s [lines %d-%d] ──\n%s\n\n", label, c.StartLine, c.EndLine, c.Content)
 	}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,8 +20,6 @@ import (
 )
 
 var (
-	thothSince          string
-	thothDryRun         bool
 	thothDocs           bool
 	brainUpdate         bool
 	brainRemove         bool
@@ -42,7 +41,7 @@ Thoth manages your project's persistent memory and its neural "brain."
 Use it to sync your development journal or manage AI weights.
 
   sirsi thoth init          Initialize .thoth/ knowledge system in a project
-  sirsi thoth sync          Sync memory.yaml and journal.md
+  sirsi thoth sync          Refresh project statistics or run external sync
   sirsi thoth brain         Install/Update neural weights (Anubis Pro)
   sirsi thoth status        Check brain and memory health`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -91,10 +90,10 @@ injects Thoth read instructions into IDE rules files (CLAUDE.md, GEMINI.md,
 	},
 }
 
-// thothSyncCmd handles memory/journal synchronization
+// thothSyncCmd handles project statistics or external synchronization.
 var thothSyncCmd = &cobra.Command{
 	Use:   "sync",
-	Short: "Auto-sync memory.yaml and journal.md from source + git history",
+	Short: "Refresh project statistics or run external sync",
 	RunE:  runThothSync,
 }
 
@@ -116,8 +115,8 @@ func init() {
 	thothInitCmd.Flags().StringVar(&thothInitVersion, "version", "", "Override project version")
 
 	// Sync Flags
-	thothSyncCmd.Flags().StringVar(&thothSince, "since", "24 hours ago", "Git log timeframe")
-	thothSyncCmd.Flags().BoolVar(&thothDryRun, "dry-run", false, "Preview without writing")
+	thothSyncCmd.Flags().String("since", "", "Unsupported by this command; explicit use returns an error")
+	thothSyncCmd.Flags().Bool("dry-run", false, "Preview native statistics without writes or invoking an external delegate")
 
 	// Brain Flags
 	thothBrainCmd.Flags().BoolVar(&brainUpdate, "update", false, "Update to latest weights")
@@ -206,6 +205,17 @@ func thothCompactOptions(cmd *cobra.Command, repoRoot, summary string, maxAge, m
 }
 
 func runThothSync(cmd *cobra.Command, args []string) error {
+	return runThothSyncWith(cmd, thoth.Sync)
+}
+
+func runThothSyncWith(cmd *cobra.Command, syncProject func(thoth.SyncOptions) error) error {
+	if cmd.Flags().Changed("since") {
+		return fmt.Errorf("thoth sync: --since is not supported; no sync was performed")
+	}
+	dryRun, err := cmd.Flags().GetBool("dry-run")
+	if err != nil {
+		return fmt.Errorf("thoth sync: read --dry-run: %w", err)
+	}
 	repoRoot, err := findRepoRoot()
 	if err != nil {
 		return err
@@ -213,6 +223,15 @@ func runThothSync(cmd *cobra.Command, args []string) error {
 	output.Header(fmt.Sprintf("Memory Sync — %s", repoRoot))
 
 	syncOpts := thoth.SyncOptions{RepoRoot: repoRoot, UpdateDate: true}
+	if dryRun {
+		projection, err := thoth.PreviewSync(syncOpts)
+		if err != nil {
+			return err
+		}
+		output.Info("Dry run: native statistics preview only; no files were written and the external delegate was not invoked or previewed.")
+		fmt.Fprintln(os.Stderr, strconv.Quote(projection))
+		return nil
+	}
 
 	start := time.Now()
 
@@ -222,17 +241,17 @@ func runThothSync(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			output.Success("Memory synced (via sirsi-thoth).")
+			output.Success("External sync completed (via sirsi-thoth); file changes were not verified.")
 			output.Footer(time.Since(start))
 			output.NextSteps(output.SuggestSteps(suggest.Context{Deity: "thoth", Subcommand: "sync"}))
 			return nil
 		}
 	}
 
-	if err := thoth.Sync(syncOpts); err != nil {
+	if err := syncProject(syncOpts); err != nil {
 		return err
 	}
-	output.Success("Memory synced.")
+	output.Success("Derived statistics written to .thoth/stats.generated.yaml; authored memory.yaml was not modified.")
 	output.Footer(time.Since(start))
 	output.NextSteps(output.SuggestSteps(suggest.Context{Deity: "thoth", Subcommand: "sync"}))
 	return nil
