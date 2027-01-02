@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -428,31 +430,52 @@ func decideCleanAction(dryRun, confirm, yes bool) cleanAction {
 
 func runJudge(ctx context.Context) error {
 	start := time.Now()
-	output.Banner()
-	output.Header("Cleanup")
-	// State the safety boundary before reading a scan or returning an empty
-	// plan. A dry run may legitimately find nothing cleanable, but it must
-	// never look like an apply operation to either a person or an automation.
-	if decideCleanAction(anubisDryRun, anubisConfirm, anubisYes) == cleanActionPreview {
-		output.Info("Dry run: preview only; nothing will be moved or deleted.")
+	action := decideCleanAction(anubisDryRun, anubisConfirm, anubisYes)
+	if !JsonOutput {
+		output.Banner()
+		output.Header("Cleanup")
+		// State the safety boundary before reading a scan or returning an empty
+		// plan. A dry run may legitimately find nothing cleanable, but it must
+		// never look like an apply operation to either a person or an automation.
+		if action == cleanActionPreview {
+			output.Info("Dry run: preview only; nothing will be moved or deleted.")
+		}
 	}
 
 	// Load latest scan results.
 	persisted, err := jackal.LoadLatest()
 	if err != nil {
+		if JsonOutput {
+			message := "The latest scan could not be read or parsed. Run `sirsi scan` to refresh."
+			if errors.Is(err, os.ErrNotExist) {
+				message = "No scan results found. Run `sirsi scan` first."
+			}
+			report := &output.CommandResult{Command: "sirsi clean", Status: "error", Summary: message, Duration: time.Since(start)}
+			report.AddError("%s", message)
+			report.AddNextAction("sirsi scan", "Run a scan before requesting a cleanup preview")
+			if writeErr := json.NewEncoder(os.Stdout).Encode(report); writeErr != nil {
+				return fmt.Errorf("write clean error JSON: %w", writeErr)
+			}
+			return cleanJSONReportedError{err: fmt.Errorf("load findings: %w", err)}
+		}
 		output.Error("No scan results found. Run `sirsi scan` first.")
 		return fmt.Errorf("load findings: %w", err)
 	}
 
 	if len(persisted.Findings) == 0 {
+		if JsonOutput {
+			return renderEmptyCleanJSON(action, start, "No findings in the latest scan.")
+		}
 		output.Success("No findings to judge. System is clean.")
 		return nil
 	}
 
-	output.Info("Loaded %d findings from scan at %s (%s waste)",
-		len(persisted.Findings),
-		persisted.Timestamp.Format("15:04:05"),
-		jackal.FormatSize(persisted.TotalSize))
+	if !JsonOutput {
+		output.Info("Loaded %d findings from scan at %s (%s waste)",
+			len(persisted.Findings),
+			persisted.Timestamp.Format("15:04:05"),
+			jackal.FormatSize(persisted.TotalSize))
+	}
 
 	// Rebuild Finding structs from persisted data for the engine.
 	var findings []jackal.Finding
@@ -482,6 +505,13 @@ func runJudge(ctx context.Context) error {
 	target = narrowToPaths(target, anubisOnly)
 
 	if len(target) == 0 {
+		if JsonOutput {
+			message := "No findings eligible for Trash cleanup."
+			if len(anubisOnly) > 0 {
+				message = "None of the selected paths are cleanable in the latest scan."
+			}
+			return renderEmptyCleanJSON(action, start, message)
+		}
 		if len(anubisOnly) > 0 {
 			output.Info("None of the selected paths are cleanable in the latest scan. Run `sirsi scan` to refresh.")
 			return nil
@@ -496,21 +526,26 @@ func runJudge(ctx context.Context) error {
 		totalCleanable += f.SizeBytes
 	}
 
-	output.Info("Cleaning %d findings (%s):", len(target), jackal.FormatSize(totalCleanable))
-	limit := 10
-	if len(target) < limit {
-		limit = len(target)
+	if JsonOutput && action == cleanActionPreview {
+		return renderCleanPreviewJSON(target, totalCleanable, start, "")
 	}
-	for _, f := range target[:limit] {
-		output.Dim("  %s — %s (%s)", f.Description, output.ShortenPath(f.Path), jackal.FormatSize(f.SizeBytes))
-	}
-	if len(target) > limit {
-		output.Dim("  ... and %d more", len(target)-limit)
+	if !JsonOutput {
+		output.Info("Cleaning %d findings (%s):", len(target), jackal.FormatSize(totalCleanable))
+		limit := 10
+		if len(target) < limit {
+			limit = len(target)
+		}
+		for _, f := range target[:limit] {
+			output.Dim("  %s — %s (%s)", f.Description, output.ShortenPath(f.Path), jackal.FormatSize(f.SizeBytes))
+		}
+		if len(target) > limit {
+			output.Dim("  ... and %d more", len(target)-limit)
+		}
 	}
 
 	// The gate: dry-run preview, interactive prompt, or prompt-free apply.
 	// --yes only skips the stdin read — the target set above is already final.
-	switch decideCleanAction(anubisDryRun, anubisConfirm, anubisYes) {
+	switch action {
 	case cleanActionPreview:
 		// Dry-run mode (default) — just show the plan.
 		cr := &output.CommandResult{
@@ -565,6 +600,88 @@ func runJudge(ctx context.Context) error {
 	cr, outcomeErr := cleanApplyOutcome(cleanResult, time.Since(start))
 	cr.Render()
 	return outcomeErr
+}
+
+// cleanJSONReportedError preserves the nonzero exit without printing a second,
+// styled error after the structured result has already been written.
+type cleanJSONReportedError struct{ err error }
+
+func (e cleanJSONReportedError) Error() string { return e.err.Error() }
+func (e cleanJSONReportedError) Unwrap() error { return e.err }
+
+type cleanPreviewTarget struct {
+	Path      string          `json:"path"`
+	Rule      string          `json:"rule"`
+	Severity  jackal.Severity `json:"severity"`
+	SizeBytes int64           `json:"size_bytes"`
+}
+
+const (
+	maxCleanPreviewTargets = 10000
+	maxCleanPreviewBytes   = 4 << 20
+)
+
+func cleanPreviewTooLarge(start time.Time) error {
+	message := "The preview is too large to return as JSON; narrow the selection with --only."
+	report := &output.CommandResult{Command: "sirsi clean", Status: "error", Summary: message, Duration: time.Since(start)}
+	report.AddError("%s", message)
+	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+		return fmt.Errorf("write clean error JSON: %w", err)
+	}
+	return cleanJSONReportedError{err: errors.New("clean preview exceeds JSON limit")}
+}
+
+func renderEmptyCleanJSON(action cleanAction, start time.Time, message string) error {
+	if action == cleanActionPreview {
+		return renderCleanPreviewJSON(nil, 0, start, message)
+	}
+	report := &output.CommandResult{Command: "sirsi clean", Status: "no_action", Summary: message, Duration: time.Since(start)}
+	return json.NewEncoder(os.Stdout).Encode(report)
+}
+
+// Keep the established CommandResult fields while adding exact target rows.
+// The result is an estimate from the saved scan, not an execution receipt.
+func renderCleanPreviewJSON(target []jackal.Finding, total int64, start time.Time, reason string) error {
+	if len(target) > maxCleanPreviewTargets {
+		return cleanPreviewTooLarge(start)
+	}
+	summary := fmt.Sprintf("Dry run: %d items (%s) would be cleaned", len(target), jackal.FormatSize(total))
+	if reason != "" {
+		summary = "Dry run: " + reason
+	}
+	report := &output.CommandResult{Command: "sirsi clean", Status: "preview", Summary: summary, Duration: time.Since(start)}
+	report.AddEvidence("Cleanable items", fmt.Sprintf("%d", len(target)))
+	report.AddEvidence("Estimated target size", jackal.FormatSize(total))
+	report.AddNextAction("sirsi scan", "Run a fresh scan to update findings")
+	data, err := json.Marshal(report)
+	if err != nil {
+		return fmt.Errorf("marshal clean preview: %w", err)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return fmt.Errorf("prepare clean preview: %w", err)
+	}
+	var rows bytes.Buffer
+	_ = rows.WriteByte('[')
+	for _, finding := range target {
+		if len(finding.Path)+len(finding.RuleName) > maxCleanPreviewBytes {
+			return cleanPreviewTooLarge(start)
+		}
+		row, err := json.Marshal(cleanPreviewTarget{Path: finding.Path, Rule: finding.RuleName, Severity: finding.Severity, SizeBytes: finding.SizeBytes})
+		if err != nil {
+			return fmt.Errorf("marshal clean target: %w", err)
+		}
+		if rows.Len()+len(row)+2 > maxCleanPreviewBytes {
+			return cleanPreviewTooLarge(start)
+		}
+		if rows.Len() > 1 {
+			_ = rows.WriteByte(',')
+		}
+		_, _ = rows.Write(row)
+	}
+	_ = rows.WriteByte(']')
+	object["targets"] = rows.Bytes()
+	return json.NewEncoder(os.Stdout).Encode(object)
 }
 
 // cleanApplyOutcome reports operation results without treating a move to Trash

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -979,7 +980,10 @@ func main() {
 		// SilenceErrors is set on root, so cobra prints nothing — we render the
 		// failure as one clean, visible line (styled, JSON-aware) so every
 		// command resolves with an unambiguous outcome instead of a usage dump.
-		output.Error("%v", err)
+		var reported cleanJSONReportedError
+		if !errors.As(err, &reported) {
+			output.Error("%v", err)
+		}
 		os.Exit(1)
 	}
 }
