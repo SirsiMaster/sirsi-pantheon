@@ -90,9 +90,9 @@ replacement cannot retain that owner and group, the save refuses; new files
 use mode 0600. A symlink or non-regular registry file observed at the check is
 refused. The save also refuses an existing file or a replacement with an
 extended ACL, or when the platform cannot establish that an ACL is absent;
-Darwin builds without cgo use the system `ls` long-format security indicator
-on a retained descriptor and also refuse files marked with extended attributes.
-Probe errors and ambiguous results refuse the save. This is a conservative
+Darwin builds without cgo call the system `fgetattrlist` interface on a retained
+descriptor through a Go toolchain bridge. Probe errors and ambiguous results
+refuse the save. This is a conservative
 refusal, not ACL migration. Extended attributes and special mode bits are not
 preserved, and mode/owner/group do not establish equivalent
 access under other security mechanisms. The existing file-mode race remains:

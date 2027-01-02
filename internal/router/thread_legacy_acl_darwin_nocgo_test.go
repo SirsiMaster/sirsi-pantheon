@@ -6,7 +6,24 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 )
+
+func TestLegacyNoCGOACLABIAndInvalidFD(t *testing.T) {
+	if unsafe.Sizeof(legacyACLAttrList{}) != 24 || unsafe.Offsetof(legacyACLAttrList{}.common) != 4 || unsafe.Sizeof(legacyACLResult{}) != 12 {
+		t.Fatal("unexpected Darwin fgetattrlist structure layout")
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if legacyNoExtendedACL(f) {
+		t.Fatal("closed descriptor accepted")
+	}
+}
 
 func TestLegacyNoCGOLifecycle(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")

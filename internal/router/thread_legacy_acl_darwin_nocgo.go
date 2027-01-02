@@ -3,40 +3,43 @@
 package router
 
 import (
-	"bytes"
-	"context"
 	"os"
-	"os/exec"
-	"time"
+	"runtime"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
-// Darwin's documented ls long format marks ACLs with '+' and xattrs with
-// '@' (which takes precedence). Refuse either and any ambiguous output. The
-// child receives the retained file as fd 3, so it does not reopen a path.
+// Call libSystem's fgetattrlist with the same fixed-size request as the
+// existing cgo probe. The trampoline follows x/sys/unix's Darwin syscall
+// bridge; it calls the supported libc entry point, not a raw kernel syscall.
+// Go's linkname bridge is an internal toolchain interface and must be
+// qualified against each supported Go toolchain and Darwin architecture.
 func legacyNoExtendedACL(f *os.File) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ls", "-ldnLe", "/dev/fd/3")
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
-	cmd.ExtraFiles = []*os.File{f}
-	out := &legacyACLResult{}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil || out.overflow {
-		return false
-	}
-	b := out.buf.Bytes()
-	return len(b) >= 12 && b[0] == '-' && b[10] == ' ' && bytes.Count(b, []byte{'\n'}) == 1 && bytes.HasSuffix(b, []byte(" /dev/fd/3\n"))
+	attrs := legacyACLAttrList{bitmapCount: 5, common: unix.ATTR_CMN_EXTENDED_SECURITY}
+	var result legacyACLResult
+	_, _, errno := legacyACLCall6(legacyFgetattrlistTrampolineAddr, f.Fd(), uintptr(unsafe.Pointer(&attrs)), uintptr(unsafe.Pointer(&result)), unsafe.Sizeof(result), 4, 0)
+	runtime.KeepAlive(f)
+	runtime.KeepAlive(&attrs)
+	runtime.KeepAlive(&result)
+	return errno == 0 && result.length == uint32(unsafe.Sizeof(result)) && result.attrLength == 0
+}
+
+type legacyACLAttrList struct {
+	bitmapCount, reserved                 uint16
+	common, volume, directory, file, fork uint32
 }
 
 type legacyACLResult struct {
-	buf      bytes.Buffer
-	overflow bool
+	length     uint32
+	attrOffset int32
+	attrLength uint32
 }
 
-func (r *legacyACLResult) Write(p []byte) (int, error) {
-	if r.buf.Len()+len(p) > 4096 {
-		r.overflow = true
-		return len(p), nil
-	}
-	return r.buf.Write(p)
-}
+var legacyFgetattrlistTrampolineAddr uintptr
+
+//go:linkname legacyACLCall6 syscall.syscall6
+func legacyACLCall6(fn, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, syscall.Errno)
+
+//go:cgo_import_dynamic libc_legacy_fgetattrlist fgetattrlist "/usr/lib/libSystem.B.dylib"
