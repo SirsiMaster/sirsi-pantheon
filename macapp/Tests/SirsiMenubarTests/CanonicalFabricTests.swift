@@ -48,11 +48,15 @@ import XCTest
         XCTAssertEqual(store.presentation(compact: false, at: Date()).attention, ["No fabric observation received yet"])
         let task = Task { @MainActor in await store.load() }
         for _ in 0..<1000 where held == nil { await Task.yield() }
-        XCTAssertNotNil(held)
+        guard let continuation = held else {
+            task.cancel()
+            XCTFail("Fabric reader did not start")
+            return
+        }
         XCTAssertTrue(store.initialReadInProgress)
         XCTAssertEqual(store.presentation(compact: false, at: Date()).attention,
                        ["Reading fabric — no observation received yet"])
-        held?.resume(returning: failed); held = nil; await task.value
+        continuation.resume(returning: failed); held = nil; await task.value
         XCTAssertFalse(store.initialReadInProgress)
         XCTAssertFalse(store.awaitingFirstObservation)
         XCTAssertNotNil(store.error)
