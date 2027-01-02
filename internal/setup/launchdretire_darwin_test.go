@@ -83,6 +83,11 @@ func probe(t *testing.T) (ServiceRetirer, *fakeLaunchd, string) {
 	if err := os.WriteFile(plist, []byte(probePlist), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The restore test asserts the original mode; make it independent of the
+	// invoking runner's umask, which can narrow a newly created file.
+	if err := os.Chmod(plist, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f := &fakeLaunchd{loaded: true}
 	return ServiceRetirer{LaunchAgents: agents, Evidence: filepath.Join(root, "retired-services"),
 		UID: 501, Machine: "here", Launchctl: f.run}, f, plist

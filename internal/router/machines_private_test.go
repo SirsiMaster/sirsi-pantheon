@@ -43,6 +43,11 @@ func TestLoadMachinesPrivateAddresses(t *testing.T) {
 			if err := os.WriteFile(peers, []byte(`{"peers":{"M5":{"dest":"u@a","alias":"a","hosts":["100.64.0.5"]}}}`), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			// The negative control must really be group-readable even when the
+			// supervisor launches tests with a restrictive umask.
+			if err := os.Chmod(peers, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		ms := load()
 		check(state, ms, "M1", "100.64.0.1", "old-lan")
