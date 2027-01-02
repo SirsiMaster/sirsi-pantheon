@@ -1118,9 +1118,7 @@ struct ApolloTelemetryView: View {
         return parts.isEmpty ? unavailable : parts.joined(separator: " · ")
     }
     private var displayedEstateIDs: [String] {
-        var seen = Set<String>()
-        let reported = session?.telemetry?.estates.map(\.id) ?? []
-        return (plan.chipEstates + reported).filter { seen.insert($0).inserted }
+        apolloVisibleEstateIDs(planned: plan.chipEstates, telemetry: selectedTelemetry)
     }
     private func byteLabel(_ bytes: Int64) -> String { bytes == 0 ? "0 GiB" : String(format: "%.1f GiB", Double(bytes) / 1_073_741_824) }
     @MainActor private func refresh() async {
@@ -1146,14 +1144,14 @@ struct ApolloTelemetryView: View {
     }
 
     private var selectedTelemetry: ApolloSessionTelemetry? {
-        sessionMatchesPlan == true && session?.telemetry?.isFresh(at: Date()) == true ? session?.telemetry : nil
+        apolloSelectedTelemetry(session?.telemetry, matchesSelectedPlan: sessionMatchesPlan, at: Date())
     }
 
     private var sessionTitle: String { resolution.title }
 
     private var sessionDetail: String {
         if resolution == .staleEvidence {
-            return "These numbers are from \(session?.telemetry?.emittedAt ?? "an unknown time"). Ask Apollo a question and they update."
+            return "The last Apollo report is from \(session?.telemetry?.emittedAt ?? "an unknown time"). Current activity is unknown; check again or open Apollo."
         }
         if sessionMatchesPlan == true { return "Apollo is answering on this Mac. The numbers below are live." }
         if let observed = session?.telemetry, sessionMatchesPlan == false {
@@ -1163,6 +1161,16 @@ struct ApolloTelemetryView: View {
         if engine.localLLM?.healthy == true { return "Apollo is ready. Speed appears here as soon as it answers a question." }
         return "This plan was checked, but it did not start a model. Open Apollo to start or continue a chat."
     }
+}
+
+func apolloSelectedTelemetry(_ telemetry: ApolloSessionTelemetry?, matchesSelectedPlan: Bool?, at now: Date) -> ApolloSessionTelemetry? {
+    guard matchesSelectedPlan == true, let telemetry, telemetry.isFresh(at: now) else { return nil }
+    return telemetry
+}
+
+func apolloVisibleEstateIDs(planned: [String], telemetry: ApolloSessionTelemetry?) -> [String] {
+    var seen = Set<String>()
+    return (planned + (telemetry?.estates.map(\.id) ?? [])).filter { seen.insert($0).inserted }
 }
 
 // Keep recovery decisions pure and independently testable.  The Swift view
