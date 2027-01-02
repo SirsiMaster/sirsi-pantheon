@@ -42,7 +42,7 @@ Thoth manages your project's persistent memory and its neural "brain."
 Use it to sync your development journal or manage AI weights.
 
   sirsi thoth init          Initialize .thoth/ knowledge system in a project
-  sirsi thoth sync          Sync memory.yaml and journal.md
+  sirsi thoth sync          Refresh project statistics or run external sync
   sirsi thoth brain         Install/Update neural weights (Anubis Pro)
   sirsi thoth status        Check brain and memory health`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -91,10 +91,10 @@ injects Thoth read instructions into IDE rules files (CLAUDE.md, GEMINI.md,
 	},
 }
 
-// thothSyncCmd handles memory/journal synchronization
+// thothSyncCmd handles project statistics or external synchronization.
 var thothSyncCmd = &cobra.Command{
 	Use:   "sync",
-	Short: "Auto-sync memory.yaml and journal.md from source + git history",
+	Short: "Refresh project statistics or run external sync",
 	RunE:  runThothSync,
 }
 
@@ -206,6 +206,10 @@ func thothCompactOptions(cmd *cobra.Command, repoRoot, summary string, maxAge, m
 }
 
 func runThothSync(cmd *cobra.Command, args []string) error {
+	return runThothSyncWith(cmd, thoth.Sync)
+}
+
+func runThothSyncWith(cmd *cobra.Command, syncProject func(thoth.SyncOptions) error) error {
 	repoRoot, err := findRepoRoot()
 	if err != nil {
 		return err
@@ -222,17 +226,17 @@ func runThothSync(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			output.Success("Memory synced (via sirsi-thoth).")
+			output.Success("External sync completed (via sirsi-thoth); file changes were not verified.")
 			output.Footer(time.Since(start))
 			output.NextSteps(output.SuggestSteps(suggest.Context{Deity: "thoth", Subcommand: "sync"}))
 			return nil
 		}
 	}
 
-	if err := thoth.Sync(syncOpts); err != nil {
+	if err := syncProject(syncOpts); err != nil {
 		return err
 	}
-	output.Success("Memory synced.")
+	output.Success("Derived statistics written to .thoth/stats.generated.yaml; authored memory.yaml was not modified.")
 	output.Footer(time.Since(start))
 	output.NextSteps(output.SuggestSteps(suggest.Context{Deity: "thoth", Subcommand: "sync"}))
 	return nil

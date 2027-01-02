@@ -1,0 +1,1 @@
+- Correct `sirsi thoth sync` help and completion messages to distinguish native derived statistics from unverified external sync effects.
