@@ -1183,7 +1183,7 @@ enum ApolloTelemetryResolution: Equatable {
         case .awaitingAdmission: return "Apollo is ready"
         case .routeUnavailable: return "Apollo is not answering"
         case .unreadableEvidence: return "Pantheon could not read Apollo’s numbers"
-        case .staleEvidence: return "Apollo is idle"
+        case .staleEvidence: return "Apollo status is out of date"
         }
     }
 
@@ -1200,7 +1200,7 @@ enum ApolloTelemetryResolution: Equatable {
         case .unreadableEvidence:
             return "Apollo sent numbers Pantheon could not read, so they are not shown."
         case .staleEvidence:
-            return "Apollo has not answered in the last 15 seconds. The last speed is on the Apollo home page."
+            return "Apollo has not reported current telemetry. Its present activity is unknown; check again or open Apollo."
         }
     }
 

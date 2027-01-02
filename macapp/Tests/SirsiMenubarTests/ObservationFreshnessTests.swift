@@ -26,6 +26,8 @@ final class ObservationFreshnessTests: XCTestCase {
         XCTAssertFalse(try sample("invalid").isFresh(at: now))
         XCTAssertEqual(apolloTelemetryResolution(read: nil, matchesSelectedPlan: true,
             localRouteHealthy: true, telemetryDecodeFailed: false, telemetryStale: true), .staleEvidence)
+        XCTAssertEqual(ApolloTelemetryResolution.staleEvidence.title, "Apollo status is out of date")
+        XCTAssertTrue(ApolloTelemetryResolution.staleEvidence.detail.contains("activity is unknown"))
     }
 
     @MainActor func testRaFailedReadCannotRenewOrEstablishCurrentHealth() {
