@@ -93,6 +93,31 @@ final class MercuryNativeRunTests: XCTestCase {
         await action.start(route, seconds: 60, transport: "tcp")
         XCTAssertEqual(action.acceptedID, "run10")
     }
+    @MainActor func testPriorIDRemainsVisibleDuringNextRequest() async {
+        var calls = 0
+        var release: CheckedContinuation<Void, Never>?
+        let entered = expectation(description: "second request entered")
+        let action = MercuryNativeRunAction { _ in
+            calls += 1
+            if calls == 2 {
+                entered.fulfill()
+                await withCheckedContinuation { release = $0 }
+                return SirsiEngine.JSONCommandRead(data: Data(#"{"state":"refused","message":"refused"}"#.utf8), exitStatus: 0, timedOut: false, launchError: nil)
+            }
+            return SirsiEngine.JSONCommandRead(data: Data(#"{"state":"accepted","message":"accepted","job_id":"run9"}"#.utf8), exitStatus: 0, timedOut: false, launchError: nil)
+        }
+        let route = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1"])
+        await action.start(route, seconds: 60, transport: "tcp")
+        let second = Task { await action.start(route, seconds: 60, transport: "tcp") }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertTrue(action.starting)
+        XCTAssertEqual(action.acceptedID, "run9")
+        XCTAssertEqual(action.message, "Sending run request…")
+        guard let release else { XCTFail("second request did not suspend"); second.cancel(); return }
+        release.resume()
+        await second.value
+        XCTAssertEqual(action.acceptedID, "run9")
+    }
     func testConfirmationRefusesChangedRouteOrOptions() {
         let a = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1"])
         let b = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1", "en2"])

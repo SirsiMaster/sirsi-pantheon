@@ -129,8 +129,8 @@ struct MercuryNativeRunView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let phase = monitor.projection?.reportedRunPhase(id: id, readSucceeded: monitor.error == nil,
                                                                      readCompletedAt: monitor.readCompletedAt, elapsed: monitor.elapsedSinceRead())
-                    Text(phase.map { "Last accepted ID \(id): dashboard reported \($0). Report freshness and source are unverified." }
-                         ?? "No matching status is available for last accepted ID \(id); this does not mean the run stopped.")
+                    Text(phase.map { "Last confirmed accepted ID \(id): dashboard reported \($0). Report freshness and source are unverified." }
+                         ?? "No matching status is available for last confirmed accepted ID \(id); this does not mean the run stopped.")
                         .sirsiFont(.caption)
                 }
             }
