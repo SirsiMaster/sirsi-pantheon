@@ -1819,6 +1819,7 @@ final class SirsiEngine: ObservableObject {
         do { current = try ActivityPrivateStore(legacyURL: url).load() }
         catch { messages.append("Current Activity history is unavailable. Inspect the private Activity store before relying on this view.") }
         do { legacy = try ActivityHistoryStore(url: url).read() }
+        catch ActivityHistoryStore.Failure.tooLarge { messages.append("Older Activity history exceeds the 20 MiB display limit; its existing file was left untouched.") }
         catch { messages.append("Older Activity history could not be read; its existing file was left untouched.") }
         let savedIDs = Set(current.map(\.id))
         activity = unsavedActivity.map(\.entry).filter { !savedIDs.contains($0.id) } + current.reversed() + legacy.reversed()

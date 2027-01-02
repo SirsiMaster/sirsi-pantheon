@@ -9,6 +9,9 @@ combined order is not a precise timeline. Activity is not a complete audit log.
 Recovery depends on the action.
 
 If either history cannot be read, Pantheon reports it and preserves the file.
+Legacy history over 20 MiB is not displayed; Pantheon leaves it unchanged and
+continues to show available new-store history. Even a valid older file can
+exceed this limit.
 If a new entry cannot be confirmed saved, the view keeps it for the current
 session. Select **Retry saving** to retry the same entry; do not repeat the
 underlying action. If its retry window has expired, the result is unknown:

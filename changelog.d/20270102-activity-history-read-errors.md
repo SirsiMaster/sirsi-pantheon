@@ -1,1 +1,1 @@
-Preserve older Activity history as read-only, store new actions separately with bounded retention and retry receipts, and show read or unconfirmed-save failures with recovery guidance.
+Preserve older Activity history as read-only with a bounded read, store new actions separately with bounded retention and retry receipts, and show read or unconfirmed-save failures with recovery guidance.

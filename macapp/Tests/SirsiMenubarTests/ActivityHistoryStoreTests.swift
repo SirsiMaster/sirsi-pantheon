@@ -63,6 +63,62 @@ final class ActivityHistoryStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
+    func testLegacySizeBoundaryAndOversizedBytesArePreserved() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        var bytes = Data("[]".utf8)
+        bytes.append(Data(repeating: 0x20, count: ActivityHistoryStore.maximumBytes - bytes.count))
+        try bytes.write(to: url)
+        XCTAssertTrue(try ActivityHistoryStore(url: url).read().isEmpty)
+        bytes.append(0x20)
+        try bytes.write(to: url)
+        XCTAssertThrowsError(try ActivityHistoryStore(url: url).read()) { error in
+            guard case ActivityHistoryStore.Failure.tooLarge = error else { return XCTFail("expected tooLarge, got \(error)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    func testLegacyGrowthAfterStatIsBoundedAndPreserved() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        try Data("[]".utf8).write(to: url)
+        let suffix = Data(repeating: 0x20, count: ActivityHistoryStore.maximumBytes)
+        var writeError: Error?
+        let store = ActivityHistoryStore(url: url, afterStat: {
+            do {
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: suffix)
+            } catch { writeError = error }
+        })
+        XCTAssertThrowsError(try store.read()) { error in
+            guard case ActivityHistoryStore.Failure.tooLarge = error else { return XCTFail("expected tooLarge, got \(error)") }
+        }
+        XCTAssertNil(writeError)
+        var expected = Data("[]".utf8)
+        expected.append(suffix)
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+    }
+
+    @MainActor func testOversizedLegacyWarnsButCurrentHistoryRemainsUsable() throws {
+        let dir = try fixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("activity.json")
+        let bytes = Data(repeating: 0x20, count: ActivityHistoryStore.maximumBytes + 1)
+        try bytes.write(to: url)
+        let engine = SirsiEngine(activityURL: url)
+        engine.loadActivity()
+        XCTAssertTrue(engine.activityWarning?.contains("20 MiB") == true)
+        engine.recordActivity(title: "new", command: "fixture", result: "fixture")
+        XCTAssertEqual(engine.activity.map(\.title), ["new"])
+        XCTAssertTrue(engine.activityWarning?.contains("20 MiB") == true)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertEqual(try ActivityPrivateStore(legacyURL: url).load().map(\.title), ["new"])
+    }
+
     func testSymlinkAndDirectoryAreNotTreatedAsMissing() throws {
         let dir = try fixtureDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
