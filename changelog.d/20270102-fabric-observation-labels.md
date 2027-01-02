@@ -1,0 +1,1 @@
+- Distinguish Ra’s independently refreshed task/message snapshot from the router board and its separately timed relay evidence.

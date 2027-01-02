@@ -12,6 +12,11 @@ that read; a canceled view alone cannot publish its late result. If the owned
 reader's exit is unconfirmed, further reads are blocked until the situation is
 verified and the app is restarted.
 
+In Ra's Fabric view, the task/message/host snapshot and the router board
+below it are separate reads with separate refresh controls and observation
+times. Relay evidence within the board has its own freshness and coverage. One may be retained while the other is current; refreshing either does
+not certify the other.
+
 The command passes its cancellation and deadline context through the producer
 and underlying contextual ledger, router and runtime reads. If a deadline or
 cancellation is observed during acquisition, the error names a fixed stage
