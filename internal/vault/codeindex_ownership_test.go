@@ -588,6 +588,51 @@ func TestCodeIndexMigratesDraftMembershipsWithoutLosingRows(t *testing.T) {
 	}
 }
 
+func TestCodeIndexUpgradesLegacySchemaWithoutLosingRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE VIRTUAL TABLE code_fts USING fts5(file,name,kind,content,tokenize='porter unicode61');
+		CREATE TABLE code_meta(rowid INTEGER PRIMARY KEY,start_line INTEGER,end_line INTEGER,tokens INTEGER DEFAULT 0,indexed_at TEXT DEFAULT (datetime('now')));
+		CREATE TABLE code_files(path TEXT PRIMARY KEY,mod_time INTEGER,indexed_at TEXT DEFAULT (datetime('now')));
+		INSERT INTO code_fts(rowid,file,name,kind,content) VALUES (1,'main.go','LegacyUpgradeMarker','function','LegacyUpgradeMarker');
+		INSERT INTO code_meta(rowid,start_line,end_line,tokens) VALUES (1,1,1,1);
+		INSERT INTO code_files(path,mod_time) VALUES ('main.go',1);`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ci, err := OpenCodeIndex(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	rows, err := ci.Search("LegacyUpgradeMarker", 10)
+	if err != nil || len(rows) != 1 || !rows[0].Legacy || rows[0].Freshness != "legacy_origin_unverified" {
+		t.Fatalf("legacy upgrade lost or mislabeled: %v %v", rows, err)
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc FreshUpgradeMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = ci.Search("LegacyUpgradeMarker", 10)
+	if err != nil || len(rows) != 1 || !rows[0].Legacy {
+		t.Fatalf("legacy rows erased by project reindex: %v %v", rows, err)
+	}
+	rows, err = ci.Search("FreshUpgradeMarker", 10)
+	if err != nil || len(rows) != 1 || rows[0].Legacy {
+		t.Fatalf("fresh index missing: %v %v", rows, err)
+	}
+}
+
 func TestCodeIndexConcurrentWritersWaitForTransaction(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "index.db")
 	first, err := OpenCodeIndex(db)
