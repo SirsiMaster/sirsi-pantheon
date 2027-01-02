@@ -60,14 +60,8 @@ func runSnapshotMode(outDir: String, width: CGFloat = 380, appearance: ColorSche
         await engine.fetchVitals()
         let insightRaw = await SirsiEngine.run(args: ["insight", "--json", "--no-ai"], stdin: nil)
         let insight = InsightView.decode(insightRaw)
-        // Live round-trip proof for the Ask Sirsi query path: exercise the
-        // REAL askLocalAI (board endpoint, quirk handling), print the answer,
-        // and preload it into the rendered Ask Sirsi screen so visual QA proves
-        // the final answer path, not an empty prompt shell.
-        let askSirsiProbe = await engine.askLocalAIKnowledgeReport()
-        try? askSirsiProbe.write(toFile: outDir + "/ask-sirsi-learned-report.txt",
-                                 atomically: true, encoding: .utf8)
-        FileHandle.standardOutput.write(Data("ask-sirsi learned report: \(askSirsiProbe.prefix(240))\n".utf8))
+        // Snapshot rendering must not start a model or send a real question.
+        let askSirsiProbe = "Synthetic preview; no model request was sent."
 
         // EVERY top-level drill-in renders here — a screen the harness doesn't
         // draw is a screen that can ship broken past a "walked" sign-off (the

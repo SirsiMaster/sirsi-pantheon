@@ -58,3 +58,14 @@ Runtime facts, model identity, agent IDs, and portfolio membership require actua
 explicit context and applicable canon. Canon describes roles and plans; it is not
 live telemetry or permission to act. This stock-text correction does not change
 Ask Sirsi execution, model routing, permissions, schemas, or knowledge-root lookup.
+
+In the proposed native Ask Sirsi panel, choose a local Apollo model before
+sending a question. The panel uses a local Unix connection and checks the
+connected router's code identity and either its registered service PID or signed
+Apollo app parent before sending; it does not fall back to the
+legacy board endpoint. An accepted peer or a refused model admission is reported
+as busy. A selected model may need to load, and the panel shows progress while
+it waits. The source implementation still needs review and signed-runtime
+qualification before it can be relied on as deployed behavior. The Work/Threads
+Ask control uses the same explicit local model selection and keeps failures
+separate from generated answers.

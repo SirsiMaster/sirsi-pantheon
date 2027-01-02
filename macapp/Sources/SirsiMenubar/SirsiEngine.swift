@@ -2378,151 +2378,60 @@ final class SirsiEngine: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
-    func askLocalAIKnowledgeReport() async -> String {
-        await askLocalAI("""
+    func askLocalAIKnowledgeReport(model: String) async throws -> String {
+        try await askLocalAI("""
         Report what you know about Sirsi now in exactly six bullets, max 18 words each:
         identity; Pantheon; router/CTR and Claude/Codex threads; Hypergraph/Sirsi IO;
         portfolio apps; Cylton Collymore.
         Do not mention generic vendor identity.
-        """)
+        """, model: model)
     }
 
-    // askLocalAI POSTs a question straight to the on-device model's OpenAI-style
-    // endpoint from the board feed (port-move-proof: the board carries the live
-    // endpoint, we never hardcode a port). Quirks handled per the conduit's live
-    // verification: the model may spend tokens in a `reasoning` field, but the
-    // UI must render only final `content`; first token can lag during a model
-    // swap (90s timeout, and a timeout reads as "busy loading", not an error).
-    // All copy is brand-level ("Local AI") — never a model name.
-    func askLocalAI(_ question: String, includeCanon: Bool = true) async -> String {
-        guard let llm = localLLM, let endpoint = llm.endpoint else {
-            return "Local AI state hasn't loaded yet — try again in a moment."
-        }
-        guard llm.healthy == true else {
-            return "Local AI is offline — Sirsi restores it automatically each cycle."
-        }
-        guard let url = URL(string: endpoint + (llm.queryAPI ?? "/v1/chat/completions")) else {
-            return "Local AI endpoint is malformed in the board feed."
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 90
-        let body: [String: Any] = [
-            "messages": [
-                ["role": "system", "content": askSirsiSystemPrompt()],
-                ["role": "user", "content": includeCanon ? askSirsiLiveContext() : askSirsiShortContext()],
-                ["role": "user", "content": question],
-            ],
-            "max_tokens": 1_024,
-            "temperature": 0.0,
-            "stream": false,
-            "chat_template_kwargs": ["enable_thinking": false],
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            let parsed = Self.parseLocalAIResponse(data)
-            if case let .answer(content) = parsed,
-               let http = response as? HTTPURLResponse,
-               (200...299).contains(http.statusCode) {
-                return content
-            }
-            // The full live/canon pack is deliberately rich. Some small local
-            // backends reject it at their context boundary or return an error
-            // envelope rather than a choices array. Retry exactly once with the
-            // compact state pack before presenting the real provider failure.
-            if includeCanon {
-                return await askLocalAI(question, includeCanon: false)
-            }
-            switch parsed {
-            case .answer:
-                return "Local AI returned an answer with an unsuccessful HTTP response."
-            case let .failure(message):
-                return "Local AI couldn't answer: \(message)"
-            case .empty:
-                return "Local AI returned no final answer. It did not expose hidden reasoning."
-            }
-        } catch let e as URLError where e.code == .timedOut {
-            return "Local AI is busy loading a model — try again shortly."
-        } catch {
-            return "Couldn't reach Local AI: \(error.localizedDescription)"
-        }
+    // The local-only endpoint is capability-negotiated and does not accept a
+    // board-provided URL. A failed or ambiguous submission is never retried.
+    func askLocalAI(_ question: String, model: String) async throws -> String {
+        try await LocalApolloAsk().answer(model: model, messages: [
+            ["role": "system", "content": askSirsiSystemPrompt()],
+            ["role": "user", "content": askSirsiLiveContext()],
+            ["role": "user", "content": question],
+        ])
     }
 
-    private enum LocalAIResponse {
-        case answer(String)
-        case failure(String)
-        case empty
-    }
-
-    // parseLocalAIResponse understands both OpenAI's normal chat envelope and
-    // the error envelope emitted by compatible local servers. It intentionally
-    // ignores reasoning fields: Pantheon displays only a completed answer.
-    nonisolated private static func parseLocalAIResponse(_ data: Data) -> LocalAIResponse {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return .failure("the local service returned invalid JSON")
-        }
-        if let error = root["error"] {
-            if let text = error as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .failure(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            if let object = error as? [String: Any], let text = object["message"] as? String,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .failure(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            return .failure("the local service returned an unspecified error")
-        }
-        if let choices = root["choices"] as? [[String: Any]], let first = choices.first,
-           let message = first["message"] as? [String: Any] {
-            if let text = message["content"] as? String,
-               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .answer(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            // A few compatible servers encode content as typed text parts.
-            if let parts = message["content"] as? [[String: Any]] {
-                let text = parts.compactMap { $0["text"] as? String }.joined()
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return .answer(text) }
-            }
-            if first["finish_reason"] as? String == "length" {
-                return .failure("the answer reached its response limit")
-            }
-            return .empty
-        }
-        // Lightweight local servers sometimes return a direct text projection.
-        for key in ["response", "text", "content"] {
-            if let text = root[key] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .answer(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-        }
-        return .failure("the local service returned no answer field")
-    }
-
-    // askAboutThreads answers an NL question about the live fabric using the
-    // current roster as context — on-device, zero cloud tokens.
+    // A failure has no observation snapshot, even if a snapshot was used to
+    // construct a request that later failed. requestGeneration lets the view
+    // retire an obsolete notice when a subsequent read completes.
     struct ThreadAskResponse {
-        let text: String
+        enum Outcome: Equatable { case answer(String), unavailable(String), failure(String) }
+        let outcome: Outcome
         let observationGeneration: UInt64?
         let requestGeneration: UInt64
+        var text: String {
+            switch outcome { case .answer(let text), .unavailable(let text), .failure(let text): return text }
+        }
     }
 
-    func askAboutThreads(_ question: String,
-                         run: @escaping @Sendable (String, String) async -> String = {
-                             await SirsiEngine.runGemma(prompt: $0, system: $1)
-                         }) async -> ThreadAskResponse {
+    func askAboutThreads(_ question: String, model: String = "", client: LocalApolloAsk = LocalApolloAsk(),
+                         run: (@Sendable (String, String) async throws -> String)? = nil) async -> ThreadAskResponse {
         let generation = threadsReadGeneration
         guard threadsHasSnapshot, !threadsReadError else {
-            return ThreadAskResponse(text: "Thread status is unavailable. Refresh the fabric before asking about it.",
+            return ThreadAskResponse(outcome: .unavailable("Thread status is unavailable. Refresh the fabric before asking about it."),
                                      observationGeneration: nil, requestGeneration: generation)
         }
         let ctx = threadRoster.map { a in
             "\(a.agent): \(a.live) live, \(a.idle) idle, \(a.staleN) stale; freshest seen \(Int(a.freshestIdle))s ago; surfaces \(a.surfaces.joined(separator: "/"))"
         }.joined(separator: "\n")
-        let system = "You answer questions about the Sirsi Ra work fabric concisely (2-4 sentences), using ONLY the live state provided. If the state doesn't contain the answer, say so plainly."
-        let prompt = "Live thread fabric (\(threadsTotal) live threads across \(threadRoster.count) agents):\n\(ctx.isEmpty ? "(no agents)" : ctx)\n\nQuestion: \(question)"
-        return ThreadAskResponse(text: await run(prompt, system), observationGeneration: generation,
-                                 requestGeneration: generation)
+        let system = "Answer questions about the Sirsi Ra work fabric concisely, using only the reported snapshot. It may be stale or incomplete; absence of rows does not prove no agents exist. If it doesn't contain the answer, say so."
+        let prompt = "Reported thread snapshot (\(threadsTotal) live threads across \(threadRoster.count) agents):\n\(ctx.isEmpty ? "(no agents reported)" : ctx)\n\nQuestion: \(question)"
+        do {
+            let text: String
+            if let run { text = try await run(prompt, system) }
+            else { text = try await client.answer(model: model, messages: [["role":"system", "content":system], ["role":"user", "content":prompt]]) }
+            return ThreadAskResponse(outcome: .answer(text), observationGeneration: generation, requestGeneration: generation)
+        } catch let e as LocalApolloAsk.Failure {
+            return ThreadAskResponse(outcome: .failure(e.message), observationGeneration: nil, requestGeneration: generation)
+        } catch {
+            return ThreadAskResponse(outcome: .failure(LocalApolloAsk.Failure.failed.message), observationGeneration: nil, requestGeneration: generation)
+        }
     }
 
     // JSONCommandRead retains the execution boundary for a typed CLI read.

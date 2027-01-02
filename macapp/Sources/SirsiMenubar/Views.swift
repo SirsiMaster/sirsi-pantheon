@@ -4733,7 +4733,7 @@ struct ResultView: View {
 // claude-home CCD sessions); each row shows a live/idle/stale roll-up, the
 // freshest last-seen (the heartbeat), and a pulse bar. Surfaces-current+actionable:
 // ⚠️ only for a genuinely stale agent; live data never greyed; plain English.
-// ── Ask Sirsi — Local AI (board 1.2.0 local_llm feed) ────────────────────────
+// ── Ask Sirsi — Apollo's negotiated local-only route ─────────────────────────
 // Owner directive 2026-07-23: the on-device model's state must be visible
 // inside Pantheon, and the owner must be able to query it from here. Copy is
 // brand-level ("Ask Sirsi" / "Local AI") — model identifiers appear only as
@@ -4745,21 +4745,19 @@ struct AskSirsiView: View {
     @State private var question = ""
     @State private var asking = false
     @State private var answer: String?
+    @State private var askError: String?
+    @State private var localModels: [LocalApolloAsk.Model] = []
+    @State private var selectedModel = ""
+    @State private var localStatus = "Checking Apollo on this Mac…"
+    @State private var checkingLocalModels = false
     private var panelFill: Color {
         snapshotMode ? Color(red: 0.13, green: 0.13, blue: 0.13) : Color.primary.opacity(0.04)
     }
     private var deepPanelFill: Color {
         snapshotMode ? Color(red: 0.095, green: 0.095, blue: 0.10) : Color.primary.opacity(0.065)
     }
-    private var online: Bool { engine.localLLM?.healthy == true }
-    private var liveStatus: String {
-        if let llm = engine.localLLM {
-            let memory = llm.rssMB.map { " · \(SirsiEngine.human(Int64($0) * 1_048_576))" } ?? ""
-            let uptime = llm.uptime.map { " · up \($0)" } ?? ""
-            return online ? "ONLINE ON THIS MAC\(memory)\(uptime)" : "OFFLINE - supervised restart path armed"
-        }
-        return "READING LOCAL CONDUIT"
-    }
+    private var online: Bool { !localModels.isEmpty }
+    private var canAsk: Bool { online && !selectedModel.isEmpty && !asking }
     init(engine: SirsiEngine, preloadedAnswer: String? = nil) {
         self.engine = engine
         _answer = State(initialValue: preloadedAnswer)
@@ -4779,25 +4777,49 @@ struct AskSirsiView: View {
             Spacer(minLength: 8)
         }
         .task { await engine.loadRouterBoard() }
+        .task { if !snapshotMode { await refreshLocalModels() } }
         .navigationTitle("Ask Sirsi — Local AI")
     }
 
     private func ask() {
         let q = question.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, !asking else { return }
+        guard !q.isEmpty, canAsk else { return }
+        let model = selectedModel
         asking = true
+        answer = nil; askError = nil
         Task {
-            answer = await engine.askLocalAI(q)
+            do { answer = try await engine.askLocalAI(q, model: model) }
+            catch let e as LocalApolloAsk.Failure { askError = e.message }
+            catch { askError = LocalApolloAsk.Failure.failed.message }
             asking = false
         }
     }
 
     private func askKnowledgeReport() {
-        guard !asking else { return }
+        guard canAsk else { return }
+        let model = selectedModel
         asking = true
+        answer = nil; askError = nil
         Task {
-            answer = await engine.askLocalAIKnowledgeReport()
+            do { answer = try await engine.askLocalAIKnowledgeReport(model: model) }
+            catch let e as LocalApolloAsk.Failure { askError = e.message }
+            catch { askError = LocalApolloAsk.Failure.failed.message }
             asking = false
+        }
+    }
+
+    private func refreshLocalModels() async {
+        guard !checkingLocalModels else { return }
+        checkingLocalModels = true
+        defer { checkingLocalModels = false }
+        do {
+            localModels = try await LocalApolloAsk().models()
+            if !localModels.contains(where: { $0.id == selectedModel }) { selectedModel = "" }
+            localStatus = localModels.isEmpty ? "No eligible local models were listed." : "Choose a listed local model. It may need to load."
+        } catch let e as LocalApolloAsk.Failure {
+            localModels = []; selectedModel = ""; localStatus = e.message
+        } catch {
+            localModels = []; selectedModel = ""; localStatus = LocalApolloAsk.Failure.unavailable.message
         }
     }
 
@@ -4813,11 +4835,11 @@ struct AskSirsiView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Label(online ? "On device" : "Unavailable", systemImage: online ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    Label(online ? "Models listed" : "Unavailable", systemImage: online ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .sirsiFont(.caption, weight: .semibold)
                         .foregroundStyle(online ? .green : .orange)
                 }
-                Text(liveStatus)
+                Text(localStatus)
                     .sirsiFont(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -4829,7 +4851,10 @@ struct AskSirsiView: View {
                     Text("What would you like to know?")
                         .sirsiFont(.headline)
                     Spacer()
-                    if asking { ProgressView().controlSize(.small) }
+                    if asking {
+                        ProgressView().controlSize(.small)
+                        Text("Loading model or answering…").sirsiFont(.caption).foregroundStyle(.secondary)
+                    }
                 }
 
                 if snapshotMode {
@@ -4840,6 +4865,13 @@ struct AskSirsiView: View {
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 8).fill(panelFill))
                 } else {
+                    Picker("Local model", selection: $selectedModel) {
+                        Text("Select a model").tag("")
+                        ForEach(localModels) { model in Text(model.model).tag(model.id) }
+                    }
+                    .disabled(asking || !online)
+                    Button("Check again") { Task { await refreshLocalModels() } }
+                        .disabled(asking || checkingLocalModels)
                     HStack(spacing: 10) {
                         TextField("Ask about current work, the Ra fabric, or this Mac.", text: $question)
                             .textFieldStyle(.plain)
@@ -4850,7 +4882,7 @@ struct AskSirsiView: View {
                                 .labelStyle(.iconOnly)
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !online || asking)
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canAsk)
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(panelFill))
@@ -4875,12 +4907,15 @@ struct AskSirsiView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
-                    Text("Generated locally on this Mac")
+                    Text(snapshotMode ? "Synthetic preview" : "Generated locally on this Mac")
                         .sirsiFont(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 10).fill(panelFill))
+            }
+            if let askError {
+                Text(askError).sirsiFont(.caption).foregroundStyle(.orange)
             }
 
             if snapshotMode {
@@ -4894,7 +4929,7 @@ struct AskSirsiView: View {
                         .sirsiFont(.subheadline, weight: .semibold)
                 }
                 .buttonStyle(.bordered)
-                .disabled(asking || !online)
+                .disabled(!canAsk)
                 .accessibilityHint("Creates a concise local summary of Sirsi's current context")
             }
         }
@@ -4920,11 +4955,17 @@ struct AskSirsiView: View {
 
 struct ThreadsView: View {
     @ObservedObject var engine: SirsiEngine
+    @Environment(\.snapshotMode) private var snapshotMode
     @State private var question = ""
     @State private var answer: String?
     @State private var answerGeneration: UInt64?
     @State private var answerHadSnapshot = false
     @State private var asking = false
+    @State private var askError: String?
+    @State private var askModels: [LocalApolloAsk.Model] = []
+    @State private var askModel = ""
+    @State private var askStatus = "Checking local Apollo…"
+    @State private var checkingAskModels = false
 
     static func answerText(_ text: String, answerGeneration: UInt64?, currentGeneration: UInt64,
                            answerHadSnapshot: Bool) -> String {
@@ -4992,12 +5033,19 @@ struct ThreadsView: View {
                     }
                 }
             }
-            // Ask Sirsi in plain English — answered ON-DEVICE, never a cloud
-            // model (owner directive: local-LLM every time). "Sirsi" is the
-            // brand; the model under it (Gemma today) is a switchable fabric —
-            // the user never sees the model name (owner, 2026-07-10).
+            // Ask Sirsi uses the same explicit authenticated local route as
+            // the main panel; errors are separate from generated answers.
             Divider()
             VStack(alignment: .leading, spacing: 6) {
+                Picker("Local model", selection: $askModel) {
+                    Text("Choose a model").tag("")
+                    ForEach(askModels) { model in Text(model.id).tag(model.id) }
+                }.disabled(asking || askModels.isEmpty)
+                HStack {
+                    Text(askStatus).sirsiFont(.caption2).foregroundStyle(.secondary)
+                    Button("Check models") { Task { await refreshAskModels() } }
+                        .disabled(asking || checkingAskModels)
+                }
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles").sirsiFont(.caption).foregroundStyle(gold)
                     TextField("Ask about the fabric — e.g. \"what's stale?\"", text: $question)
@@ -5009,7 +5057,7 @@ struct ThreadsView: View {
                         Button { ask() } label: { Image(systemName: "arrow.up.circle.fill") }
                             .buttonStyle(.borderless).foregroundStyle(gold)
                             .accessibilityLabel("Ask")
-                            .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty || askModel.isEmpty)
                     }
                 }
                 if let answer {
@@ -5026,6 +5074,12 @@ struct ThreadsView: View {
                         Text(label).sirsiFont(.caption2).foregroundStyle(.secondary)
                     }
                 }
+                if let askError {
+                    Text(Self.answerText(askError, answerGeneration: answerGeneration,
+                                         currentGeneration: engine.threadsReadGeneration,
+                                         answerHadSnapshot: false))
+                        .sirsiFont(.caption).foregroundStyle(.orange)
+                }
             }.padding(.horizontal, 14).padding(.vertical, 8)
 
             Divider()
@@ -5037,18 +5091,39 @@ struct ThreadsView: View {
             }.padding(.horizontal, 14).padding(.vertical, 10)
         }
         .task { await engine.loadThreads() }
+        .task { if !snapshotMode { await refreshAskModels() } }
     }
 
     private func ask() {
         let q = question.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty, !asking else { return }
+        guard !q.isEmpty, !asking, !askModel.isEmpty else { return }
+        let model = askModel
         asking = true
+        answer = nil; askError = nil; answerGeneration = nil; answerHadSnapshot = false
         Task {
-            let a = await engine.askAboutThreads(q)
-            answer = a.text
-            answerGeneration = a.requestGeneration
-            answerHadSnapshot = a.observationGeneration != nil
+            let result = await engine.askAboutThreads(q, model: model)
+            answerGeneration = result.requestGeneration
+            answerHadSnapshot = result.observationGeneration != nil
+            switch result.outcome {
+            case .answer(let text): answer = text
+            case .unavailable(let text), .failure(let text): askError = text
+            }
             asking = false
+        }
+    }
+
+    private func refreshAskModels() async {
+        guard !checkingAskModels else { return }
+        checkingAskModels = true
+        defer { checkingAskModels = false }
+        do {
+            askModels = try await LocalApolloAsk().models()
+            if !askModels.contains(where: { $0.id == askModel }) { askModel = "" }
+            askStatus = askModels.isEmpty ? "No eligible local models were listed." : "Choose a local model; it may need to load."
+        } catch let e as LocalApolloAsk.Failure {
+            askModels = []; askModel = ""; askStatus = e.message
+        } catch {
+            askModels = []; askModel = ""; askStatus = LocalApolloAsk.Failure.unavailable.message
         }
     }
 
