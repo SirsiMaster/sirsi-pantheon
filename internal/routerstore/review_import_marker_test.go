@@ -5,8 +5,40 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestRetirementDiscoveryBoundsLegacySQLiteTextByBytes(t *testing.T) {
+	s, err := OpenPath(filepath.Join(t.TempDir(), "fixture.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// SQLite length(TEXT) stops at NUL, even when the text is much larger.
+	payload := "x\x00" + strings.Repeat("a", retirementPayloadLimit)
+	if _, err := s.db.Exec(`INSERT INTO threads(thread_id,agent,status,last_seen_at,payload,host) VALUES(?,?,?,?,?,?)`, "text", "lane-a", "closed", "2026-01-01", payload, "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	var textLength int
+	if err := s.db.QueryRow(`SELECT length(payload) FROM threads WHERE thread_id=?`, "text").Scan(&textLength); err != nil || textLength >= len(payload) {
+		t.Fatalf("fixture did not exercise TEXT length: %d %v", textLength, err)
+	}
+	var bounded []byte
+	if err := s.db.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+` FROM threads WHERE thread_id=?`, "text").Scan(&bounded); err != nil || bounded != nil {
+		t.Fatalf("oversized TEXT crossed byte boundary: %d %v", len(bounded), err)
+	}
+	if err := PrepareRetirementDiscoveryIndex(s); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ScanRetirementReceiptIDs(context.Background(), "lane-a", "", 2)
+	if err != nil || len(page.IDs) != 1 || page.IDs[0] != "text" {
+		t.Fatalf("oversized TEXT not retained for inspection: %+v %v", page, err)
+	}
+	if ok, err := s.DeleteThreadCAS("text", "closed", "2026-01-01", "host-a"); err != nil || ok {
+		t.Fatalf("oversized TEXT pruned: %v %v", ok, err)
+	}
+}
 
 // pruneStores selects SQLite or the explicitly disposable PostgreSQL fixture.
 func TestImportedReceiptSpellingsRemainDiscoverableAndUnprunable(t *testing.T) {

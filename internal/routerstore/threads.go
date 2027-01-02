@@ -779,6 +779,15 @@ const retireThreadSQL = `UPDATE threads SET status='pruned',payload=? WHERE thre
 
 const retirementPayloadLimit = 4 << 20
 
+func (s *SQLiteStore) boundedThreadPayloadExpr() string {
+	// SQLite's BLOB affinity does not prevent legacy TEXT values. length(TEXT)
+	// counts characters and stops at NUL, so use its byte representation.
+	if s.dialect().name == "sqlite" {
+		return `CASE WHEN length(CAST(payload AS BLOB))>4194304 THEN NULL ELSE payload END`
+	}
+	return `CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END`
+}
+
 // A malformed, non-object or oversized payload is conservatively retained.
 // Decode the key, rather than looking for a literal JSON spelling: whitespace,
 // case aliases and JSON escapes are all accepted by existing readers/imports.
@@ -815,7 +824,7 @@ func mayContainRetirementReceipt(payload []byte) bool {
 // The existing API name and affected-row contract remain unchanged.
 func (s *SQLiteStore) DeleteThreadCAS(threadID, status, lastSeenAt, host string) (bool, error) {
 	var payload []byte
-	err := s.db.QueryRow(`SELECT CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END FROM threads WHERE thread_id=?`, threadID).Scan(&payload)
+	err := s.db.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+` FROM threads WHERE thread_id=?`, threadID).Scan(&payload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -850,7 +859,7 @@ func (s *SQLiteStore) DeleteThreadCASScoped(threadID, status, lastSeenAt, host s
 	ph, scopeArgs := scopeInClause(scope)
 	var payload []byte
 	selectArgs := append([]any{threadID}, scopeArgs...)
-	err = tx.QueryRow(`SELECT CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END FROM threads WHERE thread_id=? AND agent IN (`+ph+`)`, selectArgs...).Scan(&payload)
+	err = tx.QueryRow(`SELECT `+s.boundedThreadPayloadExpr()+` FROM threads WHERE thread_id=? AND agent IN (`+ph+`)`, selectArgs...).Scan(&payload)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("routerstore: inspect scoped thread %q before prune: %w", threadID, err)
 	}
@@ -939,7 +948,7 @@ func (s *SQLiteStore) ScanRetirementReceiptIDs(ctx context.Context, agent, after
 	// Transfer at most 4 MiB per row and conservatively return oversized or
 	// malformed rows for inspection. JSON key decoding handles all accepted
 	// spellings, including escaped and case-folded keys.
-	payload := `CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END`
+	payload := s.boundedThreadPayloadExpr()
 	from := `threads INDEXED BY idx_threads_retirement_discovery`
 	if s.dialect().name == "postgres" {
 		from = `threads`
