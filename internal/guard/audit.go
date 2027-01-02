@@ -334,6 +334,19 @@ func getPhysicalProcessListWith(p platform.Platform) ([]ProcessInfo, error) {
 }
 
 func getProcessListWithBrokerMetrics(p platform.Platform, useBrokerMetrics bool) ([]ProcessInfo, error) {
+	return getProcessListWithMeasurements(p, useBrokerMetrics, func(pid int) (int64, int64) {
+		var footprint, peak int64
+		if fp, err := vitals.PhysFootprint(pid); err == nil {
+			footprint = int64(fp)
+		}
+		if pk, err := vitals.PeakPhysFootprint(pid); err == nil {
+			peak = int64(pk)
+		}
+		return footprint, peak
+	})
+}
+
+func getProcessListWithMeasurements(p platform.Platform, useBrokerMetrics bool, measure func(int) (int64, int64)) ([]ProcessInfo, error) {
 	out, err := p.Command("ps", "-axo", "pid,rss,vsz,%cpu,user,comm")
 	if err != nil {
 		return nil, err
@@ -353,7 +366,11 @@ func getProcessListWithBrokerMetrics(p platform.Platform, useBrokerMetrics bool)
 	}
 
 	for i, line := range lines {
-		if i == 0 { // Skip header
+		if i == 0 { // A malformed or missing header leaves coverage unverified.
+			fields := strings.Fields(line)
+			if !useBrokerMetrics && (len(fields) < 6 || fields[0] != "PID") {
+				processes = append(processes, ProcessInfo{})
+			}
 			continue
 		}
 		line = strings.TrimSpace(line)
@@ -363,13 +380,20 @@ func getProcessListWithBrokerMetrics(p platform.Platform, useBrokerMetrics bool)
 
 		fields := strings.Fields(line)
 		if len(fields) < 6 {
+			if !useBrokerMetrics {
+				processes = append(processes, ProcessInfo{})
+			}
 			continue
 		}
 
-		pid, _ := strconv.Atoi(fields[0])
-		rss, _ := strconv.ParseInt(fields[1], 10, 64)
-		vsz, _ := strconv.ParseInt(fields[2], 10, 64)
-		cpu, _ := strconv.ParseFloat(fields[3], 64)
+		pid, pidErr := strconv.Atoi(fields[0])
+		rss, rssErr := strconv.ParseInt(fields[1], 10, 64)
+		vsz, vszErr := strconv.ParseInt(fields[2], 10, 64)
+		cpu, cpuErr := strconv.ParseFloat(fields[3], 64)
+		if !useBrokerMetrics && (pidErr != nil || pid <= 0 || rssErr != nil || vszErr != nil || cpuErr != nil) {
+			processes = append(processes, ProcessInfo{})
+			continue
+		}
 		user := fields[4]
 		comm := strings.Join(fields[5:], " ")
 
@@ -382,13 +406,7 @@ func getProcessListWithBrokerMetrics(p platform.Platform, useBrokerMetrics bool)
 		// Physical footprint via proc_pid_rusage — a syscall, cheap enough per
 		// process. Failure is non-fatal: a pid can exit between `ps` and here,
 		// and one dead process must not blank a whole census.
-		var footprint, peak int64
-		if fp, ferr := vitals.PhysFootprint(pid); ferr == nil {
-			footprint = int64(fp)
-		}
-		if pk, perr := vitals.PeakPhysFootprint(pid); perr == nil {
-			peak = int64(pk)
-		}
+		footprint, peak := measure(pid)
 		if useBrokerMetrics {
 			footprint, peak = applyBrokerTruth(brokerPID, pid, footprint, peak)
 		}

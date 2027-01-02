@@ -70,6 +70,7 @@ func checkProcessFootprintWith(p platform.Platform, report *DoctorReport, census
 			processDisplayName(p, live), live.PID, fpGB(live.Footprint), fpGB(totalRAM), liveFraction*100)
 	case peakFraction >= footprintWarnFraction:
 		finding.Severity = SeverityWarn
+		finding.Historical = true
 		finding.Message = fmt.Sprintf("%s (pid %d) had a lifetime peak of %.1f GB of %.0f GB RAM (%.0f%%) — a past spike, not current pressure",
 			processDisplayName(p, peak), peak.PID, fpGB(peak.PeakFootprint), fpGB(totalRAM), peakFraction*100)
 	case live.Footprint == 0:

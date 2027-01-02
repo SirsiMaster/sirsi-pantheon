@@ -80,6 +80,8 @@ type DiagnosticFinding struct {
 	// Unverified means the observation is incomplete, not evidence of a
 	// condition that may be repaired automatically.
 	Unverified bool `json:"unverified,omitempty"`
+	// Historical marks a measured past observation rather than a current cause.
+	Historical bool `json:"historical,omitempty"`
 	// FixKind tells a surface how HONEST to be about the Fix button — so it never
 	// promises an instant cure for a historical record (the "I clicked Fix and the
 	// status stayed the same" trap). See the FixKind constants.
@@ -127,7 +129,7 @@ const (
 // remediationKind classifies a finding's Fix so surfaces label it honestly.
 // Kept in lockstep with remediationCommand: same Check cases, same gate.
 func remediationKind(f DiagnosticFinding) FixKind {
-	if f.Unverified {
+	if f.Unverified || f.Historical {
 		return ""
 	}
 	switch f.Check {
@@ -158,7 +160,7 @@ func remediationKind(f DiagnosticFinding) FixKind {
 // finding (or "" if it is informational). One mapping, read by every surface, so
 // no finding dead-ends at "here's a problem" with no way to act.
 func remediationCommand(f DiagnosticFinding) string {
-	if f.Unverified {
+	if f.Unverified || f.Historical {
 		return ""
 	}
 	warn := f.Severity >= SeverityWarn
@@ -196,6 +198,9 @@ func remediationCommand(f DiagnosticFinding) string {
 			return "sirsi gemma reap-orphans"
 		}
 	case "Process Footprint":
+		if !warn {
+			return ""
+		}
 		// One process holding a third-to-half of RAM. `relieve --memory` flushes
 		// inactive caches, which does NOT touch a single process's footprint —
 		// the lever has to name the offender. Deliberately a PREVIEW verb: the

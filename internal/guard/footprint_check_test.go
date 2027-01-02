@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -100,6 +101,68 @@ func TestProcessFootprintMeasuredAndUnavailable(t *testing.T) {
 			}
 			if f.Unverified && (remediationCommand(f) != "" || resolutionRoute(f) != ResolutionMaatReview) {
 				t.Fatalf("unverified remediation: %#v", f)
+			}
+		})
+	}
+}
+
+func TestFootprintCensusMalformedRowsRemainUnverified(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, bad := range []string{"2 truncated", "bad 5 10 0.1 user /bin/bad", "3 not-rss 10 0.1 user /bin/bad"} {
+		t.Run(bad, func(t *testing.T) {
+			p := &platform.Mock{CommandResults: map[string]string{
+				"sysctl -n hw.memsize":               "17179869184",
+				"ps -axo pid,rss,vsz,%cpu,user,comm": "PID RSS VSZ %CPU USER COMM\n1 10 20 0.1 user /bin/good\n" + bad + "\n",
+			}}
+			var report DoctorReport
+			checkProcessFootprintWith(p, &report, func(p platform.Platform) ([]ProcessInfo, error) {
+				return getProcessListWithMeasurements(p, false, func(pid int) (int64, int64) {
+					if pid != 1 {
+						t.Fatalf("unexpected measurement pid %d", pid)
+					}
+					return gib, gib
+				})
+			})
+			if len(report.Findings) != 1 {
+				t.Fatalf("findings = %#v", report.Findings)
+			}
+			f := report.Findings[0]
+			if !f.Unverified || f.Severity != SeverityWarn || classifyHealth(report.Findings) != HealthAmber || !strings.Contains(f.Message, "incomplete") {
+				t.Fatalf("partial census presented as complete: %#v", f)
+			}
+		})
+	}
+}
+
+func TestFootprintPastPeakAndHealthyHaveNoRelief(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		name       string
+		live, peak int64
+		historical bool
+		want       string
+	}{
+		{"past peak", 2 * gib, 9 * gib, true, ""},
+		{"healthy", gib, 2 * gib, false, ""},
+		{"current high", 9 * gib, 9 * gib, false, "sirsi relieve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &platform.Mock{CommandResults: map[string]string{"sysctl -n hw.memsize": "17179869184"}}
+			var report DoctorReport
+			checkProcessFootprintWith(p, &report, func(platform.Platform) ([]ProcessInfo, error) {
+				return []ProcessInfo{{PID: 1, Name: "test", Footprint: tc.live, PeakFootprint: tc.peak}}, nil
+			})
+			f := report.Findings[0]
+			b, err := json.Marshal(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded DiagnosticFinding
+			if err := json.Unmarshal(b, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Historical != tc.historical || remediationCommand(decoded) != tc.want {
+				t.Fatalf("round-trip finding = %#v, remediation = %q", decoded, remediationCommand(decoded))
 			}
 		})
 	}
