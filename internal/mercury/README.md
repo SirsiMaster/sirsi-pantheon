@@ -11,7 +11,9 @@ Mercury v1.2 can report publisher-derived activity even when the run selector
 is not configured. That status is labelled separately from a conductor run:
 the producer can derive it from older counters, so it does not establish fresh
 activity. Native displays run status from a fresh snapshot even when unrelated
-rate observations are partial; failed or expired reads withhold it.
+rate observations are partial; failed or expired reads withhold it. A fresh
+envelope does not prove the conductor's retained state is fresh, so its reported
+status is explicitly labelled as unverified regardless of `run.updated`.
 
 Configuration comes from `SIRSI_MERCURY_DASHBOARD_URL`. If the variable is
 unset, `NewConfigured` uses the fixed local endpoint

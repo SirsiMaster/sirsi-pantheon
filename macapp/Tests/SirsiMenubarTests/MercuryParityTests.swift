@@ -6,14 +6,17 @@ import XCTest
 @testable import SirsiMenubar
 
 final class MercuryParityTests: XCTestCase {
-    private func runProjection(state: String = "partial", generatedAt: Double = 100) throws -> MercuryMonitorProjection {
+    private func runProjection(state: String = "partial", generatedAt: Double = 100, updated: Double? = nil,
+                               status: String = "Publisher sample freshness unverified") throws -> MercuryMonitorProjection {
+        var run: [String: Any] = ["phase": "running"]
+        if let updated { run["updated"] = updated }
         let raw: [String: Any] = [
             "state": state, "message": "fixture",
             "snapshot": ["generated_at": generatedAt,
-                         "nodes": [["id": "m1", "name": "M1", "state": "stale", "gpu": [:], "cpu": [:]]], "links": []],
+                         "run": run, "nodes": [["id": "m1", "name": "M1", "state": "stale", "gpu": [:], "cpu": [:]]], "links": []],
             "headline": ["wire": ["number": "—", "unit": ""], "compressed": ["number": "—", "unit": ""],
                          "gain": ["number": "—", "unit": ""], "context": "fixture",
-                         "run_status": "Publisher sample freshness unverified"]
+                         "run_status": status]
         ]
         return try JSONDecoder().decode(MercuryMonitorProjection.self, from: JSONSerialization.data(withJSONObject: raw))
     }
@@ -22,7 +25,14 @@ final class MercuryParityTests: XCTestCase {
         let projection = try runProjection()
         XCTAssertFalse(projection.aggregateIsCurrent(readCompletedAt: 100, elapsed: 0))
         XCTAssertEqual(projection.runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0),
-                       "Publisher sample freshness unverified")
+                       "Reported run status (state freshness unverified): Publisher sample freshness unverified")
+        for updated in [nil, 1.0, 100.0, 103.0] as [Double?] {
+            for reported in ["Leg 1 of 1 · M1 → M5", "Stopped · Leg 1 of 1"] {
+                let label = try runProjection(updated: updated, status: reported)
+                    .runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 0)
+                XCTAssertEqual(label, "Reported run status (state freshness unverified): \(reported)")
+            }
+        }
         XCTAssertNil(projection.runStatus(readSucceeded: false, readCompletedAt: 100, elapsed: 0))
         XCTAssertNil(projection.runStatus(readSucceeded: true, readCompletedAt: 100, elapsed: 7))
         XCTAssertNil(projection.runStatus(readSucceeded: true, readCompletedAt: nil, elapsed: 0))
@@ -123,7 +133,7 @@ final class MercuryParityTests: XCTestCase {
         XCTAssertEqual(p.state, "partial")
         XCTAssertEqual(p.displayState(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0), "PARTIAL")
         XCTAssertEqual(p.runStatus(readSucceeded: true, readCompletedAt: completedAt, elapsed: 0),
-                       "Publisher-reported activity · M5 → M5-Studio · sample freshness unverified")
+                       "Reported run status (state freshness unverified): Publisher-reported activity · M5 → M5-Studio · sample freshness unverified")
         XCTAssertNil(p.runStatus(readSucceeded: true, readCompletedAt: completedAt, elapsed: 7))
         XCTAssertNil(p.runStatus(readSucceeded: false, readCompletedAt: completedAt, elapsed: 0))
         let freshNodes = snapshot.nodes.filter { $0.state == "live" }

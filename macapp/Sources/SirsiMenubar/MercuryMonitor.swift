@@ -166,12 +166,12 @@ struct MercuryMonitorProjection: Decodable {
         return age >= -2 && age <= window && age + elapsed <= window
     }
 
-    // Run state is an independent fact in the snapshot, not a complete-rate
-    // claim. The producer's publisher-derived status may use older samples.
+    // A fresh envelope does not establish that a retained conductor state or
+    // publisher sample is fresh. Describe both as reports, never live state.
     func runStatus(readSucceeded: Bool, readCompletedAt: Double?, elapsed: Double?) -> String? {
         guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
               let status = headline?.run_status, !status.isEmpty else { return nil }
-        return status
+        return "Reported run status (state freshness unverified): \(status)"
     }
 
     // The Go reader already decided the aggregate. This only expires it as
@@ -386,7 +386,7 @@ struct MercuryLiveMachinesView: View {
             if let projection = monitor.projection {
                 if let run = projection.runStatus(readSucceeded: monitor.error == nil,
                                                   readCompletedAt: monitor.readCompletedAt, elapsed: elapsed) {
-                    Text("Run status at snapshot: \(run)").sirsiFont(.callout)
+                    Text(run).sirsiFont(.callout)
                 }
                 if let snapshot = projection.snapshot, snapshot.nodes.isEmpty {
                     Text("No Mac observations are available in this reading.")
