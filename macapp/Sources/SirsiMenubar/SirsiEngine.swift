@@ -594,9 +594,23 @@ struct ActivityEntry: Codable, Identifiable {
     // Optional and string-backed so old ledger rows decode unchanged and a
     // future status value remains unknown evidence rather than breaking history.
     var executionOutcome: ActivityExecutionOutcome? = nil
-    enum CodingKeys: String, CodingKey { case title, command, when, result, executionOutcome }
+    enum CodingKeys: String, CodingKey { case id, title, command, when, result, executionOutcome }
 
     var resolution: ActivityResolution { activityResolution(for: result, executionOutcome: executionOutcome) }
+}
+
+extension ActivityEntry {
+    // Historical entries did not encode IDs. New entries retain theirs across
+    // reads so a future reconciliation can identify the original operation.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try values.decode(String.self, forKey: .title)
+        command = try values.decode(String.self, forKey: .command)
+        when = try values.decode(String.self, forKey: .when)
+        result = try values.decode(String.self, forKey: .result)
+        executionOutcome = try values.decodeIfPresent(ActivityExecutionOutcome.self, forKey: .executionOutcome)
+    }
 }
 
 struct ActivityExecutionOutcome: Codable, Equatable {
@@ -843,7 +857,13 @@ final class SirsiEngine: ObservableObject {
 
     // Provenance ledger — actions taken from the UI, newest first.
     @Published var activity: [ActivityEntry] = []
-    private let activityPath = (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
+    @Published private(set) var activityWarning: String?
+    private enum ManualActivityReason { case uncertain, entryTooLarge, snapshotTooLarge }
+    private struct PendingActivity { let entry: ActivityEntry; var ticket: UUID?; var manual: ManualActivityReason? }
+    private var unsavedActivity: [PendingActivity] = []
+    var hasPendingActivity: Bool { !unsavedActivity.isEmpty }
+    private let activityPath: String
+    private let activityStoreFactory: (URL) -> ActivityPrivateStore
 
     func checkFDA() { hasFDA = Self.probeFullDiskAccess() }
 
@@ -889,7 +909,10 @@ final class SirsiEngine: ObservableObject {
     let fabricProjection: FabricProjectionStore
     let maatCaseOperations: MaatCaseOperationStore
 
-    init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil) {
+    init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
+         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil) {
+        self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
+        self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
     }
@@ -1791,9 +1814,60 @@ final class SirsiEngine: ObservableObject {
     // ── provenance ledger ──────────────────────────────────────────────────────
 
     func loadActivity() {
-        guard let data = FileManager.default.contents(atPath: activityPath),
-              let all = try? JSONDecoder().decode([ActivityEntry].self, from: data) else { return }
-        activity = all.reversed()   // stored oldest-first; show newest-first
+        let url = URL(fileURLWithPath: activityPath)
+        var messages: [String] = []
+        var current: [ActivityEntry] = []
+        var legacy: [ActivityEntry] = []
+        do { current = try activityStoreFactory(url).load() }
+        catch { messages.append("Current Activity history is unavailable. Inspect the private Activity store before relying on this view.") }
+        do { legacy = try ActivityHistoryStore(url: url).read() }
+        catch ActivityHistoryStore.Failure.tooLarge { messages.append("Older Activity history exceeds the 20 MiB display limit; its existing file was left untouched.") }
+        catch { messages.append("Older Activity history could not be read; its existing file was left untouched.") }
+        let savedIDs = Set(current.map(\.id))
+        activity = unsavedActivity.map(\.entry).filter { !savedIDs.contains($0.id) } + current.reversed() + legacy.reversed()
+        if unsavedActivity.contains(where: { $0.manual == .uncertain }) {
+            messages.append("An older save has an unknown outcome. Inspect Activity and the action's evidence; do not repeat the action. This entry stays visible only during this session.")
+        }
+        if unsavedActivity.contains(where: { $0.manual == .entryTooLarge || $0.manual == .snapshotTooLarge }) {
+            messages.append("Some entries exceed Activity storage limits and cannot be saved. Their details are visible only during this session; record the evidence elsewhere. Do not repeat the actions.")
+        }
+        if unsavedActivity.contains(where: { $0.manual == nil }) {
+            messages.append("Some actions could not be confirmed saved. Select Retry saving; do not repeat the actions.")
+        }
+        activityWarning = messages.isEmpty ? nil : messages.joined(separator: " ")
+    }
+
+    func retryActivity() {
+        let store = activityStoreFactory(URL(fileURLWithPath: activityPath))
+        // Retry the same IDs, oldest first. A retained receipt makes replay safe.
+        for pending in unsavedActivity.reversed() {
+            if pending.manual != nil { continue }
+            do {
+                let ticket: UUID
+                if let existing = pending.ticket { ticket = existing }
+                else {
+                    ticket = try store.ticket()
+                    if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) {
+                        unsavedActivity[index].ticket = ticket
+                    }
+                }
+                _ = try store.save(pending.entry, ticket: ticket)
+                unsavedActivity.removeAll { $0.entry.id == pending.entry.id }
+            } catch ActivityPrivateStore.Failure.expired {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .uncertain }
+                continue
+            } catch ActivityPrivateStore.Failure.replaced {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .uncertain }
+                break
+            } catch ActivityPrivateStore.Failure.entryTooLarge {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .entryTooLarge }
+                continue
+            } catch ActivityPrivateStore.Failure.snapshotTooLarge {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = .snapshotTooLarge }
+                continue
+            } catch { break }
+        }
+        loadActivity()
     }
 
     // recordActivity appends one line to the on-disk ledger and the live list.
@@ -1801,19 +1875,24 @@ final class SirsiEngine: ObservableObject {
         let entry = ActivityEntry(title: title, command: command, when: Self.nowStamp(),
                                   result: capturedRepair?.evidence ?? nonreceiptActivityEvidence(result),
                                   executionOutcome: capturedRepair?.outcome)
-        var all = [ActivityEntry]()
-        if let data = FileManager.default.contents(atPath: activityPath),
-           let existing = try? JSONDecoder().decode([ActivityEntry].self, from: data) {
-            all = existing
+        let store = activityStoreFactory(URL(fileURLWithPath: activityPath))
+        var ticket: UUID?
+        do {
+            let issued = try store.ticket()
+            ticket = issued
+            _ = try store.save(entry, ticket: issued)
+            loadActivity()
+        } catch {
+            let manual: ManualActivityReason?
+            switch error {
+            case ActivityPrivateStore.Failure.replaced, ActivityPrivateStore.Failure.expired: manual = .uncertain
+            case ActivityPrivateStore.Failure.entryTooLarge: manual = .entryTooLarge
+            case ActivityPrivateStore.Failure.snapshotTooLarge: manual = .snapshotTooLarge
+            default: manual = nil
+            }
+            unsavedActivity.insert(PendingActivity(entry: entry, ticket: ticket, manual: manual), at: 0)
+            loadActivity()
         }
-        all.append(entry)
-        if all.count > 200 { all = Array(all.suffix(200)) }   // bounded ledger
-        let dir = (activityPath as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if let out = try? JSONEncoder().encode(all) {
-            try? out.write(to: URL(fileURLWithPath: activityPath))
-        }
-        activity.insert(entry, at: 0)
     }
 
     static func nowStamp() -> String {
