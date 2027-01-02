@@ -83,7 +83,9 @@ func defaultRunCommand(dir, name string, args ...string) (string, error) {
 	}
 	cmd.Env = env
 	out, err := cmd.Output()
-	return strings.TrimSpace(string(out)), err
+	// Git porcelain uses a leading space as the index-status column. Remove
+	// line endings only; trimming other whitespace changes the first status.
+	return strings.TrimRight(string(out), "\r\n"), err
 }
 
 // dirtiestWorktree returns the linked worktree path with the most uncommitted
