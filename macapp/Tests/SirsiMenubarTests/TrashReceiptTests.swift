@@ -86,11 +86,106 @@ final class TrashReceiptTests: XCTestCase {
         let failed = try capture(TrashReport(schema: "pantheon.trash-report.v1", status: "failed", preview: nil,
                                            attempted: 1, deleted: [], logical_bytes: 0, errors: ["owned unlink refused"]), exit: 1)
         for result in [failed, CommandExecution(stdout: failed.stdoutData, exitCode: 1, timedOut: true, childState: .exitUnknown)] {
-            let workflow = TrashWorkflow(); await workflow.loadPreview { ready }; workflow.prepareApproval()
+            let workflow = TrashWorkflow(applyFence: TrashApplyFence()); await workflow.loadPreview { ready }; workflow.prepareApproval()
             await workflow.apply { _ in result }
             XCTAssertFalse(workflow.confirmedSuccess); XCTAssertEqual(workflow.phase, .result)
             XCTAssertEqual(workflow.execution, result); XCTAssertNotNil(workflow.message)
         }
+    }
+
+    @MainActor func testUnknownChildFencesFreshWorkflowUntilMatchingExit() async throws {
+        let fence = TrashApplyFence(), first = TrashWorkflow(applyFence: fence), second = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await first.loadPreview { ready }; first.prepareApproval()
+        await second.loadPreview { ready }; second.prepareApproval()
+        XCTAssertNotNil(second.approval, "A prior review may exist before another apply starts")
+        var lateExit: (@Sendable () -> Void)?
+        var calls = 0
+        let unknown = CommandExecution(timedOut: true, childState: .exitUnknown)
+        await first.applyWithExit { _, notify in calls += 1; lateExit = notify; return unknown }
+        XCTAssertTrue(fence.blocked)
+        XCTAssertEqual(first.execution, unknown)
+        XCTAssertTrue(first.message?.contains("restarting") == true)
+        XCTAssertTrue(first.message?.contains("CLI") == true)
+        await second.apply { _ in calls += 100; return CommandExecution() }
+        XCTAssertEqual(calls, 1); XCTAssertNil(second.approval)
+        XCTAssertNil(second.preview); second.prepareApproval(); XCTAssertNil(second.approval)
+        XCTAssertEqual(second.message, TrashApplyFence.notice)
+        fence.observedExit(UUID())
+        XCTAssertTrue(fence.blocked, "An unrelated exit cannot clear the fence")
+        try XCTUnwrap(lateExit)()
+        for _ in 0..<100 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(fence.blocked)
+        XCTAssertEqual(first.execution, unknown, "Late exit does not rewrite the original outcome")
+        await second.loadPreview { ready }
+        second.prepareApproval(); XCTAssertNotNil(second.approval); XCTAssertNil(second.message)
+        await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no child") }
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor func testExitProofBeforeReceiptAndOldProofAfterNewApply() {
+        let fence = TrashApplyFence(), first = UUID(), next = UUID()
+        XCTAssertTrue(fence.begin(first)); fence.observedExit(first)
+        fence.finish(first, childState: .exitUnknown)
+        XCTAssertFalse(fence.blocked)
+        XCTAssertTrue(fence.begin(next)); fence.observedExit(first)
+        fence.finish(next, childState: .exitUnknown)
+        XCTAssertTrue(fence.blocked)
+        fence.observedExit(next); XCTAssertFalse(fence.blocked)
+    }
+
+    @MainActor func testDefaultWorkflowsUseSharedFence() async throws {
+        let fence = TrashApplyFence.shared, operation = UUID()
+        XCTAssertTrue(fence.begin(operation))
+        defer { fence.finish(operation, childState: .notStarted) }
+        let workflow = TrashWorkflow(), ready = try preview(manifest())
+        await workflow.loadPreview { ready }
+        workflow.prepareApproval()
+        XCTAssertNil(workflow.approval)
+        XCTAssertEqual(workflow.message, TrashApplyFence.notice)
+    }
+
+    @MainActor func testCancellationBeforeApplyLaunchReleasesFenceWithoutCapture() async throws {
+        let fence = TrashApplyFence(), workflow = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await workflow.loadPreview { ready }; workflow.prepareApproval()
+        var calls = 0
+        let task = Task { await workflow.applyWithExit { _, _ in calls += 1; return CommandExecution() } }
+        task.cancel(); await task.value
+        XCTAssertEqual(calls, 0); XCTAssertFalse(fence.blocked)
+        XCTAssertEqual(workflow.execution?.childState, .notStarted)
+    }
+
+    @MainActor func testSyntheticOwnedChildExitReleasesFenceForFreshReview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let release = root.appendingPathComponent("release"), script = root.appendingPathComponent("child.sh")
+        try Data("while [ ! -f \"$1\" ]; do /bin/sleep 0.05; done\n".utf8).write(to: script)
+        defer { try? Data().write(to: release) }
+        let fence = TrashApplyFence(), first = TrashWorkflow(applyFence: fence), second = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await first.loadPreview { ready }; first.prepareApproval()
+        await second.loadPreview { ready }; second.prepareApproval()
+        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = [script.path, release.path]
+        child.standardInput = FileHandle.nullDevice; child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
+        await first.applyWithExit { _, notify in
+            child.terminationHandler = { _ in notify() }
+            do { try child.run() } catch { return CommandExecution(launchError: "Synthetic child failed to start") }
+            return CommandExecution(timedOut: true, childState: .exitUnknown)
+        }
+        XCTAssertTrue(child.isRunning); XCTAssertTrue(fence.blocked)
+        var calls = 0
+        await second.apply { _ in calls += 1; return CommandExecution() }
+        XCTAssertEqual(calls, 0); XCTAssertNil(second.approval)
+        try Data().write(to: release)
+        for _ in 0..<200 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(fence.blocked); XCTAssertFalse(child.isRunning)
+        await second.loadPreview { ready }
+        second.prepareApproval(); XCTAssertNotNil(second.approval)
+        await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no deletion") }
+        XCTAssertEqual(calls, 1)
+        try? FileManager.default.removeItem(at: root)
     }
 
     @MainActor func testPartialDeletedPrefixSurvivesFailedRemainingReview() async throws {
@@ -177,6 +272,77 @@ final class TrashReceiptTests: XCTestCase {
         let frozen = try TrashApproval(nested)
         XCTAssertEqual(frozen.manifest.containers.count, 1)
         XCTAssertEqual(frozen.manifest.entries.map(\.path), ["large-build-folder/only-selected-child"])
+    }
+
+    @MainActor func testSelectionReviewRejectsUnselectedSiblingAndAcceptsChosenFolderContents() async throws {
+        let base = manifest()
+        let file = base.entries[0].identity
+        let chosen = TrashMember(path: "chosen", identity: base.root)
+        let sibling = TrashMember(path: "sibling", identity: file)
+        let page = TrashPage(schema: "pantheon.trash-browse.v3", status: "page", uid: base.uid, root: base.root,
+                             directory: ".", containers: [], entries: [chosen, sibling], blocked: [],
+                             work: TrashBrowseWork(native_calls: 2, bytes: 32, inspected: 2),
+                             generation: String(repeating: "a", count: 64), more: false, next: nil, errors: [])
+        let workflow = TrashWorkflow()
+        let pageRead = CommandExecution(stdout: try JSONEncoder().encode(page), exitCode: 0, childState: .exitConfirmed)
+        await workflow.loadInitial { pageRead }
+        workflow.setSelected(chosen, selected: true)
+        let wrong = TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [sibling])
+        let wrongRead = try preview(wrong)
+        await workflow.reviewSelection { _ in wrongRead }
+        XCTAssertEqual(workflow.phase, .error)
+        XCTAssertNil(workflow.preview); workflow.prepareApproval(); XCTAssertNil(workflow.approval)
+        var applies = 0
+        await workflow.apply { _ in applies += 1; return wrongRead }
+        XCTAssertEqual(applies, 0)
+
+        workflow.showPage(); workflow.setSelected(chosen, selected: true)
+        let child = TrashMember(path: "chosen/child", identity: file)
+        let correct = TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [chosen, child])
+        let correctRead = try preview(correct)
+        await workflow.reviewSelection { _ in correctRead }
+        XCTAssertEqual(workflow.phase, .ready)
+        XCTAssertEqual(workflow.preview, correct)
+        workflow.prepareApproval(); XCTAssertNotNil(workflow.approval)
+    }
+
+    @MainActor func testCancelledSelectionReadCannotCreateReviewOrApproval() async throws {
+        let base = manifest()
+        let page = TrashPage(schema: "pantheon.trash-browse.v3", status: "page", uid: base.uid, root: base.root,
+                             directory: ".", containers: [], entries: base.entries, blocked: [],
+                             work: TrashBrowseWork(native_calls: 1, bytes: 32, inspected: 1),
+                             generation: String(repeating: "a", count: 64), more: false, next: nil, errors: [])
+        let workflow = TrashWorkflow()
+        let pageRead = CommandExecution(stdout: try JSONEncoder().encode(page), exitCode: 0, childState: .exitConfirmed)
+        await workflow.loadInitial { pageRead }
+        workflow.setSelected(base.entries[0], selected: true)
+        let ready = try preview(base)
+        var held: CheckedContinuation<CommandExecution, Never>?
+        let task = Task { await workflow.reviewSelection { _ in await withCheckedContinuation { held = $0 } } }
+        for _ in 0..<100 where held == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard let held else { task.cancel(); XCTFail("Selection fixture did not start"); return }
+        task.cancel(); held.resume(returning: ready); await task.value
+        XCTAssertEqual(workflow.phase, .error)
+        XCTAssertNil(workflow.preview); workflow.prepareApproval(); XCTAssertNil(workflow.approval)
+    }
+
+    func testPreviewBindingPreservesStableRootButRejectsSubstitutionAndPrefixSiblings() {
+        let base = manifest()
+        let folder = TrashMember(path: "chosen", identity: base.root)
+        let child = TrashMember(path: "chosen/child", identity: base.entries[0].identity)
+        let request = TrashSelectionRequest(schema: "pantheon.trash-selection.v1", uid: base.uid,
+                                            root: base.root, containers: [], entries: [folder])
+        let changedTime = TrashIdentity(device: base.root.device, inode: base.root.inode, uid: base.root.uid,
+                                        mode: base.root.mode, size: base.root.size, mtime_ns: 99, ctime_ns: 99, type: base.root.type)
+        let good = TrashManifest(schema: base.schema, uid: base.uid, root: changedTime, containers: [], entries: [folder, child])
+        XCTAssertTrue(trashPreviewMatchesSelection(good, request), "Unrelated root timestamp changes remain allowed")
+        let otherRoot = TrashIdentity(device: base.root.device, inode: 999, uid: base.root.uid,
+                                      mode: base.root.mode, size: base.root.size, mtime_ns: 10, ctime_ns: 10, type: base.root.type)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: otherRoot, containers: [], entries: [folder, child]), request))
+        let sibling = TrashMember(path: "chosen-other", identity: base.entries[0].identity)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [folder, child, sibling]), request))
+        let replaced = TrashMember(path: folder.path, identity: otherRoot)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [replaced, child]), request))
     }
 
     @MainActor func testAllBlockedPageIsNotEmptyAndCanAdvanceWithoutApproval() async throws {

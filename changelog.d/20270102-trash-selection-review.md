@@ -1,0 +1,1 @@
+- Refuse cancelled Trash selection reviews and mismatched previews, fence later in-app deletion attempts while an earlier owned child exit is unconfirmed, and release that fence only on the same child's observed exit.
