@@ -2271,14 +2271,13 @@ struct MaatKnowledgeView: View {
     @State private var knowledgeProjectionError: String?
 
     init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true,
-         initialFilter: MaatKnowledgeFilter = .all, initialQuery: String? = nil,
-         loader: MaatKnowledgeReadStore.Loader? = nil) {
+         initialFilter: MaatKnowledgeFilter = .all) {
         self.engine = engine
         self.showsBackBar = showsBackBar
-        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter, loader: loader ?? { filter, cursor in
+        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter) { filter, cursor in
             await Self.fetch(query: filter.query, cursor: cursor, withheld: filter.isWithheld)
-        }))
-        _query = State(initialValue: initialQuery ?? initialFilter.query)
+        })
+        _query = State(initialValue: initialFilter.query)
     }
 
     var body: some View {
@@ -2419,53 +2418,8 @@ struct MaatKnowledgeView: View {
     }
 
     private var searchField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Filter knowledge", text: $query)
-                    .textFieldStyle(.plain)
-                    .accessibilityLabel("Filter Ma'at knowledge")
-                    .disabled(showWithheld)
-                    .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
-                    .onSubmit { Task { await load(query: query) } }
-                Button { Task { await load(query: query) } } label: {
-                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Search local knowledge")
-                .disabled(showWithheld)
-                Button {
-                    let target: MaatKnowledgeFilter = showWithheld ? .all : .withheld
-                    Task {
-                        if await readStore.load(target) == .applied {
-                            query = readStore.filter.query
-                        }
-                    }
-                } label: {
-                    Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(showWithheld ? .orange : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
-                if !query.isEmpty {
-                    Button { query = ""; Task { await load(query: "") } } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Clear filter")
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
-            .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
-            if showWithheld {
-                Text("Search is unavailable while viewing withheld items.")
-                    .sirsiFont(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        MaatKnowledgeSearchField(query: $query, readStore: readStore) { text in
+            Task { await load(query: text) }
         }
     }
 
@@ -2633,6 +2587,68 @@ struct MaatKnowledgeView: View {
         guard read.exitStatus == 0, !read.timedOut, read.launchError == nil else { return nil }
         return try? JSONDecoder().decode(MaatKnowledgeProjection.self, from: read.data)
     }
+}
+
+// Shared view action for the search and withheld controls.
+struct MaatKnowledgeSearchField: View {
+    @Binding var query: String
+    @ObservedObject var readStore: MaatKnowledgeReadStore
+    let search: (String) -> Void
+    private var showWithheld: Bool { readStore.desiredFilter.isWithheld }
+
+    @MainActor func toggleWithheld() async {
+        let target: MaatKnowledgeFilter = showWithheld ? .all : .withheld
+        if await readStore.load(target) == .applied {
+            query = readStore.filter.query
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Filter knowledge", text: $query)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel("Filter Ma'at knowledge")
+                    .disabled(showWithheld)
+                    .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "Search retained knowledge.")
+                    .onSubmit { search(query) }
+                Button { search(query) } label: {
+                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(gold)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Search local knowledge")
+                .disabled(showWithheld)
+                Button {
+                    Task { await toggleWithheld() }
+                } label: {
+                    Label("Withheld", systemImage: showWithheld ? "lock.fill" : "lock")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(showWithheld ? .orange : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(showWithheld ? "Show searchable knowledge" : "Show withheld items and reasons")
+                if !query.isEmpty {
+                    Button { query = ""; search("") } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Clear filter")
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+            .accessibilityHint(showWithheld ? "Search is unavailable while viewing withheld items." : "")
+            if showWithheld {
+                Text("Search is unavailable while viewing withheld items.")
+                    .sirsiFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
 }
 
 // The view and all asynchronous reads share one generation. A late completion
