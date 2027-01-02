@@ -1,5 +1,9 @@
 import SwiftUI
 
+func mercuryReportedLinksLabel(_ links: Int?) -> String {
+    links.map { $0 == 1 ? "1 link reported in snapshot" : "\($0) links reported in snapshot" } ?? "Link count not available yet"
+}
+
 // Present the retained Go scene and mapping in the existing native workspace.
 // No run controls, second reader, calibration, discovery, or physical ports.
 struct MercurySnapshotPresentation: View {
@@ -26,10 +30,9 @@ struct MercurySnapshotPresentation: View {
                 if let lamps = h.lamps, currentAggregate {
                     Text(mercuryTransportSentence(lamps)).sirsiFont(.caption).foregroundStyle(.secondary)
                 }
-                if let cables = h.cables {
-                    Text(currentAggregate ? (cables == 1 ? "1 cable reported in snapshot" : "\(cables) cables reported in snapshot") : "Cable count not available yet")
-                        .sirsiFont(.caption2).foregroundStyle(.secondary)
-                }
+                let links = projection.reportedLinkCount(readSucceeded: readSucceeded, readCompletedAt: readCompletedAt, elapsed: elapsed)
+                Text(mercuryReportedLinksLabel(links))
+                    .sirsiFont(.caption2).foregroundStyle(.secondary)
             }
             if let dashboard = projection.snapshot {
                 if let geometry = projection.scene?.geometry, geometry.isUsable,
