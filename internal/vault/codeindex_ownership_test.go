@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"os/exec"
@@ -444,6 +445,146 @@ func TestCodeIndexSkippedReportIsBounded(t *testing.T) {
 	}
 	if stats.SkippedCount != 105 || len(stats.Skipped) != 100 {
 		t.Fatalf("unexpected skipped summary: %+v", stats)
+	}
+}
+
+func TestCodeIndexRemovedAncestorReplacedByFile(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	dir := filepath.Join(root, "source")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(path, []byte("package main\nfunc AncestorGoneMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatalf("refresh after directory replacement: %v", err)
+	}
+	rows, err := ci.Search("AncestorGoneMarker", 10)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("removed source retained: %v %v", rows, err)
+	}
+}
+
+func TestCodeIndexOverlappingRootsReturnUniqueRankedChunks(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	ci, err := OpenCodeIndex(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct{ path, name string }{{filepath.Join(nested, "main.go"), "NestedUniqueMarker"}, {filepath.Join(root, "other.go"), "OtherUniqueMarker"}} {
+		if err := os.WriteFile(fixture.path, []byte("package main\nfunc "+fixture.name+"() { /* CommonRankMarker */ }\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		path := filepath.Join(root, fmt.Sprintf("filler-%d.go", i))
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("package main\nfunc Filler%d() {}\n", i)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ci.Search("NestedUniqueMarker", 10)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("initial nested result: %v %v", before, err)
+	}
+	if _, err := ci.IndexDir(nested); err != nil {
+		t.Fatal(err)
+	}
+	one, err := ci.Search("NestedUniqueMarker", 10)
+	if err != nil || len(one) != 1 {
+		t.Fatalf("nested chunk duplicated: %v %v", one, err)
+	}
+	if one[0].Rank != before[0].Rank {
+		t.Fatalf("overlap changed corpus score: before=%g after=%g", before[0].Rank, one[0].Rank)
+	}
+	var owners, chunks int
+	if err := ci.db.QueryRow("SELECT COUNT(*) FROM code_scope_paths WHERE path = ?", one[0].File).Scan(&owners); err != nil {
+		t.Fatal(err)
+	}
+	if err := ci.db.QueryRow("SELECT COUNT(*) FROM code_ownership WHERE path = ?", one[0].File).Scan(&chunks); err != nil {
+		t.Fatal(err)
+	}
+	if owners != 2 || chunks != 1 {
+		t.Fatalf("membership/chunks = %d/%d, want 2/1", owners, chunks)
+	}
+	reopened, err := OpenCodeIndex(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.db.QueryRow("SELECT COUNT(*) FROM code_scope_paths WHERE path = ?", one[0].File).Scan(&owners); err != nil || owners != 2 {
+		t.Fatalf("memberships lost after reopen: %d %v", owners, err)
+	}
+	rows, err := ci.Search("CommonRankMarker", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].File == rows[1].File {
+		t.Fatalf("duplicates consumed limit: %+v", rows)
+	}
+	if rows[0].Rank > rows[1].Rank {
+		t.Fatalf("results not in rank order: %+v", rows)
+	}
+}
+
+func TestCodeIndexMigratesDraftMembershipsWithoutLosingRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE VIRTUAL TABLE code_fts_v2 USING fts5(file,name,kind,content,tokenize='porter unicode61');
+		CREATE TABLE code_meta_v2(rowid INTEGER PRIMARY KEY,start_line INTEGER,end_line INTEGER,tokens INTEGER);
+		CREATE TABLE code_ownership(rowid INTEGER PRIMARY KEY,scope TEXT NOT NULL,path TEXT NOT NULL);
+		INSERT INTO code_fts_v2(rowid,file,name,kind,content) VALUES (1,'/fixture/main.go','DraftMarker','function','DraftMarker');
+		INSERT INTO code_meta_v2(rowid,start_line,end_line,tokens) VALUES (1,1,1,1);
+		INSERT INTO code_ownership(rowid,scope,path) VALUES (1,'dir:/fixture','/fixture/main.go');`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ci, err := OpenCodeIndex(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	var count int
+	if err := ci.db.QueryRow("SELECT COUNT(*) FROM code_scope_paths WHERE path = ?", "/fixture/main.go").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("migration memberships: %d %v", count, err)
+	}
+	rows, err := ci.Search("DraftMarker", 10)
+	if err != nil || len(rows) != 1 || rows[0].Legacy {
+		t.Fatalf("migration lost draft row: %v %v", rows, err)
 	}
 }
 

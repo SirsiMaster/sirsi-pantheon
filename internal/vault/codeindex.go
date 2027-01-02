@@ -88,6 +88,10 @@ func OpenCodeIndex(path string) (*CodeIndex, error) {
 }
 
 func initCodeSchema(db *sql.DB) error {
+	var hadMemberships int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_scope_paths'").Scan(&hadMemberships); err != nil {
+		return err
+	}
 	schema := `
 		CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(
 			file,
@@ -117,14 +121,29 @@ func initCodeSchema(db *sql.DB) error {
 		);
 		CREATE INDEX IF NOT EXISTS code_ownership_scope ON code_ownership(scope);
 		CREATE INDEX IF NOT EXISTS code_ownership_path ON code_ownership(path);
+		CREATE TABLE IF NOT EXISTS code_scope_paths (
+			path TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY(path, scope)
+		);
 		CREATE TABLE IF NOT EXISTS code_files (
 			path TEXT PRIMARY KEY,
 			mod_time INTEGER,
 			indexed_at TEXT DEFAULT (datetime('now'))
 		);
 	`
-	_, err := db.Exec(schema)
-	return err
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schema); err != nil {
+		return err
+	}
+	if hadMemberships == 0 {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO code_scope_paths(path, scope) SELECT DISTINCT path, scope FROM code_ownership"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // sourceExtensions lists file extensions we index.
@@ -258,7 +277,7 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 	// A removed path can also belong to a nested indexed root. Its source no
 	// longer exists, so retaining any of its owned snapshots would be stale.
 	for _, path := range previous {
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
+		if _, err := os.Lstat(path); isMissingCodePath(err) {
 			if err := deleteOwnedFile(tx, path); err != nil {
 				return nil, err
 			}
@@ -274,7 +293,7 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 }
 
 func ownedPathsUnderRoot(tx *sql.Tx, root string) ([]string, error) {
-	rows, err := tx.Query("SELECT DISTINCT path FROM code_ownership")
+	rows, err := tx.Query("SELECT DISTINCT path FROM code_scope_paths")
 	if err != nil {
 		return nil, fmt.Errorf("list indexed paths: %w", err)
 	}
@@ -301,6 +320,7 @@ func deleteOwnedFile(tx *sql.Tx, path string) error {
 		"DELETE FROM code_fts_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE path = ?)",
 		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE path = ?)",
 		"DELETE FROM code_ownership WHERE path = ?",
+		"DELETE FROM code_scope_paths WHERE path = ?",
 	} {
 		if _, err := tx.Exec(q, path); err != nil {
 			return fmt.Errorf("replace indexed file: %w", err)
@@ -312,7 +332,7 @@ func deleteOwnedFile(tx *sql.Tx, path string) error {
 // Refreshing the same physical path also updates any overlapping project
 // membership; unrelated paths and their owners remain untouched.
 func replaceOwnedFile(tx *sql.Tx, preferred, path string, chunks []CodeChunk) error {
-	rows, err := tx.Query("SELECT DISTINCT scope FROM code_ownership WHERE path = ?", path)
+	rows, err := tx.Query("SELECT scope FROM code_scope_paths WHERE path = ?", path)
 	if err != nil {
 		return fmt.Errorf("read file ownership: %w", err)
 	}
@@ -340,24 +360,18 @@ func replaceOwnedFile(tx *sql.Tx, preferred, path string, chunks []CodeChunk) er
 	if err := deleteOwnedFile(tx, path); err != nil {
 		return err
 	}
+	canonical := ""
 	for scope := range scopes {
-		for _, chunk := range chunks {
-			if err := insertOwnedChunk(tx, scope, chunk); err != nil {
-				return err
-			}
+		if _, err := tx.Exec("INSERT INTO code_scope_paths(path, scope) VALUES (?, ?)", path, scope); err != nil {
+			return fmt.Errorf("insert scope membership: %w", err)
+		}
+		if canonical == "" || scope < canonical {
+			canonical = scope
 		}
 	}
-	return nil
-}
-
-func deleteScope(tx *sql.Tx, scope string) error {
-	for _, q := range []string{
-		"DELETE FROM code_fts_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE scope = ?)",
-		"DELETE FROM code_meta_v2 WHERE rowid IN (SELECT rowid FROM code_ownership WHERE scope = ?)",
-		"DELETE FROM code_ownership WHERE scope = ?",
-	} {
-		if _, err := tx.Exec(q, scope); err != nil {
-			return fmt.Errorf("replace index scope: %w", err)
+	for _, chunk := range chunks {
+		if err := insertOwnedChunk(tx, canonical, chunk); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -389,7 +403,7 @@ func chunkFile(path string, content []byte) ([]CodeChunk, error) {
 	return chunker.Chunk(path, content)
 }
 
-// IndexFile replaces the independently indexed file, without touching roots.
+// IndexFile replaces the file snapshot while retaining its project memberships.
 func (ci *CodeIndex) IndexFile(path string, content []byte) error {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -411,9 +425,6 @@ func (ci *CodeIndex) IndexFile(path string, content []byte) error {
 	}
 	defer tx.Rollback()
 	scope := "file:" + absolute
-	if err := deleteScope(tx, scope); err != nil {
-		return err
-	}
 	if err := replaceOwnedFile(tx, scope, absolute, chunks); err != nil {
 		return err
 	}
@@ -429,6 +440,9 @@ func (ci *CodeIndex) Search(query string, limit int) ([]CodeChunk, error) {
 		limit = 10
 	}
 
+	// Owned chunks are stored once per path, with separate scope memberships.
+	// Choosing one owner also suppresses duplicates from earlier draft schemas.
+	// Legacy rows remain separate because their ownership is unknowable.
 	rows, err := ci.db.Query(`
         SELECT f.rowid, f.file, f.name, f.kind,
             snippet(code_fts, 3, '»', '«', '…', 40),
@@ -442,6 +456,7 @@ func (ci *CodeIndex) Search(query string, limit int) ([]CodeChunk, error) {
         FROM code_fts_v2 f JOIN code_meta_v2 m ON m.rowid = f.rowid
         JOIN code_ownership o ON o.rowid = f.rowid
         WHERE code_fts_v2 MATCH ?
+          AND o.scope = (SELECT MIN(o2.scope) FROM code_ownership o2 WHERE o2.path = o.path)
         ORDER BY rank LIMIT ?
     `, query, query, limit)
 	if err != nil {

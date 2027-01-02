@@ -3,11 +3,16 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
+
+func isMissingCodePath(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR)
+}
 
 // Do not follow a final-component symlink or block on a substituted FIFO.
 // Bind the opened file to the entry observed by the walker before reading.
