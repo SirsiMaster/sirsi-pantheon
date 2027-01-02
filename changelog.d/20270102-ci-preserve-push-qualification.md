@@ -1,0 +1,1 @@
+- Preserve each main and develop push's CI run while continuing to supersede older runs of the same pull request.

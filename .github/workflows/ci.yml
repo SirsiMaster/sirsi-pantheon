@@ -13,10 +13,10 @@ on:
     branches: [main, develop]
     paths-ignore: ['docs/**', '**/*.md', '.thoth/**']
 
-# Auto-cancel a branch's prior in-flight run so a superseded change never
-# consumes hosted macOS capacity needed by the current revision.
+# Supersede older runs of the same PR, but give every push its own group.
+# A later main push must not cancel (or replace a pending) release-merge check.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -176,6 +176,9 @@ jobs:
 
       - name: Swift test gate contract
         run: python3 -B scripts/test_ci_swift_gate.py
+
+      - name: CI concurrency policy
+        run: python3 -B scripts/test_ci_concurrency.py
 
       - name: bind A34 guards (GitHub + router rejection)
         run: |
