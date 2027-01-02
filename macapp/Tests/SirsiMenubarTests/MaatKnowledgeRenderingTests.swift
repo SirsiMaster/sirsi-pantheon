@@ -11,13 +11,16 @@ final class MaatKnowledgeRenderingTests: XCTestCase {
         let engine = SirsiEngine()
         engine.workspaceVisible = false
 
-        func text(filter: MaatKnowledgeFilter, total: Int, withheld: Int) throws -> String {
-            let projection = MaatKnowledgeProjection(items: [], total: total, withheld: withheld)
+        func text(filter: MaatKnowledgeFilter, total: Int, withheld: Int, partial: Bool = false) throws -> String {
+            let coverage = partial ? #", "coverage":{"sources":[{"id":1,"source":"synthetic","state":"partial","error_code":"fixture_unavailable"}],"pending_projection_debt":0},"state":"partial""# : ""
+            let json = "{\"items\":[],\"total\":\(total),\"withheld\":\(withheld)\(coverage)}"
+            let projection = try JSONDecoder().decode(MaatKnowledgeProjection.self, from: Data(json.utf8))
             let view = MaatKnowledgeView(engine: engine, preloaded: projection, showsBackBar: false, initialFilter: filter)
                 .environmentObject(Nav())
                 .environment(\.snapshotMode, true)
-                .preferredColorScheme(.dark)
+                .environment(\.colorScheme, .dark)
                 .frame(width: 1100, height: 1400)
+                .background(Color.black)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
             let request = VNRecognizeTextRequest()
@@ -38,5 +41,8 @@ final class MaatKnowledgeRenderingTests: XCTestCase {
         XCTAssertTrue(withheld.contains("0 withheld items"), withheld)
         XCTAssertTrue(withheld.contains("no withheld items"), withheld)
         XCTAssertFalse(withheld.contains("no local knowledge has been ingested"), withheld)
+        let partial = try text(filter: .all, total: 0, withheld: 1, partial: true)
+        XCTAssertTrue(partial.contains("partial"), partial)
+        XCTAssertFalse(partial.contains("no local knowledge has been ingested"), partial)
     }
 }
