@@ -35,6 +35,11 @@ sirsi maat casebook m5 --status open
 sirsi maat casebook --kind allocation --json
 ```
 
+For a casebook query that reaches the command handler, `--json` returns one
+JSON error object and a nonzero exit if the query cannot be completed. The
+error omits cursor contents and journal details. Errors while parsing command
+flags use the general CLI error renderer.
+
 The Horus dashboard's **Ma'at** view shows the same projection at
 `/api/maat/casebook`. Cases include an evidence graph that links each recorded
 decision to its requester, affected agent, resource, and evidence reference.

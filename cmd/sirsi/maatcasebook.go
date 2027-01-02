@@ -1,13 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/maat/casebook"
+	"github.com/SirsiMaster/sirsi-pantheon/internal/output"
 )
 
 var (
@@ -53,7 +56,29 @@ journal without changing Ma'at's determination or creating a second policy
 engine. Use --kind for a source kind or case category, and --status open or
 resolved to narrow the view.`,
 	Args: cobra.ArbitraryArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (runErr error) {
+		started := time.Now()
+		// Once a JSON error has been written, retain a failure exit without the
+		// root renderer adding a second styled message or private journal error.
+		defer func() {
+			if runErr == nil || !(JsonOutput || maatJSON) {
+				return
+			}
+			var reported cleanJSONReportedError
+			if errors.As(runErr, &reported) {
+				return
+			}
+			message := "Could not complete the Ma'at casebook request."
+			report := output.CommandResult{
+				Command: "sirsi maat casebook", Status: "error", Summary: message, Duration: time.Since(started),
+				Errors: []string{"Check the request and local history access, then retry."},
+			}
+			if err := emitJSON(report); err != nil {
+				runErr = cleanJSONReportedError{err: err}
+				return
+			}
+			runErr = cleanJSONReportedError{err: runErr}
+		}()
 		status := casebook.Status(strings.ToLower(strings.TrimSpace(maatCasebookStatus)))
 		if status != "" && status != casebook.StatusOpen && status != casebook.StatusResolved {
 			return fmt.Errorf("invalid --status %q (want open or resolved)", maatCasebookStatus)
@@ -109,8 +134,12 @@ resolved to narrow the view.`,
 			})
 			history = casebook.HistoryWindow{Scope: maatCasebookScope, Returned: len(view.Cases), PageSize: maatCasebookLimit, Coverage: "unavailable"}
 		}
-		if maatJSON {
-			return emitJSON(maatCasebookProjection{View: view, JournalIntegrity: integrity, History: history})
+		if JsonOutput || maatJSON {
+			if err := emitJSON(maatCasebookProjection{View: view, JournalIntegrity: integrity, History: history}); err != nil {
+				// Output may already be partial; never append another error document.
+				return cleanJSONReportedError{err: err}
+			}
+			return nil
 		}
 		if integrity.InvalidCount > 0 {
 			fmt.Printf("⚠ Ma'at casebook retained %d invalid journal record(s); valid cases remain visible. Open Pantheon to review the guided preservation repair.\n", integrity.InvalidCount)
