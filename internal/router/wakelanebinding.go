@@ -268,7 +268,7 @@ func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]by
 				// legacy timestamps can have a different JSON spelling for
 				// the same decoded time without carrying unknown fields.
 				if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
-					equal, err := sameJSONValue(raw, old)
+					equal, err := representedJSONValue(raw, old)
 					if err != nil {
 						return nil, err
 					}
@@ -292,7 +292,7 @@ func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]by
 	return json.Marshal(original)
 }
 
-func sameJSONValue(a, b []byte) (bool, error) {
+func representedJSONValue(a, b []byte) (bool, error) {
 	var left, right any
 	decode := func(raw []byte, out *any) error {
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -305,5 +305,41 @@ func sameJSONValue(a, b []byte) (bool, error) {
 	if err := decode(b, &right); err != nil {
 		return false, err
 	}
-	return reflect.DeepEqual(left, right), nil
+	// Known types may encode default-valued fields that were absent in an
+	// older object. Only the fields actually present in the observation need
+	// to be represented; extra observed fields still cause a refusal. Arrays
+	// keep exact length and order. Iterate to avoid recursive depth limits.
+	type pair struct{ observed, known any }
+	pending := []pair{{left, right}}
+	for len(pending) > 0 {
+		item := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		switch observed := item.observed.(type) {
+		case map[string]any:
+			known, ok := item.known.(map[string]any)
+			if !ok {
+				return false, nil
+			}
+			for key, value := range observed {
+				other, exists := known[key]
+				if !exists {
+					return false, nil
+				}
+				pending = append(pending, pair{value, other})
+			}
+		case []any:
+			known, ok := item.known.([]any)
+			if !ok || len(observed) != len(known) {
+				return false, nil
+			}
+			for i := range observed {
+				pending = append(pending, pair{observed[i], known[i]})
+			}
+		default:
+			if !reflect.DeepEqual(item.observed, item.known) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }

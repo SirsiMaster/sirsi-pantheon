@@ -220,3 +220,44 @@ func TestLegacyImportRejectsAmbiguousRegistry(t *testing.T) {
 		t.Fatalf("ambiguous import changed file: %v", err)
 	}
 }
+
+func TestLegacySaveAllowsKnownNestedReplacement(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	original := []byte(`{"threads":{"one":{"thread_id":"one","agent_id":"fixture-lane","surface":"fixture","status":"active","started_at":"2026-12-01T00:00:00Z","last_seen_at":"2026-12-01T00:00:00Z","lane":{"consumer_declared":false,"last_outcome":"old"}}}}`)
+	path := filepath.Join(root, "threads.json")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.Threads["one"].Lane.LastOutcome = "changed"
+	if err := SaveThreadRegistry(root, registry); err != nil {
+		t.Fatalf("recognized nested update refused: %v", err)
+	}
+	got, err := LoadThreadRegistry(root)
+	if err != nil || got.Threads["one"].Lane.LastOutcome != "changed" {
+		t.Fatalf("update did not persist: %+v %v", got, err)
+	}
+}
+
+func TestLegacyNestedRepresentationRejectsUnknownData(t *testing.T) {
+	for _, tc := range []struct {
+		name, observed, known string
+		want                  bool
+	}{
+		{"missing-default", `{"state":"old"}`, `{"state":"old","count":0}`, true},
+		{"unknown-nested", `{"state":"old","future":{"x":1}}`, `{"state":"old","count":0}`, false},
+		{"array-order", `[{"x":1},{"x":2}]`, `[{"x":2},{"x":1}]`, false},
+		{"array-length", `[1,2]`, `[1,2,3]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := representedJSONValue([]byte(tc.observed), []byte(tc.known))
+			if err != nil || got != tc.want {
+				t.Fatalf("represented=%v err=%v want=%v", got, err, tc.want)
+			}
+		})
+	}
+}
