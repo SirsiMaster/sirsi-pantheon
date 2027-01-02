@@ -180,7 +180,7 @@ struct MercuryMonitorProjection: Decodable {
         guard readSucceeded, envelopeIsCurrent(readCompletedAt: readCompletedAt, elapsed: elapsed),
               let run = snapshot?.run, run.configured == true, run.source == "conductor", run.job_id == id else { return nil }
         switch run.phase {
-        case "queued", "running", "done", "failed", "stopped": return run.phase
+        case "queued", "running": return run.phase
         case "stop-failed": return "stop not confirmed"
         default: return nil
         }

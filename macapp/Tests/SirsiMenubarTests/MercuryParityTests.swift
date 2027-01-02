@@ -56,10 +56,13 @@ final class MercuryParityTests: XCTestCase {
         XCTAssertNil(try projection(source: "publishers").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
         XCTAssertNil(try projection(configured: false).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
         XCTAssertNil(try projection(phase: "unexpected").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
-        for phase in ["queued", "done", "failed", "stopped"] {
-            XCTAssertEqual(try projection(phase: phase).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), phase)
-        }
+        XCTAssertEqual(try projection(phase: "queued").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), "queued")
         XCTAssertEqual(try projection(phase: "stop-failed").reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0), "stop not confirmed")
+        // Current Mercury producer omits conductor provenance for terminal states.
+        for phase in ["done", "failed", "stopped"] {
+            XCTAssertNil(try projection(source: "", phase: phase).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+            XCTAssertNil(try projection(phase: phase).reportedRunPhase(id: "run9", readSucceeded: true, readCompletedAt: 100, elapsed: 0))
+        }
     }
 
     @MainActor func testPartialSnapshotRendersRunStatusWithoutCompleteRates() throws {

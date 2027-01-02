@@ -61,7 +61,7 @@ private struct MercuryStartReply: Decodable { let state: String; let message: St
     func start(_ route: MercuryNativeRoute, seconds: Int, transport: String) async {
         guard !starting, !uncertain else { return }
         starting = true
-        acceptedID = nil
+        message = "Sending run request…"
         defer { starting = false }
         var args = ["mercury", "start", "--from", route.from, "--to", route.to, "--seconds", String(seconds), "--transport", transport]
         for cable in route.cables { args += ["--cable", cable] }
@@ -129,8 +129,8 @@ struct MercuryNativeRunView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let phase = monitor.projection?.reportedRunPhase(id: id, readSucceeded: monitor.error == nil,
                                                                      readCompletedAt: monitor.readCompletedAt, elapsed: monitor.elapsedSinceRead())
-                    Text(phase.map { "Dashboard last reported ID \(id) as \($0). Report freshness and source are unverified." }
-                         ?? "No matching status is available for ID \(id); this does not mean the run stopped.")
+                    Text(phase.map { "Last accepted ID \(id): dashboard reported \($0). Report freshness and source are unverified." }
+                         ?? "No matching status is available for last accepted ID \(id); this does not mean the run stopped.")
                         .sirsiFont(.caption)
                 }
             }
