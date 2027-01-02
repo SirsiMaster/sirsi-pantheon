@@ -49,6 +49,7 @@ private struct MercuryStartReply: Decodable { let state: String; let message: St
     @Published private(set) var starting = false
     @Published private(set) var uncertain = false
     @Published private(set) var message = ""
+    @Published private(set) var acceptedID: String?
     private let run: ([String]) async -> SirsiEngine.JSONCommandRead
 
     init(run: @escaping ([String]) async -> SirsiEngine.JSONCommandRead = {
@@ -60,6 +61,7 @@ private struct MercuryStartReply: Decodable { let state: String; let message: St
     func start(_ route: MercuryNativeRoute, seconds: Int, transport: String) async {
         guard !starting, !uncertain else { return }
         starting = true
+        message = "Sending run request…"
         defer { starting = false }
         var args = ["mercury", "start", "--from", route.from, "--to", route.to, "--seconds", String(seconds), "--transport", transport]
         for cable in route.cables { args += ["--cable", cable] }
@@ -74,6 +76,7 @@ private struct MercuryStartReply: Decodable { let state: String; let message: St
                   id.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else {
                 uncertain = true; message = "The request outcome is unknown. Check Mercury before trying again."; return
             }
+            acceptedID = id
             message = "Mercury accepted run \(id); it may wait in the queue."
         case "refused": message = "Mercury refused the run. Refresh the route and check its availability."
         case "invalid": message = "The route or Mercury configuration is invalid. Refresh and check it."
@@ -122,6 +125,15 @@ struct MercuryNativeRunView: View {
             if routes.isEmpty { Text("No current paired route is available. Refresh Mercury and check the cables.").sirsiFont(.caption) }
             if !localMessage.isEmpty { Text(localMessage).sirsiFont(.caption) }
             if !action.message.isEmpty { Text(action.message).sirsiFont(.caption) }
+            if let id = action.acceptedID {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    let phase = monitor.projection?.reportedRunPhase(id: id, readSucceeded: monitor.error == nil,
+                                                                     readCompletedAt: monitor.readCompletedAt, elapsed: monitor.elapsedSinceRead())
+                    Text(phase.map { "Last confirmed accepted ID \(id): dashboard reported \($0). Report freshness and source are unverified." }
+                         ?? "No matching status is available for last confirmed accepted ID \(id); this does not mean the run stopped.")
+                        .sirsiFont(.caption)
+                }
+            }
             if action.uncertain { Button("I checked Mercury") { action.acknowledgeUnknown() }.sirsiFont(.caption) }
         }
         .confirmationDialog("Start this Mercury run?", isPresented: $confirming, titleVisibility: .visible) {
