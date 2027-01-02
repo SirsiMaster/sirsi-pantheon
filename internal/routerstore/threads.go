@@ -38,6 +38,9 @@ type ThreadRecord struct {
 // recovery process has retained its continuation. Before is the exact row
 // payload observed by the retiring writer, including unknown fields.
 type ThreadRetirementReceipt struct {
+	// Source is a declared origin, not a server attestation. Legacy-file
+	// observations have no store transaction or cross-process CAS guarantee.
+	Source       string                       `json:"source,omitempty"`
 	ID           string                       `json:"id"`
 	Before       []byte                       `json:"before"`
 	Observed     *ThreadSnapshot              `json:"observed,omitempty"`

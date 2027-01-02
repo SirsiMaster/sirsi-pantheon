@@ -10,6 +10,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -247,10 +248,13 @@ type SuspendPayload struct {
 
 // ThreadRegistry is the on-disk record of live threads.
 type ThreadRegistry struct {
-	Threads    map[string]*Thread `json:"threads"`
-	baseline   map[string]routerstore.ThreadRecord
-	createOnly map[string]bool
-	liveOnly   bool // loaded without terminal history (LoadLiveThreadRegistry): never saved
+	Threads          map[string]*Thread `json:"threads"`
+	baseline         map[string]routerstore.ThreadRecord
+	legacyRaw        map[string]json.RawMessage
+	legacyEnvelope   map[string]json.RawMessage
+	legacyThreadsKey string
+	createOnly       map[string]bool
+	liveOnly         bool // loaded without terminal history (LoadLiveThreadRegistry): never saved
 }
 
 const threadsFilename = "threads.json"
@@ -629,6 +633,24 @@ func loadLegacyThreadRegistry(routerRoot string) (*ThreadRegistry, error) {
 	if reg.Threads == nil {
 		reg.Threads = map[string]*Thread{}
 	}
+	// Keep exact source row bytes independently of typed decoding. They are
+	// the file observation used for a legacy receipt and unknown-field merge.
+	if err := json.Unmarshal(data, &reg.legacyEnvelope); err != nil {
+		return nil, fmt.Errorf("parse threads.json envelope: %w", err)
+	}
+	for key := range reg.legacyEnvelope {
+		if strings.EqualFold(key, "threads") {
+			if reg.legacyThreadsKey != "" {
+				return nil, errors.New("threads.json has ambiguous threads keys")
+			}
+			reg.legacyThreadsKey = key
+		}
+	}
+	if raw := reg.legacyEnvelope[reg.legacyThreadsKey]; len(raw) != 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if err := json.Unmarshal(raw, &reg.legacyRaw); err != nil {
+			return nil, fmt.Errorf("parse threads.json rows: %w", err)
+		}
+	}
 	for id, t := range reg.Threads {
 		if t == nil {
 			continue
@@ -853,7 +875,40 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 }
 
 func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
-	data, err := json.MarshalIndent(reg, "", "  ")
+	// Preserve unknown fields on every loaded row and the outer envelope. JSON
+	// formatting can change; the receipt separately retains exact prior bytes.
+	envelope := make(map[string]json.RawMessage, len(reg.legacyEnvelope)+1)
+	for key, raw := range reg.legacyEnvelope {
+		envelope[key] = raw
+	}
+	rows := make(map[string]json.RawMessage, len(reg.Threads))
+	for id, thread := range reg.Threads {
+		if thread == nil {
+			rows[id] = json.RawMessage("null")
+			continue
+		}
+		payload, err := json.Marshal(thread)
+		if err != nil {
+			return fmt.Errorf("marshal thread %q: %w", id, err)
+		}
+		if raw := reg.legacyRaw[id]; len(raw) != 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			payload, err = mergeLegacyThreadPayload(raw, payload)
+			if err != nil {
+				return fmt.Errorf("preserve legacy thread %q: %w", id, err)
+			}
+		}
+		rows[id] = payload
+	}
+	key := reg.legacyThreadsKey
+	if key == "" {
+		key = "threads"
+	}
+	var err error
+	envelope[key], err = json.Marshal(rows)
+	if err != nil {
+		return fmt.Errorf("marshal legacy rows: %w", err)
+	}
+	data, err := json.MarshalIndent(envelope, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal threads.json: %w", err)
 	}
@@ -895,6 +950,12 @@ func threadRecords(reg *ThreadRegistry) ([]routerstore.ThreadRecord, error) {
 		payload, err := json.Marshal(thread)
 		if err != nil {
 			return nil, fmt.Errorf("marshal store thread %q: %w", id, err)
+		}
+		if raw := reg.legacyRaw[id]; len(raw) != 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			payload, err = mergeLegacyThreadPayload(raw, payload)
+			if err != nil {
+				return nil, fmt.Errorf("preserve imported thread %q: %w", id, err)
+			}
 		}
 		// Origin host travels with the record; the local name only fills a
 		// legacy thread that never recorded one (SSA 2026-09-10).
@@ -2089,18 +2150,19 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 			if !hasSalvage {
 				data = map[string]string{"thread_id": t.ThreadID, "superseded_by": anchor.ThreadID}
 			}
-			before := reg.baseline[t.ThreadID].Payload
-			if before == nil {
-				var err error
-				before, err = json.Marshal(t)
-				if err != nil {
-					return nil, err
+			observed, ok := reg.baseline[t.ThreadID]
+			source := ""
+			if !ok {
+				before := reg.legacyRaw[t.ThreadID]
+				if len(before) == 0 {
+					return nil, fmt.Errorf("thread %q has no observed source payload for retirement", t.ThreadID)
 				}
+				// File observations are not a store-transaction witness. Preserve
+				// the exact source bytes and mark the declared origin explicitly.
+				observed = routerstore.ThreadRecord{ThreadID: t.ThreadID, Agent: t.AgentID, Status: string(t.Status), LastSeenAt: threadTimestamp(t.LastSeenAt), Host: t.Host, Payload: before}
+				source = "legacy-file"
 			}
-			receipt := &routerstore.ThreadRetirementReceipt{ID: NewThreadID(), Before: append([]byte(nil), before...), Repo: t.Repo, Data: data}
-			if observed, ok := reg.baseline[t.ThreadID]; ok {
-				receipt.Observed = routerstore.SnapshotThread(observed)
-			}
+			receipt := &routerstore.ThreadRetirementReceipt{Source: source, ID: NewThreadID(), Before: append([]byte(nil), observed.Payload...), Observed: routerstore.SnapshotThread(observed), Repo: t.Repo, Data: data}
 			t.RetirementReceipt = receipt
 			data["retirement_receipt_id"] = receipt.ID
 			if hasSalvage {

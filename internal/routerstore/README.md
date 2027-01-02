@@ -250,3 +250,11 @@ until the writer inventory and any one-time import are complete.
 The resume fence prevents a stale row replacement; it does not add durable
 resume-result delivery after a lost response. That separate pre-existing outcome
 limit must not be described as solved by retirement-receipt recovery.
+
+A `legacy-file` receipt declares a file observation; its digest binds the exact
+row bytes retained in the receipt, not a server-attested or transactionally
+fenced observation. Legacy file writes and migration preserve unknown JSON
+fields semantically, while the receipt retains exact source-row bytes. They do
+not preserve whitespace or object key order in the rewritten registry. An old
+malformed receipt without an observation is refused rather than assigned a
+fabricated snapshot.

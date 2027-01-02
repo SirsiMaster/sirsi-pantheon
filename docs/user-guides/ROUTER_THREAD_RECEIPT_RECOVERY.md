@@ -62,3 +62,20 @@ service commits a resume but the response is lost, the caller receives an error
 and must inspect the thread before retrying. This change does not create a
 separate durable resume-delivery receipt or prove that the returned continuation
 reached the caller.
+
+### Legacy file observations
+
+A file-mode stray sweep records the exact JSON bytes of the observed thread
+object in `receipt.before` and labels the receipt `legacy-file`. Its snapshot
+digest checks those bytes; it is not a server attestation, a file lock, or a
+cross-process compare-and-swap. Legacy whole-file writers can still race until
+an operator completes the writer cutover. The existing file-replacement and
+crash-durability guarantees are unchanged.
+
+The surrounding registry and imported row preserve unknown fields as decoded
+JSON values; their whitespace and object-key ordering can change. The exact
+receipt bytes cover the original thread object, not the entire registry file.
+If replacing a known nested field could discard data unknown to this binary,
+the save refuses instead. Already-created malformed receipts without an
+observation are not silently repaired: their missing original fields cannot be
+reconstructed, and recovery reports the error for manual reconciliation.

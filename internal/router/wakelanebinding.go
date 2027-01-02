@@ -207,6 +207,29 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 	return s.Store.UpsertThreadCAS(r)
 }
 
+// mergeLegacyThreadPayload refuses aliases of known keys: Go's decoder accepts
+// case-folded names, but a map rewrite can change their ordering and meaning.
+func mergeLegacyThreadPayload(original, payload []byte) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(original, &fields); err != nil {
+		return nil, err
+	}
+	typ := reflect.TypeOf(Thread{})
+	for key := range fields {
+		for i := 0; i < typ.NumField(); i++ {
+			field := typ.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
+			name := strings.Split(field.Tag.Get("json"), ",")[0]
+			if name != "" && name != "-" && key != name && strings.EqualFold(key, name) {
+				return nil, fmt.Errorf("legacy thread key %q aliases %q; refusing rewrite", key, name)
+			}
+		}
+	}
+	return mergeThreadPayload(routerstore.ThreadRecord{Payload: original}, payload)
+}
+
 // mergeThreadPayload preserves fields this binary cannot interpret while
 // applying known changes; replacing an unknown nested value fails closed.
 func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]byte, error) {
@@ -240,12 +263,18 @@ func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]by
 			// data from a newer writer. Refuse unless the old nested value is
 			// fully represented by this binary's canonical Thread encoding.
 			if raw, present := original[key]; present {
-				equal, err := sameJSONValue(raw, old)
-				if err != nil {
-					return nil, err
-				}
-				if !equal {
-					return nil, fmt.Errorf("thread field %q contains unrecognized data; refusing replacement", key)
+				trimmed := bytes.TrimSpace(raw)
+				// Scalar fields have no hidden nested values. In particular,
+				// legacy timestamps can have a different JSON spelling for
+				// the same decoded time without carrying unknown fields.
+				if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+					equal, err := sameJSONValue(raw, old)
+					if err != nil {
+						return nil, err
+					}
+					if !equal {
+						return nil, fmt.Errorf("thread field %q contains unrecognized data; refusing replacement", key)
+					}
 				}
 			}
 			if !exists {
