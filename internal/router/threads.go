@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,7 @@ import (
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routercfg"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/routerstore"
 	"github.com/SirsiMaster/sirsi-pantheon/internal/stele"
+	"golang.org/x/sys/unix"
 )
 
 // DefaultThreadStaleAfter is the grace window before a thread without
@@ -931,10 +933,25 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	// group bits under a different group could otherwise grant new access.
 	// New files are private.
 	mode := os.FileMode(0o600)
+	var original *os.File
 	info, err := os.Lstat(threadsPath(routerRoot))
 	if err == nil {
 		if !info.Mode().IsRegular() {
 			return errors.New("threads.json is not a regular file")
+		}
+		fd, openErr := unix.Open(threadsPath(routerRoot), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+		if openErr != nil {
+			return fmt.Errorf("open threads.json before save: %w", openErr)
+		}
+		original = os.NewFile(uintptr(fd), "threads.json")
+		defer func() { _ = original.Close() }()
+		observed, statErr := original.Stat()
+		if statErr != nil || !os.SameFile(info, observed) {
+			return errors.New("threads.json changed while opening")
+		}
+		info = observed
+		if !routerstore.NoExtendedACL(fd) {
+			return errors.New("threads.json ACL present or unverifiable")
 		}
 		mode = info.Mode().Perm()
 		oldStat, ok := info.Sys().(*syscall.Stat_t)
@@ -962,7 +979,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 				return errors.New("temp threads.json ownership mismatch")
 			}
 		}
-		current, readErr := os.ReadFile(threadsPath(routerRoot))
+		current, readErr := io.ReadAll(original)
 		if readErr != nil {
 			return fmt.Errorf("read threads.json before save: %w", readErr)
 		}
@@ -977,6 +994,24 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		return fmt.Errorf("chmod temp threads.json: %w", err)
+	}
+	if !routerstore.NoExtendedACL(int(tmp.Fd())) {
+		return errors.New("temp threads.json ACL present or unverifiable")
+	}
+	currentInfo, statErr := os.Lstat(threadsPath(routerRoot))
+	if original == nil {
+		if !os.IsNotExist(statErr) {
+			return errors.New("threads.json appeared before replacement")
+		}
+	} else {
+		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !routerstore.NoExtendedACL(int(original.Fd())) {
+			return errors.New("threads.json changed or ACL became unverifiable before replacement")
+		}
+		before, ok := info.Sys().(*syscall.Stat_t)
+		after, afterOK := currentInfo.Sys().(*syscall.Stat_t)
+		if !ok || !afterOK || before.Uid != after.Uid || before.Gid != after.Gid {
+			return errors.New("threads.json ownership changed before replacement")
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp threads.json: %w", err)

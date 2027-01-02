@@ -88,6 +88,11 @@ preserving and reconciling its original contents. A file-mode save preserves
 an existing regular file's owner, group and ordinary permission bits. If the
 replacement cannot retain that owner and group, the save refuses; new files
 use mode 0600. A symlink or non-regular registry file observed at the check is
-refused. ACLs, extended attributes and special mode bits are not preserved.
-The existing file-mode race remains: this check does not fence a concurrent
-writer or guarantee the target is unchanged before rename.
+refused. The save also refuses an existing file or a replacement with an
+extended ACL, or when the platform cannot establish that an ACL is absent;
+Darwin builds without cgo therefore cannot save a legacy registry. This is a
+conservative refusal, not ACL migration. Extended attributes and special mode
+bits are not preserved, and mode/owner/group do not establish equivalent
+access under other security mechanisms. The existing file-mode race remains:
+these checks do not fence a concurrent writer or guarantee the target is
+unchanged before rename. The file replacement is not fsynced.
