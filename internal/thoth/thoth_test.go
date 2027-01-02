@@ -214,8 +214,17 @@ func TestSync_WritesProjectionAndNeverTouchesAuthoredMemory(t *testing.T) {
 	memoryPath := filepath.Join(tmp, ".thoth", "memory.yaml")
 	os.WriteFile(memoryPath, []byte(memoryContent), 0o644)
 
-	if err := Sync(SyncOptions{RepoRoot: tmp, UpdateDate: true}); err != nil {
+	recorded := false
+	if err := syncWithRecorder(SyncOptions{RepoRoot: tmp, UpdateDate: true}, func(deity, eventType, scope string, data map[string]string) {
+		recorded = true
+		if deity != "thoth" || scope != tmp || data["modules"] != "2" {
+			t.Errorf("unexpected sync event: %q %q %q %v", deity, eventType, scope, data)
+		}
+	}); err != nil {
 		t.Fatalf("Sync() error: %v", err)
+	}
+	if !recorded {
+		t.Fatal("sync must record its event")
 	}
 
 	// memory.yaml is untouched.

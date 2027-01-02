@@ -1,0 +1,1 @@
+- Correct `sirsi thoth sync` help and completion messages; make dry-run a read-only native preview and reject unsupported `--since` instead of ignoring it.
