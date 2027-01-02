@@ -234,12 +234,23 @@ by the ordinary prune API. There is no automatic receipt deletion or retention
 ceiling. See `docs/user-guides/ROUTER_THREAD_RECEIPT_RECOVERY.md`.
 
 Discovery uses one lane-scoped, context-cancelable keyset page, returning at
-most 64 closed IDs and avoiding marker scans over payloads larger than 4 MiB.
+most 64 closed IDs. It decodes top-level JSON keys, including case and escape
+variants, instead of relying on a literal byte spelling. Malformed, non-object,
+invalid UTF-8 and over-4-MiB payloads are retained and returned for inspection;
+they can stop recovery until an operator resolves them. At most 4 MiB per row
+is transferred from the database to the service for classification (up to
+256 MiB for a 64-row page); database and driver buffering are not bounded by
+that figure. Pruning checks the inspected payload again in the update predicate
+so a concurrent change cannot clear a newly added receipt.
 It requires the separately prepared `(agent,status,thread_id)` index and
 refuses an absent or invalid index. SQLite forces that index; PostgreSQL has its
 own planner and MVCC, so the page bound is not a hard bound on all engine work.
 A later full pass must restart at the empty cursor to find concurrent earlier
 insertions. Acknowledged IDs are skipped, not revalidated against local files.
+Publication preserves unrecognized receipt fields, including nested extensions.
+It retains the earlier encoding when the typed receipt represents every field,
+so existing deterministic files remain replayable. A conflicting existing file
+or ambiguous JSON causes refusal, not acknowledgment.
 
 The service-only opt-in `--require-fenced-thread-writes` rejects legacy served
 whole-row writes, old resumes and imports after migration. It leaves default

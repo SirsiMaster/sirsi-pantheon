@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ThreadRecord is the store-owned envelope for a CTR thread payload.
@@ -776,13 +777,35 @@ WHERE thread_id=? AND status='suspended' AND last_seen_at=? AND (host='' OR ?=''
 
 const retireThreadSQL = `UPDATE threads SET status='pruned',payload=? WHERE thread_id=? AND status=? AND last_seen_at=? AND (host='' OR ?='' OR host=?) AND status<>'pruned'`
 
-// A receipt is authoritative recovery custody and must never be cleared by the
-// old prune API. Matching the encoded key is deliberately conservative.
-func (s *SQLiteStore) retireThreadGuard() string {
-	if s.dialect().name == "postgres" {
-		return ` AND position(? in payload)=0`
+const retirementPayloadLimit = 4 << 20
+
+// A malformed, non-object or oversized payload is conservatively retained.
+// Decode the key, rather than looking for a literal JSON spelling: whitespace,
+// case aliases and JSON escapes are all accepted by existing readers/imports.
+func mayContainRetirementReceipt(payload []byte) bool {
+	if len(payload) == 0 || len(payload) > retirementPayloadLimit || !utf8.Valid(payload) {
+		return true
 	}
-	return ` AND instr(payload,?)=0`
+	if !json.Valid(payload) {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	opening, err := decoder.Token()
+	if err != nil || opening != json.Delim('{') {
+		return true
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || strings.EqualFold(key, "retirement_receipt") {
+			return true
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // DeleteThreadCAS retires only the exact ordinary row observed by the pruning
@@ -791,7 +814,18 @@ func (s *SQLiteStore) retireThreadGuard() string {
 // A concurrent heartbeat/status transition makes retirement a safe no-op.
 // The existing API name and affected-row contract remain unchanged.
 func (s *SQLiteStore) DeleteThreadCAS(threadID, status, lastSeenAt, host string) (bool, error) {
-	result, err := s.db.Exec(retireThreadSQL+s.retireThreadGuard(), []byte("{}"), threadID, status, lastSeenAt, host, host, []byte(`"retirement_receipt":`))
+	var payload []byte
+	err := s.db.QueryRow(`SELECT CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END FROM threads WHERE thread_id=?`, threadID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("routerstore: inspect thread %q before prune: %w", threadID, err)
+	}
+	if mayContainRetirementReceipt(payload) {
+		return false, nil
+	}
+	result, err := s.db.Exec(retireThreadSQL+` AND payload=?`, []byte("{}"), threadID, status, lastSeenAt, host, host, payload)
 	if err != nil {
 		return false, fmt.Errorf("routerstore: delete thread %q: %w", threadID, err)
 	}
@@ -814,8 +848,24 @@ func (s *SQLiteStore) DeleteThreadCASScoped(threadID, status, lastSeenAt, host s
 	}
 	defer func() { _ = tx.Rollback() }()
 	ph, scopeArgs := scopeInClause(scope)
-	args := append([]any{[]byte("{}"), threadID, status, lastSeenAt, host, host, []byte(`"retirement_receipt":`)}, scopeArgs...)
-	result, err := tx.Exec(retireThreadSQL+s.retireThreadGuard()+` AND agent IN (`+ph+`)`, args...)
+	var payload []byte
+	selectArgs := append([]any{threadID}, scopeArgs...)
+	err = tx.QueryRow(`SELECT CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END FROM threads WHERE thread_id=? AND agent IN (`+ph+`)`, selectArgs...).Scan(&payload)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("routerstore: inspect scoped thread %q before prune: %w", threadID, err)
+	}
+	if errors.Is(err, sql.ErrNoRows) || mayContainRetirementReceipt(payload) {
+		allowed := make(map[string]bool, len(scope))
+		for _, agent := range scope {
+			allowed[agent] = true
+		}
+		if err := scopeViolation(tx, threadID, allowed); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	args := append([]any{[]byte("{}"), threadID, status, lastSeenAt, host, host, payload}, scopeArgs...)
+	result, err := tx.Exec(retireThreadSQL+` AND payload=? AND agent IN (`+ph+`)`, args...)
 	if err != nil {
 		return false, err
 	}
@@ -886,24 +936,27 @@ func (s *SQLiteStore) ScanRetirementReceiptIDs(ctx context.Context, agent, after
 	if err := s.verifyRetirementDiscoveryIndex(ctx); err != nil {
 		return out, err
 	}
-	// Never inspect more than 4 MiB per row for the marker. Oversized rows
-	// are conservatively returned for caller inspection rather than skipped.
-	contains := `CASE WHEN length(payload)>4194304 THEN TRUE ELSE instr(payload,?)>0 END`
+	// Transfer at most 4 MiB per row and conservatively return oversized or
+	// malformed rows for inspection. JSON key decoding handles all accepted
+	// spellings, including escaped and case-folded keys.
+	payload := `CASE WHEN length(payload)>4194304 THEN NULL ELSE payload END`
 	from := `threads INDEXED BY idx_threads_retirement_discovery`
 	if s.dialect().name == "postgres" {
-		contains = `CASE WHEN length(payload)>4194304 THEN TRUE ELSE position(? in payload)>0 END`
 		from = `threads`
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT thread_id,`+contains+` FROM `+from+` WHERE agent=? AND status='closed' AND thread_id>? ORDER BY thread_id LIMIT ?`, []byte(`"retirement_receipt":`), agent, after, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT thread_id,`+payload+` FROM `+from+` WHERE agent=? AND status='closed' AND thread_id>? ORDER BY thread_id LIMIT ?`, agent, after, limit)
 	if err != nil {
 		return out, fmt.Errorf("routerstore: scan retirement IDs: %w", err)
 	}
 	defer rows.Close()
 	count := 0
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return RetirementReceiptIDPage{}, err
+		}
 		var id string
-		var hasReceipt bool
-		if err := rows.Scan(&id, &hasReceipt); err != nil {
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
 			return RetirementReceiptIDPage{}, err
 		}
 		if len(id) > 1024 {
@@ -912,9 +965,12 @@ func (s *SQLiteStore) ScanRetirementReceiptIDs(ctx context.Context, agent, after
 		count++
 		out.Scanned = count
 		out.Next = id
-		if hasReceipt {
+		if mayContainRetirementReceipt(payload) {
 			out.IDs = append(out.IDs, id)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return RetirementReceiptIDPage{}, err
 	}
 	if err := rows.Err(); err != nil {
 		return RetirementReceiptIDPage{}, err

@@ -237,8 +237,34 @@ func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]by
 	// understand. Apply only the changes represented by our Thread mutation.
 	var original, before, after map[string]json.RawMessage
 	var thread Thread
+	if err := validateLegacyJSON(baseline.Payload); err != nil {
+		return nil, fmt.Errorf("invalid observed thread payload: %w", err)
+	}
 	if err := json.Unmarshal(baseline.Payload, &original); err != nil {
 		return nil, err
+	}
+	// encoding/json matches field names case-insensitively. Normalize a single
+	// recognized alias before merging so a clear cannot leave the old value
+	// behind; refuse ambiguous aliases instead of guessing their order.
+	typ := reflect.TypeOf(Thread{})
+	for i := 0; i < typ.NumField(); i++ {
+		name := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		var matched string
+		for key := range original {
+			if strings.EqualFold(key, name) {
+				if matched != "" {
+					return nil, fmt.Errorf("ambiguous aliases for thread field %q", name)
+				}
+				matched = key
+			}
+		}
+		if matched != "" && matched != name {
+			original[name] = original[matched]
+			delete(original, matched)
+		}
 	}
 	if err := json.Unmarshal(baseline.Payload, &thread); err != nil {
 		return nil, err

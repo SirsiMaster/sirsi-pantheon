@@ -47,12 +47,58 @@ func PublishRetiredThreadReceipt(routerRoot, threadID, dir string) error {
 	if err := validateRetainedRetirementReceipt(record, receipt); err != nil {
 		return err
 	}
+	// Preserve extensions from newer writers. Refuse ambiguous JSON before
+	// writing or acknowledging; otherwise typed decoding can discard data.
+	if err := validateLegacyJSON(record.Payload); err != nil {
+		return fmt.Errorf("invalid retained retirement payload: %w", err)
+	}
+	var envelope map[string]json.RawMessage
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(record.Payload, &envelope) != nil || json.Unmarshal(envelope["retirement_receipt"], &inner) != nil || inner == nil {
+		return errors.New("invalid retained retirement payload")
+	}
+	for key := range envelope {
+		if key != "retirement_receipt" && strings.EqualFold(key, "retirement_receipt") {
+			return errors.New("ambiguous retirement receipt key")
+		}
+	}
+	for key := range inner {
+		if key != "acknowledged" && strings.EqualFold(key, "acknowledged") {
+			return errors.New("ambiguous receipt acknowledgment key")
+		}
+	}
 	copyReceipt := *receipt
 	copyReceipt.Acknowledged = nil
 	published := RetiredThreadReceipt{ThreadID: threadID, AgentID: record.Agent, Host: record.Host, Receipt: copyReceipt}
 	content, err := json.Marshal(published)
 	if err != nil {
 		return err
+	}
+	delete(inner, "acknowledged")
+	rawReceipt, err := json.Marshal(inner)
+	if err != nil {
+		return err
+	}
+	typedReceipt, err := json.Marshal(copyReceipt)
+	if err != nil {
+		return err
+	}
+	represented, err := representedJSONValue(rawReceipt, typedReceipt)
+	if err != nil {
+		return err
+	}
+	if !represented {
+		// Keep the old typed encoding when possible so receipts published by
+		// earlier versions still replay byte-for-byte at their deterministic path.
+		content, err = json.Marshal(struct {
+			ThreadID string          `json:"thread_id"`
+			AgentID  string          `json:"agent_id"`
+			Host     string          `json:"host"`
+			Receipt  json.RawMessage `json:"receipt"`
+		}{threadID, record.Agent, record.Host, rawReceipt})
+		if err != nil {
+			return err
+		}
 	}
 	if len(content) > 4<<20 {
 		return errors.New("retirement receipt exceeds publication limit")
@@ -62,11 +108,6 @@ func PublishRetiredThreadReceipt(routerRoot, threadID, dir string) error {
 	}
 	if receipt.Acknowledged != nil {
 		return nil
-	}
-	var envelope map[string]json.RawMessage
-	var inner map[string]json.RawMessage
-	if json.Unmarshal(record.Payload, &envelope) != nil || json.Unmarshal(envelope["retirement_receipt"], &inner) != nil || inner == nil {
-		return errors.New("invalid retained retirement payload")
 	}
 	snapshot := routerstore.SnapshotThread(record)
 	ack := routerstore.ThreadReceiptAcknowledgment{ReceiptID: receipt.ID, PriorPayloadSHA256: snapshot.PayloadSHA256}
