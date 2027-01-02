@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -32,12 +33,35 @@ func TestKnownFailureMatchJSONAndText(t *testing.T) {
 			t.Fatalf("wrong matches for %q: %s", tc.text, output)
 		}
 	}
-	JsonOutput = false
+	JsonOutput, maatJSON = false, true
+	var maatErr error
+	maatOutput := captureStdout(t, func() {
+		maatErr = maatKnownFailuresMatchCmd.RunE(maatKnownFailuresMatchCmd, []string{"synthetic unmatched audit phrase 7ca2d571"})
+	})
+	if maatErr != nil || strings.TrimSpace(maatOutput) != "[]" {
+		t.Fatalf("Ma’at JSON output: %q, %v", maatOutput, maatErr)
+	}
+	JsonOutput, maatJSON = false, false
 	var runErr error
 	text := captureStdout(t, func() {
 		runErr = maatKnownFailuresMatchCmd.RunE(maatKnownFailuresMatchCmd, []string{"synthetic unmatched audit phrase 7ca2d571"})
 	})
 	if runErr != nil || !strings.Contains(text, "no known failure matches") {
 		t.Fatalf("human output changed: %q, %v", text, runErr)
+	}
+	matched := captureStdout(t, func() {
+		runErr = maatKnownFailuresMatchCmd.RunE(maatKnownFailuresMatchCmd, []string{"another golangci-lint instance is running"})
+	})
+	if runErr != nil || !strings.Contains(matched, "KNOWN failure") {
+		t.Fatalf("matched human output changed: %q, %v", matched, runErr)
+	}
+}
+
+func TestCheckedKnownFailureMatchesPropagatesCatalogFailure(t *testing.T) {
+	want := errors.New("catalog unavailable")
+	called := false
+	_, err := checkedKnownFailureMatches("text", func() (knownfail.Catalog, error) { return knownfail.Catalog{}, want }, func(string) []knownfail.Entry { called = true; return nil })
+	if !errors.Is(err, want) || called {
+		t.Fatalf("catalog failure lost: err=%v matcher called=%v", err, called)
 	}
 }

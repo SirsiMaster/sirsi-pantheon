@@ -50,11 +50,11 @@ var maatKnownFailuresMatchCmd = &cobra.Command{
 		for _, a := range args {
 			text += a + " "
 		}
-		ms := knownfail.Match(text)
+		ms, err := checkedKnownFailureMatches(text, knownfail.Load, knownfail.Match)
+		if err != nil {
+			return err
+		}
 		if JsonOutput || maatJSON {
-			if _, err := knownfail.Load(); err != nil {
-				return err
-			}
 			if ms == nil {
 				ms = []knownfail.Entry{}
 			}
@@ -69,6 +69,14 @@ var maatKnownFailuresMatchCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// checkedKnownFailureMatches preserves catalog errors instead of reporting an empty match set.
+func checkedKnownFailureMatches(text string, load func() (knownfail.Catalog, error), match func(string) []knownfail.Entry) ([]knownfail.Entry, error) {
+	if _, err := load(); err != nil {
+		return nil, err
+	}
+	return match(text), nil
 }
 
 func kfCatalogPath() (repo, path string, err error) {
