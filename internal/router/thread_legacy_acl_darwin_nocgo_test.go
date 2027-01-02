@@ -3,35 +3,33 @@
 package router
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestLegacySaveNoCGORefusesUnverifiableACL(t *testing.T) {
+func TestLegacyNoCGOLifecycle(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	t.Setenv("SIRSI_ROUTER_URL", "")
+	t.Setenv("SIRSI_ROUTER_TOKEN", "")
 	root := t.TempDir()
 	path := filepath.Join(root, "threads.json")
-	if err := os.WriteFile(path, []byte(`{"threads":{}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	reg, err := LoadThreadRegistry(root)
+	thread, err := RegisterThread(root, &Thread{AgentID: "fixture-lane", Surface: "fixture", MachineID: "fixture-machine"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), "ACL present or unverifiable") {
-		t.Fatalf("unverifiable ACL was accepted: %v", err)
+	if _, err := Heartbeat(root, thread.ThreadID, HeartbeatUpdate{Status: ThreadStatusIdle}); err != nil {
+		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, []byte(`{"threads":{}}`)) {
-		t.Fatalf("refusal changed original: %v", err)
+	if _, err := CloseThread(root, thread.ThreadID); err != nil {
+		t.Fatal(err)
 	}
-	newRoot := t.TempDir()
-	if err := SaveThreadRegistry(newRoot, &ThreadRegistry{Threads: map[string]*Thread{}}); err == nil || !strings.Contains(err.Error(), "ACL present or unverifiable") {
-		t.Fatalf("unverifiable new-file ACL was accepted: %v", err)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("new registry mode: %v %v", info, err)
 	}
-	if _, err := os.Stat(filepath.Join(newRoot, "threads.json")); !os.IsNotExist(err) {
-		t.Fatalf("refusal created a registry: %v", err)
+	reg, err := LoadThreadRegistry(root)
+	if err != nil || reg.Threads[thread.ThreadID] == nil || reg.Threads[thread.ThreadID].Status != ThreadStatusClosed {
+		t.Fatalf("lifecycle did not persist: %v", err)
 	}
 }

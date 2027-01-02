@@ -950,7 +950,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 			return errors.New("threads.json changed while opening")
 		}
 		info = observed
-		if !routerstore.NoExtendedACL(fd) {
+		if !legacyNoExtendedACL(original) {
 			return errors.New("threads.json ACL present or unverifiable")
 		}
 		mode = info.Mode().Perm()
@@ -995,7 +995,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	if err := tmp.Chmod(mode); err != nil {
 		return fmt.Errorf("chmod temp threads.json: %w", err)
 	}
-	if !routerstore.NoExtendedACL(int(tmp.Fd())) {
+	if !legacyNoExtendedACL(tmp) {
 		return errors.New("temp threads.json ACL present or unverifiable")
 	}
 	currentInfo, statErr := os.Lstat(threadsPath(routerRoot))
@@ -1004,7 +1004,7 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 			return errors.New("threads.json appeared before replacement")
 		}
 	} else {
-		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !routerstore.NoExtendedACL(int(original.Fd())) {
+		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !legacyNoExtendedACL(original) {
 			return errors.New("threads.json changed or ACL became unverifiable before replacement")
 		}
 		before, ok := info.Sys().(*syscall.Stat_t)

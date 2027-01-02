@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build darwin
 
 package router
 
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestLegacySaveRefusesDarwinACL(t *testing.T) {
@@ -48,5 +50,31 @@ func TestLegacySaveRefusesDarwinACL(t *testing.T) {
 				t.Fatalf("temporary file remained: %v %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestLegacySaveRefusesDarwinACLWithXattr(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	path := filepath.Join(root, "threads.json")
+	original := []byte(`{"threads":{}}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Setxattr(path, "com.sirsi.fixture", []byte("fixture"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/chmod", "+a", "everyone allow read", path).CombinedOutput(); err != nil {
+		t.Fatalf("set disposable ACL: %v: %s", err, out)
+	}
+	if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), "ACL present or unverifiable") {
+		t.Fatalf("save did not refuse ACL with xattr: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("refusal changed file: %v", err)
 	}
 }
