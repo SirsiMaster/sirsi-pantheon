@@ -398,3 +398,99 @@ func TestGhostJSONPreservesUnreviewableFindingsWithoutAuthorization(t *testing.T
 		t.Fatalf("unreviewable report: %+v", report)
 	}
 }
+
+func TestGhostProtectedSymlinkAncestor(t *testing.T) {
+	base := t.TempDir()
+	protected := filepath.Join(base, "protected")
+	if err := os.Mkdir(protected, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(protected, "data")
+	if err := os.WriteFile(target, []byte("owned"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(protected, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !underProtected(filepath.Join(alias, "data"), []string{protected + "/"}) {
+		t.Fatal("symlinked ancestor escaped protected prefix")
+	}
+	if !underProtected(protected, []string{protected + "/"}) {
+		t.Fatal("protected root escaped trailing-slash prefix")
+	}
+	if underProtected(filepath.Join(base, "unrelated"), []string{protected + "/"}) {
+		t.Fatal("unrelated missing path unexpectedly protected")
+	}
+}
+
+func TestGhostCleanProtectedAliasAndMidApplyChange(t *testing.T) {
+	base := t.TempDir()
+	protected := filepath.Join(base, "protected")
+	safeDir := filepath.Join(base, "safe")
+	for _, dir := range []string{protected, safeDir} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "data"), []byte("one"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := filepath.Join(base, "first")
+	if err := os.WriteFile(first, []byte("one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(protected, alias); err != nil {
+		t.Fatal(err)
+	}
+	aliasPath := filepath.Join(alias, "data")
+	ghosts := []ka.Ghost{{AppName: "Synthetic", BundleID: "com.synthetic", TotalSize: 6, TotalFiles: 2, Residuals: []ka.Residual{
+		{Path: first, Type: ka.ResidualPreferences, SizeBytes: 3, FileCount: 1},
+		{Path: aliasPath, Type: ka.ResidualCaches, SizeBytes: 3, FileCount: 1},
+	}}}
+	oldConfirm, oldID, oldApp, oldJSON := ghostsCleanConfirm, ghostsCleanReviewID, ghostsCleanApp, JsonOutput
+	defer func() {
+		ghostsCleanConfirm, ghostsCleanReviewID, ghostsCleanApp, JsonOutput = oldConfirm, oldID, oldApp, oldJSON
+	}()
+	ghostsCleanConfirm, ghostsCleanApp, JsonOutput = true, "", true
+	scan := func(context.Context, bool) ([]ka.Ghost, error) { return ghosts, nil }
+	var moved []string
+	mover := func(p string) error { moved = append(moved, p); return nil }
+	id, _, err := ghostReview(ghosts, "", os.Lstat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghostsCleanReviewID = id
+	if err := runGhostsCleanWithPolicy(&cobra.Command{}, scan, mover, []string{protected + "/"}); err != nil || len(moved) != 1 || moved[0] != first {
+		t.Fatalf("protected alias err=%v moves=%v", err, moved)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(safeDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err = ghostReview(ghosts, "", os.Lstat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghostsCleanReviewID = id
+	moved = nil
+	mover = func(p string) error {
+		moved = append(moved, p)
+		if len(moved) == 1 {
+			if err := os.Remove(alias); err != nil {
+				return err
+			}
+			if err := os.Symlink(protected, alias); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	err = runGhostsCleanWithPolicy(&cobra.Command{}, scan, mover, []string{protected + "/"})
+	if err == nil || len(moved) != 1 || moved[0] != first {
+		t.Fatalf("changed alias err=%v moves=%v", err, moved)
+	}
+}

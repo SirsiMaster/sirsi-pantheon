@@ -921,8 +921,32 @@ that needs admin rights.
 // underProtected reports whether absPath is at/under any protected prefix — the
 // hardcoded safety set the cleaner uses (Rule A1: never removable by flag/input).
 func underProtected(absPath string, prefixes []string) bool {
+	if !filepath.IsAbs(absPath) || filepath.Clean(absPath) != absPath {
+		return true
+	}
+	// Resolve ancestors, not the final component: moving a symlink moves the
+	// link itself. Unresolvable ancestors or protected prefixes fail closed.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(absPath))
+	if err != nil {
+		return true
+	}
+	resolved := filepath.Join(parent, filepath.Base(absPath))
+	within := func(path, prefix string) bool {
+		return path == prefix || strings.HasPrefix(path, strings.TrimRight(prefix, "/")+"/")
+	}
 	for _, p := range prefixes {
-		if absPath == p || strings.HasPrefix(absPath, strings.TrimRight(p, "/")+"/") {
+		p = filepath.Clean(p)
+		if !filepath.IsAbs(p) || within(absPath, p) || within(resolved, p) {
+			return true
+		}
+		canonical, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return true
+		}
+		if within(absPath, canonical) || within(resolved, canonical) {
 			return true
 		}
 	}
@@ -935,14 +959,16 @@ func runGhostsClean(cmd *cobra.Command, args []string) error {
 }
 
 func runGhostsCleanWith(cmd *cobra.Command, scan func(context.Context, bool) ([]ka.Ghost, error), move func(string) error) error {
+	return runGhostsCleanWithPolicy(cmd, scan, move, platform.Current().ProtectedPrefixes())
+}
+
+func runGhostsCleanWithPolicy(cmd *cobra.Command, scan func(context.Context, bool) ([]ka.Ghost, error), move func(string) error, protected []string) error {
 	start := time.Now()
 	ghosts, scanErr := scan(cmd.Context(), false) // never sudo in the one-click path
 	if scanErr != nil {
 		return fmt.Errorf("ghost scan unavailable; no cleanup attempted: %w", scanErr)
 	}
 
-	plat := platform.Current()
-	protected := plat.ProtectedPrefixes()
 	var toTrash []ka.Residual
 	var skippedSudo, skippedProtected int
 	for _, g := range ghosts {
@@ -1015,6 +1041,10 @@ func runGhostsCleanWith(cmd *cobra.Command, scan func(context.Context, bool) ([]
 	var trashed int
 	var freed int64
 	for _, r := range toTrash {
+		if underProtected(r.Path, protected) {
+			res.AddError("A reviewed path is protected or could not be resolved; stop and rescan.")
+			break
+		}
 		current, snapshotErr := ghostRecheckPath(r.Path, os.Lstat)
 		if snapshotErr != nil || !reflect.DeepEqual(current, snapshots[r.Path]) {
 			res.AddError("A reviewed residual or its contents changed; stop and rescan.")

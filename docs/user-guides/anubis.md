@@ -92,7 +92,7 @@ sirsi ghosts                  # Scan for remnants of uninstalled apps
 sirsi ghosts --sudo           # Include system directories (requires sudo)
 ```
 
-Detects: Launch Services ghosts, orphaned plists, leftover caches, and Spotlight phantoms from apps you've already uninstalled.
+Reports possible Launch Services ghosts, orphaned plists, leftover caches, and Spotlight phantoms. An app may still be installed outside the locations checked; review each path.
 
 To review and move ghost remnants, first run `sirsi ghosts clean` (optionally with
 `--app "App name"`). It lists the complete candidate paths and a review ID.
@@ -107,7 +107,7 @@ The review shows bounded folder descendants and compares their observed file
 identities and findings before any move, then checks each tree again before its
 move. Unreadable, unowned, cross-volume, unsupported or oversized trees are
 refused; use a narrower `--app` preview where appropriate. This is not an atomic
-stat-and-rename defense against a concurrent local writer. A change during a
+stat-and-rename defense against a concurrent local writer. Protected-path checks resolve symlinked ancestors and fail closed when resolution is unavailable, but cannot make that later rename atomic or identify every filesystem alias. A change during a
 multi-item move can produce a partial result; inspect the result and rescan.
 If an operation's outcome or owned-child exit is unknown, verify it before
 retrying. The app's in-process fence does not survive restart and does not fence

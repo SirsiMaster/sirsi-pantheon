@@ -4128,7 +4128,7 @@ struct GhostsView: View {
             }
             Button("Cancel", role: .cancel) { approval = nil }
         } message: {
-            Text("Check each path: apps installed outside scanned locations may be missed. A changed rescan prevents cleanup, but a concurrent change can still race a move. If a later change is detected, cleanup stops and earlier items may already have moved. Protected paths and items needing admin rights are left alone.")
+            Text("Check each path: apps installed outside scanned locations may be missed. A changed rescan prevents cleanup, but a concurrent change can still race a move. If a later change is detected, cleanup stops and earlier items may already have moved. Known protected locations and items needing admin rights are excluded.")
         }
     }
 
