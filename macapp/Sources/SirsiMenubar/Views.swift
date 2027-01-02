@@ -4996,7 +4996,7 @@ struct ActivityView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath").sirsiFont(.title).foregroundStyle(.tertiary)
                     Text("No actions yet").sirsiFont(.callout).foregroundStyle(.secondary)
-                    Text("Fixes you apply show here — what changed, when, and the command that ran. Everything is reversible.")
+                    Text("Recorded actions appear here with their retained details. Recovery depends on the action.")
                         .sirsiFont(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
             } else {
