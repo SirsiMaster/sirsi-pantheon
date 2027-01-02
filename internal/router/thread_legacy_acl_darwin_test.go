@@ -127,3 +127,56 @@ func TestLegacySaveInheritedACLBeforeWrite(t *testing.T) {
 		t.Fatalf("staged fixture remained: %v %v", entries, err)
 	}
 }
+
+func TestLegacySaveRefusesDarwinXattrAndSpecialMode(t *testing.T) {
+	for _, kind := range []string{"xattr-only", "special-mode"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+			root := t.TempDir()
+			path := filepath.Join(root, "threads.json")
+			original := []byte(`{"threads":{}}`)
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "xattr-only" {
+				if err := unix.Setxattr(path, "com.sirsi.fixture", []byte("fixture"), 0); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Chmod(path, 0644|os.ModeSetuid); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reg, err := LoadThreadRegistry(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "extended attributes present or unverifiable"
+			if kind == "special-mode" {
+				want = "special mode bits cannot be preserved"
+				if before.Mode()&os.ModeSetuid == 0 {
+					t.Fatal("fixture did not retain its set-user-ID bit")
+				}
+			}
+			if err := SaveThreadRegistry(root, reg); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("save did not refuse %s: %v", kind, err)
+			}
+			after, err := os.Stat(path)
+			if err != nil || after.Mode() != before.Mode() {
+				t.Fatalf("refusal changed mode: %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("refusal changed file: %v", err)
+			}
+			if kind == "xattr-only" {
+				value := make([]byte, 32)
+				n, err := unix.Getxattr(path, "com.sirsi.fixture", value)
+				if err != nil || string(value[:n]) != "fixture" {
+					t.Fatalf("refusal changed xattr: %v", err)
+				}
+			}
+		})
+	}
+}

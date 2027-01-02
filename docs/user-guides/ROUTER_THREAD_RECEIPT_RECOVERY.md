@@ -93,9 +93,11 @@ extended ACL, or when the platform cannot establish that an ACL is absent;
 Darwin builds without cgo call the system `fgetattrlist` interface on a retained
 descriptor through a Go toolchain bridge. Probe errors and ambiguous results
 refuse the save. The staged file is checked before writing registry data and
-again after the write and permission change. This is a conservative
-refusal, not ACL migration. Extended attributes and special mode bits are not
-preserved, and mode/owner/group do not establish equivalent
-access under other security mechanisms. The existing file-mode race remains:
+again after the write and permission change. The save also refuses visible
+extended attributes, unavailable attribute listing, or special mode bits
+instead of silently discarding them. These conservative refusals are not a
+metadata migration; a filesystem or policy may hide attributes from the
+caller, and mode/owner/group do not establish equivalent access under other
+security mechanisms. The existing file-mode race remains:
 these checks do not fence a concurrent writer or guarantee the target is
 unchanged before rename. The file replacement is not fsynced.

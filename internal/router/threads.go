@@ -954,8 +954,14 @@ func saveLegacyThreadRegistryWithACL(routerRoot string, reg *ThreadRegistry, noA
 			return errors.New("threads.json changed while opening")
 		}
 		info = observed
+		if info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+			return errors.New("threads.json special mode bits cannot be preserved")
+		}
 		if !noACL(original) {
 			return errors.New("threads.json ACL present or unverifiable")
+		}
+		if !legacyNoExtendedAttributes(original) {
+			return errors.New("threads.json extended attributes present or unverifiable")
 		}
 		mode = info.Mode().Perm()
 		oldStat, ok := info.Sys().(*syscall.Stat_t)
@@ -998,6 +1004,9 @@ func saveLegacyThreadRegistryWithACL(routerRoot string, reg *ThreadRegistry, noA
 	if !noACL(tmp) {
 		return errors.New("temp threads.json ACL present or unverifiable")
 	}
+	if !legacyNoExtendedAttributes(tmp) {
+		return errors.New("temp threads.json extended attributes present or unverifiable")
+	}
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write temp threads.json: %w", err)
 	}
@@ -1007,13 +1016,16 @@ func saveLegacyThreadRegistryWithACL(routerRoot string, reg *ThreadRegistry, noA
 	if !noACL(tmp) {
 		return errors.New("temp threads.json ACL present or unverifiable")
 	}
+	if !legacyNoExtendedAttributes(tmp) {
+		return errors.New("temp threads.json extended attributes present or unverifiable")
+	}
 	currentInfo, statErr := os.Lstat(threadsPath(routerRoot))
 	if original == nil {
 		if !os.IsNotExist(statErr) {
 			return errors.New("threads.json appeared before replacement")
 		}
 	} else {
-		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode().Perm() != mode || !noACL(original) {
+		if statErr != nil || !os.SameFile(info, currentInfo) || currentInfo.Mode() != info.Mode() || !noACL(original) || !legacyNoExtendedAttributes(original) {
 			return errors.New("threads.json changed or ACL became unverifiable before replacement")
 		}
 		before, ok := info.Sys().(*syscall.Stat_t)
@@ -1029,6 +1041,14 @@ func saveLegacyThreadRegistryWithACL(routerRoot string, reg *ThreadRegistry, noA
 		return fmt.Errorf("replace threads.json: %w", err)
 	}
 	return nil
+}
+
+// A replacement cannot preserve arbitrary xattrs. Refuse when any are visible
+// or listing is unavailable; this does not claim visibility of every security
+// label under every filesystem or access policy.
+func legacyNoExtendedAttributes(f *os.File) bool {
+	n, err := unix.Flistxattr(int(f.Fd()), nil)
+	return err == nil && n == 0
 }
 
 // threadTimestamp is the SQLite lifecycle ordering key. Normalize offsets here
