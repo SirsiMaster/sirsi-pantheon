@@ -921,6 +921,18 @@ that needs admin rights.
 // underProtected reports whether absPath is at/under any protected prefix — the
 // hardcoded safety set the cleaner uses (Rule A1: never removable by flag/input).
 func underProtected(absPath string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		prefix = filepath.Clean(prefix)
+		if absPath == prefix || strings.HasPrefix(absPath, strings.TrimRight(prefix, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ghostUnderProtected also resolves existing ancestors and fails closed if
+// they cannot be checked. The lexical helper remains useful for pure checks.
+func ghostUnderProtected(absPath string, prefixes []string) bool {
 	if !filepath.IsAbs(absPath) || filepath.Clean(absPath) != absPath {
 		return true
 	}
@@ -979,7 +991,7 @@ func runGhostsCleanWithPolicy(cmd *cobra.Command, scan func(context.Context, boo
 			switch {
 			case r.RequiresSudo:
 				skippedSudo++
-			case underProtected(r.Path, protected):
+			case ghostUnderProtected(r.Path, protected):
 				skippedProtected++
 			default:
 				toTrash = append(toTrash, r)
@@ -1041,7 +1053,7 @@ func runGhostsCleanWithPolicy(cmd *cobra.Command, scan func(context.Context, boo
 	var trashed int
 	var freed int64
 	for _, r := range toTrash {
-		if underProtected(r.Path, protected) {
+		if ghostUnderProtected(r.Path, protected) {
 			res.AddError("A reviewed path is protected or could not be resolved; stop and rescan.")
 			break
 		}

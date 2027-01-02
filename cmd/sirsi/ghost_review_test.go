@@ -413,13 +413,13 @@ func TestGhostProtectedSymlinkAncestor(t *testing.T) {
 	if err := os.Symlink(protected, alias); err != nil {
 		t.Fatal(err)
 	}
-	if !underProtected(filepath.Join(alias, "data"), []string{protected + "/"}) {
+	if !ghostUnderProtected(filepath.Join(alias, "data"), []string{protected + "/"}) {
 		t.Fatal("symlinked ancestor escaped protected prefix")
 	}
-	if !underProtected(protected, []string{protected + "/"}) {
+	if !ghostUnderProtected(protected, []string{protected + "/"}) {
 		t.Fatal("protected root escaped trailing-slash prefix")
 	}
-	if underProtected(filepath.Join(base, "unrelated"), []string{protected + "/"}) {
+	if ghostUnderProtected(filepath.Join(base, "unrelated"), []string{protected + "/"}) {
 		t.Fatal("unrelated missing path unexpectedly protected")
 	}
 }
