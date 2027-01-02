@@ -42,6 +42,26 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
         XCTAssertFalse(store.loading)
     }
 
+    func testSupersededReadIsDistinctFromAppliedAndFailed() async {
+        let loader = Loader()
+        let oldStarted = expectation(description: "old search started")
+        let newStarted = expectation(description: "new search started")
+        loader.started = ["old|first": oldStarted, "new|first": newStarted]
+        let store = MaatKnowledgeReadStore(preloaded: page("initial"), loader: loader.fetch)
+        let old = Task { await store.load(.search("old")) }
+        await fulfillment(of: [oldStarted], timeout: 5)
+        let new = Task { await store.load(.search("new")) }
+        await fulfillment(of: [newStarted], timeout: 5)
+        loader.resolve("new|first", page("new"))
+        let applied = await new.value
+        loader.resolve("old|first", nil)
+        let superseded = await old.value
+        XCTAssertEqual(applied, .applied)
+        XCTAssertEqual(superseded, .superseded)
+        XCTAssertEqual(store.filter, .search("new"))
+        XCTAssertNil(store.error)
+    }
+
     func testOldPageCannotOverwriteNewSearchOrItsLoadingState() async {
         let loader = Loader()
         let pageStarted = expectation(description: "old page started")
