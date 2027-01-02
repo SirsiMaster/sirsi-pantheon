@@ -46,4 +46,14 @@ final class MercuryNativeRunTests: XCTestCase {
         XCTAssertFalse(action.starting)
         XCTAssertFalse(action.uncertain)
     }
+    func testConfirmationRefusesChangedRouteOrOptions() {
+        let a = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1"])
+        let b = MercuryNativeRoute(from: "M1", to: "M5", cables: ["en1", "en2"])
+        let proposal = MercuryRunProposal(route: a, seconds: 60, transport: "tcp")
+        XCTAssertTrue(proposal.stillMatches(route: a, seconds: 60, transport: "tcp"))
+        XCTAssertFalse(proposal.stillMatches(route: b, seconds: 60, transport: "tcp"))
+        XCTAssertFalse(proposal.stillMatches(route: nil, seconds: 60, transport: "tcp"))
+        XCTAssertFalse(proposal.stillMatches(route: a, seconds: 180, transport: "tcp"))
+        XCTAssertFalse(proposal.stillMatches(route: a, seconds: 60, transport: "rdma"))
+    }
 }

@@ -71,3 +71,8 @@ multi-city routes, individual cable selection, and native Stop remain future wor
 The native in-flight/unknown guard is shared within one app process; it is not a
 durable cross-process idempotency mechanism. A user must check Mercury after an
 unknown result, including after an app restart, before starting another run.
+
+`sirsi mercury start` is a mutating control, not a diagnostic read. Each
+explicit invocation can queue a distinct run, including after an earlier 202.
+Callers must have authority for the requested measurement and must not invoke it
+as a probe or automatically repeat it after an uncertain response.

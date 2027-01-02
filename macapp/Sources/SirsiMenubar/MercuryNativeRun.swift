@@ -30,6 +30,16 @@ func mercuryNativeRoutes(_ dashboard: MercuryMonitorDashboard, eligibleNodes: Se
     return pairs.values.filter { $0.cables.count <= 8 }.sorted { $0.id < $1.id }
 }
 
+struct MercuryRunProposal: Equatable {
+    let route: MercuryNativeRoute
+    let seconds: Int
+    let transport: String
+
+    func stillMatches(route: MercuryNativeRoute?, seconds: Int, transport: String) -> Bool {
+        self.route == route && self.seconds == seconds && self.transport == transport
+    }
+}
+
 private struct MercuryStartReply: Decodable { let state: String; let message: String; let job_id: String? }
 
 // Shared for the life of this app process so navigating away cannot create a
@@ -73,6 +83,8 @@ struct MercuryNativeRunView: View {
     @State private var seconds = 60
     @State private var transport = "tcp"
     @State private var confirming = false
+    @State private var proposal: MercuryRunProposal?
+    @State private var localMessage = ""
     @StateObject private var action = MercuryNativeRunAction.shared
 
     private var routes: [MercuryNativeRoute] {
@@ -94,21 +106,29 @@ struct MercuryNativeRunView: View {
             HStack {
                 Picker("Transport", selection: $transport) { Text("TCP").tag("tcp"); Text("RDMA").tag("rdma") }
                 Picker("Duration", selection: $seconds) { Text("1 min").tag(60); Text("3 min").tag(180); Text("5 min").tag(300) }
-                Button("Start run") { confirming = true }.disabled(action.starting || action.uncertain || selected == nil)
+                Button("Start run") {
+                    if let route = selected {
+                        localMessage = ""
+                        proposal = MercuryRunProposal(route: route, seconds: seconds, transport: transport)
+                        confirming = true
+                    }
+                }.disabled(action.starting || action.uncertain || selected == nil)
             }
             if routes.isEmpty { Text("No current paired route is available. Refresh Mercury and check the cables.").font(.caption) }
+            if !localMessage.isEmpty { Text(localMessage).font(.caption) }
             if !action.message.isEmpty { Text(action.message).font(.caption) }
             if action.uncertain { Button("I checked Mercury") { action.acknowledgeUnknown() }.font(.caption) }
         }
         .confirmationDialog("Start this Mercury run?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Start run") {
-                if let route = selected {
-                    let duration = seconds, mode = transport
-                    Task { await action.start(route, seconds: duration, transport: mode) }
+                guard let proposal, proposal.stillMatches(route: selected, seconds: seconds, transport: transport) else {
+                    localMessage = "The route changed. Choose it again before starting."
+                    return
                 }
+                Task { await action.start(proposal.route, seconds: proposal.seconds, transport: proposal.transport) }
             }
             Button("Cancel", role: .cancel) { }
-        } message: { Text("\(selected?.label ?? "Route unavailable") · \(seconds) seconds · \(transport.uppercased()). Mercury may queue this run.") }
+        } message: { Text("\(proposal?.route.label ?? "Route unavailable") · \(proposal?.seconds ?? 0) seconds · \(proposal?.transport.uppercased() ?? ""). Mercury may queue this run.") }
     }
 
 }
