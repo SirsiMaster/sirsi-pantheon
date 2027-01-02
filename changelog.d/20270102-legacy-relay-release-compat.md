@@ -1,0 +1,1 @@
+Fix legacy relay maintenance compatibility checks when the signed CLI reports a `v`-prefixed release and the matching app bundle omits that prefix. The two CLI capability records must still match exactly.

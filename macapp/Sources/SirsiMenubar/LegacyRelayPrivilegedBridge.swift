@@ -127,7 +127,15 @@ import Security
             throw NSError(domain:"MaintenanceCompatibleInstallation",code:1)
         }
         let a=try await capability(at:bundled.path),b=try await capability(at:engine)
-        guard a.supported,a==b,a.release==release else {throw NSError(domain:"MaintenanceCompatibleInstallation",code:2)}
+        guard compatible(a, b, appRelease: release) else {throw NSError(domain:"MaintenanceCompatibleInstallation",code:2)}
+    }
+    // The CLI reports the tagged spelling (vX.Y.Z); the app bundle uses X.Y.Z.
+    // Both executables must still report identical capabilities and releases.
+    static func compatible(_ bundled: Capability, _ installed: Capability, appRelease: String) -> Bool {
+        let selected = appRelease.hasPrefix("v") ? String(appRelease.dropFirst()) : appRelease
+        guard !selected.isEmpty, !selected.hasPrefix("v") else { return false }
+        return bundled.supported && bundled == installed &&
+            (bundled.release == selected || bundled.release == "v" + selected)
     }
     static func capability(at path:String)async throws->Capability{
         let result=await SirsiEngine.captureProcess(executable:path,
