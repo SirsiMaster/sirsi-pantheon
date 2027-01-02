@@ -50,6 +50,12 @@ in the critical path of every merge.
      set 2026-07-22), not just first-time contributors.
   Any OTHER Sirsi repo attaching a self-hosted runner must be private, or adopt both
   controls above before registration.
+- **Qualification:** the guards are defense in depth, not a complete trust boundary:
+  a fork can propose changes to workflow files. Verify effective GitHub approval and
+  runner-group/workflow access independently; an unavailable settings read is not
+  evidence that either policy is enabled. Fork jobs skipped by these guards do not
+  qualify the PR: the required aggregate `Test` fails when its shards are skipped.
+  A skipped individual `Build` job is not proof that a build ran.
 - The runner executes as the standard user, not root, honoring ADR-040
   (do no harm to the running host). No sudo in workflow steps.
 - Registration/removal tokens are short-lived and never committed.
