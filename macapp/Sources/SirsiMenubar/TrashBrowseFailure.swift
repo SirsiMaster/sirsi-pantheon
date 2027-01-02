@@ -109,9 +109,11 @@ struct PantheonAccessGuide {
     let bundleURL: URL
     init(bundleURL: URL = Bundle.main.bundleURL) { self.bundleURL = bundleURL }
     var appName: String { bundleURL.pathExtension == "app" ? bundleURL.deletingPathExtension().lastPathComponent : "Pantheon" }
-    func openSettings(open: (URL) -> Void, reveal: (URL) -> Void) {
-        // Only the owner's explicit button invokes these existing native actions.
-        if let url = URL(string: fullDiskAccessPaneURL) { open(url) }
+    @discardableResult
+    func openSettings(open: (URL) -> Bool, reveal: (URL) -> Void) -> Bool {
+        // Acceptance only means macOS accepted the request, not that access changed.
+        let accepted = URL(string: fullDiskAccessPaneURL).map(open) ?? false
         reveal(bundleURL)
+        return accepted
     }
 }

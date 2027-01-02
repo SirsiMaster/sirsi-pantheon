@@ -925,6 +925,7 @@ struct BackBar: View {
 struct FDAGuideView: View {
     @EnvironmentObject private var nav: Nav
     var returnToTrash = false
+    @State private var settingsOpenFailed = false
     private let guide = PantheonAccessGuide()
 
     // Same owned custom stack as BackBar; this screen is not a sheet or
@@ -933,7 +934,7 @@ struct FDAGuideView: View {
 
     private var steps: [(String, String)] {
         [
-            ("1", "Tap “Open Full Disk Access” below — System Settings opens to the right list."),
+            ("1", "Tap “Open Full Disk Access” below. If the list does not appear, open System Settings → Privacy & Security → Full Disk Access yourself."),
             ("2", "Click the + button (or drag “\(guide.appName)” in from the Finder window we reveal)."),
             ("3", "Review the entry for \(guide.appName) and enable it only if you choose to grant access."),
         ]
@@ -966,12 +967,18 @@ struct FDAGuideView: View {
 
                     VStack(spacing: 8) {
                         Button {
-                            guide.openSettings(open: { _ = NSWorkspace.shared.open($0) },
-                                               reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+                            settingsOpenFailed = !guide.openSettings(open: { NSWorkspace.shared.open($0) },
+                                                                      reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
                         } label: {
                             Label("Open Full Disk Access", systemImage: "lock.open")
                         }
                         .buttonStyle(.borderedProminent)
+
+                        if settingsOpenFailed {
+                            Text("System Settings could not be opened. Open System Settings → Privacy & Security → Full Disk Access yourself. Access has not been checked.")
+                                .sirsiFont(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
                         Button {
                             revealAppInFinder()
