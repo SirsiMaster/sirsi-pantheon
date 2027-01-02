@@ -78,6 +78,7 @@ struct MercuryWorkspaceView: View {
             MaybeScroll {
                 VStack(alignment: .leading, spacing: 12) {
                     MercuryLiveMachinesView(monitor: monitor)
+                    MercuryNativeRunView(monitor: monitor)
                     routesSection
                     // Precise sources stay one click away, never in the headline.
                     DisclosureGroup("Details: where these numbers come from") {
