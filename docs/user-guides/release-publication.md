@@ -1,5 +1,31 @@
 # Publishing one verified release pair
 
+## Exact-push checks and runner capacity
+
+The release-train qualifier requires the applicable CI, Docs Canon Check and
+gitleaks push runs for the exact merge commit. Their existing path filters still
+decide which runs are applicable. CI and Docs Canon use a separate concurrency
+group for each push run; pull requests share a group per PR so newer runs can
+supersede older ones. Gitleaks has no workflow concurrency group. This prevents
+these groups from replacing an earlier push run; it does not guarantee a run
+will start, finish, or pass.
+
+Preserving runs permits overlapping pushes and does not impose a global bound on
+their number. A code push can request six self-hosted `pantheon-ci` job slots:
+four Go test shards, extras, and build; Swift and other jobs use hosted runners.
+Runner slots constrain scheduling, not the impact on other work sharing a Mac.
+The self-hosted jobs set `GOMAXPROCS=2` and `GOFLAGS=-p=2`, which constrain Go
+parallelism but are not a total host resource limit. Overlapping jobs can also
+run the existing shared Go-cache maintenance. Check actual capacity and host
+workload when planning a release; a queued run is not a successful check.
+
+The repository supplies an optional self-hosted runner quiet-window hook. Its
+installation and configuration are per runner, not established by these
+workflow files. When configured, it waits only within a bounded interval and
+fails open on errors; its file mode does not take a build reservation. Neither
+the hook's presence in source nor runner labels prove admission or isolation
+for a particular run. Retain the actual exact-commit check results before release.
+
 In the Pantheon app, **Release → Review readiness** opens Ma’at's release
 preflight. Select the intended Git project to inspect its source contract.
 The preflight entry remains available while Casebook history is loading or

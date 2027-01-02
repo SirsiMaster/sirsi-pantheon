@@ -15,8 +15,9 @@ on:
     branches: [main, develop]
     paths: ['docs/**', '**/*.md', '.thoth/**']
 
+# Preserve each push's canon result while superseding older runs of a PR.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -33,7 +34,10 @@ jobs:
         with:
           fetch-depth: 0
       - name: Classifier positive and mixed-code negative controls
-        run: python3 -B -m unittest discover -s scripts -p test_ci_docs_only.py -v
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts -p test_ci_docs_only.py -v
+          python3 -B scripts/test_ci_concurrency.py
       - id: classify
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
