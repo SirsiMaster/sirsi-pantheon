@@ -1,1 +1,1 @@
-- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified.
+- Replace code-search entries atomically per project when indexing again, remove entries for deleted files, and identify preserved older entries whose origin and freshness cannot be verified. Scans now refuse non-regular source paths, including symlinks, and retain the previous snapshot.

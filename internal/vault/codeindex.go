@@ -196,7 +196,13 @@ func (ci *CodeIndex) IndexDir(root string) (*IndexStats, error) {
 			}
 			return nil
 		}
-		if !info.Mode().IsRegular() || !sourceExtensions[strings.ToLower(filepath.Ext(path))] || info.Size() > 500*1024 {
+		if !sourceExtensions[strings.ToLower(filepath.Ext(path))] {
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot index non-regular source %s; previous snapshot retained", path)
+		}
+		if info.Size() > 500*1024 {
 			return nil
 		}
 		file, err := os.Open(path)

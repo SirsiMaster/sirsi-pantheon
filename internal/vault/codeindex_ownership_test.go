@@ -345,3 +345,32 @@ func TestCodeIndexOwnedPathLookupUsesIndex(t *testing.T) {
 		t.Fatalf("file lookup lacks path index: %s", detail)
 	}
 }
+
+func TestCodeIndexSourceSymlinkDoesNotSilentlyDropSnapshot(t *testing.T) {
+	ci, err := OpenCodeIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ci.Close()
+	root := t.TempDir()
+	path := filepath.Join(root, "main.go")
+	if err := os.WriteFile(path, []byte("package main\nfunc PriorSymlinkMarker() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("somewhere-else", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ci.IndexDir(root); err == nil {
+		t.Fatal("source symlink silently accepted")
+	}
+	rows, err := ci.Search("PriorSymlinkMarker", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("prior snapshot lost: %v %v", rows, err)
+	}
+}
