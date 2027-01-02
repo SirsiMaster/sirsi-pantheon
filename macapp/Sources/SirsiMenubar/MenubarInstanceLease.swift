@@ -24,13 +24,39 @@ final class MenubarInstanceLease {
         _ = Darwin.close(descriptor)
     }
 
-    static func acquire() -> MenubarInstanceLease? {
+    enum Failure: Equatable {
+        case applicationSupport
+        case createDirectory
+        case open(Int32)
+        case lock(Int32)
+
+        var detail: String {
+            switch self {
+            case .applicationSupport: return "The user Application Support folder is unavailable."
+            case .createDirectory: return "Pantheon could not create its Application Support folder."
+            case .open(let code): return "Pantheon could not open its instance lock (error \(code))."
+            case .lock(let code): return "Pantheon could not lock its instance file (error \(code))."
+            }
+        }
+
+        var recoveryMessage: String {
+            detail + " Check permissions and available storage for ~/Library/Application Support/Sirsi/Pantheon, then reopen Pantheon."
+        }
+    }
+
+    enum Acquisition {
+        case acquired(MenubarInstanceLease)
+        case busy
+        case failed(Failure)
+    }
+
+    static func acquire() -> Acquisition {
         let manager = FileManager.default
         guard let support = try? manager.url(for: .applicationSupportDirectory,
                                              in: .userDomainMask,
                                              appropriateFor: nil,
                                              create: true) else {
-            return nil
+            return .failed(.applicationSupport)
         }
         let directory = support
             .appendingPathComponent("Sirsi", isDirectory: true)
@@ -38,21 +64,23 @@ final class MenubarInstanceLease {
         do {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
-            return nil
+            return .failed(.createDirectory)
         }
-
         return acquire(at: directory.appendingPathComponent("menubar.instance.lock", isDirectory: false).path)
     }
 
-    // Internal for the native contract test. Production always derives the
-    // path above; no caller can choose a cross-user or cross-machine lease.
-    static func acquire(at path: String) -> MenubarInstanceLease? {
-        let fd = Darwin.open(path, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { return nil }
-        guard lockFileDescriptor(fd, LOCK_EX | LOCK_NB) == 0 else {
-            _ = Darwin.close(fd)
-            return nil
+    // The injectable operations exercise errors without touching a live lease.
+    static func acquire(at path: String,
+                        openFile: (String) -> Int32 = { Darwin.open($0, O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR) },
+                        lock: (Int32) -> Int32 = { lockFileDescriptor($0, LOCK_EX | LOCK_NB) },
+                        closeFile: (Int32) -> Int32 = { Darwin.close($0) }) -> Acquisition {
+        let fd = openFile(path)
+        guard fd >= 0 else { return .failed(.open(errno)) }
+        guard lock(fd) == 0 else {
+            let code = errno // close can change errno; retain the lock outcome first.
+            _ = closeFile(fd)
+            return code == EWOULDBLOCK || code == EAGAIN ? .busy : .failed(.lock(code))
         }
-        return MenubarInstanceLease(descriptor: fd)
+        return .acquired(MenubarInstanceLease(descriptor: fd))
     }
 }

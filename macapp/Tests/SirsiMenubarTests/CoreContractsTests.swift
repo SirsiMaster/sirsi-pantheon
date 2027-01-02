@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 @testable import SirsiMenubar
 
 private actor MaatLaunchdHistoryGate {
@@ -969,11 +970,27 @@ final class CoreContractsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("menubar.instance.lock").path
 
-        var first: MenubarInstanceLease? = MenubarInstanceLease.acquire(at: path)
+        var first: MenubarInstanceLease?
+        if case .acquired(let lease) = MenubarInstanceLease.acquire(at: path) { first = lease }
         XCTAssertNotNil(first)
-        XCTAssertNil(MenubarInstanceLease.acquire(at: path))
+        guard case .busy = MenubarInstanceLease.acquire(at: path) else { return XCTFail("contention was not reported") }
         first = nil
-        XCTAssertNotNil(MenubarInstanceLease.acquire(at: path))
+        guard case .acquired = MenubarInstanceLease.acquire(at: path) else { return XCTFail("released lease was not acquired") }
+    }
+
+    func testMenubarLeaseReportsOpenAndLockFailures() {
+        let path = "/synthetic/unused"
+        let open = MenubarInstanceLease.acquire(at: path, openFile: { _ in errno = EACCES; return -1 })
+        guard case .failed(.open(EACCES)) = open else { return XCTFail("permission error was not reported") }
+        var closed = false
+        let io = MenubarInstanceLease.acquire(at: path, openFile: { _ in 42 },
+            lock: { _ in errno = EIO; return -1 }, closeFile: { fd in closed = fd == 42; errno = EACCES; return 0 })
+        guard case .failed(.lock(EIO)) = io else { return XCTFail("lock I/O error was not retained") }
+        XCTAssertTrue(closed)
+        let message = MenubarInstanceLease.Failure.open(EACCES).recoveryMessage
+        XCTAssertTrue(message.contains("instance lock"))
+        XCTAssertTrue(message.contains("permissions"))
+        XCTAssertTrue(message.contains("reopen Pantheon"))
     }
 
     @MainActor

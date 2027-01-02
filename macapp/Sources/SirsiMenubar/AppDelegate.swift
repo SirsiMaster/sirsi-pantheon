@@ -156,7 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A second modern instance forwards its request and exits. A peer
         // without the lease is preserved and may remain visible alongside us.
-        guard let lease = MenubarInstanceLease.acquire() else {
+        switch MenubarInstanceLease.acquire() {
+        case .acquired(let lease):
+            instanceLease = lease
+        case .busy:
             // Hand a requested workspace (--open, or a URL delivered at launch)
             // to the running instance.
             forwardingOnly = true
@@ -164,8 +167,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             peerInstances().first?.activate(options: [.activateAllWindows])
             NSApplication.shared.terminate(nil)
             return
+        case .failed(let failure):
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Pantheon could not start"
+            alert.informativeText = failure.recoveryMessage
+            alert.addButton(withTitle: "OK")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            NSApplication.shared.terminate(nil)
+            return
         }
-        instanceLease = lease
         _ = updateWatch // record the identity of what is running now
         let quiet = SelfRestart.startsQuietly(flag: SelfRestart.quietFlag)
         DistributedNotificationCenter.default().addObserver(
