@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,8 +20,6 @@ import (
 )
 
 var (
-	thothSince          string
-	thothDryRun         bool
 	thothDocs           bool
 	brainUpdate         bool
 	brainRemove         bool
@@ -116,8 +115,8 @@ func init() {
 	thothInitCmd.Flags().StringVar(&thothInitVersion, "version", "", "Override project version")
 
 	// Sync Flags
-	thothSyncCmd.Flags().StringVar(&thothSince, "since", "24 hours ago", "Git log timeframe")
-	thothSyncCmd.Flags().BoolVar(&thothDryRun, "dry-run", false, "Preview without writing")
+	thothSyncCmd.Flags().String("since", "", "Unsupported by this command; explicit use returns an error")
+	thothSyncCmd.Flags().Bool("dry-run", false, "Preview native statistics without writes or invoking an external delegate")
 
 	// Brain Flags
 	thothBrainCmd.Flags().BoolVar(&brainUpdate, "update", false, "Update to latest weights")
@@ -210,6 +209,13 @@ func runThothSync(cmd *cobra.Command, args []string) error {
 }
 
 func runThothSyncWith(cmd *cobra.Command, syncProject func(thoth.SyncOptions) error) error {
+	if cmd.Flags().Changed("since") {
+		return fmt.Errorf("thoth sync: --since is not supported; no sync was performed")
+	}
+	dryRun, err := cmd.Flags().GetBool("dry-run")
+	if err != nil {
+		return fmt.Errorf("thoth sync: read --dry-run: %w", err)
+	}
 	repoRoot, err := findRepoRoot()
 	if err != nil {
 		return err
@@ -217,6 +223,15 @@ func runThothSyncWith(cmd *cobra.Command, syncProject func(thoth.SyncOptions) er
 	output.Header(fmt.Sprintf("Memory Sync — %s", repoRoot))
 
 	syncOpts := thoth.SyncOptions{RepoRoot: repoRoot, UpdateDate: true}
+	if dryRun {
+		projection, err := thoth.PreviewSync(syncOpts)
+		if err != nil {
+			return err
+		}
+		output.Info("Dry run: native statistics preview only; no files were written and the external delegate was not invoked or previewed.")
+		fmt.Fprintln(os.Stderr, strconv.Quote(projection))
+		return nil
+	}
 
 	start := time.Now()
 
