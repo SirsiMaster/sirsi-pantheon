@@ -702,6 +702,22 @@ func TestHandleNotificationHistory(t *testing.T) {
 
 // ── Thoth sync handler ───────────────────────────────────────────────────
 
+func TestThothSyncDescriptionDistinguishesDelegate(t *testing.T) {
+	server := NewServer()
+	for _, tool := range server.tools {
+		if tool.Name != "thoth_sync" {
+			continue
+		}
+		for _, want := range []string{"Native sync", "derived source statistics", "delegate"} {
+			if !strings.Contains(tool.Description, want) {
+				t.Errorf("description missing %q: %s", want, tool.Description)
+			}
+		}
+		return
+	}
+	t.Fatal("thoth_sync tool missing")
+}
+
 func TestHandleThothSync_GoFallback(t *testing.T) {
 	sandboxHome(t)
 	// Empty PATH dir: no npm thoth-sync binary (forces the Go fallback) and
@@ -713,7 +729,7 @@ func TestHandleThothSync_GoFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleThothSync: %v", err)
 	}
-	if !res.IsError || !strings.Contains(resultText(t, res), "Thoth memory sync failed") {
+	if !res.IsError || !strings.Contains(resultText(t, res), "Thoth native statistics sync failed") {
 		t.Errorf("expected memory sync failure, got: %s", resultText(t, res))
 	}
 
@@ -734,8 +750,70 @@ func TestHandleThothSync_GoFallback(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("sync should not be an error result, got: %s", resultText(t, res))
 	}
-	if !strings.Contains(resultText(t, res), "Memory synced") {
-		t.Errorf("expected memory-synced note, got: %s", resultText(t, res))
+	text := resultText(t, res)
+	for _, want := range []string{"partially complete", filepath.Join(proj, ".thoth", "stats.generated.yaml"), "Journal sync failed", "may have been partially written"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("partial result missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Memory synced") || strings.Contains(text, "Memory updated") {
+		t.Errorf("partial result must not claim authored memory changed: %s", text)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".thoth", "stats.generated.yaml")); err != nil {
+		t.Fatalf("statistics projection not written: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(proj, ".thoth", "memory.yaml")); err != nil || string(got) != "project: coverage-test\nmodule_count: 0\n" {
+		t.Fatalf("authored memory changed: %q, %v", got, err)
+	}
+}
+
+func TestHandleThothSync_GoFallbackReportsActualEffects(t *testing.T) {
+	sandboxHome(t)
+	binDir := t.TempDir()
+	git := filepath.Join(binDir, "git")
+	const hash = "abcdef0123456789abcdef0123456789abcdef01"
+	script := "#!/bin/sh\nprintf '%s\\n' '" + hash + "|test: synthetic change|2027-01-01T00:00:00Z' ' 1 file changed, 1 insertion(+)'\n"
+	if err := os.WriteFile(git, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(git, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	proj := t.TempDir()
+	dir := filepath.Join(proj, ".thoth")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const authored = "project: fixture\nnotes: authored\n"
+	if err := os.WriteFile(filepath.Join(dir, "memory.yaml"), []byte(authored), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "journal.md"), []byte("# Journal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := handleThothSync(map[string]interface{}{"path": proj})
+	if err != nil || res == nil || res.IsError {
+		t.Fatalf("native sync: result=%+v err=%v", res, err)
+	}
+	text := resultText(t, res)
+	for _, want := range []string{filepath.Join(dir, "stats.generated.yaml"), "Authored memory was not modified by native sync", "Journal: 1 commits processed"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "Memory updated") {
+		t.Errorf("result falsely claims authored memory changed: %s", text)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "memory.yaml")); err != nil || string(got) != authored {
+		t.Fatalf("authored memory changed: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stats.generated.yaml")); err != nil {
+		t.Fatalf("statistics projection not written: %v", err)
+	}
+	journal, err := os.ReadFile(filepath.Join(dir, "journal.md"))
+	if err != nil || !strings.Contains(string(journal), hash[:7]) {
+		t.Fatalf("synthetic commit not in journal: %q, %v", journal, err)
 	}
 }
 
@@ -746,14 +824,25 @@ func TestHandleThothSync_DelegatesToNpmBinary(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
+	if err := os.Chmod(script, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", binDir)
 
-	res, err := handleThothSync(map[string]interface{}{"path": t.TempDir()})
+	proj := t.TempDir()
+	res, err := handleThothSync(map[string]interface{}{"path": proj})
 	if err != nil {
 		t.Fatalf("handleThothSync delegated: %v", err)
 	}
 	if res.IsError || !strings.Contains(resultText(t, res), "via sirsi-thoth") {
 		t.Errorf("expected npm delegation success, got: %s", resultText(t, res))
+	}
+	text := resultText(t, res)
+	if !strings.Contains(text, "file changes were not verified") || strings.Contains(text, "Memory updated") || strings.Contains(text, "Journal:") {
+		t.Errorf("delegate result claims unverified effects: %s", text)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".thoth")); !os.IsNotExist(err) {
+		t.Fatalf("no-op delegate unexpectedly created Thoth files: %v", err)
 	}
 
 	// A failing binary surfaces as an error result.

@@ -138,7 +138,7 @@ func registerTools(s *Server) {
 
 	s.RegisterTool(Tool{
 		Name:        "thoth_sync",
-		Description: "Sync project memory — discovers codebase facts (module count, test count, line count) and appends recent git commits to the engineering journal.",
+		Description: "Sync Thoth project state. Native sync writes derived source statistics and appends recent git commits to the journal; an optional delegate controls its own effects.",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]SchemaField{
@@ -1279,7 +1279,7 @@ func handleCodeContext(args map[string]interface{}) (*ToolResult, error) {
 	return textResult(ctx, false), nil
 }
 
-// handleThothSync triggers Thoth memory and journal sync.
+// handleThothSync triggers Thoth's delegated or native statistics/journal sync.
 // ADR-016 Phase 2: prefers npm binary delegation, falls back to Go.
 func handleThothSync(args map[string]interface{}) (*ToolResult, error) {
 	projectPath, _ := args["path"].(string)
@@ -1298,13 +1298,13 @@ func handleThothSync(args map[string]interface{}) (*ToolResult, error) {
 		if err != nil {
 			return textResult(fmt.Sprintf("Thoth sync (npm) failed: %v", err), true), nil
 		}
-		return textResult(fmt.Sprintf("Thoth sync complete (via sirsi-thoth).\n- Memory updated: %s/.thoth/memory.yaml", projectPath), false), nil
+		return textResult("Thoth sync delegate completed (via sirsi-thoth). Its file changes were not verified.", false), nil
 	}
 
 	// Fall back to Go implementation
 	err := thoth.Sync(syncOpts)
 	if err != nil {
-		return textResult(fmt.Sprintf("Thoth memory sync failed: %v", err), true), nil
+		return textResult(fmt.Sprintf("Thoth native statistics sync failed: %v", err), true), nil
 	}
 
 	// Sync journal
@@ -1314,10 +1314,10 @@ func handleThothSync(args map[string]interface{}) (*ToolResult, error) {
 	})
 	if err != nil {
 		// Journal sync failure is non-fatal
-		return textResult(fmt.Sprintf("Memory synced. Journal sync failed: %v", err), false), nil
+		return textResult(fmt.Sprintf("Thoth native sync partially complete.\n- Derived statistics written: %s\n- Journal sync failed: %v\nThe journal may have been partially written; inspect it before retrying.", filepath.Join(projectPath, ".thoth", "stats.generated.yaml"), err), false), nil
 	}
 
-	return textResult(fmt.Sprintf("Thoth sync complete.\n- Memory updated: %s/.thoth/memory.yaml\n- Journal: %d commits processed", projectPath, commitCount), false), nil
+	return textResult(fmt.Sprintf("Thoth native sync complete.\n- Derived statistics written: %s\n- Authored memory was not modified by native sync.\n- Journal: %d commits processed", filepath.Join(projectPath, ".thoth", "stats.generated.yaml"), commitCount), false), nil
 }
 
 // handleDetectHardware returns the system hardware profile via Hapi.

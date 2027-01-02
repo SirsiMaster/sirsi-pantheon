@@ -1,0 +1,1 @@
+- Report native Thoth sync's derived statistics and journal outcomes accurately, without claiming authored memory changed or assuming a delegate's file effects.
