@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -291,9 +292,9 @@ func TestLegacyDuplicateKeysRefuseSweepAndImport(t *testing.T) {
 	}
 }
 
-func TestLegacySaveDoesNotWidenPermissions(t *testing.T) {
+func TestLegacySavePreservesExistingPermissions(t *testing.T) {
 	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
-	for _, tc := range []struct{ before, after os.FileMode }{{0600, 0600}, {0400, 0400}, {0644, 0600}} {
+	for _, tc := range []struct{ before, after os.FileMode }{{0600, 0600}, {0400, 0400}, {0644, 0644}, {0640, 0640}, {0664, 0664}} {
 		t.Run(fmt.Sprintf("%04o", tc.before), func(t *testing.T) {
 			root := t.TempDir()
 			if err := os.Chmod(root, 0755); err != nil {
@@ -304,6 +305,10 @@ func TestLegacySaveDoesNotWidenPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(path, tc.before); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(path)
+			if err != nil {
 				t.Fatal(err)
 			}
 			reg, err := LoadThreadRegistry(root)
@@ -320,7 +325,70 @@ func TestLegacySaveDoesNotWidenPermissions(t *testing.T) {
 			if info.Mode().Perm() != tc.after {
 				t.Fatalf("mode = %04o, want %04o", info.Mode().Perm(), tc.after)
 			}
+			oldStat := before.Sys().(*syscall.Stat_t)
+			newStat := info.Sys().(*syscall.Stat_t)
+			if oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid {
+				t.Fatalf("owner/group changed: %d:%d to %d:%d", oldStat.Uid, oldStat.Gid, newStat.Uid, newStat.Gid)
+			}
 		})
+	}
+}
+
+func TestLegacySavePreservesDifferentFileGroup(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	path := filepath.Join(root, "threads.json")
+	if err := os.WriteFile(path, []byte(`{"threads":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := before.Sys().(*syscall.Stat_t)
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected int = -1
+	for _, group := range groups {
+		if uint32(group) != initial.Gid && os.Chown(path, -1, group) == nil {
+			selected = group
+			break
+		}
+	}
+	if selected < 0 {
+		t.Skip("no permitted alternate group for disposable file")
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := LoadThreadRegistry(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveThreadRegistry(root, reg); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := info.Sys().(*syscall.Stat_t)
+	if actual.Uid != initial.Uid || int(actual.Gid) != selected || info.Mode().Perm() != 0640 {
+		t.Fatalf("mode or ownership changed: %04o %d:%d, want 0640 %d:%d", info.Mode().Perm(), actual.Uid, actual.Gid, initial.Uid, selected)
+	}
+}
+
+func TestLegacySaveNewFileIsPrivate(t *testing.T) {
+	t.Setenv("SIRSI_ROUTER_STORE_WAKE", "0")
+	root := t.TempDir()
+	if err := SaveThreadRegistry(root, &ThreadRegistry{Threads: map[string]*Thread{}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "threads.json"))
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("new file mode: %v, %v", info, err)
 	}
 }
 

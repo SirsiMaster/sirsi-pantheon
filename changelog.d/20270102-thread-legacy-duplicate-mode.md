@@ -1,1 +1,1 @@
-- Refuse duplicate legacy registry JSON keys before file sweeps or imports and keep replacement registry files private without widening existing permissions.
+- Refuse duplicate legacy registry JSON keys before file sweeps or imports; retain existing owner, group and ordinary permissions on replacement, and create new registry files privately.

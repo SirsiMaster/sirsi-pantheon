@@ -84,9 +84,10 @@ an unreadable or ambiguous legacy registry is reported as an import error
 rather than silently treated as an empty store. Exact duplicate JSON object
 keys anywhere in the file, including nested objects and escaped key spellings,
 are rejected before a file sweep or import. Correct such a file only after
-preserving and reconciling its original contents. A file-mode save creates a
-replacement with owner-only permission bits, restricted further by the
-original file's permission bits; an existing symlink or non-regular registry
-file is refused. This does not preserve the original file's ACL or metadata.
-An existing file readable by another user can become owner-only on the next
-save; inventory cross-user consumers before using the file-mode path.
+preserving and reconciling its original contents. A file-mode save preserves
+an existing regular file's owner, group and ordinary permission bits. If the
+replacement cannot retain that owner and group, the save refuses; new files
+use mode 0600. A symlink or non-regular registry file observed at the check is
+refused. ACLs, extended attributes and special mode bits are not preserved.
+The existing file-mode race remains: this check does not fence a concurrent
+writer or guarantee the target is unchanged before rename.

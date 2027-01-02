@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	cryptorand "crypto/rand"
@@ -926,15 +927,41 @@ func saveLegacyThreadRegistry(routerRoot string, reg *ThreadRegistry) error {
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	defer func() { _ = tmp.Close() }()
-	// Never broaden an existing file's permissions. New files are private;
-	// existing files keep at most their original owner read/write bits.
+	// Keep the existing POSIX identity and permission bits together: preserving
+	// group bits under a different group could otherwise grant new access.
+	// New files are private.
 	mode := os.FileMode(0o600)
 	info, err := os.Lstat(threadsPath(routerRoot))
 	if err == nil {
 		if !info.Mode().IsRegular() {
 			return errors.New("threads.json is not a regular file")
 		}
-		mode &= info.Mode().Perm()
+		mode = info.Mode().Perm()
+		oldStat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("threads.json ownership unavailable")
+		}
+		tmpInfo, statErr := tmp.Stat()
+		if statErr != nil {
+			return fmt.Errorf("stat temp threads.json: %w", statErr)
+		}
+		tmpStat, ok := tmpInfo.Sys().(*syscall.Stat_t)
+		if !ok {
+			return errors.New("temp threads.json ownership unavailable")
+		}
+		if tmpStat.Uid != oldStat.Uid || tmpStat.Gid != oldStat.Gid {
+			if err := tmp.Chown(int(oldStat.Uid), int(oldStat.Gid)); err != nil {
+				return fmt.Errorf("preserve threads.json ownership: %w", err)
+			}
+			updated, statErr := tmp.Stat()
+			if statErr != nil {
+				return fmt.Errorf("verify temp threads.json ownership: %w", statErr)
+			}
+			stat, ok := updated.Sys().(*syscall.Stat_t)
+			if !ok || stat.Uid != oldStat.Uid || stat.Gid != oldStat.Gid {
+				return errors.New("temp threads.json ownership mismatch")
+			}
+		}
 		current, readErr := os.ReadFile(threadsPath(routerRoot))
 		if readErr != nil {
 			return fmt.Errorf("read threads.json before save: %w", readErr)
