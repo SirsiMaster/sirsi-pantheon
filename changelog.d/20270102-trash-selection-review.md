@@ -1,0 +1,1 @@
+- Refuse cancelled Trash selection reviews and previews that do not match the selected entries.

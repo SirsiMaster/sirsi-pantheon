@@ -179,6 +179,77 @@ final class TrashReceiptTests: XCTestCase {
         XCTAssertEqual(frozen.manifest.entries.map(\.path), ["large-build-folder/only-selected-child"])
     }
 
+    @MainActor func testSelectionReviewRejectsUnselectedSiblingAndAcceptsChosenFolderContents() async throws {
+        let base = manifest()
+        let file = base.entries[0].identity
+        let chosen = TrashMember(path: "chosen", identity: base.root)
+        let sibling = TrashMember(path: "sibling", identity: file)
+        let page = TrashPage(schema: "pantheon.trash-browse.v3", status: "page", uid: base.uid, root: base.root,
+                             directory: ".", containers: [], entries: [chosen, sibling], blocked: [],
+                             work: TrashBrowseWork(native_calls: 2, bytes: 32, inspected: 2),
+                             generation: String(repeating: "a", count: 64), more: false, next: nil, errors: [])
+        let workflow = TrashWorkflow()
+        let pageRead = CommandExecution(stdout: try JSONEncoder().encode(page), exitCode: 0, childState: .exitConfirmed)
+        await workflow.loadInitial { pageRead }
+        workflow.setSelected(chosen, selected: true)
+        let wrong = TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [sibling])
+        let wrongRead = try preview(wrong)
+        await workflow.reviewSelection { _ in wrongRead }
+        XCTAssertEqual(workflow.phase, .error)
+        XCTAssertNil(workflow.preview); workflow.prepareApproval(); XCTAssertNil(workflow.approval)
+        var applies = 0
+        await workflow.apply { _ in applies += 1; return wrongRead }
+        XCTAssertEqual(applies, 0)
+
+        workflow.showPage(); workflow.setSelected(chosen, selected: true)
+        let child = TrashMember(path: "chosen/child", identity: file)
+        let correct = TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [chosen, child])
+        let correctRead = try preview(correct)
+        await workflow.reviewSelection { _ in correctRead }
+        XCTAssertEqual(workflow.phase, .ready)
+        XCTAssertEqual(workflow.preview, correct)
+        workflow.prepareApproval(); XCTAssertNotNil(workflow.approval)
+    }
+
+    @MainActor func testCancelledSelectionReadCannotCreateReviewOrApproval() async throws {
+        let base = manifest()
+        let page = TrashPage(schema: "pantheon.trash-browse.v3", status: "page", uid: base.uid, root: base.root,
+                             directory: ".", containers: [], entries: base.entries, blocked: [],
+                             work: TrashBrowseWork(native_calls: 1, bytes: 32, inspected: 1),
+                             generation: String(repeating: "a", count: 64), more: false, next: nil, errors: [])
+        let workflow = TrashWorkflow()
+        let pageRead = CommandExecution(stdout: try JSONEncoder().encode(page), exitCode: 0, childState: .exitConfirmed)
+        await workflow.loadInitial { pageRead }
+        workflow.setSelected(base.entries[0], selected: true)
+        let ready = try preview(base)
+        var held: CheckedContinuation<CommandExecution, Never>?
+        let task = Task { await workflow.reviewSelection { _ in await withCheckedContinuation { held = $0 } } }
+        for _ in 0..<100 where held == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        guard let held else { task.cancel(); XCTFail("Selection fixture did not start"); return }
+        task.cancel(); held.resume(returning: ready); await task.value
+        XCTAssertEqual(workflow.phase, .error)
+        XCTAssertNil(workflow.preview); workflow.prepareApproval(); XCTAssertNil(workflow.approval)
+    }
+
+    func testPreviewBindingPreservesStableRootButRejectsSubstitutionAndPrefixSiblings() {
+        let base = manifest()
+        let folder = TrashMember(path: "chosen", identity: base.root)
+        let child = TrashMember(path: "chosen/child", identity: base.entries[0].identity)
+        let request = TrashSelectionRequest(schema: "pantheon.trash-selection.v1", uid: base.uid,
+                                            root: base.root, containers: [], entries: [folder])
+        let changedTime = TrashIdentity(device: base.root.device, inode: base.root.inode, uid: base.root.uid,
+                                        mode: base.root.mode, size: base.root.size, mtime_ns: 99, ctime_ns: 99, type: base.root.type)
+        let good = TrashManifest(schema: base.schema, uid: base.uid, root: changedTime, containers: [], entries: [folder, child])
+        XCTAssertTrue(trashPreviewMatchesSelection(good, request), "Unrelated root timestamp changes remain allowed")
+        let otherRoot = TrashIdentity(device: base.root.device, inode: 999, uid: base.root.uid,
+                                      mode: base.root.mode, size: base.root.size, mtime_ns: 10, ctime_ns: 10, type: base.root.type)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: otherRoot, containers: [], entries: [folder, child]), request))
+        let sibling = TrashMember(path: "chosen-other", identity: base.entries[0].identity)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [folder, child, sibling]), request))
+        let replaced = TrashMember(path: folder.path, identity: otherRoot)
+        XCTAssertFalse(trashPreviewMatchesSelection(TrashManifest(schema: base.schema, uid: base.uid, root: base.root, containers: [], entries: [replaced, child]), request))
+    }
+
     @MainActor func testAllBlockedPageIsNotEmptyAndCanAdvanceWithoutApproval() async throws {
         let base = manifest()
         let stamp = String(repeating: "a", count: 64)

@@ -88,6 +88,23 @@ struct TrashSelectionRequest: Codable {
     let entries: [TrashMember]
 }
 
+// Selection is read-only, but its reply must still describe the roots the user
+// chose. Descendants are allowed only beneath an explicitly selected folder.
+func trashPreviewMatchesSelection(_ preview: TrashManifest, _ request: TrashSelectionRequest) -> Bool {
+    guard preview.validWireShape, preview.uid == request.uid, TrashDirectorySession.stable(preview.root, request.root),
+          preview.containers.count == request.containers.count,
+          zip(preview.containers, request.containers).allSatisfy({
+              $0.0.path == $0.1.path && TrashDirectorySession.stable($0.0.identity, $0.1.identity)
+          }), !request.entries.isEmpty else { return false }
+    let byPath = Dictionary(uniqueKeysWithValues: preview.entries.map { ($0.path, $0) })
+    guard request.entries.allSatisfy({ byPath[$0.path] == $0 }) else { return false }
+    return preview.entries.allSatisfy { item in
+        request.entries.contains { selected in
+            item.path == selected.path || (selected.identity.type == "directory" && item.path.hasPrefix(selected.path + "/"))
+        }
+    }
+}
+
 struct TrashBlockedMember: Codable, Equatable {
     let path: String
     let reason: String
@@ -577,17 +594,20 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
         guard let input = try? trashWireInput(request) else {
             message = "This selection exceeds the 64 KiB input budget. Select fewer entries or open a folder."; return
         }
-        await loadPreview { await capture(input) }
+        await loadPreview(expectedSelection: request) { await capture(input) }
     }
 
     // Always read-only. A failed refresh preserves the original operation and
     // capture, including a partial prefix or unknown child-exit debt.
-    func loadPreview(capture: () async -> CommandExecution) async {
+    func loadPreview(expectedSelection: TrashSelectionRequest? = nil, capture: () async -> CommandExecution) async {
         guard phase != .applying else { return }
         let token = UUID(); generation = token
         approval = nil; preview = nil; message = nil; browseFailure = nil; phase = .loading
         let read = TrashCommandRead(await capture(), preview: true)
         guard token == generation else { return }
+        guard !Task.isCancelled else {
+            phase = .error; message = "Selection review cancelled. No deletion was authorized."; return
+        }
         guard let report = read.report, let manifest = report.preview,
               ["ready", "empty"].contains(report.status) else {
             phase = .error; message = read.issue ?? "Trash could not be read. Nothing is confirmed empty."
@@ -595,6 +615,10 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
         }
         guard (try? trashWireInput(manifest)) != nil else {
             phase = .error; message = "The encoded review exceeds 64 KiB. Browse and choose fewer entries or folder descendants."
+            return
+        }
+        guard expectedSelection.map({ trashPreviewMatchesSelection(manifest, $0) }) ?? true else {
+            phase = .error; message = "The reviewed items do not match this selection. Choose items and review again."
             return
         }
         preview = manifest; phase = manifest.entries.isEmpty ? .empty : .ready
