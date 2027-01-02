@@ -196,6 +196,9 @@ type Thread struct {
 	// Quarantine records who parked this thread, when and why while Status is
 	// quarantined; cleared on release.
 	Quarantine *ThreadQuarantine `json:"quarantine,omitempty"`
+	// RetirementReceipt retains the observed continuation until an authorized
+	// recovery process can consume it. Its ID is stable across repeated reads.
+	RetirementReceipt *routerstore.ThreadRetirementReceipt `json:"retirement_receipt,omitempty"`
 }
 
 // IsInboxConsumer reports whether this thread can actually drain its agent's
@@ -267,6 +270,46 @@ func LoadThreadRegistryContext(ctx context.Context, routerRoot string) (*ThreadR
 // LoadThreadRegistryReadOnly never imports legacy records as a side effect of a read.
 func LoadThreadRegistryReadOnly(routerRoot string) (*ThreadRegistry, error) {
 	return loadThreadRegistryContext(context.Background(), routerRoot, false)
+}
+
+// RetiredThreadReceipt is a retained recovery record, not a claim that its
+// best-effort Stele publication succeeded.
+type RetiredThreadReceipt struct {
+	ThreadID string                              `json:"thread_id"`
+	AgentID  string                              `json:"agent_id"`
+	Host     string                              `json:"host"`
+	Receipt  routerstore.ThreadRetirementReceipt `json:"receipt"`
+}
+
+// GetRetiredThreadReceipt is a bounded recovery read when the thread ID is
+// known. A missing receipt is not proof that an in-flight write cannot arrive.
+func GetRetiredThreadReceipt(routerRoot, threadID string) (*RetiredThreadReceipt, error) {
+	reg, err := loadThreadRegistryOne(routerRoot, threadID)
+	if err != nil {
+		return nil, err
+	}
+	t := reg.Threads[threadID]
+	if t == nil || t.Status != ThreadStatusClosed || t.RetirementReceipt == nil {
+		return nil, fmt.Errorf("thread %q has no retained retirement receipt", threadID)
+	}
+	return &RetiredThreadReceipt{ThreadID: t.ThreadID, AgentID: t.AgentID, Host: t.Host, Receipt: *t.RetirementReceipt}, nil
+}
+
+// ListRetiredThreadReceipts discovers durable receipts even after a caller
+// exits before receiving the mutation response. Existing store read authority
+// and lane filtering remain in force; this does not change receipt state.
+func ListRetiredThreadReceipts(routerRoot string) ([]RetiredThreadReceipt, error) {
+	reg, err := LoadThreadRegistryReadOnly(routerRoot)
+	if err != nil {
+		return nil, err
+	}
+	var out []RetiredThreadReceipt
+	for _, thread := range reg.SortedThreads() {
+		if thread != nil && thread.Status == ThreadStatusClosed && thread.RetirementReceipt != nil {
+			out = append(out, RetiredThreadReceipt{ThreadID: thread.ThreadID, AgentID: thread.AgentID, Host: thread.Host, Receipt: *thread.RetirementReceipt})
+		}
+	}
+	return out, nil
 }
 
 // LoadLiveThreadRegistry is LoadThreadRegistry without the terminal (closed/reaped) history: the periodic
@@ -526,6 +569,43 @@ func saveSweptRows(routerRoot string, reg *ThreadRegistry, ids []string) error {
 	return SaveThreadRegistry(routerRoot, reg)
 }
 
+// saveSweptRowsEach reports each confirmed store mutation immediately. Store
+// writes are independent RPCs: a later error cannot roll an earlier row back.
+// File mode still uses its existing single atomic registry replacement.
+func saveSweptRowsEach(routerRoot string, reg *ThreadRegistry, ids []string, saved func(string)) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if !routercfg.StoreWake() {
+		if err := saveSweptRows(routerRoot, reg, ids); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			saved(id)
+		}
+		return nil
+	}
+	host, err := routerstore.ThreadOwnerHost()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		t := reg.Threads[id]
+		if t == nil || !ownsRecordHost(t.Host, host) {
+			continue
+		}
+		row := &ThreadRegistry{Threads: map[string]*Thread{id: t}, baseline: map[string]routerstore.ThreadRecord{}, createOnly: reg.createOnly}
+		if b, ok := reg.baseline[id]; ok {
+			row.baseline[id] = b
+		}
+		if err := SaveThreadRegistry(routerRoot, row); err != nil {
+			return err
+		}
+		saved(id)
+	}
+	return nil
+}
+
 func reapedIDs(rs []ReapedThread) []string {
 	ids := make([]string, len(rs))
 	for i, r := range rs {
@@ -591,7 +671,9 @@ func retryOnLostFence(pass func() ([]ReapedThread, error)) ([]ReapedThread, erro
 		err error
 	)
 	for i := 0; i < attempts; i++ {
-		out, err = pass()
+		var result []ReapedThread
+		result, err = pass()
+		out = append(out, result...)
 		if !errors.Is(err, ErrLostLifecycleFence) {
 			return out, err
 		}
@@ -722,7 +804,29 @@ func saveThreadRegistryStore(reg *ThreadRegistry, store routerstore.Store) error
 	// (not a lost CAS) still aborts immediately.
 	var lost error
 	for _, record := range dirty {
-		record.CreateOnly = reg.createOnly[record.ThreadID]
+		if reg.createOnly[record.ThreadID] {
+			record.CreateOnly = true
+		} else if old, exists := reg.baseline[record.ThreadID]; exists {
+			// Every existing-row writer must compare what it actually read.
+			// LastSeenAt orders heartbeats, but a later timestamp cannot prove
+			// this writer observed a concurrent same-owner change.
+			if old.Agent == "" || record.Agent != old.Agent {
+				return fmt.Errorf("thread %q owner changed during mutation", record.ThreadID)
+			}
+			record.Payload, err = mergeThreadPayload(old, record.Payload)
+			if err != nil {
+				return fmt.Errorf("thread %q merge observed payload: %w", record.ThreadID, err)
+			}
+			record.UpdateOnlyAgent = old.Agent
+			record.Expected = routerstore.SnapshotThread(old)
+			if t := reg.Threads[record.ThreadID]; t != nil && t.RetirementReceipt != nil {
+				record.RetireWithReceipt = true
+			}
+		} else {
+			// A row absent from the observed snapshot must not replace a
+			// concurrently registered thread, even with a later timestamp.
+			record.CreateOnly = true
+		}
 		applied, err := store.UpsertThreadCAS(record)
 		if err != nil {
 			return err
@@ -1850,16 +1954,15 @@ func reapDeadThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		t.LastError = fmt.Sprintf("reaped: PID %d %s per OS truth at %s", t.PID, state, now.Format(time.RFC3339))
 		reaped = append(reaped, ReapedThread{ThreadID: t.ThreadID, AgentID: t.AgentID, PID: t.PID, State: state})
 	}
-	if len(reaped) > 0 {
-		if err := saveSweptRows(routerRoot, reg, reapedIDs(reaped)); err != nil {
-			// Return nil, not reaped: the in-memory mutations were never persisted,
-			// so a caller checking len(reaped)>0 must not print a completion banner
-			// for a mutation that did not happen. Fail closed — no claim without
-			// persistence (sirsi-io #18 amendment).
-			return nil, err
-		}
+	byID := make(map[string]ReapedThread, len(reaped))
+	for _, row := range reaped {
+		byID[row.ThreadID] = row
 	}
-	return reaped, nil
+	var confirmed []ReapedThread
+	err = saveSweptRowsEach(routerRoot, reg, reapedIDs(reaped), func(id string) {
+		confirmed = append(confirmed, byID[id])
+	})
+	return confirmed, err
 }
 
 // isLiveWatcher reports whether t is a live process currently holding its
@@ -1957,7 +2060,7 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 	}
 	var (
 		retired []ReapedThread
-		salvage []pendingSalvage
+		salvage = map[string]pendingSalvage{}
 	)
 	for _, t := range reg.Threads {
 		if t == nil || t.Status.IsTerminal() || t.Status == ThreadStatusQuarantined || (agent != "" && t.AgentID != agent) || !threadReapMachineMatches(t.MachineID, thisMachine, shared) {
@@ -1967,8 +2070,28 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 		if !ok || anchor.ThreadID == t.ThreadID || isLiveWatcher(t) {
 			continue // no live anchor, this IS the anchor, or itself still live
 		}
-		if data, ok := straySalvage(t, anchor.ThreadID); ok {
-			salvage = append(salvage, pendingSalvage{repo: t.Repo, data: data})
+		data, hasSalvage := straySalvage(t, anchor.ThreadID)
+		if hasSalvage || t.Status == ThreadStatusSuspended {
+			if !hasSalvage {
+				data = map[string]string{"thread_id": t.ThreadID}
+			}
+			before := reg.baseline[t.ThreadID].Payload
+			if before == nil {
+				var err error
+				before, err = json.Marshal(t)
+				if err != nil {
+					return nil, err
+				}
+			}
+			receipt := &routerstore.ThreadRetirementReceipt{ID: NewThreadID(), Before: append([]byte(nil), before...), Repo: t.Repo, Data: data}
+			if observed, ok := reg.baseline[t.ThreadID]; ok {
+				receipt.Observed = routerstore.SnapshotThread(observed)
+			}
+			t.RetirementReceipt = receipt
+			data["retirement_receipt_id"] = receipt.ID
+			if hasSalvage {
+				salvage[t.ThreadID] = pendingSalvage{repo: t.Repo, data: data}
+			}
 		}
 		t.Status = ThreadStatusClosed
 		t.LastSeenAt = now
@@ -1976,27 +2099,18 @@ func reapStrayThreadsOnce(routerRoot, agent string) ([]ReapedThread, error) {
 			anchor.ThreadID, now.Format(time.RFC3339))
 		retired = append(retired, ReapedThread{ThreadID: t.ThreadID, AgentID: t.AgentID, PID: t.PID, State: PIDStateOfThread(t)})
 	}
-	if len(retired) > 0 {
-		if err := saveSweptRows(routerRoot, reg, reapedIDs(retired)); err != nil {
-			// Return nil, not retired: in-memory mutations were never persisted;
-			// a caller must not announce a completed sweep that did not persist
-			// (sirsi-io #18 amendment — same invariant as ReapDeadThreads).
-			//
-			// Nothing is inscribed on this path, which is what makes the pass
-			// SAFE TO RETRY. Inscribing inside the loop (the prior shape) wrote a
-			// salvage entry for every stray and only THEN discovered the save had
-			// lost its fence — so a retry re-inscribed every unpersisted stray, and
-			// even without a retry the ledger recorded a reap that never happened.
-			// The retry did not introduce that; it multiplied it.
-			return nil, err
-		}
-		// Persisted. Now the ledger can claim these were retired, because they were.
-		inscribe := getInscribeSalvageFn()
-		for _, s := range salvage {
-			inscribe(s.repo, s.data)
-		}
+	byID := make(map[string]ReapedThread, len(retired))
+	for _, row := range retired {
+		byID[row.ThreadID] = row
 	}
-	return retired, nil
+	var confirmed []ReapedThread
+	err = saveSweptRowsEach(routerRoot, reg, reapedIDs(retired), func(id string) {
+		confirmed = append(confirmed, byID[id])
+		if s, ok := salvage[id]; ok {
+			getInscribeSalvageFn()(s.repo, s.data)
+		}
+	})
+	return confirmed, err
 }
 
 // boilerplateResumePrompts are the auto-generated continuation strings that carry
@@ -2129,7 +2243,7 @@ func (r *ThreadRegistry) PruneClosed(now time.Time, maxAge time.Duration) int {
 			delete(r.Threads, id)
 			continue
 		}
-		if t.Status.IsTerminal() && now.Sub(t.LastSeenAt) > maxAge {
+		if t.Status.IsTerminal() && t.RetirementReceipt == nil && now.Sub(t.LastSeenAt) > maxAge {
 			delete(r.Threads, id)
 			removed++
 		}

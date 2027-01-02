@@ -100,8 +100,10 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 	var changes []QuarantineChange
 	var orphans []*Thread // rows to write through the service exception, parallel to orphanRow
 	var orphanRow []int
+	var orphanBaselines []routerstore.ThreadRecord
+	var confirmed []QuarantineChange
 	err = retryOnLostFenceErr(func() error {
-		changes, orphans, orphanRow = nil, nil, nil
+		changes, orphans, orphanRow, orphanBaselines = nil, nil, nil, nil
 		// Only live rows can be parked, and "newest active" ignores terminal ones, so read the live set.
 		reg, err := loadSweepRegistry(routerRoot, "")
 		if err != nil {
@@ -160,6 +162,7 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 				dirtyIDs = append(dirtyIDs, t.ThreadID)
 				if row.Orphan {
 					orphans, orphanRow = append(orphans, t), append(orphanRow, len(changes))
+					orphanBaselines = append(orphanBaselines, reg.baseline[t.ThreadID])
 				}
 			}
 			changes = append(changes, row)
@@ -167,15 +170,33 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 		if len(dirtyIDs) == 0 {
 			return nil
 		}
-		return saveSweptRows(routerRoot, reg, dirtyIDs)
+		byID := make(map[string]QuarantineChange, len(changes))
+		for _, row := range changes {
+			byID[row.ThreadID] = row
+		}
+		return saveSweptRowsEach(routerRoot, reg, dirtyIDs, func(id string) {
+			confirmed = append(confirmed, byID[id])
+		})
 	})
 	if err != nil {
-		return nil, err
+		return confirmed, err
+	}
+	// A retry sees earlier confirmed rows as already quarantined and therefore
+	// does not include them in its new pass. Keep those outcomes in the report.
+	seen := make(map[string]bool, len(changes))
+	for _, row := range changes {
+		seen[row.ThreadID] = true
+	}
+	for _, row := range confirmed {
+		if !seen[row.ThreadID] {
+			changes = append(changes, row)
+			seen[row.ThreadID] = true
+		}
 	}
 	// Orphan rows are written one by one so a service refusal of one is reported
 	// on its row instead of aborting the rest (the registry save skips foreign hosts).
 	for i, t := range orphans {
-		if werr := saveOrphanThread(t); werr != nil {
+		if werr := saveOrphanThread(t, orphanBaselines[i]); werr != nil {
 			changes[orphanRow[i]].Action = QuarantineActionRefused
 			changes[orphanRow[i]].Detail = werr.Error()
 		}
@@ -186,7 +207,7 @@ func QuarantineThreadsOpts(routerRoot, threadID string, staleAfter time.Duration
 // saveOrphanThread writes one cloud-host record through UpsertThreadCAS. In the
 // legacy file mode there is no host authority, and SaveThreadRegistry already
 // wrote it, so this is a no-op there.
-func saveOrphanThread(t *Thread) error {
+func saveOrphanThread(t *Thread, baseline routerstore.ThreadRecord) error {
 	if !routercfg.StoreWake() {
 		return nil
 	}
@@ -199,6 +220,15 @@ func saveOrphanThread(t *Thread) error {
 		return err
 	}
 	defer store.Close()
+	if baseline.ThreadID != t.ThreadID || baseline.Agent == "" || baseline.Agent != recs[0].Agent {
+		return fmt.Errorf("thread %q missing or changed observed owner: %w", t.ThreadID, ErrLostLifecycleFence)
+	}
+	recs[0].Payload, err = mergeThreadPayload(baseline, recs[0].Payload)
+	if err != nil {
+		return fmt.Errorf("thread %q merge observed payload: %w", t.ThreadID, err)
+	}
+	recs[0].UpdateOnlyAgent = baseline.Agent
+	recs[0].Expected = routerstore.SnapshotThread(baseline)
 	applied, err := store.UpsertThreadCAS(recs[0])
 	if err != nil {
 		return err
@@ -255,7 +285,7 @@ func UnquarantineThread(routerRoot, threadID string) (*Thread, error) {
 		announce = releaseQuarantine(t, "released by operator")
 		out = t
 		if foreignCloud {
-			return saveOrphanThread(t) // cloud host: the service's owner-ra exception, or a refusal
+			return saveOrphanThread(t, reg.baseline[threadID]) // cloud host: the service's owner-ra exception, or a refusal
 		}
 		return getSaveThreadRegistryFn()(routerRoot, reg)
 	})

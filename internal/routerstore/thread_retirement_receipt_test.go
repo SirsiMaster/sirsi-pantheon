@@ -1,0 +1,377 @@
+package routerstore
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// The fixture backend is SQLite by default and an explicitly disposable PG
+// instance when the existing SIRSI_TEST_PG_DSN harness is supplied.
+func TestRetirementReceiptAtomicReplayRestartAndPrune(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	original := ThreadRecord{ThreadID: "receipt-fixture", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"receipt-fixture","agent_id":"cloud-a","current_item":"keep","future":{"x":1}}`)}
+	if ok, err := f.backend.UpsertThreadCAS(original); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	next := original
+	next.Status = "closed"
+	next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	receipt := ThreadRetirementReceipt{ID: "operation-fixture", Before: append([]byte(nil), original.Payload...), Observed: SnapshotThread(original), Data: map[string]string{"thread_id": original.ThreadID, "current_item": "keep"}}
+	next.Payload, _ = json.Marshal(map[string]any{"thread_id": original.ThreadID, "agent_id": original.Agent, "status": "closed", "retirement_receipt": receipt})
+	next.UpdateOnlyAgent = original.Agent
+	next.Expected = SnapshotThread(original)
+	next.RetireWithReceipt = true
+	client := f.client("cloud-a")
+	defer client.Close()
+	if ok, err := client.UpsertThreadCAS(next); err != nil || !ok {
+		t.Fatalf("retire: %v %v", ok, err)
+	}
+	if ok, err := client.UpsertThreadCAS(next); err != nil || !ok {
+		t.Fatalf("identical replay: %v %v", ok, err)
+	}
+	conflict := next
+	var doc map[string]any
+	_ = json.Unmarshal(next.Payload, &doc)
+	doc["extra"] = "different"
+	conflict.Payload, _ = json.Marshal(doc)
+	if ok, err := client.UpsertThreadCAS(conflict); err != nil || ok {
+		t.Fatalf("different replay: %v %v", ok, err)
+	}
+	if ok, err := client.DeleteThreadCAS(next.ThreadID, next.Status, next.LastSeenAt, next.Host); err != nil || ok {
+		t.Fatalf("scoped prune must retain receipt: %v %v", ok, err)
+	}
+	if ok, err := f.backend.DeleteThreadCAS(next.ThreadID, next.Status, next.LastSeenAt, next.Host); err != nil || ok {
+		t.Fatalf("unscoped prune must retain receipt: %v %v", ok, err)
+	}
+	var reopened *SQLiteStore
+	var err error
+	if dsn := pgTestDSN(); dsn != "" {
+		reopened, err = OpenPostgres(dsn)
+	} else {
+		reopened, err = OpenPath(f.backend.path)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.GetThreadRecord(original.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Receipt ThreadRetirementReceipt `json:"retirement_receipt"`
+	}
+	if err = json.Unmarshal(got.Payload, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Receipt.ID != receipt.ID || !bytes.Equal(stored.Receipt.Before, original.Payload) {
+		t.Fatalf("restart lost original receipt: %+v", stored)
+	}
+}
+
+func TestRetirementReceiptOldServiceFailsClosed(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	original := ThreadRecord{ThreadID: "old-service", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"old-service"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(original); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	// This synthetic v4-only service parses the real request but deliberately
+	// has no v1 retirement receipt support. It never touches the backend.
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/call/UpsertThreadCAS" {
+			http.Error(w, "unexpected method", http.StatusNotFound)
+			return
+		}
+		var request wireRequest
+		var parts []json.RawMessage
+		var marker string
+		if json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Args) != 1 || json.Unmarshal(request.Args[0], &parts) != nil || len(parts) != 2 || json.Unmarshal(parts[0], &marker) != nil || marker != "thread-owned-update.v4" {
+			http.Error(w, "unsupported restricted thread version", http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "unexpected old-protocol mutation", http.StatusInternalServerError)
+	}))
+	defer old.Close()
+	next := original
+	next.Status = "closed"
+	next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	next.UpdateOnlyAgent = original.Agent
+	next.Expected = SnapshotThread(original)
+	next.RetireWithReceipt = true
+	next.Payload, _ = json.Marshal(map[string]any{"retirement_receipt": ThreadRetirementReceipt{ID: "op", Before: original.Payload, Data: map[string]string{"thread_id": original.ThreadID}}})
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arg, _ := json.Marshal([]any{"thread-retirement-receipt.v1", compact})
+	body, _ := json.Marshal(wireRequest{Args: []json.RawMessage{arg}})
+	resp, err := http.Post(old.URL+"/v1/call/UpsertThreadCAS", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("old service status %d", resp.StatusCode)
+	}
+	got, err := f.backend.GetThreadRecord(original.ThreadID)
+	if err != nil || got.Status != "active" || !bytes.Equal(got.Payload, original.Payload) {
+		t.Fatalf("old service changed row: %+v %v", got, err)
+	}
+}
+
+// The helper exits abruptly without Go cleanup, either inside an uncommitted
+// transaction or immediately after the production retirement call commits.
+func TestRetirementReceiptCrashHelper(t *testing.T) {
+	mode := os.Getenv("FENCE_RECEIPT_CRASH_MODE")
+	if mode == "" {
+		t.Skip("subprocess helper")
+	}
+	var s *SQLiteStore
+	var err error
+	if dsn := os.Getenv("FENCE_RECEIPT_CRASH_PG"); dsn != "" {
+		s, err = OpenPostgres(dsn)
+	} else {
+		s, err = OpenPath(os.Getenv("FENCE_RECEIPT_CRASH_DB"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.GetThreadRecord("crash-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "before" {
+		tx, err := s.beginImmediate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(`UPDATE threads SET status='closed',payload=? WHERE thread_id=?`, []byte(`{"uncommitted":true}`), old.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(42)
+	}
+	receipt := ThreadRetirementReceipt{ID: "crash-operation", Before: old.Payload, Observed: SnapshotThread(old), Data: map[string]string{"thread_id": old.ThreadID}}
+	next := old
+	next.Status = "closed"
+	next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	next.UpdateOnlyAgent = old.Agent
+	next.Expected = SnapshotThread(old)
+	next.RetireWithReceipt = true
+	next.Payload, _ = json.Marshal(map[string]any{"thread_id": old.ThreadID, "retirement_receipt": receipt})
+	if ok, err := s.UpsertThreadCAS(next); err != nil || !ok {
+		t.Fatalf("retire: %v %v", ok, err)
+	}
+	os.Exit(42)
+}
+
+func TestRetirementReceiptSurvivesProcessCrash(t *testing.T) {
+	for _, mode := range []string{"before", "after"} {
+		t.Run(mode, func(t *testing.T) {
+			s := openBackendStore(t, filepath.Join(t.TempDir(), "crash.db"))
+			defer s.Close()
+			old := ThreadRecord{ThreadID: "crash-fixture", Agent: "fixture", Host: "fixture-host", Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"crash-fixture","item":"original"}`)}
+			if ok, err := s.UpsertThreadCAS(old); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRetirementReceiptCrashHelper$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "FENCE_RECEIPT_CRASH_MODE="+mode, "FENCE_RECEIPT_CRASH_DB="+s.path, "FENCE_RECEIPT_CRASH_PG="+pgTestDSN())
+			out, err := cmd.CombinedOutput()
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 42 {
+				t.Fatalf("helper did not crash at boundary: %v %s", err, out)
+			}
+			got, err := s.GetThreadRecord(old.ThreadID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "before" {
+				if got.Status != "active" || !bytes.Equal(got.Payload, old.Payload) {
+					t.Fatalf("uncommitted retirement survived: %+v", got)
+				}
+				return
+			}
+			var payload struct {
+				Receipt ThreadRetirementReceipt `json:"retirement_receipt"`
+			}
+			if err = json.Unmarshal(got.Payload, &payload); err != nil || got.Status != "closed" || payload.Receipt.ID != "crash-operation" || !bytes.Equal(payload.Receipt.Before, old.Payload) {
+				t.Fatalf("committed receipt missing after crash: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRetirementReceiptRejectsWrongOriginalAndOldDecoder(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	original := ThreadRecord{ThreadID: "receipt-invalid", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"receipt-invalid","agent_id":"cloud-a"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(original); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	next := original
+	next.Status = "closed"
+	next.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	next.UpdateOnlyAgent = original.Agent
+	next.Expected = SnapshotThread(original)
+	next.RetireWithReceipt = true
+	next.Payload, _ = json.Marshal(map[string]any{"retirement_receipt": ThreadRetirementReceipt{ID: "invalid", Before: []byte(`{}`), Data: map[string]string{"thread_id": original.ThreadID}}})
+	client := f.client("cloud-a")
+	defer client.Close()
+	if ok, err := client.UpsertThreadCAS(next); err == nil || ok {
+		t.Fatalf("mismatched original accepted: %v %v", ok, err)
+	}
+	got, err := f.backend.GetThreadRecord(original.ThreadID)
+	if err != nil || got.Status != "active" || !bytes.Equal(got.Payload, original.Payload) {
+		t.Fatalf("invalid retirement changed row: %+v %v", got, err)
+	}
+	compact, err := compactOwnedThread(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal([]any{"thread-retirement-receipt.v1", compact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy ThreadRecord
+	if err := json.Unmarshal(wire, &legacy); err == nil {
+		t.Fatal("old object decoder accepted receipt protocol")
+	}
+	var parts []json.RawMessage
+	if err := json.Unmarshal(wire, &parts); err != nil {
+		t.Fatal(err)
+	}
+	var marker string
+	_ = json.Unmarshal(parts[0], &marker)
+	if marker == "thread-owned-update.v4" || marker == "thread-owned-update.v3" {
+		t.Fatal("old versioned decoder would accept marker")
+	}
+}
+
+func TestRetirementReceiptCannotBeForgedByLegacyWrites(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	old := ThreadRecord{ThreadID: "forgery", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"forgery"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	forged := old
+	forged.Status = "closed"
+	forged.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	forged.Payload, _ = json.Marshal(map[string]any{"thread_id": old.ThreadID, "retirement_receipt": ThreadRetirementReceipt{ID: "fake", Before: old.Payload, Observed: SnapshotThread(old), Data: map[string]string{"thread_id": old.ThreadID}}})
+	for _, attempt := range []struct {
+		name string
+		call func() error
+	}{
+		{"single", func() error { _, err := f.backend.UpsertThreadCAS(forged); return err }},
+		{"scoped-single", func() error { _, err := f.backend.UpsertThreadCASScoped(forged, []string{"cloud-a"}); return err }},
+		{"bulk", func() error { return f.backend.UpsertThreads([]ThreadRecord{forged}) }},
+		{"scoped-bulk", func() error { return f.backend.UpsertThreadsScoped([]ThreadRecord{forged}, []string{"cloud-a"}) }},
+		{"resume", func() error { return f.backend.ResumeThreadCAS(forged, old.LastSeenAt) }},
+		{"scoped-resume", func() error { return f.backend.ResumeThreadCASScoped(forged, old.LastSeenAt, []string{"cloud-a"}) }},
+	} {
+		t.Run(attempt.name, func(t *testing.T) {
+			if err := attempt.call(); err == nil {
+				t.Fatal("legacy method accepted reserved receipt")
+			}
+		})
+	}
+	got, err := f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || got.Status != "active" || !bytes.Equal(got.Payload, old.Payload) {
+		t.Fatalf("legacy method changed row: %+v %v", got, err)
+	}
+}
+
+func TestRetirementAcknowledgmentFencesReplayAndOtherFields(t *testing.T) {
+	f := newScopedFixture(t, []string{"cloud-a"})
+	old := ThreadRecord{ThreadID: "ack-thread", Agent: "cloud-a", Host: f.host, Status: "active", LastSeenAt: "2026-12-01T00:00:00.000000000Z", Payload: []byte(`{"thread_id":"ack-thread","note":"original"}`)}
+	if ok, err := f.backend.UpsertThreadCAS(old); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	receipt := ThreadRetirementReceipt{ID: "ack-op", Before: old.Payload, Observed: SnapshotThread(old), Data: map[string]string{"thread_id": old.ThreadID}}
+	closed := old
+	closed.Status = "closed"
+	closed.LastSeenAt = "2026-12-01T00:00:01.000000000Z"
+	closed.UpdateOnlyAgent = old.Agent
+	closed.Expected = SnapshotThread(old)
+	closed.RetireWithReceipt = true
+	closed.Payload, _ = json.Marshal(map[string]any{"thread_id": old.ThreadID, "note": "original", "retirement_receipt": receipt})
+	client := f.client("cloud-a")
+	defer client.Close()
+	if ok, err := client.UpsertThreadCAS(closed); err != nil || !ok {
+		t.Fatalf("retire: %v %v", ok, err)
+	}
+	stored, err := client.GetThreadRecord(old.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outer map[string]json.RawMessage
+	var inner map[string]json.RawMessage
+	_ = json.Unmarshal(stored.Payload, &outer)
+	_ = json.Unmarshal(outer["retirement_receipt"], &inner)
+	snapshot := SnapshotThread(stored)
+	inner["acknowledged"], _ = json.Marshal(ThreadReceiptAcknowledgment{ReceiptID: receipt.ID, PriorPayloadSHA256: snapshot.PayloadSHA256})
+	outer["retirement_receipt"], _ = json.Marshal(inner)
+	ack := stored
+	ack.Payload, _ = json.Marshal(outer)
+	ack.UpdateOnlyAgent = stored.Agent
+	ack.Expected = snapshot
+	ack.AcknowledgeReceipt = true
+	forged := ack
+	var changed map[string]json.RawMessage
+	_ = json.Unmarshal(ack.Payload, &changed)
+	changed["note"] = json.RawMessage(`"altered"`)
+	forged.Payload, _ = json.Marshal(changed)
+	if ok, err := client.UpsertThreadCAS(forged); err == nil || ok {
+		t.Fatalf("ack changed unrelated field: %v %v", ok, err)
+	}
+	escaped := ack
+	escaped.Payload = bytes.Replace(ack.Payload, []byte(`"retirement_receipt":`), []byte(`"\u0072etirement_receipt":`), 1)
+	if bytes.Equal(escaped.Payload, ack.Payload) {
+		t.Fatal("fixture did not escape receipt key")
+	}
+	if ok, err := client.UpsertThreadCAS(escaped); err == nil || ok {
+		t.Fatalf("ack bypassed prune guard encoding: %v %v", ok, err)
+	}
+	if ok, err := client.UpsertThreadCAS(ack); err != nil || !ok {
+		t.Fatalf("ack: %v %v", ok, err)
+	}
+	if ok, err := client.UpsertThreadCAS(ack); err != nil || !ok {
+		t.Fatalf("identical ack replay: %v %v", ok, err)
+	}
+	badReplay := ack
+	badReplay.Expected = &ThreadSnapshot{Status: snapshot.Status, LastSeenAt: snapshot.LastSeenAt, Host: snapshot.Host, PayloadSHA256: make([]byte, 32)}
+	if ok, err := client.UpsertThreadCAS(badReplay); err != nil || ok {
+		t.Fatalf("mismatched replay accepted: %v %v", ok, err)
+	}
+	got, err := f.backend.GetThreadRecord(old.ThreadID)
+	if err != nil || !bytes.Equal(got.Payload, ack.Payload) {
+		t.Fatalf("ack payload changed: %+v %v", got, err)
+	}
+}
+
+func TestRetirementAcknowledgmentOldDecoderRefuses(t *testing.T) {
+	r := ThreadRecord{ThreadID: "ack", Agent: "lane", Status: "closed", Host: "host", LastSeenAt: "2026-12-01T00:00:00Z", Payload: []byte(`{}`), UpdateOnlyAgent: "lane", Expected: SnapshotThread(ThreadRecord{Status: "closed", Payload: []byte(`{}`)}), AcknowledgeReceipt: true}
+	compact, err := compactOwnedThread(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal([]any{"thread-retirement-ack.v1", compact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old ThreadRecord
+	if err = json.Unmarshal(wire, &old); err == nil {
+		t.Fatal("old object decoder accepted acknowledgment")
+	}
+	var decoded ThreadRecord
+	if err = decodeThreadCASArgument(wire, &decoded); err != nil || !decoded.AcknowledgeReceipt || decoded.RetireWithReceipt {
+		t.Fatalf("new decoder: %+v %v", decoded, err)
+	}
+	r.RetireWithReceipt = true
+	if _, err = compactOwnedThread(r); err == nil {
+		t.Fatal("conflicting retirement and acknowledgment accepted")
+	}
+}

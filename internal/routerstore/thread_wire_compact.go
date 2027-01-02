@@ -107,7 +107,7 @@ type ownedThreadWireV4 struct {
 }
 
 func compactOwnedThread(r ThreadRecord) (ownedThreadWireV4, error) {
-	if r.CreateOnly || r.Agent == "" || r.Agent != r.UpdateOnlyAgent || r.Expected == nil || len(r.Expected.PayloadSHA256) != 32 {
+	if r.CreateOnly || (r.RetireWithReceipt && r.AcknowledgeReceipt) || r.Agent == "" || r.Agent != r.UpdateOnlyAgent || r.Expected == nil || len(r.Expected.PayloadSHA256) != 32 {
 		return ownedThreadWireV4{}, fmt.Errorf("%w: invalid compact thread update", ErrInvalidInput)
 	}
 	if r.Payload == nil {

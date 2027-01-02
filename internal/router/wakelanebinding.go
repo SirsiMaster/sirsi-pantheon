@@ -197,25 +197,41 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 	if r.Agent != s.agent {
 		return false, fmt.Errorf("injected wake thread owner changed")
 	}
+	merged, err := mergeThreadPayload(s.baseline, r.Payload)
+	if err != nil {
+		return false, err
+	}
+	r.Payload = merged
+	r.UpdateOnlyAgent = s.agent
+	r.Expected = routerstore.SnapshotThread(s.baseline)
+	return s.Store.UpsertThreadCAS(r)
+}
+
+// mergeThreadPayload preserves fields this binary cannot interpret while
+// applying known changes; replacing an unknown nested value fails closed.
+func mergeThreadPayload(baseline routerstore.ThreadRecord, payload []byte) ([]byte, error) {
 	// Preserve fields introduced by another writer that this binary does not
 	// understand. Apply only the changes represented by our Thread mutation.
 	var original, before, after map[string]json.RawMessage
 	var thread Thread
-	if err := json.Unmarshal(s.baseline.Payload, &original); err != nil {
-		return false, err
+	if err := json.Unmarshal(baseline.Payload, &original); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(s.baseline.Payload, &thread); err != nil {
-		return false, err
+	if err := json.Unmarshal(baseline.Payload, &thread); err != nil {
+		return nil, err
 	}
 	canonical, err := json.Marshal(&thread)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := json.Unmarshal(canonical, &before); err != nil {
-		return false, err
+		return nil, err
 	}
-	if err := json.Unmarshal(r.Payload, &after); err != nil {
-		return false, err
+	if err := json.Unmarshal(payload, &after); err != nil {
+		return nil, err
+	}
+	if original == nil || before == nil || after == nil {
+		return nil, fmt.Errorf("thread payload must be a JSON object")
 	}
 	for key, old := range before {
 		value, exists := after[key]
@@ -226,10 +242,10 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 			if raw, present := original[key]; present {
 				equal, err := sameJSONValue(raw, old)
 				if err != nil {
-					return false, err
+					return nil, err
 				}
 				if !equal {
-					return false, fmt.Errorf("injected wake field %q contains unrecognized data; refusing replacement", key)
+					return nil, fmt.Errorf("thread field %q contains unrecognized data; refusing replacement", key)
 				}
 			}
 			if !exists {
@@ -244,13 +260,7 @@ func (s ownedWakeStore) UpsertThreadCAS(r routerstore.ThreadRecord) (bool, error
 			original[key] = value
 		}
 	}
-	r.Payload, err = json.Marshal(original)
-	if err != nil {
-		return false, err
-	}
-	r.UpdateOnlyAgent = s.agent
-	r.Expected = routerstore.SnapshotThread(s.baseline)
-	return s.Store.UpsertThreadCAS(r)
+	return json.Marshal(original)
 }
 
 func sameJSONValue(a, b []byte) (bool, error) {

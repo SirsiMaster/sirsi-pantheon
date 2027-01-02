@@ -698,16 +698,23 @@ func (rs *RemoteStore) callCtx(ctx context.Context, method string, args []any, o
 		}
 	}
 	if method == "UpsertThreadCAS" && len(args) == 1 {
-		if record, ok := args[0].(ThreadRecord); ok && (record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil) {
+		if record, ok := args[0].(ThreadRecord); ok && (record.CreateOnly || record.UpdateOnlyAgent != "" || record.Expected != nil || record.RetireWithReceipt || record.AcknowledgeReceipt) {
 			// An old server cannot decode this array as a ThreadRecord, so it
 			// refuses before writing instead of ignoring a new restriction.
 			version := "thread-insert-only.v1"
-			if record.UpdateOnlyAgent != "" || record.Expected != nil {
+			if record.UpdateOnlyAgent != "" || record.Expected != nil || record.RetireWithReceipt || record.AcknowledgeReceipt {
 				compact, err := compactOwnedThread(record)
 				if err != nil {
 					return err
 				}
-				args = []any{[]any{"thread-owned-update.v4", compact}}
+				if record.AcknowledgeReceipt {
+					version = "thread-retirement-ack.v1"
+				} else if record.RetireWithReceipt {
+					version = "thread-retirement-receipt.v1"
+				} else {
+					version = "thread-owned-update.v4"
+				}
+				args = []any{[]any{version, compact}}
 			} else {
 				args = []any{[]any{version, record}}
 			}

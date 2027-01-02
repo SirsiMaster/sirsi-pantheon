@@ -198,3 +198,27 @@ Before deploying a G2 writer to canonical storage, Ra/SSA must establish the
 compatible G1 server/direct-writer and rollback floor, including in-flight and
 rejoining writers. A new app or a successful disposable-store test does not
 prove that deployment condition. Do not prune live sessions to qualify this fix.
+
+## Source candidate: current thread snapshot writers
+
+Current registry-based writers must compare the exact row they observed before
+replacing an existing row and use insert-only for a row absent from that read.
+The comparison includes owner, status, timestamp, host and a payload digest.
+The caller reports a lost fence and only a mutation explicitly designed to
+reload and re-derive its intent may retry. A later heartbeat timestamp is not
+proof that the writer observed an intervening update. Payload fields unknown to
+the writer are retained; an attempted replacement of a known nested object that
+contains unknown data is refused. Cloud-orphan quarantine/release uses the same
+observed-row fence and the existing server-side owner-Ra exception.
+
+This does not prevent an older client from issuing its legacy unversioned
+whole-row write after a fenced write. The new client also deliberately fails
+closed against a server that does not understand the versioned restriction;
+there is no silent fallback. Legacy file-backed registry saves, unversioned
+bulk/RPC writers, `ResumeThreadCAS` and `DeleteThreadCAS` retain their existing
+separate contracts and are not made full-row comparisons by this change. A
+store row whose envelope owner disagrees with its payload/intent, or has no
+usable owner, is refused for review. Compatibility of any claimed ownership
+transfer requires its own explicit authority and test, not a blind row rewrite.
+A coordinated rollout must account for the older writer population and the
+service version before claiming mixed-version overwrite protection.
