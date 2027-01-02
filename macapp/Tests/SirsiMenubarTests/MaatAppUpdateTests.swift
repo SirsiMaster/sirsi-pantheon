@@ -432,7 +432,7 @@ import XCTest
         let model = MaatAppUpdateModel(memory: memory, recovery: MaatPreparedPreflightRecovery(), maintenance: maintenanceFixture(), capture: { _, authorize in
             fixture.override = { args in args == MaatDiagnosticRecordModel.inspectArguments ? await held.read() : nil }
             let inspection = Task { await memory.inspectForManagedAction() }
-            await fulfillment(of: [entered], timeout: 2)
+            await self.fulfillment(of: [entered], timeout: 2)
             XCTAssertTrue(memory.busy)
             XCTAssertFalse(authorize())
             checked += 1
