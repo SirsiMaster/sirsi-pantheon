@@ -86,11 +86,104 @@ final class TrashReceiptTests: XCTestCase {
         let failed = try capture(TrashReport(schema: "pantheon.trash-report.v1", status: "failed", preview: nil,
                                            attempted: 1, deleted: [], logical_bytes: 0, errors: ["owned unlink refused"]), exit: 1)
         for result in [failed, CommandExecution(stdout: failed.stdoutData, exitCode: 1, timedOut: true, childState: .exitUnknown)] {
-            let workflow = TrashWorkflow(); await workflow.loadPreview { ready }; workflow.prepareApproval()
+            let workflow = TrashWorkflow(applyFence: TrashApplyFence()); await workflow.loadPreview { ready }; workflow.prepareApproval()
             await workflow.apply { _ in result }
             XCTAssertFalse(workflow.confirmedSuccess); XCTAssertEqual(workflow.phase, .result)
             XCTAssertEqual(workflow.execution, result); XCTAssertNotNil(workflow.message)
         }
+    }
+
+    @MainActor func testUnknownChildFencesFreshWorkflowUntilMatchingExit() async throws {
+        let fence = TrashApplyFence(), first = TrashWorkflow(applyFence: fence), second = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await first.loadPreview { ready }; first.prepareApproval()
+        await second.loadPreview { ready }; second.prepareApproval()
+        XCTAssertNotNil(second.approval, "A prior review may exist before another apply starts")
+        var lateExit: (@Sendable () -> Void)?
+        var calls = 0
+        let unknown = CommandExecution(timedOut: true, childState: .exitUnknown)
+        await first.applyWithExit { _, notify in calls += 1; lateExit = notify; return unknown }
+        XCTAssertTrue(fence.blocked)
+        XCTAssertEqual(first.execution, unknown)
+        XCTAssertTrue(first.message?.contains("restarting") == true)
+        XCTAssertTrue(first.message?.contains("CLI") == true)
+        await second.apply { _ in calls += 100; return CommandExecution() }
+        XCTAssertEqual(calls, 1); XCTAssertNil(second.approval)
+        second.prepareApproval(); XCTAssertNil(second.approval)
+        XCTAssertEqual(second.message, TrashApplyFence.notice)
+        fence.observedExit(UUID())
+        XCTAssertTrue(fence.blocked, "An unrelated exit cannot clear the fence")
+        try XCTUnwrap(lateExit)()
+        for _ in 0..<100 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(fence.blocked)
+        XCTAssertEqual(first.execution, unknown, "Late exit does not rewrite the original outcome")
+        second.prepareApproval(); XCTAssertNotNil(second.approval); XCTAssertNil(second.message)
+        await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no child") }
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor func testExitProofBeforeReceiptAndOldProofAfterNewApply() {
+        let fence = TrashApplyFence(), first = UUID(), next = UUID()
+        XCTAssertTrue(fence.begin(first)); fence.observedExit(first)
+        fence.finish(first, childState: .exitUnknown)
+        XCTAssertFalse(fence.blocked)
+        XCTAssertTrue(fence.begin(next)); fence.observedExit(first)
+        fence.finish(next, childState: .exitUnknown)
+        XCTAssertTrue(fence.blocked)
+        fence.observedExit(next); XCTAssertFalse(fence.blocked)
+    }
+
+    @MainActor func testDefaultWorkflowsUseSharedFence() async throws {
+        let fence = TrashApplyFence.shared, operation = UUID()
+        XCTAssertTrue(fence.begin(operation))
+        defer { fence.finish(operation, childState: .notStarted) }
+        let workflow = TrashWorkflow(), ready = try preview(manifest())
+        await workflow.loadPreview { ready }
+        workflow.prepareApproval()
+        XCTAssertNil(workflow.approval)
+        XCTAssertEqual(workflow.message, TrashApplyFence.notice)
+    }
+
+    @MainActor func testCancellationBeforeApplyLaunchReleasesFenceWithoutCapture() async throws {
+        let fence = TrashApplyFence(), workflow = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await workflow.loadPreview { ready }; workflow.prepareApproval()
+        var calls = 0
+        let task = Task { await workflow.applyWithExit { _, _ in calls += 1; return CommandExecution() } }
+        task.cancel(); await task.value
+        XCTAssertEqual(calls, 0); XCTAssertFalse(fence.blocked)
+        XCTAssertEqual(workflow.execution?.childState, .notStarted)
+    }
+
+    @MainActor func testSyntheticOwnedChildExitReleasesFenceForFreshReview() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let release = root.appendingPathComponent("release"), script = root.appendingPathComponent("child.sh")
+        try Data("while [ ! -f \"$1\" ]; do /bin/sleep 0.05; done\n".utf8).write(to: script)
+        defer { try? Data().write(to: release) }
+        let fence = TrashApplyFence(), first = TrashWorkflow(applyFence: fence), second = TrashWorkflow(applyFence: fence)
+        let ready = try preview(manifest())
+        await first.loadPreview { ready }; first.prepareApproval()
+        await second.loadPreview { ready }; second.prepareApproval()
+        let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = [script.path, release.path]
+        child.standardInput = FileHandle.nullDevice; child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
+        await first.applyWithExit { _, notify in
+            child.terminationHandler = { _ in notify() }
+            do { try child.run() } catch { return CommandExecution(launchError: "Synthetic child failed to start") }
+            return CommandExecution(timedOut: true, childState: .exitUnknown)
+        }
+        XCTAssertTrue(child.isRunning); XCTAssertTrue(fence.blocked)
+        var calls = 0
+        await second.apply { _ in calls += 1; return CommandExecution() }
+        XCTAssertEqual(calls, 0); XCTAssertNil(second.approval)
+        try Data().write(to: release)
+        for _ in 0..<200 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(fence.blocked); XCTAssertFalse(child.isRunning)
+        second.prepareApproval(); XCTAssertNotNil(second.approval)
+        await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no deletion") }
+        XCTAssertEqual(calls, 1)
+        try? FileManager.default.removeItem(at: root)
     }
 
     @MainActor func testPartialDeletedPrefixSurvivesFailedRemainingReview() async throws {

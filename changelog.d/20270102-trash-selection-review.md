@@ -1,1 +1,1 @@
-- Refuse cancelled Trash selection reviews and previews that do not match the selected entries.
+- Refuse cancelled Trash selection reviews and mismatched previews, and fence later in-app deletion attempts when an earlier owned child exit is unconfirmed.

@@ -433,8 +433,41 @@ struct TrashApproval: Equatable {
 
 enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applying, result }
 
+// Shared by every native Trash workflow in this app process. A receipt with an
+// unknown owned-child exit cannot authorize another apply. The exit callback is
+// bound to the same approval, including if it races ahead of the receipt.
+@MainActor final class TrashApplyFence {
+    static let shared = TrashApplyFence()
+    private enum State { case idle, running(UUID), unknown(UUID) }
+    private var state: State = .idle
+    private var exitObserved = false
+    static let notice = "A previous Trash deletion may still be running. A new deletion is blocked here until its owned child exit is confirmed. Verify exit before restarting the app or using the CLI; those paths are not fenced by this app."
+
+    var blocked: Bool { if case .idle = state { return false }; return true }
+
+    func begin(_ id: UUID) -> Bool {
+        guard !blocked else { return false }
+        state = .running(id); exitObserved = false; return true
+    }
+
+    func finish(_ id: UUID, childState: OwnedCommandState) {
+        guard case .running(let current) = state, current == id else { return }
+        if childState == .exitUnknown && !exitObserved { state = .unknown(id) }
+        else { state = .idle }
+    }
+
+    func observedExit(_ id: UUID) {
+        switch state {
+        case .running(let current) where current == id: exitObserved = true
+        case .unknown(let current) where current == id: state = .idle
+        default: break
+        }
+    }
+}
+
 @MainActor final class TrashWorkflow: ObservableObject {
     let browser = TrashBrowseController()
+    private let applyFence: TrashApplyFence
     @Published private(set) var phase: TrashPhase = .loading
     @Published private(set) var preview: TrashManifest?
     @Published private(set) var approval: TrashApproval?
@@ -460,6 +493,8 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
     private var browseActive = true
     private var activeApproval: UUID?
     private var explicitBrowseRequired = false
+
+    init(applyFence: TrashApplyFence? = nil) { self.applyFence = applyFence ?? .shared }
 
     var canReviewAccess: Bool { phase == .error && browseFailure?.offersAccessGuide == true }
     var historyVerifiedEmpty: Bool { historyHasLoaded && historyItems.isEmpty && !historyIncomplete }
@@ -626,7 +661,8 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
 
     func prepareApproval() {
         guard phase == .ready, let preview, !preview.entries.isEmpty else { return }
-        do { approval = try TrashApproval(preview) }
+        guard !applyFence.blocked else { approval = nil; message = TrashApplyFence.notice; return }
+        do { approval = try TrashApproval(preview); message = nil }
         catch { message = "This review exceeds the 64 KiB input budget. Browse and choose a smaller batch."; approval = nil }
     }
 
@@ -637,14 +673,26 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
     }
 
     func apply(capture: (TrashApproval) async -> CommandExecution) async {
+        await applyWithExit { approval, _ in await capture(approval) }
+    }
+
+    // The capture must call `lateExit` only after this exact owned child exits.
+    // The existing production adapter does not yet supply that observation; in
+    // that case an unknown exit remains blocked for the life of this process.
+    func applyWithExit(capture: (TrashApproval, @escaping @Sendable () -> Void) async -> CommandExecution) async {
         guard phase == .ready, let captured = approval, captured.manifest == preview else { return }
+        guard applyFence.begin(captured.id) else { approval = nil; message = TrashApplyFence.notice; return }
         // Consume the frozen approval and set the latch BEFORE any await.
         approval = nil; activeApproval = captured.id; generation = UUID(); phase = .applying
         operation = nil; execution = nil; message = nil; browseFailure = nil
         await browser.close()
         let receipt: CommandExecution
-        if permitsLaunch(captured) { receipt = await capture(captured) }
+        let fence = applyFence
+        let approvalID = captured.id
+        let lateExit: @Sendable () -> Void = { Task { @MainActor in fence.observedExit(approvalID) } }
+        if permitsLaunch(captured) && !Task.isCancelled { receipt = await capture(captured, lateExit) }
         else { receipt = CommandExecution(launchError: "The review was dismissed before launch. No deletion started.") }
+        applyFence.finish(captured.id, childState: receipt.childState)
         activeApproval = nil; execution = receipt
         let read = TrashCommandRead(receipt, preview: false)
         if let report = read.report, report.matches(captured.manifest) {
@@ -652,6 +700,7 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
         } else {
             operation = nil; message = read.issue ?? "The returned deletion prefix does not match this review. Outcome is unverified."
         }
+        if applyFence.blocked { message = [message, TrashApplyFence.notice].compactMap { $0 }.joined(separator: "\n") }
         phase = .result
     }
 }

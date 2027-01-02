@@ -115,6 +115,16 @@ hostile same-UID writer. No stronger filesystem or process-group cleanup claim.
 
 ## Native result and recovery
 
+The current source candidate shares an in-process apply fence across native Trash
+workflows. A running apply or an unconfirmed owned-child exit blocks a new
+apply, including one prepared in another workflow. The earlier receipt remains
+available. The fence has a same-attempt late-exit interface, but the existing
+production capture adapter does not yet pass it an owned-child exit callback;
+therefore an unknown exit remains blocked for the life of this app process.
+Restarting the app or using the CLI bypasses this in-process fence. Verify the
+earlier child has exited before doing either; the candidate does not prove that
+the child is still running or establish any cross-process lock.
+
 ### Native errno recovery correction (source candidate)
 
 `TrashBrowseFailure.swift` captures errors immediately inside the per-instance
