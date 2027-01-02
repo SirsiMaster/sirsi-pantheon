@@ -7,6 +7,24 @@ import XCTest
     private func exited(_ text: String) -> CommandExecution {
         CommandExecution(stdout:Data(text.utf8),exitCode:0,childState:.exitConfirmed)
     }
+    func testInstalledPairAcceptsTagPrefixOnlyWhenCapabilitiesMatch() throws {
+        func capability(_ release: String, digest: String = String(repeating: "a", count: 64), native: Bool = true) throws -> LegacyRelayPrivilegedBridge.Capability {
+            let bytes = try JSONSerialization.data(withJSONObject: ["schema": 1, "protocol": "root-relay-local-app-v1", "release": release, "implementation": digest, "native": native])
+            return try JSONDecoder().decode(LegacyRelayPrivilegedBridge.Capability.self, from: bytes)
+        }
+        let tagged = try capability("v0.24.243")
+        XCTAssertTrue(LegacyRelayPrivilegedBridge.compatible(tagged, tagged, appRelease: "0.24.243"))
+        XCTAssertTrue(LegacyRelayPrivilegedBridge.compatible(tagged, tagged, appRelease: "v0.24.243"))
+        let plain = try capability("0.24.243")
+        XCTAssertTrue(LegacyRelayPrivilegedBridge.compatible(plain, plain, appRelease: "0.24.243"))
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(tagged, plain, appRelease: "0.24.243"))
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(tagged, tagged, appRelease: "0.24.244"))
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(tagged, tagged, appRelease: ""))
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(tagged, tagged, appRelease: "vv0.24.243"))
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(tagged, try capability("v0.24.243", digest: String(repeating: "b", count: 64)), appRelease: "0.24.243"))
+        let unsupported = try capability("v0.24.243", native: false)
+        XCTAssertFalse(LegacyRelayPrivilegedBridge.compatible(unsupported, unsupported, appRelease: "0.24.243"))
+    }
     func testOrdinaryAppTypedRequestIsDataNotShellSource() async throws {
         let path = "/owned/a '\"; $(never)\nnot-a-command"
         var invocations = 0
