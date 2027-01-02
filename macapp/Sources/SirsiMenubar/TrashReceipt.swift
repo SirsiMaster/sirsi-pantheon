@@ -431,6 +431,16 @@ struct TrashApproval: Equatable {
     }
 }
 
+typealias TrashApplyCapture = @MainActor (@escaping @Sendable () -> Void, @escaping ProcessLaunchAuthorization) async -> CommandExecution
+
+@MainActor func executeReviewedTrash(workflow: TrashWorkflow, engine: SirsiEngine,
+                                   capture: TrashApplyCapture? = nil) async {
+    await workflow.applyWithExit { approval, lateExit in
+        await engine.emptyTrash(approval, lateExit: lateExit,
+                                authorize: { workflow.permitsLaunch(approval) }, capture: capture)
+    }
+}
+
 enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applying, result }
 
 // Shared by every native Trash workflow in this app process. A receipt with an
@@ -661,7 +671,7 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
 
     func prepareApproval() {
         guard phase == .ready, let preview, !preview.entries.isEmpty else { return }
-        guard !applyFence.blocked else { approval = nil; message = TrashApplyFence.notice; return }
+        guard !applyFence.blocked else { refuseBlockedApply(); return }
         do { approval = try TrashApproval(preview); message = nil }
         catch { message = "This review exceeds the 64 KiB input budget. Browse and choose a smaller batch."; approval = nil }
     }
@@ -672,16 +682,18 @@ enum TrashPhase: Equatable { case loading, error, empty, browsing, ready, applyi
         phase == .applying && activeApproval == captured.id && preview == captured.manifest
     }
 
+    private func refuseBlockedApply() {
+        approval = nil; preview = nil; selected = []; phase = .error; message = TrashApplyFence.notice
+    }
+
     func apply(capture: (TrashApproval) async -> CommandExecution) async {
         await applyWithExit { approval, _ in await capture(approval) }
     }
 
     // The capture must call `lateExit` only after this exact owned child exits.
-    // The existing production adapter does not yet supply that observation; in
-    // that case an unknown exit remains blocked for the life of this process.
     func applyWithExit(capture: (TrashApproval, @escaping @Sendable () -> Void) async -> CommandExecution) async {
         guard phase == .ready, let captured = approval, captured.manifest == preview else { return }
-        guard applyFence.begin(captured.id) else { approval = nil; message = TrashApplyFence.notice; return }
+        guard applyFence.begin(captured.id) else { refuseBlockedApply(); return }
         // Consume the frozen approval and set the latch BEFORE any await.
         approval = nil; activeApproval = captured.id; generation = UUID(); phase = .applying
         operation = nil; execution = nil; message = nil; browseFailure = nil

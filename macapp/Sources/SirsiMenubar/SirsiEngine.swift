@@ -32,6 +32,18 @@ struct ScanResult: Decodable {
     let findings: [Finding]
     let coverage: String?
 
+    var valid: Bool {
+        guard pantheonObservationDate(timestamp) != nil, totalSize >= 0, findings.count <= 250_000 else { return false }
+        var total: Int64 = 0
+        for finding in findings {
+            guard finding.sizeBytes >= 0, ["safe", "caution", "warning"].contains(finding.severity) else { return false }
+            let (next, overflow) = total.addingReportingOverflow(finding.sizeBytes)
+            guard !overflow else { return false }
+            total = next
+        }
+        return total == totalSize
+    }
+
     var coverageWarning: String? {
         switch coverage {
         case "no_reported_errors": return nil
@@ -45,6 +57,8 @@ struct ScanResult: Decodable {
         case totalSize = "total_size"
     }
 }
+
+enum SavedScanState { case unchecked, missing, unavailable, tooLarge, available }
 
 // DiagFinding mirrors one entry of `sirsi diagnose --json`.
 // severity (Go scale): 0 = OK, 1 = Info, 2 = Warn, 3 = Critical.
@@ -805,12 +819,18 @@ final class SirsiEngine: ObservableObject {
     @Published var findings: [Finding] = []
     @Published var totalSize: Int64 = 0
     @Published var scannedAt: String = ""
+    @Published private(set) var savedScanState: SavedScanState = .unchecked
+    @Published private(set) var scanGeneration = UUID()
+    private var savedScanData: Data?
     @Published var scanCoverageWarning: String?
     @Published var busy = false
     @Published var lastError: String?
     @Published var lastScanError: String?
     @Published private(set) var scanInProgress = false
+    @Published private(set) var scanOutcomeUnknown = false
     private var scanTask: Task<Void, Never>?
+    private var scanAttempt = UUID()
+    private var scanExitObserved = false
 
     // Whether the app currently holds Full Disk Access. Drives whether the
     // "Grant Full Disk Access…" row is shown — once granted, the nag disappears.
@@ -911,9 +931,10 @@ final class SirsiEngine: ObservableObject {
 
     init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
          activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil,
-         routerBoardURL: URL? = nil) {
+         scanURL: URL? = nil, routerBoardURL: URL? = nil) {
         self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
         self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
+        self.scanPath = scanURL?.path ?? (("~/.config/pantheon/findings/latest-scan.json") as NSString).expandingTildeInPath
         self.routerBoardPath = routerBoardURL?.path ?? (("~/.sirsi/router-board.json") as NSString).expandingTildeInPath
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
@@ -1621,7 +1642,7 @@ final class SirsiEngine: ObservableObject {
     // Title callback so the AppDelegate can update the menubar label.
     var onTitle: ((String) -> Void)?
 
-    private let scanPath = (("~/.config/pantheon/findings/latest-scan.json") as NSString).expandingTildeInPath
+    private let scanPath: String
 
     // SAFE = the only set the one-click surface ever trashes (regenerable,
     // trash-first). CAUTION is shown for transparency but never one-click cleaned.
@@ -1629,6 +1650,26 @@ final class SirsiEngine: ObservableObject {
     var caution: [Finding] { findings.filter { $0.severity == "caution" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
     var safeBytes: Int64 { safe.reduce(0) { $0 + $1.sizeBytes } }
     var cautionBytes: Int64 { caution.reduce(0) { $0 + $1.sizeBytes } }
+    var scanBlocksCleanup: Bool { scanInProgress || scanOutcomeUnknown }
+
+    var hygieneSummary: (title: String, detail: String) {
+        if scanInProgress { return ("Scan in progress", "Results will appear after the scan completes.") }
+        if scanOutcomeUnknown { return ("Scan exit unconfirmed", "Retry is blocked until the previous scan exits. Verify exit before restarting the app.") }
+        if lastScanError != nil {
+            return ("Last scan did not complete", savedScanState == .tooLarge
+                    ? "The saved scan also exceeds the 64 MiB display limit; its file was not changed."
+                    : "Any saved results may not reflect the latest scan.")
+        }
+        switch savedScanState {
+        case .unchecked: return ("Checking for a saved scan", "Scan your Mac to find reclaimable items.")
+        case .missing: return ("No saved scan", "Scan your Mac to find reclaimable items.")
+        case .unavailable: return ("Saved scan unavailable", "The saved scan could not be read. Scan again to inspect.")
+        case .tooLarge: return ("Saved scan exceeds display limit", "The saved scan exceeds 64 MiB and cannot be displayed here. The file was not changed.")
+        case .available:
+            let detail = "\(safe.count) regenerable items · trash-first, recoverable"
+            return ("\(Self.human(safeBytes)) safe", scanCoverageWarning.map { detail + " · " + $0 } ?? detail)
+        }
+    }
 
     // refresh re-reads the persisted scan (cheap; no rescan). Drives the title.
     func refresh() {
@@ -1636,16 +1677,46 @@ final class SirsiEngine: ObservableObject {
         // Ambient CTR roster: keep the live-thread count fresh for the Home row +
         // Threads surface without the user querying (owner directive 20260709-182003).
         Task { await loadThreads() }
-        guard let data = FileManager.default.contents(atPath: scanPath),
-              let res = try? JSONDecoder().decode(ScanResult.self, from: data) else {
-            onTitle?("")   // no scan yet → just the Eye, no waste figure
+        reloadSavedScan()
+    }
+
+    // Read only the saved result. Never expose path or decoder error details to UI.
+    func reloadSavedScan() {
+        var data = Data()
+        do {
+            let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: scanPath))
+            defer { try? file.close() }
+            let limit = 64 * 1024 * 1024
+            while data.count <= limit {
+                guard let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty else { break }
+                data.append(chunk)
+            }
+            guard data.count <= limit else { clearSavedScan(.tooLarge); return }
+        } catch {
+            let e = error as NSError
+            let missing = (e.domain == NSCocoaErrorDomain && (e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError)) ||
+                (e.domain == NSPOSIXErrorDomain && e.code == Int(POSIXErrorCode.ENOENT.rawValue))
+            clearSavedScan(missing ? .missing : .unavailable)
+            return
+        }
+        guard let res = try? JSONDecoder().decode(ScanResult.self, from: data), res.valid else {
+            clearSavedScan(.unavailable)
             return
         }
         findings = res.findings
         totalSize = res.totalSize
         scannedAt = Self.prettyDate(res.timestamp)
         scanCoverageWarning = res.coverageWarning
+        savedScanState = .available
+        if savedScanData != data { savedScanData = data; scanGeneration = UUID() }
         onTitle?(titleLabel())
+    }
+
+    private func clearSavedScan(_ state: SavedScanState) {
+        findings = []; totalSize = 0; scannedAt = ""; scanCoverageWarning = nil
+        if savedScanData != nil { savedScanData = nil; scanGeneration = UUID() }
+        savedScanState = state
+        onTitle?("")
     }
 
     // Below this, reclaimable waste is trivial and must NOT colour the glyph amber
@@ -1658,6 +1729,7 @@ final class SirsiEngine: ObservableObject {
     // "40 GB" beside a system-health glyph is easily and reasonably read as
     // memory pressure rather than disk space that Anubis can review.
     func titleLabel() -> String {
+        guard !scanInProgress, !scanOutcomeUnknown, lastScanError == nil else { return "" }
         return safeBytes >= Self.wasteThreshold ? "Clean \(Self.human(safeBytes))" : ""
     }
 
@@ -1669,27 +1741,43 @@ final class SirsiEngine: ObservableObject {
 
     // The engine owns the task so navigation cannot create another scan or
     // lose the cancellation control while the original scan is still running.
-    func startScan(operation: (@MainActor () async -> Void)? = nil) {
-        guard !scanInProgress else { return }
+    func startScan(capture: ((@escaping @Sendable () -> Void) async -> CommandExecution)? = nil,
+                   afterScan: (() -> Void)? = nil,
+                   operation: (@MainActor () async -> Void)? = nil) {
+        guard !scanInProgress, !scanOutcomeUnknown else { return }
+        let attempt = UUID()
+        scanAttempt = attempt; scanExitObserved = false
         scanInProgress = true
+        onTitle?("")
         scanTask = Task {
-            if let operation { await operation() } else { await rescan() }
+            if let operation { await operation() } else { await rescan(attempt: attempt, capture: capture, afterScan: afterScan) }
             scanInProgress = false
             scanTask = nil
+            onTitle?(titleLabel())
         }
     }
 
     func cancelScan() { scanTask?.cancel() }
 
     // rescan runs a fresh `sirsi scan`, then reloads.
-    private func rescan() async {
+    private func rescan(attempt: UUID, capture: ((@escaping @Sendable () -> Void) async -> CommandExecution)?, afterScan: (() -> Void)?) async {
         busy = true; lastError = nil; lastScanError = nil
         // A full scan can traverse large development trees. It needs a longer
         // budget than ordinary short reads, while capture remains cancellable.
-        let receipt = await Self.runCaptured(args: ["scan"], timeout: 300)
+        let lateExit: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.scanAttempt == attempt else { return }
+                self.scanExitObserved = true
+                self.scanOutcomeUnknown = false
+            }
+        }
+        let receipt: CommandExecution
+        if let capture { receipt = await capture(lateExit) }
+        else { receipt = await Self.runCaptured(args: ["scan"], timeout: 300, lateExit: lateExit) }
+        if receipt.childState == .exitUnknown && !scanExitObserved { scanOutcomeUnknown = true }
         applyScanReceipt(receipt)
         busy = false
-        refresh()
+        if let afterScan { afterScan() } else { refresh() }
     }
 
     func applyScanReceipt(_ receipt: CommandExecution) {
@@ -1704,11 +1792,17 @@ final class SirsiEngine: ObservableObject {
 
     // cleanSafe applies the SAFE-only clean via the Go CLI (no --include-caution),
     // feeding the [y/N] confirm. Returns the CLI's first result line. Trash-first.
-    func cleanSafe() async -> String {
+    func cleanSafe(execute: (([String], String) async -> String)? = nil, afterCleanup: (() -> Void)? = nil) async -> String {
+        guard !scanBlocksCleanup else {
+            let message = "Cleanup was not started because the scan is running or its exit is unconfirmed."
+            lastError = message; return message
+        }
         busy = true; lastError = nil
-        let out = await Self.run(args: ["anubis", "clean", "--dry-run=false"], stdin: "y\n")
+        let args = ["anubis", "clean", "--dry-run=false"]
+        let out: String
+        if let execute { out = await execute(args, "y\n") } else { out = await Self.run(args: args, stdin: "y\n") }
         busy = false
-        refresh()
+        if let afterCleanup { afterCleanup() } else { refresh() }
         return Self.firstMeaningful(out)
     }
 
@@ -1717,18 +1811,25 @@ final class SirsiEngine: ObservableObject {
     // never selects it by default and requires a separate confirmation before
     // passing --include-caution. The Go intersection gate remains authoritative,
     // so a user-curated subset can never become "clean everything."
-    func cleanSelected(paths: [String], includeCaution: Bool = false) async -> String {
+    func cleanSelected(paths: [String], includeCaution: Bool = false,
+                       capture: (([String], String) async -> CommandExecution)? = nil,
+                       afterCleanup: (() -> Void)? = nil) async -> String {
         guard !paths.isEmpty else { return "Nothing selected." }
+        guard !scanBlocksCleanup else {
+            let message = "Cleanup was not started because the scan is running or its exit is unconfirmed."
+            lastError = message; return message
+        }
         busy = true; lastError = nil
         var args = ["anubis", "clean", "--dry-run=false"]
         if includeCaution { args.append("--include-caution") }
         for p in paths { args.append("--only"); args.append(p) }
-        let receipt = await Self.runCaptured(args: args, stdin: "y\n")
+        let receipt: CommandExecution
+        if let capture { receipt = await capture(args, "y\n") } else { receipt = await Self.runCaptured(args: args, stdin: "y\n") }
         let ok = receipt.complete && receipt.exitCode == 0
         let out = receipt.complete ? Self.stripANSI(receipt.stdout + receipt.stderr) : receipt.displayText
         if !ok { lastError = Self.firstMeaningful(receipt.issue ?? out) }
         busy = false
-        refresh()
+        if let afterCleanup { afterCleanup() } else { refresh() }
         return Self.firstMeaningful(out)
     }
 
@@ -1757,11 +1858,13 @@ final class SirsiEngine: ObservableObject {
         return await Self.runCaptured(args: ["anubis", "empty-trash", "history", "--operation-id", operationID])
     }
 
-    func emptyTrash(_ approval: TrashApproval,
-                    authorize: @escaping ProcessLaunchAuthorization) async -> CommandExecution {
+    func emptyTrash(_ approval: TrashApproval, lateExit: @escaping @Sendable () -> Void,
+                    authorize: @escaping ProcessLaunchAuthorization,
+                    capture: TrashApplyCapture? = nil) async -> CommandExecution {
         busy = true
         defer { busy = false }
-        return await Self.runCaptured(args: approval.args, stdin: approval.stdin, authorize: authorize)
+        if let capture { return await capture(lateExit, authorize) }
+        return await Self.runCaptured(args: approval.args, stdin: approval.stdin, lateExit: lateExit, authorize: authorize)
     }
 
     // lastDiagnoseAt throttles diagnose to once per 5 minutes: the popover used

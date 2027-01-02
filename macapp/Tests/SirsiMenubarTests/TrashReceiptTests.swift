@@ -109,7 +109,7 @@ final class TrashReceiptTests: XCTestCase {
         XCTAssertTrue(first.message?.contains("CLI") == true)
         await second.apply { _ in calls += 100; return CommandExecution() }
         XCTAssertEqual(calls, 1); XCTAssertNil(second.approval)
-        second.prepareApproval(); XCTAssertNil(second.approval)
+        XCTAssertNil(second.preview); second.prepareApproval(); XCTAssertNil(second.approval)
         XCTAssertEqual(second.message, TrashApplyFence.notice)
         fence.observedExit(UUID())
         XCTAssertTrue(fence.blocked, "An unrelated exit cannot clear the fence")
@@ -117,6 +117,7 @@ final class TrashReceiptTests: XCTestCase {
         for _ in 0..<100 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertFalse(fence.blocked)
         XCTAssertEqual(first.execution, unknown, "Late exit does not rewrite the original outcome")
+        await second.loadPreview { ready }
         second.prepareApproval(); XCTAssertNotNil(second.approval); XCTAssertNil(second.message)
         await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no child") }
         XCTAssertEqual(calls, 2)
@@ -180,6 +181,7 @@ final class TrashReceiptTests: XCTestCase {
         try Data().write(to: release)
         for _ in 0..<200 where fence.blocked { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertFalse(fence.blocked); XCTAssertFalse(child.isRunning)
+        await second.loadPreview { ready }
         second.prepareApproval(); XCTAssertNotNil(second.approval)
         await second.apply { _ in calls += 1; return CommandExecution(launchError: "injected, no deletion") }
         XCTAssertEqual(calls, 1)

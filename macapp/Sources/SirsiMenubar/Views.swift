@@ -550,6 +550,12 @@ struct CommandDeckView: View {
         if engine.healthStatus != "green" {
             return CommandDeckSignal(title: "Risk", detail: engine.healthSummary, tint: statusColor(engine.healthStatus))
         }
+        if engine.scanInProgress || engine.scanOutcomeUnknown || engine.lastScanError != nil || engine.savedScanState != .available {
+            return CommandDeckSignal(title: "Risk", detail: engine.hygieneSummary.title, tint: .secondary)
+        }
+        if engine.scanCoverageWarning != nil {
+            return CommandDeckSignal(title: "Risk", detail: "Scan coverage unverified", tint: .yellow)
+        }
         if engine.safeBytes >= SirsiEngine.wasteThreshold {
             return CommandDeckSignal(title: "Risk", detail: "\(SirsiEngine.human(engine.safeBytes)) reclaimable", tint: .yellow)
         }
@@ -2840,11 +2846,7 @@ struct AnubisView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text("\(SirsiEngine.human(engine.safeBytes)) safe").sirsiFont(.title2, weight: .bold).foregroundStyle(gold)
-                            Text("\(engine.safe.count) regenerable items · trash-first, recoverable")
-                                .sirsiFont(.caption).foregroundStyle(.secondary)
-                        }
+                        HygieneSummaryView(engine: engine)
                         Spacer()
                     }
                     .padding(.top, 6)
@@ -2852,7 +2854,7 @@ struct AnubisView: View {
                     HygieneActionsView(engine: engine)
 
                     // Legible, plain-English note about what's held back (was tiny).
-                    if engine.cautionBytes > 0 {
+                    if engine.savedScanState == .available && engine.lastScanError == nil && !engine.scanInProgress && engine.cautionBytes > 0 {
                         ExclusionNote(bytes: engine.cautionBytes, count: engine.caution.count)
                     }
                 }
@@ -2860,6 +2862,17 @@ struct AnubisView: View {
             }
         }
         .navigationTitle("Anubis")
+    }
+}
+
+struct HygieneSummaryView: View {
+    @ObservedObject var engine: SirsiEngine
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(engine.hygieneSummary.title).sirsiFont(.title2, weight: .bold).foregroundStyle(gold)
+            Text(engine.hygieneSummary.detail).sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -2871,12 +2884,12 @@ struct HygieneActionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             NavLink { ScanCleanView(engine: engine) } label: {
-                Label(engine.safe.isEmpty
+                Label(engine.savedScanState != .available || engine.lastScanError != nil || engine.scanInProgress || engine.safe.isEmpty
                       ? "Scan & Clean Waste"
                       : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
                       systemImage: "sparkles")
             }.buttonStyle(.bordered)
-            Text(engine.safe.isEmpty
+            Text(engine.savedScanState != .available || engine.lastScanError != nil || engine.scanInProgress || engine.safe.isEmpty
                  ? "Find waste, review every item, move what you choose to Trash"
                  : "Pantheon can move the regenerable items to Trash here; choose review-required items individually.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
@@ -3044,9 +3057,7 @@ struct HygieneActionsView: View {
                         if workflow.approval != nil {
                             Button(role: .destructive) {
                                 Task {
-                                    await workflow.apply { captured in
-                                        await engine.emptyTrash(captured, authorize: { workflow.permitsLaunch(captured) })
-                                    }
+                                    await executeReviewedTrash(workflow: workflow, engine: engine)
                                 }
                             } label: {
                                 Text("Permanently delete these \(preview.entries.count) reviewed members")
@@ -3377,6 +3388,20 @@ struct ExclusionNote: View {
 // (no per-item control) with a single drillable workflow: visible scan progress,
 // a per-item checklist you curate, per-row drill-in, and a clean scoped to
 // exactly what you picked (Go `--only`, intersection-only).
+func reconciledScanSelection(_ selected: Set<String>, findings: [Finding]) -> Set<String> {
+    selected.intersection(Set(findings.map(\.path)))
+}
+
+func currentSelectedScanFindings(_ selected: Set<String>, findings: [Finding]) -> [Finding] {
+    findings.filter { selected.contains($0.path) }
+}
+
+func scanCleanupResultDetail(_ line: String, failed: Bool) -> String {
+    if line == "Nothing selected." { return "No items were moved." }
+    return failed ? "The cleanup did not complete cleanly. Rescan to see what is still present."
+                  : "Moved to Trash — recoverable until you empty it."
+}
+
 struct ScanCleanView: View {
     @ObservedObject var engine: SirsiEngine
     // Tests can supply an inert scan operation while exercising the real button
@@ -3396,7 +3421,7 @@ struct ScanCleanView: View {
 
     private var selectedSafe: [Finding] { engine.safe.filter { selected.contains($0.path) } }
     private var selectedCaution: [Finding] { engine.caution.filter { selected.contains($0.path) } }
-    private var selectedFindings: [Finding] { selectedSafe + selectedCaution }
+    private var selectedFindings: [Finding] { currentSelectedScanFindings(selected, findings: engine.safe + engine.caution) }
     private var selectedBytes: Int64 { selectedFindings.reduce(0) { $0 + $1.sizeBytes } }
     private var includesCaution: Bool { !selectedCaution.isEmpty }
 
@@ -3407,6 +3432,9 @@ struct ScanCleanView: View {
         }
         .navigationTitle("Scan & Clean")
         .task { if !didInit { didInit = true; syncSelection() } }
+        .onChange(of: engine.scanGeneration) { _ in
+            selected = reconciledScanSelection(selected, findings: engine.safe + engine.caution)
+        }
         .onChange(of: engine.scanInProgress) { running in
             if !running && engine.lastScanError == nil { syncSelection() }
         }
@@ -3443,17 +3471,26 @@ struct ScanCleanView: View {
     // Empty — no scan yet, or nothing reclaimable. Always offers the next step.
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Text(engine.scannedAt.isEmpty ? "🔍" : "✓")
+            Text(engine.scannedAt.isEmpty || engine.lastScanError != nil ? "🔍" : "✓")
                 .sirsiFont(40)
-                .foregroundStyle(engine.scannedAt.isEmpty ? Color.secondary : .green)
-            Text(engine.scannedAt.isEmpty
-                 ? "Scan your Mac to find reclaimable waste."
-                 : "Nothing reclaimable to review right now.")
+                .foregroundStyle(engine.scannedAt.isEmpty || engine.lastScanError != nil ? Color.secondary : .green)
+            Text(engine.lastScanError != nil ? "The latest scan did not complete. Try again to inspect."
+                 : engine.savedScanState == .unavailable ? "The saved scan could not be read. Scan again to inspect."
+                 : engine.savedScanState == .tooLarge ? "The saved scan exceeds the 64 MiB display limit. The file was not changed."
+                 : engine.savedScanState != .available ? "Scan your Mac to find reclaimable waste."
+                 : "Nothing reclaimable was reported in the saved scan.")
                 .sirsiFont(.callout).multilineTextAlignment(.center)
-            if let error = engine.lastScanError {
+            if engine.scanOutcomeUnknown {
+                Text("The previous scan has not been confirmed to exit. Retry is unavailable until it exits; verify exit before restarting the app.")
+                    .sirsiFont(.caption).foregroundStyle(.red).multilineTextAlignment(.center)
+            } else if let error = engine.lastScanError {
                 Text("Scan failed: \(error)")
                     .sirsiFont(.caption).foregroundStyle(.red)
                     .multilineTextAlignment(.center).textSelection(.enabled)
+            }
+            if engine.savedScanState == .tooLarge && engine.lastScanError != nil {
+                Text("The saved scan also exceeds the 64 MiB display limit. The file was not changed.")
+                    .sirsiFont(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             if let warning = engine.scanCoverageWarning {
                 Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
@@ -3465,7 +3502,7 @@ struct ScanCleanView: View {
                 Label(engine.lastScanError == nil ? "Scan now" : "Try again", systemImage: "magnifyingglass")
             }
             .buttonStyle(.borderedProminent).controlSize(.large).tint(gold)
-            .disabled(engine.scanInProgress)
+            .disabled(engine.scanInProgress || engine.scanOutcomeUnknown)
         }
         .frame(maxWidth: .infinity).padding(24)
     }
@@ -3475,8 +3512,7 @@ struct ScanCleanView: View {
         return VStack(spacing: 14) {
             Text(failed ? "✕" : "✓").sirsiFont(40).foregroundStyle(failed ? .red : .green)
             Text(line).sirsiFont(.callout).multilineTextAlignment(.center).textSelection(.enabled)
-            Text(failed ? "The cleanup did not complete cleanly. Rescan to see what is still present."
-                        : "Moved to Trash — recoverable until you empty it.")
+            Text(scanCleanupResultDetail(line, failed: failed))
                 .sirsiFont(.caption).foregroundStyle(.secondary)
             Button("Done") { nav.pop() }
                 .buttonStyle(.borderedProminent).tint(gold).padding(.top, 4)
@@ -3495,7 +3531,9 @@ struct ScanCleanView: View {
                 Section {
                     Text("The latest scan did not complete: \(error) Previous results may be stale.")
                         .sirsiFont(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    if engine.scanOutcomeUnknown { Text("Retry and cleanup are unavailable until the previous scan exits.").sirsiFont(.caption) }
                     Button("Try scan again") { startScan() }.buttonStyle(.bordered).sirsiFont(.callout)
+                        .disabled(engine.scanOutcomeUnknown)
                 }
             }
             Section {
@@ -3576,10 +3614,10 @@ struct ScanCleanView: View {
                     Task { await cleanSelection() }
                 }
             } label: {
-                Text("Move \(selected.count) (\(SirsiEngine.human(selectedBytes))) to Trash")
+                Text("Move \(selectedFindings.count) (\(SirsiEngine.human(selectedBytes))) to Trash")
             }
             .buttonStyle(.borderedProminent).tint(gold)
-            .disabled(selected.isEmpty)
+            .disabled(selectedFindings.isEmpty || engine.scanBlocksCleanup)
         }
         .padding(12)
         .confirmationDialog("Move selected caution items to Trash?", isPresented: $confirmCautionClean, titleVisibility: .visible) {
@@ -3588,7 +3626,7 @@ struct ScanCleanView: View {
             }
             Button("Keep reviewing", role: .cancel) {}
         } message: {
-            Text("These items are recoverable in Trash, but may take time or network bandwidth to rebuild. Pantheon will move only the \(selected.count) item\(selected.count == 1 ? "" : "s") you selected.")
+            Text("These items are recoverable in Trash, but may take time or network bandwidth to rebuild. Pantheon will move only the \(selectedFindings.count) item\(selectedFindings.count == 1 ? "" : "s") you selected.")
         }
     }
 
@@ -3597,6 +3635,7 @@ struct ScanCleanView: View {
     }
 
     private func cleanSelection(includeCaution: Bool = false) async {
+        guard !selectedFindings.isEmpty else { resultLine = "Nothing selected."; return }
         isCleaning = true
         resultLine = await engine.cleanSelected(
             paths: selectedFindings.map(\.path), includeCaution: includeCaution
@@ -3688,7 +3727,7 @@ struct ItemDetailView: View {
                         Text("Move this to Trash (\(SirsiEngine.human(finding.sizeBytes)))")
                     }
                 }
-                .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy).padding(12)
+                .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy || engine.scanBlocksCleanup).padding(12)
             } else if isCaution {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("This item needs your explicit approval because rebuilding it may take time or network bandwidth. Pantheon will move only this item to Trash.")
@@ -3698,13 +3737,17 @@ struct ItemDetailView: View {
                     } label: {
                         Text("Review and move this item to Trash…")
                     }
-                    .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy)
+                    .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy || engine.scanBlocksCleanup)
                 }
                 .padding(12)
             } else {
                 Text("This item is not eligible for cleanup. Its detail above explains why; reveal it in Finder or return to Ma'at for a recorded resolution.")
                     .sirsiFont(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(12)
+            }
+            if engine.scanBlocksCleanup {
+                Text("Cleanup is unavailable while the scan is running or its exit is unconfirmed.")
+                    .sirsiFont(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
         }
         .confirmationDialog("Move this caution item to Trash?", isPresented: $confirmCautionClean, titleVisibility: .visible) {
