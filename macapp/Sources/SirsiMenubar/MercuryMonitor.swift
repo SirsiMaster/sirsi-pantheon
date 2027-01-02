@@ -406,6 +406,9 @@ struct MercuryLiveMachinesView: View {
                 if let snapshot = projection.snapshot, snapshot.nodes.isEmpty {
                     Text("No Mac observations are available in this reading.")
                         .sirsiFont(12).foregroundStyle(PantheonTheme.mutedText)
+                    Text(mercuryReportedLinksLabel(projection.reportedLinkCount(
+                        readSucceeded: monitor.error == nil, readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)))
+                        .sirsiFont(.caption2).foregroundStyle(.secondary)
                 } else {
                     MercurySnapshotPresentation(projection: projection, readSucceeded: monitor.error == nil,
                                                 readCompletedAt: monitor.readCompletedAt, elapsed: elapsed)

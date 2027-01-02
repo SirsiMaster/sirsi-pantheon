@@ -92,6 +92,39 @@ final class MercuryParityTests: XCTestCase {
         }
     }
 
+    @MainActor func testEmptyNodeViewShowsFreshReportedLinksButWithholdsStaleCount() async throws {
+        _ = NSApplication.shared
+        func renderedText(age: Double, failedRead: Bool = false) async throws -> String {
+            let links: [[String: Any]] = (0..<4).map { ["id": "link-\($0)", "state": "up", "directions": []] }
+            let raw: [String: Any] = [
+                "state": "partial", "message": "fixture",
+                "snapshot": ["generated_at": Date().timeIntervalSince1970 - age, "nodes": [], "links": links],
+                "headline": ["wire": ["number": "—", "unit": ""], "compressed": ["number": "—", "unit": ""],
+                             "gain": ["number": "—", "unit": ""], "context": "fixture", "reported_links": 4]
+            ]
+            let projection = try JSONDecoder().decode(MercuryMonitorProjection.self, from: JSONSerialization.data(withJSONObject: raw))
+            let monitor = MercuryMonitor(preloaded: projection)
+            if failedRead {
+                await monitor.refresh { .init(data: Data(), exitStatus: 1, timedOut: false, launchError: nil) }
+            }
+            let renderer = ImageRenderer(content: MercuryLiveMachinesView(monitor: monitor)
+                .environment(\.colorScheme, .dark).frame(width: 900, height: 320))
+            renderer.scale = 3
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            try VNImageRequestHandler(cgImage: try XCTUnwrap(renderer.cgImage)).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ").lowercased()
+        }
+        let fresh = try await renderedText(age: 0)
+        XCTAssertTrue(fresh.contains("4 links reported in snapshot"), fresh)
+        let stale = try await renderedText(age: 120)
+        XCTAssertTrue(stale.contains("link count not available yet"), stale)
+        XCTAssertFalse(stale.contains("4 links reported in snapshot"), stale)
+        let failed = try await renderedText(age: 0, failedRead: true)
+        XCTAssertTrue(failed.contains("link count not available yet"), failed)
+        XCTAssertFalse(failed.contains("4 links reported in snapshot"), failed)
+    }
+
     func testSummaryRequiresCompleteFreshActivity() throws {
         let good = try summaryProjection()
         XCTAssertTrue(mercuryHealthSummary(good, readFailed: false, readCompletedAt: 100, elapsed: 2.9).healthy)
