@@ -1,7 +1,7 @@
 import XCTest
 @testable import SirsiMenubar
 
-final class MaatKnownFailureCatalogReviewTests: XCTestCase {
+@MainActor final class MaatKnownFailureCatalogReviewTests: XCTestCase {
     func testOnlyCompleteSuccessfulCatalogReadIsAccepted() throws {
         let digest = String(repeating: "a", count: 64)
         let json = """
@@ -18,5 +18,40 @@ final class MaatKnownFailureCatalogReviewTests: XCTestCase {
         XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(bytes, timedOut: true)))
         XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(bytes, unknown: true)))
         XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(Data("{}".utf8))))
+        for replacement in [
+            json.replacingOccurrences(of: "\"id\":\"one\"", with: "\"id\":\"\""),
+            json.replacingOccurrences(of: "\"signature\":\"problem\"", with: "\"signature\":\" \""),
+            json.replacingOccurrences(of: "\"cause\":\"cause\"", with: "\"cause\":\"\""),
+            json.replacingOccurrences(of: "\"status\":\"open\"", with: "\"status\":\"unknown\""),
+            json.replacingOccurrences(of: "]}", with: ", {\"id\":\"one\",\"title\":\"Another\",\"signature\":\"x\",\"cause\":\"y\",\"status\":\"open\"}]}")
+        ] {
+            XCTAssertNil(MaatKnownFailureCatalogReview.decode(read(Data(replacement.utf8))))
+        }
+    }
+
+    func testTitledProposalStillShowsItsID() {
+        let proposal = MaatKnownFailureProposal(schema: "schema", id: "distinct-id", title: "A title", signature: "x", cause: "y", status: "proposed", createdAtUTC: "now", catalogSHA256: "hash", catalogRelation: nil)
+        XCTAssertEqual(proposal.titleOrID, "A title")
+        XCTAssertEqual(MaatKnownFailureCatalogReview.identityLabel(proposal), "ID: distinct-id")
+    }
+
+    func testOlderOrDismissedReadsCannotReplaceCurrentResult() throws {
+        let bytes = Data("{\"schema\":\"sirsi.maat.known-failures.v1\",\"catalog_sha256\":\"\(String(repeating: "a", count: 64))\",\"entries\":[]}".utf8)
+        let good = SirsiEngine.JSONCommandRead(data: bytes, exitStatus: 0, timedOut: false, launchError: nil)
+        let failure = SirsiEngine.JSONCommandRead(data: Data(), exitStatus: 1, timedOut: false, launchError: nil)
+        let model = MaatKnownFailureCatalogModel()
+        let old = model.begin()
+        let newer = model.begin()
+        model.finish(newer, result: good, cancelled: false)
+        model.finish(old, result: failure, cancelled: false)
+        XCTAssertNotNil(model.catalog)
+        XCTAssertFalse(model.loading)
+        let dismissed = model.begin()
+        model.invalidate()
+        model.finish(dismissed, result: failure, cancelled: false)
+        XCTAssertNotNil(model.catalog)
+        let canceled = model.begin()
+        model.finish(canceled, result: failure, cancelled: true)
+        XCTAssertNotNil(model.catalog)
     }
 }
