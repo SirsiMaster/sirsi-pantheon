@@ -17,6 +17,7 @@
 - Clarify that recovery depends on the action instead of claiming every Activity entry is reversible.
 - Fix Mercury's native link count: show the snapshot's reported link total rather than mistaking the rate-contributing cable count for the number of links. Withhold absent, inconsistent, or expired counts.
 - Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
+- Mercury's native workspace offers an explicitly confirmed one-way cable run on a current reported route. Mercury validates the route and may queue the run; an uncertain response is never retried automatically. Native Stop remains unavailable until fleet compatibility is qualified.
 
 ## 2027-01-01 — v0.24.243 release candidate
 

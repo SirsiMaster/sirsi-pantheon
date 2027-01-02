@@ -33,6 +33,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 - Show the first Fabric read as loading rather than claiming it is unavailable before the read completes.
 
+- Mercury's native workspace offers an explicitly confirmed one-way cable run on a current reported route. Mercury validates the route and may queue the run; an uncertain response is never retried automatically. Native Stop remains unavailable until fleet compatibility is qualified.
+
 ## [0.24.243] — 2027-01-01
 
 - Router: fence injected waker lifecycle writes to the existing thread's exact agent and refuse to recreate a missing row. The versioned remote restriction requires an updated service; older services refuse it.
