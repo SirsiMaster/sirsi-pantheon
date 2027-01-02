@@ -1,1 +1,1 @@
-- Distinguish unavailable scans from empty results, clear stale selections when saved findings change, reject malformed scan totals, and prevent a scan retry while the app's previous child exit remains unconfirmed.
+- Distinguish unavailable or oversized scans from empty results, reject unknown severities and malformed totals, clear stale selections, and block scan retries and cleanup while the app's previous scan child exit remains unconfirmed.

@@ -36,7 +36,7 @@ struct ScanResult: Decodable {
         guard pantheonObservationDate(timestamp) != nil, totalSize >= 0, findings.count <= 250_000 else { return false }
         var total: Int64 = 0
         for finding in findings {
-            guard finding.sizeBytes >= 0 else { return false }
+            guard finding.sizeBytes >= 0, ["safe", "caution", "warning"].contains(finding.severity) else { return false }
             let (next, overflow) = total.addingReportingOverflow(finding.sizeBytes)
             guard !overflow else { return false }
             total = next
@@ -58,7 +58,7 @@ struct ScanResult: Decodable {
     }
 }
 
-enum SavedScanState { case unchecked, missing, unavailable, available }
+enum SavedScanState { case unchecked, missing, unavailable, tooLarge, available }
 
 // DiagFinding mirrors one entry of `sirsi diagnose --json`.
 // severity (Go scale): 0 = OK, 1 = Info, 2 = Warn, 3 = Critical.
@@ -1649,15 +1649,21 @@ final class SirsiEngine: ObservableObject {
     var caution: [Finding] { findings.filter { $0.severity == "caution" && $0.rule != "docker_dangling_images" }.sorted { $0.sizeBytes > $1.sizeBytes } }
     var safeBytes: Int64 { safe.reduce(0) { $0 + $1.sizeBytes } }
     var cautionBytes: Int64 { caution.reduce(0) { $0 + $1.sizeBytes } }
+    var scanBlocksCleanup: Bool { scanInProgress || scanOutcomeUnknown }
 
     var hygieneSummary: (title: String, detail: String) {
         if scanInProgress { return ("Scan in progress", "Results will appear after the scan completes.") }
         if scanOutcomeUnknown { return ("Scan exit unconfirmed", "Retry is blocked until the previous scan exits. Verify exit before restarting the app.") }
-        if lastScanError != nil { return ("Last scan did not complete", "Any saved results may not reflect the latest scan.") }
+        if lastScanError != nil {
+            return ("Last scan did not complete", savedScanState == .tooLarge
+                    ? "The saved scan also exceeds the 64 MiB display limit; its file was not changed."
+                    : "Any saved results may not reflect the latest scan.")
+        }
         switch savedScanState {
         case .unchecked: return ("Checking for a saved scan", "Scan your Mac to find reclaimable items.")
         case .missing: return ("No saved scan", "Scan your Mac to find reclaimable items.")
         case .unavailable: return ("Saved scan unavailable", "The saved scan could not be read. Scan again to inspect.")
+        case .tooLarge: return ("Saved scan exceeds display limit", "The saved scan exceeds 64 MiB and cannot be displayed here. The file was not changed.")
         case .available:
             let detail = "\(safe.count) regenerable items · trash-first, recoverable"
             return ("\(Self.human(safeBytes)) safe", scanCoverageWarning.map { detail + " · " + $0 } ?? detail)
@@ -1684,7 +1690,7 @@ final class SirsiEngine: ObservableObject {
                 guard let chunk = try file.read(upToCount: min(64 * 1024, limit + 1 - data.count)), !chunk.isEmpty else { break }
                 data.append(chunk)
             }
-            guard data.count <= limit else { clearSavedScan(.unavailable); return }
+            guard data.count <= limit else { clearSavedScan(.tooLarge); return }
         } catch {
             let e = error as NSError
             let missing = (e.domain == NSCocoaErrorDomain && (e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError)) ||
@@ -1785,11 +1791,17 @@ final class SirsiEngine: ObservableObject {
 
     // cleanSafe applies the SAFE-only clean via the Go CLI (no --include-caution),
     // feeding the [y/N] confirm. Returns the CLI's first result line. Trash-first.
-    func cleanSafe() async -> String {
+    func cleanSafe(execute: (([String], String) async -> String)? = nil, afterCleanup: (() -> Void)? = nil) async -> String {
+        guard !scanBlocksCleanup else {
+            let message = "Cleanup was not started because the scan is running or its exit is unconfirmed."
+            lastError = message; return message
+        }
         busy = true; lastError = nil
-        let out = await Self.run(args: ["anubis", "clean", "--dry-run=false"], stdin: "y\n")
+        let args = ["anubis", "clean", "--dry-run=false"]
+        let out: String
+        if let execute { out = await execute(args, "y\n") } else { out = await Self.run(args: args, stdin: "y\n") }
         busy = false
-        refresh()
+        if let afterCleanup { afterCleanup() } else { refresh() }
         return Self.firstMeaningful(out)
     }
 
@@ -1798,18 +1810,25 @@ final class SirsiEngine: ObservableObject {
     // never selects it by default and requires a separate confirmation before
     // passing --include-caution. The Go intersection gate remains authoritative,
     // so a user-curated subset can never become "clean everything."
-    func cleanSelected(paths: [String], includeCaution: Bool = false) async -> String {
+    func cleanSelected(paths: [String], includeCaution: Bool = false,
+                       capture: (([String], String) async -> CommandExecution)? = nil,
+                       afterCleanup: (() -> Void)? = nil) async -> String {
         guard !paths.isEmpty else { return "Nothing selected." }
+        guard !scanBlocksCleanup else {
+            let message = "Cleanup was not started because the scan is running or its exit is unconfirmed."
+            lastError = message; return message
+        }
         busy = true; lastError = nil
         var args = ["anubis", "clean", "--dry-run=false"]
         if includeCaution { args.append("--include-caution") }
         for p in paths { args.append("--only"); args.append(p) }
-        let receipt = await Self.runCaptured(args: args, stdin: "y\n")
+        let receipt: CommandExecution
+        if let capture { receipt = await capture(args, "y\n") } else { receipt = await Self.runCaptured(args: args, stdin: "y\n") }
         let ok = receipt.complete && receipt.exitCode == 0
         let out = receipt.complete ? Self.stripANSI(receipt.stdout + receipt.stderr) : receipt.displayText
         if !ok { lastError = Self.firstMeaningful(receipt.issue ?? out) }
         busy = false
-        refresh()
+        if let afterCleanup { afterCleanup() } else { refresh() }
         return Self.firstMeaningful(out)
     }
 

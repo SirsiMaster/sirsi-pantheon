@@ -3470,6 +3470,7 @@ struct ScanCleanView: View {
                 .foregroundStyle(engine.scannedAt.isEmpty || engine.lastScanError != nil ? Color.secondary : .green)
             Text(engine.lastScanError != nil ? "The latest scan did not complete. Try again to inspect."
                  : engine.savedScanState == .unavailable ? "The saved scan could not be read. Scan again to inspect."
+                 : engine.savedScanState == .tooLarge ? "The saved scan exceeds the 64 MiB display limit. The file was not changed."
                  : engine.savedScanState != .available ? "Scan your Mac to find reclaimable waste."
                  : "Nothing reclaimable was reported in the saved scan.")
                 .sirsiFont(.callout).multilineTextAlignment(.center)
@@ -3480,6 +3481,10 @@ struct ScanCleanView: View {
                 Text("Scan failed: \(error)")
                     .sirsiFont(.caption).foregroundStyle(.red)
                     .multilineTextAlignment(.center).textSelection(.enabled)
+            }
+            if engine.savedScanState == .tooLarge && engine.lastScanError != nil {
+                Text("The saved scan also exceeds the 64 MiB display limit. The file was not changed.")
+                    .sirsiFont(.caption).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             if let warning = engine.scanCoverageWarning {
                 Text(warning).sirsiFont(.caption).foregroundStyle(.orange)
@@ -3520,7 +3525,7 @@ struct ScanCleanView: View {
                 Section {
                     Text("The latest scan did not complete: \(error) Previous results may be stale.")
                         .sirsiFont(.caption).foregroundStyle(.red).textSelection(.enabled)
-                    if engine.scanOutcomeUnknown { Text("Retry is unavailable until the previous scan exits.").sirsiFont(.caption) }
+                    if engine.scanOutcomeUnknown { Text("Retry and cleanup are unavailable until the previous scan exits.").sirsiFont(.caption) }
                     Button("Try scan again") { startScan() }.buttonStyle(.bordered).sirsiFont(.callout)
                         .disabled(engine.scanOutcomeUnknown)
                 }
@@ -3606,7 +3611,7 @@ struct ScanCleanView: View {
                 Text("Move \(selectedFindings.count) (\(SirsiEngine.human(selectedBytes))) to Trash")
             }
             .buttonStyle(.borderedProminent).tint(gold)
-            .disabled(selectedFindings.isEmpty)
+            .disabled(selectedFindings.isEmpty || engine.scanBlocksCleanup)
         }
         .padding(12)
         .confirmationDialog("Move selected caution items to Trash?", isPresented: $confirmCautionClean, titleVisibility: .visible) {
@@ -3716,7 +3721,7 @@ struct ItemDetailView: View {
                         Text("Move this to Trash (\(SirsiEngine.human(finding.sizeBytes)))")
                     }
                 }
-                .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy).padding(12)
+                .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy || engine.scanBlocksCleanup).padding(12)
             } else if isCaution {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("This item needs your explicit approval because rebuilding it may take time or network bandwidth. Pantheon will move only this item to Trash.")
@@ -3726,13 +3731,17 @@ struct ItemDetailView: View {
                     } label: {
                         Text("Review and move this item to Trash…")
                     }
-                    .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy)
+                    .buttonStyle(.borderedProminent).tint(gold).disabled(engine.busy || engine.scanBlocksCleanup)
                 }
                 .padding(12)
             } else {
                 Text("This item is not eligible for cleanup. Its detail above explains why; reveal it in Finder or return to Ma'at for a recorded resolution.")
                     .sirsiFont(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).padding(12)
+            }
+            if engine.scanBlocksCleanup {
+                Text("Cleanup is unavailable while the scan is running or its exit is unconfirmed.")
+                    .sirsiFont(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
         }
         .confirmationDialog("Move this caution item to Trash?", isPresented: $confirmCautionClean, titleVisibility: .visible) {

@@ -116,6 +116,7 @@ import XCTest
             #"{"timestamp":"2027-01-01T00:00:00Z","total_size":-1,"findings":[]}"#,
             #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":["# + row + "]}",
             #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":[{"path":"/synthetic/a","size_bytes":-1,"severity":"safe","description":"a"}]}"#,
+            #"{"timestamp":"2027-01-01T00:00:00Z","total_size":1,"findings":[{"path":"/synthetic/a","size_bytes":1,"severity":"safee","description":"a"}]}"#,
             #"{"timestamp":"2027-01-01T00:00:00Z","total_size":9223372036854775807,"findings":[{"path":"/synthetic/a","size_bytes":9223372036854775807,"severity":"safe","description":"a"},"# + row + "]}",
             #"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":null}"#
         ]
@@ -203,6 +204,66 @@ import XCTest
         XCTAssertEqual(engine.titleLabel(), "")
         engine.cancelScan()
         for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    func testLargeValidSavedScanIsPreservedAndClearlyRefused() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("scan.json")
+        let json = Data(#"{"timestamp":"2027-01-01T00:00:00Z","total_size":0,"findings":[]}"#.utf8)
+        try json.write(to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        let spaces = Data(repeating: 0x20, count: 1024 * 1024)
+        for _ in 0..<65 { try handle.write(contentsOf: spaces) }
+        try handle.close()
+        let before = try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber).uint64Value
+        let engine = SirsiEngine(scanURL: file)
+        engine.reloadSavedScan()
+        XCTAssertEqual(engine.savedScanState, .tooLarge)
+        XCTAssertTrue(engine.hygieneSummary.detail.contains("64 MiB"))
+        XCTAssertTrue(engine.hygieneSummary.detail.contains("not changed"))
+        XCTAssertFalse(engine.hygieneSummary.detail.contains(file.path))
+        engine.applyScanReceipt(CommandExecution(timedOut: true, childState: .exitConfirmed))
+        XCTAssertTrue(engine.hygieneSummary.detail.contains("64 MiB"))
+        XCTAssertEqual(try XCTUnwrap(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber).uint64Value, before)
+        let prefix = try FileHandle(forReadingFrom: file)
+        XCTAssertEqual(try prefix.read(upToCount: json.count), json)
+        try prefix.close()
+    }
+
+    func testCleanupCannotLaunchWhileScanRunsOrExitIsUnknown() async throws {
+        let engine = SirsiEngine(scanURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        var finish: CheckedContinuation<CommandExecution, Never>?
+        var lateExit: (@Sendable () -> Void)?
+        var launches = 0
+        engine.startScan(capture: { callback in
+            lateExit = callback
+            return await withCheckedContinuation { finish = $0 }
+        }, afterScan: {})
+        for _ in 0..<100 where finish == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let capture: ([String], String) async -> CommandExecution = { _, _ in
+            launches += 1; return CommandExecution(stdout: Data("Synthetic result".utf8), exitCode: 0, childState: .exitConfirmed)
+        }
+        let execute: ([String], String) async -> String = { _, _ in launches += 1; return "Synthetic result" }
+        let selectedWhileRunning = await engine.cleanSelected(paths: ["/synthetic/item"], capture: capture, afterCleanup: {})
+        let safeWhileRunning = await engine.cleanSafe(execute: execute, afterCleanup: {})
+        XCTAssertTrue(selectedWhileRunning.contains("not started")); XCTAssertTrue(safeWhileRunning.contains("not started"))
+        XCTAssertEqual(launches, 0)
+        try XCTUnwrap(finish).resume(returning: CommandExecution(timedOut: true, childState: .exitUnknown))
+        for _ in 0..<100 where engine.scanInProgress { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(engine.scanOutcomeUnknown)
+        let selectedWhileUnknown = await engine.cleanSelected(paths: ["/synthetic/item"], capture: capture, afterCleanup: {})
+        let safeWhileUnknown = await engine.cleanSafe(execute: execute, afterCleanup: {})
+        XCTAssertTrue(selectedWhileUnknown.contains("not started")); XCTAssertTrue(safeWhileUnknown.contains("not started"))
+        XCTAssertEqual(launches, 0)
+        try XCTUnwrap(lateExit)()
+        for _ in 0..<100 where engine.scanOutcomeUnknown { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertFalse(engine.scanOutcomeUnknown)
+        _ = await engine.cleanSelected(paths: ["/synthetic/item"], capture: capture, afterCleanup: {})
+        _ = await engine.cleanSafe(execute: execute, afterCleanup: {})
+        XCTAssertEqual(launches, 2, "Only injected outcomes were executed")
     }
 
     func testSyntheticSummaryRenderingWhenExplicitlyRequested() throws {
