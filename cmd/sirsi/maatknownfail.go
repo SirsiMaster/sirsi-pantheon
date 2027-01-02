@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -46,11 +47,16 @@ var maatKnownFailuresListCmd = &cobra.Command{
 var maatKnownFailuresMatchCmd = &cobra.Command{
 	Use: "match <failure text>", Short: "Recognize a failure message", Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		text := ""
-		for _, a := range args {
-			text += a + " "
+		ms, err := checkedKnownFailureMatches(args, knownfail.Load, knownfail.Match)
+		if err != nil {
+			return err
 		}
-		ms := knownfail.Match(text)
+		if JsonOutput || maatJSON {
+			if ms == nil {
+				ms = []knownfail.Entry{}
+			}
+			return emitJSON(ms)
+		}
 		if len(ms) == 0 {
 			fmt.Println("no known failure matches; if it is new and recurring, register it: sirsi maat known-failures register")
 			return nil
@@ -60,6 +66,14 @@ var maatKnownFailuresMatchCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// checkedKnownFailureMatches preserves catalog errors instead of reporting an empty match set.
+func checkedKnownFailureMatches(args []string, load func() (knownfail.Catalog, error), match func(string) []knownfail.Entry) ([]knownfail.Entry, error) {
+	if _, err := load(); err != nil {
+		return nil, err
+	}
+	return match(strings.Join(args, " ")), nil
 }
 
 func kfCatalogPath() (repo, path string, err error) {
