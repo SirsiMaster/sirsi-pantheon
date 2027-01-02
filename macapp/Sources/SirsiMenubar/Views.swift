@@ -4150,6 +4150,8 @@ struct GhostsView: View {
     private func load() async {
         let generation = UUID()
         loadGeneration = generation
+        approval = nil
+        confirmClean = false
         loading = true
         report = nil
         let read = await SirsiEngine.runJSONRead(args: ["ghosts", "--json"])
