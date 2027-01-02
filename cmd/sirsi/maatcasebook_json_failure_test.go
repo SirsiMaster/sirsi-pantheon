@@ -79,10 +79,14 @@ func TestCasebookJSONFailureProcess(t *testing.T) {
 	for _, scenario := range []string{"cursor", "cursor-root", "read", "open", "status", "success", "success-root", "human"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
+			coverageDir := filepath.Join(home, "coverage")
+			if err := os.Mkdir(coverageDir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestCasebookJSONFailureProcess$")
-			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH"), "SIRSI_CASEBOOK_JSON_HELPER=" + scenario, "GOPROXY=off"}
+			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH"), "SIRSI_CASEBOOK_JSON_HELPER=" + scenario, "GOPROXY=off", "GOCOVERDIR=" + coverageDir}
 			var out, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &stderr
 			err := cmd.Run()
