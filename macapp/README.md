@@ -19,3 +19,12 @@ The mounted workspace viewport fixture passes its UUID-scoped `UserDefaults` sui
 The normal release workflow builds this target and the canonical Go engine as one payload. SSA owns signing, notarization, publication and supported installation; never patch an installed bundle. After normal installation, verify the loaded app identity and the affected workflows on the actual app.
 
 See `../docs/user-guides/native-workspace-navigation.md`, `../contracts/stacklab/pantheon-native-workspace-v1.json` and `../docs/stacklab/pantheon-pt/canon/CERTIFICATION.md` for user behavior, replaceable recipe boundaries and release acceptance.
+## Activity history storage
+
+Activity reads the legacy `menubar-activity.json` without writing it. New app
+instances use a separate `activity-v2` private directory, a cooperative directory
+lock, atomic snapshot replacement and bounded generation-scoped retry receipts.
+An expired retry is ambiguous and must not be replayed automatically. The store
+does not coordinate processes that mutate or replace its private directory, and
+session-only failures do not survive process exit. See
+`docs/user-guides/activity-history.md` for the user-facing recovery behavior.

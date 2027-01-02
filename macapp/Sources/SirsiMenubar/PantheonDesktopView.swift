@@ -41,6 +41,13 @@ struct PantheonDesktopView: View {
             Rectangle().fill(PantheonTheme.separator).frame(width: 1)
             VStack(spacing: 0) {
                 workspaceHeader
+                if let warning = engine.activityWarning {
+                    HStack {
+                        Text(warning).sirsiFont(.caption).foregroundStyle(gold)
+                        Spacer()
+                        if engine.hasPendingActivity { Button("Retry saving") { engine.retryActivity() }.buttonStyle(.bordered) }
+                    }.padding(8)
+                }
                 Rectangle().fill(PantheonTheme.separator).frame(height: 1)
                 Group {
                     if snapshotMode, let previewContent { previewContent }

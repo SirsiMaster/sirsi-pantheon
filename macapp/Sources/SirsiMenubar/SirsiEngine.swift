@@ -594,9 +594,23 @@ struct ActivityEntry: Codable, Identifiable {
     // Optional and string-backed so old ledger rows decode unchanged and a
     // future status value remains unknown evidence rather than breaking history.
     var executionOutcome: ActivityExecutionOutcome? = nil
-    enum CodingKeys: String, CodingKey { case title, command, when, result, executionOutcome }
+    enum CodingKeys: String, CodingKey { case id, title, command, when, result, executionOutcome }
 
     var resolution: ActivityResolution { activityResolution(for: result, executionOutcome: executionOutcome) }
+}
+
+extension ActivityEntry {
+    // Historical entries did not encode IDs. New entries retain theirs across
+    // reads so a future reconciliation can identify the original operation.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try values.decode(String.self, forKey: .title)
+        command = try values.decode(String.self, forKey: .command)
+        when = try values.decode(String.self, forKey: .when)
+        result = try values.decode(String.self, forKey: .result)
+        executionOutcome = try values.decodeIfPresent(ActivityExecutionOutcome.self, forKey: .executionOutcome)
+    }
 }
 
 struct ActivityExecutionOutcome: Codable, Equatable {
@@ -844,7 +858,10 @@ final class SirsiEngine: ObservableObject {
     // Provenance ledger — actions taken from the UI, newest first.
     @Published var activity: [ActivityEntry] = []
     @Published private(set) var activityWarning: String?
-    private var unsavedActivity: [ActivityEntry] = []
+    private struct PendingActivity { let entry: ActivityEntry; var ticket: UUID?; var manual = false }
+    private var unsavedActivity: [PendingActivity] = []
+    private var activityNeedsManualReconciliation = false
+    var hasPendingActivity: Bool { !unsavedActivity.isEmpty }
     private let activityPath: String
 
     func checkFDA() { hasFDA = Self.probeFullDiskAccess() }
@@ -1795,15 +1812,52 @@ final class SirsiEngine: ObservableObject {
     // ── provenance ledger ──────────────────────────────────────────────────────
 
     func loadActivity() {
-        do {
-            let all = try ActivityHistoryStore(url: URL(fileURLWithPath: activityPath)).read()
-            activity = unsavedActivity + all.reversed()
-            activityWarning = unsavedActivity.isEmpty ? nil : "Some actions could not be saved. Their details are visible only during this session."
-        } catch {
-            activityWarning = unsavedActivity.isEmpty
-                ? "Activity history could not be read. Inspect the existing history before relying on this view."
-                : "Activity history could not be read. Some actions are visible only during this session."
+        let url = URL(fileURLWithPath: activityPath)
+        var messages: [String] = []
+        var current: [ActivityEntry] = []
+        var legacy: [ActivityEntry] = []
+        do { current = try ActivityPrivateStore(legacyURL: url).load() }
+        catch { messages.append("Current Activity history is unavailable. Inspect the private Activity store before relying on this view.") }
+        do { legacy = try ActivityHistoryStore(url: url).read() }
+        catch { messages.append("Older Activity history could not be read; its existing file was left untouched.") }
+        let savedIDs = Set(current.map(\.id))
+        activity = unsavedActivity.map(\.entry).filter { !savedIDs.contains($0.id) } + current.reversed() + legacy.reversed()
+        if !unsavedActivity.isEmpty {
+            messages.append(activityNeedsManualReconciliation
+                ? "An older save has an unknown outcome. Inspect Activity and the action's evidence; do not repeat the action. This entry stays visible only during this session."
+                : "Some actions could not be confirmed saved. Select Retry saving; do not repeat the actions.")
         }
+        activityWarning = messages.isEmpty ? nil : messages.joined(separator: " ")
+    }
+
+    func retryActivity() {
+        let store = ActivityPrivateStore(legacyURL: URL(fileURLWithPath: activityPath))
+        // Retry the same IDs, oldest first. A retained receipt makes replay safe.
+        for pending in unsavedActivity.reversed() {
+            if pending.manual { activityNeedsManualReconciliation = true; continue }
+            do {
+                let ticket: UUID
+                if let existing = pending.ticket { ticket = existing }
+                else {
+                    ticket = try store.ticket()
+                    if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) {
+                        unsavedActivity[index].ticket = ticket
+                    }
+                }
+                _ = try store.save(pending.entry, ticket: ticket)
+                unsavedActivity.removeAll { $0.entry.id == pending.entry.id }
+            } catch ActivityPrivateStore.Failure.expired {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = true }
+                activityNeedsManualReconciliation = true
+                continue
+            } catch ActivityPrivateStore.Failure.replaced {
+                if let index = unsavedActivity.firstIndex(where: { $0.entry.id == pending.entry.id }) { unsavedActivity[index].manual = true }
+                activityNeedsManualReconciliation = true
+                break
+            } catch { break }
+        }
+        if unsavedActivity.isEmpty { activityNeedsManualReconciliation = false }
+        loadActivity()
     }
 
     // recordActivity appends one line to the on-disk ledger and the live list.
@@ -1811,20 +1865,22 @@ final class SirsiEngine: ObservableObject {
         let entry = ActivityEntry(title: title, command: command, when: Self.nowStamp(),
                                   result: capturedRepair?.evidence ?? nonreceiptActivityEvidence(result),
                                   executionOutcome: capturedRepair?.outcome)
-        if !unsavedActivity.isEmpty {
-            unsavedActivity.insert(entry, at: 0)
-            activity.insert(entry, at: 0)
-            activityWarning = "Some actions could not be confirmed saved to Activity. Their details are visible only during this session."
-            return
-        }
+        let store = ActivityPrivateStore(legacyURL: URL(fileURLWithPath: activityPath))
+        var ticket: UUID?
         do {
-            let all = try ActivityHistoryStore(url: URL(fileURLWithPath: activityPath)).append(entry)
-            activity = unsavedActivity + all.reversed()
-            activityWarning = unsavedActivity.isEmpty ? nil : "Some actions could not be saved. Their details are visible only during this session."
+            let issued = try store.ticket()
+            ticket = issued
+            _ = try store.save(entry, ticket: issued)
+            loadActivity()
         } catch {
-            unsavedActivity.insert(entry, at: 0)
+            let replaced: Bool
+            if case ActivityPrivateStore.Failure.replaced = error { replaced = true } else { replaced = false }
+            unsavedActivity.insert(PendingActivity(entry: entry, ticket: ticket, manual: replaced), at: 0)
             activity.insert(entry, at: 0)
-            activityWarning = "This action could not be confirmed saved to Activity. Its details are visible during this session; inspect the history before retrying."
+            activityNeedsManualReconciliation = activityNeedsManualReconciliation || replaced
+            activityWarning = replaced
+                ? "The Activity store changed during saving. Inspect the store and action evidence; do not repeat the action."
+                : "This action could not be confirmed saved to Activity. Select Retry saving; do not repeat the action."
         }
     }
 

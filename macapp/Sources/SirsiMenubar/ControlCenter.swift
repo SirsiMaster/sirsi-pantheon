@@ -19,6 +19,12 @@ struct PantheonControlCenterView: View {
         MaybeScroll {
             VStack(alignment: .leading, spacing: 26) {
                 introduction
+                if let warning = engine.activityWarning {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(warning).sirsiFont(.caption).foregroundStyle(gold)
+                        if engine.hasPendingActivity { Button("Retry saving") { engine.retryActivity() }.buttonStyle(.bordered) }
+                    }
+                }
                 attention
                 workspaceDirectory
                 machineSummary

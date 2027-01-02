@@ -1,16 +1,22 @@
 # Activity history
 
-Activity shows recent recorded Pantheon actions and their retained details. The
-local history is limited to the most recent 200 entries; it is not a complete
-audit log. Recovery depends on the action.
+Activity shows recent recorded Pantheon actions and their retained details. New
+actions use a separate private local store, limited to the most recent 200 new
+entries. Older history is read separately; it is never rewritten by the new app.
+Older app versions can continue changing their own history, but cannot overwrite
+the new store or display new-store entries. Entries from the two sources are grouped by source, so their
+combined order is not a precise timeline. Activity is not a complete audit log.
+Recovery depends on the action.
 
-If the history cannot be read, Pantheon reports that instead of saying there
-are no actions. It does not replace malformed history with a new empty list.
+If either history cannot be read, Pantheon reports it and preserves the file.
 If a new entry cannot be confirmed saved, the view keeps it for the current
-session and warns that it may not persist. Do not repeat the underlying action
-just to create an Activity entry. Inspect the existing history and the action's
-own evidence first.
+session. Select **Retry saving** to retry the same entry; do not repeat the
+underlying action. If its retry window has expired, the result is unknown:
+inspect Activity and the action's own evidence rather than assuming it failed.
+Session-only entries may be lost if the app exits before they are saved.
 
-This local file does not coordinate concurrent writers, including older app
-versions, and an interrupted write may have an unknown outcome. It is not a
-substitute for Ma’at's durable receipts.
+New writers coordinate using a private directory lock. The store retains bounded
+reconciliation receipts and rotates them as it fills; an old unresolved retry is
+refused rather than duplicated. Filesystem replacement, access errors, crashes,
+and power loss can leave an outcome uncertain. Activity is not a substitute for
+Ma’at's durable receipts.

@@ -4993,15 +4993,17 @@ struct ActivityView: View {
         VStack(spacing: 0) {
             BackBar(title: "Activity")
             if let warning = engine.activityWarning {
-                Text(warning).sirsiFont(.caption).foregroundStyle(gold)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(warning).sirsiFont(.caption).foregroundStyle(gold)
+                    if engine.hasPendingActivity { Button("Retry saving") { engine.retryActivity() }.buttonStyle(.bordered) }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
             if engine.activity.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "clock.arrow.circlepath").sirsiFont(.title).foregroundStyle(.tertiary)
                     Text(engine.activityWarning == nil ? "No actions yet" : "Activity unavailable")
                         .sirsiFont(.callout).foregroundStyle(.secondary)
-                    Text("Fixes you apply show here — what changed, when, and the command that ran. Everything is reversible.")
+                    Text("Recorded actions appear here with their retained details. Recovery depends on the action.")
                         .sirsiFont(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(28)
             } else {
