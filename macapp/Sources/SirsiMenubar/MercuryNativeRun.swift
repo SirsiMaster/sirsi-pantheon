@@ -97,8 +97,8 @@ struct MercuryNativeRunView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Start a Mercury run").font(.headline)
-            Text("Choose a reported cable route. Mercury checks it again and may queue the run behind current work.").font(.caption)
+            Text("Start a Mercury run").sirsiFont(.headline)
+            Text("Choose a reported cable route. Mercury checks it again and may queue the run behind current work.").sirsiFont(.caption)
             Picker("Route", selection: $selection) {
                 Text("Choose a route").tag("")
                 ForEach(routes) { route in Text(route.label).tag(route.id) }
@@ -114,10 +114,10 @@ struct MercuryNativeRunView: View {
                     }
                 }.disabled(action.starting || action.uncertain || selected == nil)
             }
-            if routes.isEmpty { Text("No current paired route is available. Refresh Mercury and check the cables.").font(.caption) }
-            if !localMessage.isEmpty { Text(localMessage).font(.caption) }
-            if !action.message.isEmpty { Text(action.message).font(.caption) }
-            if action.uncertain { Button("I checked Mercury") { action.acknowledgeUnknown() }.font(.caption) }
+            if routes.isEmpty { Text("No current paired route is available. Refresh Mercury and check the cables.").sirsiFont(.caption) }
+            if !localMessage.isEmpty { Text(localMessage).sirsiFont(.caption) }
+            if !action.message.isEmpty { Text(action.message).sirsiFont(.caption) }
+            if action.uncertain { Button("I checked Mercury") { action.acknowledgeUnknown() }.sirsiFont(.caption) }
         }
         .confirmationDialog("Start this Mercury run?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Start run") {
