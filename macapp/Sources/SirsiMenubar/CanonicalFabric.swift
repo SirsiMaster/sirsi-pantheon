@@ -66,30 +66,48 @@ struct FabricContentProjection {
     let offersDetail: Bool
 }
 
+// Cancellation handlers run outside the main actor. Remove demand immediately
+// so a cancelled last caller cannot authorize a later result publication.
+private final class FabricReadDemand: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active: Set<UUID> = []
+    func add(_ id: UUID) {lock.lock(); active.insert(id); lock.unlock()}
+    func remove(_ id: UUID) {lock.lock(); active.remove(id); lock.unlock()}
+    var hasActive: Bool {lock.lock(); defer {lock.unlock()}; return !active.isEmpty}
+}
+
 @MainActor final class FabricProjectionStore: ObservableObject {
     typealias Reader = @MainActor ([String]) async -> SirsiEngine.JSONCommandRead
     static let arguments = ["router","fabric","--json"]
+    static let unconfirmedMessage = "A previous Fabric read may still be running. Verify it has exited before restarting the app or retrying."
     @Published private(set) var board: CanonicalFabricBoard?
     @Published private(set) var error: String?
     @Published private(set) var loading = false
     var initialReadInProgress: Bool { loading && board == nil && error == nil }
     var awaitingFirstObservation: Bool { board == nil && error == nil }
     private let read: Reader
-    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    private let demand = FabricReadDemand()
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var unconfirmedExit = false
     var waitingReadCount: Int {waiters.count}
+    var canRefresh: Bool {!loading && !unconfirmedExit}
+    var readNeedsVerification: Bool {unconfirmedExit}
     init(read: Reader? = nil) { self.read = read ?? { await SirsiEngine.runJSONRead(args:$0,timeoutSeconds:20) } }
     func current(at now: Date) -> Bool {
-        error == nil && pantheonObservationIsCurrent(pantheonObservationDate(board?.generated_at),at:now,maxAge:30)
+        !unconfirmedExit && error == nil && pantheonObservationIsCurrent(pantheonObservationDate(board?.generated_at),at:now,maxAge:30)
     }
     func presentation(compact: Bool, at now: Date) -> FabricContentProjection {
         var lines: [String] = []
         if let error { lines.append(error) }
         if let board {
+            if unconfirmedExit && error == nil {lines.append(Self.unconfirmedMessage)}
             if !current(at:now) {lines.append("Retained observation — current Fabric state unavailable")}
             if !board.runtime_available {lines.append("Runtime classification unavailable")}
             lines.append(contentsOf:board.health.issues.prefix(8))
             if board.health.issues.count > 8 {lines.append("More host issues in the full Fabric detail")}
             if lines.isEmpty {lines.append("No attention entries supplied; absence is not a host-health verdict")}
+        } else if unconfirmedExit {
+            if error == nil {lines.append(Self.unconfirmedMessage)}
         } else if initialReadInProgress {
             lines.append("Reading fabric — no observation received yet")
         } else if awaitingFirstObservation {
@@ -99,41 +117,51 @@ struct FabricContentProjection {
     }
     func load() async {
         guard !Task.isCancelled else {return}
-        while loading {
-            let retry = await waitForRead()
-            guard retry, !Task.isCancelled else {return}
-        }
-        guard !Task.isCancelled else {return}
-        var ownerCancelled = false
-        loading = true
-        defer {
-            loading = false
-            let pending = Array(waiters.values)
-            waiters.removeAll()
-            for waiter in pending {waiter.resume(returning:ownerCancelled)}
-        }
-        let result = await read(Self.arguments)
-        guard !Task.isCancelled else {ownerCancelled = true; return}
-        guard !result.timedOut, result.launchError == nil, result.exitStatus == 0,
-              result.data.count <= 8*1024*1024,
-              let value = try? JSONDecoder().decode(CanonicalFabricBoard.self,from:result.data), value.valid else {
-            error = "Fabric refresh unavailable. Any retained task/message/runtime/host facts belong to the previous observation; refresh to retry."
+        if unconfirmedExit {
+            error = Self.unconfirmedMessage
             return
         }
-        board = value; error = nil
-    }
-    private func waitForRead() async -> Bool {
         let id = UUID()
-        return await withTaskCancellationHandler {
+        let demand = self.demand
+        await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if Task.isCancelled {continuation.resume(returning:false)}
-                else {waiters[id] = continuation}
+                demand.add(id)
+                guard !Task.isCancelled else {demand.remove(id); continuation.resume(); return}
+                waiters[id] = continuation
+                if !loading {
+                    loading = true
+                    // This bounded read belongs to the store, not its first view.
+                    // It can satisfy a surviving view after its first caller disappears.
+                    Task {await self.finishRead()}
+                }
             }
         } onCancel: {
+            demand.remove(id)
             Task { @MainActor [weak self] in
-                self?.waiters.removeValue(forKey:id)?.resume(returning:false)
+                self?.waiters.removeValue(forKey:id)?.resume()
             }
         }
+    }
+    private func finishRead() async {
+        if demand.hasActive {
+            let result = await read(Self.arguments)
+            if result.childExitUnknown {unconfirmedExit = true}
+            if demand.hasActive {
+                if result.childExitUnknown {
+                    error = Self.unconfirmedMessage
+                } else if !result.timedOut, result.launchError == nil, result.exitStatus == 0,
+                   result.data.count <= 8*1024*1024,
+                   let value = try? JSONDecoder().decode(CanonicalFabricBoard.self,from:result.data), value.valid {
+                    if demand.hasActive {board = value; error = nil}
+                } else if demand.hasActive {
+                    error = "Fabric refresh unavailable. Any retained task/message/runtime/host facts belong to the previous observation; refresh to retry."
+                }
+            }
+        }
+        loading = false
+        let pending = waiters
+        waiters.removeAll()
+        for (id, waiter) in pending {demand.remove(id); waiter.resume()}
     }
 }
 
@@ -185,6 +213,8 @@ struct FabricContentProjection {
                     }
                 }
                 Text("\(board.generated_at) · \(board.build)").sirsiFont(.caption).foregroundStyle(.secondary)
+            } else if store.readNeedsVerification {
+                Text(FabricProjectionStore.unconfirmedMessage).sirsiFont(.caption)
             } else if store.initialReadInProgress {
                 Text("Reading fabric — task and message counts have not been received yet.").sirsiFont(.caption)
             } else if store.awaitingFirstObservation {
@@ -193,8 +223,8 @@ struct FabricContentProjection {
                 Text("Fabric unavailable — no task or message counts observed.").sirsiFont(.caption)
                 ForEach(Array(projection.attention.enumerated()),id:\.offset) {_,line in Text(line).sirsiFont(.caption)}
             }
-            Button(store.loading ? "Reading fabric…" : "Refresh tasks and messages") {Task {await store.load()}}
-                .disabled(store.loading).buttonStyle(.bordered)
+            Button(store.loading ? "Reading fabric…" : (store.canRefresh ? "Refresh tasks and messages" : "Read requires verification")) {Task {await store.load()}}
+                .disabled(!store.canRefresh).buttonStyle(.bordered)
         }
         .frame(maxWidth:.infinity,alignment:.leading)
     }

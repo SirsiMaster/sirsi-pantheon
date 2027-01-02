@@ -2281,16 +2281,18 @@ final class SirsiEngine: ObservableObject {
         let exitStatus: Int32?
         let timedOut: Bool
         let launchError: String?
+        let childExitUnknown: Bool
         // Bounded stderr is retained only so typed read consumers can classify
         // a closed diagnostic. It must never be rendered as operator text.
         let stderrData: Data
 
-        init(data: Data, exitStatus: Int32?, timedOut: Bool, launchError: String?, stderrData: Data = Data()) {
+        init(data: Data, exitStatus: Int32?, timedOut: Bool, launchError: String?, stderrData: Data = Data(), childExitUnknown: Bool = false) {
             self.data = data
             self.exitStatus = exitStatus
             self.timedOut = timedOut
             self.launchError = launchError
             self.stderrData = stderrData
+            self.childExitUnknown = childExitUnknown
         }
     }
 

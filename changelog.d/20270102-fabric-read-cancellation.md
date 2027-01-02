@@ -1,1 +1,1 @@
-- Preserve a shared Fabric read across view lifecycles: surviving views retry a canceled reader, while ordinary results remain shared.
+- Preserve one bounded Fabric read across view lifecycles, and refuse further reads if its owned child exit is unconfirmed.
