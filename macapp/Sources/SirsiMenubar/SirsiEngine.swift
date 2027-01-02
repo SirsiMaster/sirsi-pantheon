@@ -46,6 +46,8 @@ struct ScanResult: Decodable {
     }
 }
 
+enum SavedScanState { case unchecked, missing, unavailable, available }
+
 // DiagFinding mirrors one entry of `sirsi diagnose --json`.
 // severity (Go scale): 0 = OK, 1 = Info, 2 = Warn, 3 = Critical.
 // trend: true for a 7-day historical pattern (Jetsam/crashes/hangs) — amber, not
@@ -805,6 +807,7 @@ final class SirsiEngine: ObservableObject {
     @Published var findings: [Finding] = []
     @Published var totalSize: Int64 = 0
     @Published var scannedAt: String = ""
+    @Published private(set) var savedScanState: SavedScanState = .unchecked
     @Published var scanCoverageWarning: String?
     @Published var busy = false
     @Published var lastError: String?
@@ -910,9 +913,11 @@ final class SirsiEngine: ObservableObject {
     let maatCaseOperations: MaatCaseOperationStore
 
     init(maatCaseOperations: MaatCaseOperationStore? = nil, fabricProjection: FabricProjectionStore? = nil,
-         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil) {
+         activityURL: URL? = nil, activityStoreFactory: ((URL) -> ActivityPrivateStore)? = nil,
+         scanURL: URL? = nil) {
         self.activityPath = activityURL?.path ?? (("~/.config/pantheon/menubar-activity.json") as NSString).expandingTildeInPath
         self.activityStoreFactory = activityStoreFactory ?? { ActivityPrivateStore(legacyURL: $0) }
+        self.scanPath = scanURL?.path ?? (("~/.config/pantheon/findings/latest-scan.json") as NSString).expandingTildeInPath
         self.fabricProjection = fabricProjection ?? FabricProjectionStore()
         self.maatCaseOperations = maatCaseOperations ?? MaatCaseOperationStore()
     }
@@ -1619,7 +1624,7 @@ final class SirsiEngine: ObservableObject {
     // Title callback so the AppDelegate can update the menubar label.
     var onTitle: ((String) -> Void)?
 
-    private let scanPath = (("~/.config/pantheon/findings/latest-scan.json") as NSString).expandingTildeInPath
+    private let scanPath: String
 
     // SAFE = the only set the one-click surface ever trashes (regenerable,
     // trash-first). CAUTION is shown for transparency but never one-click cleaned.
@@ -1628,22 +1633,54 @@ final class SirsiEngine: ObservableObject {
     var safeBytes: Int64 { safe.reduce(0) { $0 + $1.sizeBytes } }
     var cautionBytes: Int64 { caution.reduce(0) { $0 + $1.sizeBytes } }
 
+    var hygieneSummary: (title: String, detail: String) {
+        if scanInProgress { return ("Scan in progress", "Results will appear after the scan completes.") }
+        if lastScanError != nil { return ("Last scan did not complete", "Any saved results may not reflect the latest scan.") }
+        switch savedScanState {
+        case .unchecked: return ("Checking for a saved scan", "Scan your Mac to find reclaimable items.")
+        case .missing: return ("No saved scan", "Scan your Mac to find reclaimable items.")
+        case .unavailable: return ("Saved scan unavailable", "The saved scan could not be read. Scan again to inspect.")
+        case .available:
+            let detail = "\(safe.count) regenerable items · trash-first, recoverable"
+            return ("\(Self.human(safeBytes)) safe", scanCoverageWarning.map { detail + " · " + $0 } ?? detail)
+        }
+    }
+
     // refresh re-reads the persisted scan (cheap; no rescan). Drives the title.
     func refresh() {
         checkFDA()
         // Ambient CTR roster: keep the live-thread count fresh for the Home row +
         // Threads surface without the user querying (owner directive 20260709-182003).
         Task { await loadThreads() }
-        guard let data = FileManager.default.contents(atPath: scanPath),
-              let res = try? JSONDecoder().decode(ScanResult.self, from: data) else {
-            onTitle?("")   // no scan yet → just the Eye, no waste figure
+        reloadSavedScan()
+    }
+
+    // Read only the saved result. Never expose path or decoder error details to UI.
+    func reloadSavedScan() {
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(fileURLWithPath: scanPath))
+        } catch {
+            let e = error as NSError
+            clearSavedScan(e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError ? .missing : .unavailable)
+            return
+        }
+        guard let res = try? JSONDecoder().decode(ScanResult.self, from: data) else {
+            clearSavedScan(.unavailable)
             return
         }
         findings = res.findings
         totalSize = res.totalSize
         scannedAt = Self.prettyDate(res.timestamp)
         scanCoverageWarning = res.coverageWarning
+        savedScanState = .available
         onTitle?(titleLabel())
+    }
+
+    private func clearSavedScan(_ state: SavedScanState) {
+        findings = []; totalSize = 0; scannedAt = ""; scanCoverageWarning = nil
+        savedScanState = state
+        onTitle?("")
     }
 
     // Below this, reclaimable waste is trivial and must NOT colour the glyph amber
@@ -1656,6 +1693,7 @@ final class SirsiEngine: ObservableObject {
     // "40 GB" beside a system-health glyph is easily and reasonably read as
     // memory pressure rather than disk space that Anubis can review.
     func titleLabel() -> String {
+        guard lastScanError == nil else { return "" }
         return safeBytes >= Self.wasteThreshold ? "Clean \(Self.human(safeBytes))" : ""
     }
 

@@ -1,0 +1,1 @@
+- Show when Anubis has no readable saved scan instead of reporting zero reclaimable items, and discard stale in-memory scan results when their saved source becomes unavailable.

@@ -550,6 +550,12 @@ struct CommandDeckView: View {
         if engine.healthStatus != "green" {
             return CommandDeckSignal(title: "Risk", detail: engine.healthSummary, tint: statusColor(engine.healthStatus))
         }
+        if engine.scanInProgress || engine.lastScanError != nil || engine.savedScanState != .available {
+            return CommandDeckSignal(title: "Risk", detail: engine.hygieneSummary.title, tint: .secondary)
+        }
+        if engine.scanCoverageWarning != nil {
+            return CommandDeckSignal(title: "Risk", detail: "Scan coverage unverified", tint: .yellow)
+        }
         if engine.safeBytes >= SirsiEngine.wasteThreshold {
             return CommandDeckSignal(title: "Risk", detail: "\(SirsiEngine.human(engine.safeBytes)) reclaimable", tint: .yellow)
         }
@@ -2832,11 +2838,7 @@ struct AnubisView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text("\(SirsiEngine.human(engine.safeBytes)) safe").sirsiFont(.title2, weight: .bold).foregroundStyle(gold)
-                            Text("\(engine.safe.count) regenerable items · trash-first, recoverable")
-                                .sirsiFont(.caption).foregroundStyle(.secondary)
-                        }
+                        HygieneSummaryView(engine: engine)
                         Spacer()
                     }
                     .padding(.top, 6)
@@ -2844,7 +2846,7 @@ struct AnubisView: View {
                     HygieneActionsView(engine: engine)
 
                     // Legible, plain-English note about what's held back (was tiny).
-                    if engine.cautionBytes > 0 {
+                    if engine.savedScanState == .available && engine.lastScanError == nil && !engine.scanInProgress && engine.cautionBytes > 0 {
                         ExclusionNote(bytes: engine.cautionBytes, count: engine.caution.count)
                     }
                 }
@@ -2852,6 +2854,17 @@ struct AnubisView: View {
             }
         }
         .navigationTitle("Anubis")
+    }
+}
+
+struct HygieneSummaryView: View {
+    @ObservedObject var engine: SirsiEngine
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text(engine.hygieneSummary.title).sirsiFont(.title2, weight: .bold).foregroundStyle(gold)
+            Text(engine.hygieneSummary.detail).sirsiFont(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -2863,12 +2876,12 @@ struct HygieneActionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             NavLink { ScanCleanView(engine: engine) } label: {
-                Label(engine.safe.isEmpty
+                Label(engine.savedScanState != .available || engine.lastScanError != nil || engine.scanInProgress || engine.safe.isEmpty
                       ? "Scan & Clean Waste"
                       : "Review \(SirsiEngine.human(engine.safeBytes)) ready to reclaim",
                       systemImage: "sparkles")
             }.buttonStyle(.bordered)
-            Text(engine.safe.isEmpty
+            Text(engine.savedScanState != .available || engine.lastScanError != nil || engine.scanInProgress || engine.safe.isEmpty
                  ? "Find waste, review every item, move what you choose to Trash"
                  : "Pantheon can move the regenerable items to Trash here; choose review-required items individually.")
                 .sirsiFont(.caption).foregroundStyle(.secondary)
@@ -3435,12 +3448,13 @@ struct ScanCleanView: View {
     // Empty — no scan yet, or nothing reclaimable. Always offers the next step.
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Text(engine.scannedAt.isEmpty ? "🔍" : "✓")
+            Text(engine.scannedAt.isEmpty || engine.lastScanError != nil ? "🔍" : "✓")
                 .sirsiFont(40)
-                .foregroundStyle(engine.scannedAt.isEmpty ? Color.secondary : .green)
-            Text(engine.scannedAt.isEmpty
-                 ? "Scan your Mac to find reclaimable waste."
-                 : "Nothing reclaimable to review right now.")
+                .foregroundStyle(engine.scannedAt.isEmpty || engine.lastScanError != nil ? Color.secondary : .green)
+            Text(engine.lastScanError != nil ? "The latest scan did not complete. Try again to inspect."
+                 : engine.savedScanState == .unavailable ? "The saved scan could not be read. Scan again to inspect."
+                 : engine.savedScanState != .available ? "Scan your Mac to find reclaimable waste."
+                 : "Nothing reclaimable was reported in the saved scan.")
                 .sirsiFont(.callout).multilineTextAlignment(.center)
             if let error = engine.lastScanError {
                 Text("Scan failed: \(error)")

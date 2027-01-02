@@ -170,7 +170,8 @@ struct PantheonControlCenterView: View {
                 observation("Health", healthKnown ? engine.healthSummary : "Not yet observed",
                             tint: healthKnown && engine.healthIssueCount == 0 ? emerald : PantheonTheme.mutedText)
                 observation("Fabric", engine.routerReadError != nil ? "Refresh unavailable" : (engine.routerBoard == nil ? "Not yet observed" : engine.routerSummary))
-                observation("Cleanup", engine.scannedAt.isEmpty ? "Scan to inspect" : "\(SirsiEngine.human(engine.safeBytes)) reviewable")
+                observation("Cleanup", engine.scanInProgress || engine.lastScanError != nil || engine.savedScanState != .available
+                            ? engine.hygieneSummary.title : "\(SirsiEngine.human(engine.safeBytes)) reviewable\(engine.scanCoverageWarning == nil ? "" : " · coverage unverified")")
             }
             HStack(spacing: 18) {
                 Button { navigate(.anubis) } label: { Label("Review cleanup", systemImage: "externaldrive") }
