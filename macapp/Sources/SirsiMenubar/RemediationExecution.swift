@@ -132,7 +132,7 @@ struct CommandExecution: Equatable {
     var jsonRead: SirsiEngine.JSONCommandRead {
         SirsiEngine.JSONCommandRead(data: complete ? stdoutData : Data(),
             exitStatus: complete ? exitCode : nil, timedOut: timedOut,
-            launchError: issue, stderrData: complete ? stderrData : Data())
+            launchError: issue, stderrData: complete ? stderrData : Data(), childExitUnknown: childState == .exitUnknown)
     }
 }
 
