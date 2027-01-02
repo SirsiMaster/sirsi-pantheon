@@ -7,6 +7,9 @@ partial board when any required read fails.
 In Pantheon's Fleet view, the first read is shown as loading until it
 completes. A failed read is shown as unavailable; an earlier successful board,
 if present, is labeled as retained rather than current.
+When a view leaves during a read, another view waiting on that same read
+retries if the original read was canceled; a canceled view cannot publish a
+late result by itself.
 
 The command passes its cancellation and deadline context through the producer
 and underlying contextual ledger, router and runtime reads. If a deadline or

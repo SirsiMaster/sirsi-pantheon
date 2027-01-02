@@ -75,6 +75,8 @@ struct FabricContentProjection {
     var initialReadInProgress: Bool { loading && board == nil && error == nil }
     var awaitingFirstObservation: Bool { board == nil && error == nil }
     private let read: Reader
+    private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+    var waitingReadCount: Int {waiters.count}
     init(read: Reader? = nil) { self.read = read ?? { await SirsiEngine.runJSONRead(args:$0,timeoutSeconds:20) } }
     func current(at now: Date) -> Bool {
         error == nil && pantheonObservationIsCurrent(pantheonObservationDate(board?.generated_at),at:now,maxAge:30)
@@ -96,10 +98,22 @@ struct FabricContentProjection {
         return FabricContentProjection(attention:lines,showsDetails:!compact,offersDetail:compact)
     }
     func load() async {
-        guard !loading, !Task.isCancelled else {return}
-        loading = true; defer {loading = false}
-        let result = await read(Self.arguments)
         guard !Task.isCancelled else {return}
+        while loading {
+            let retry = await waitForRead()
+            guard retry, !Task.isCancelled else {return}
+        }
+        guard !Task.isCancelled else {return}
+        var ownerCancelled = false
+        loading = true
+        defer {
+            loading = false
+            let pending = Array(waiters.values)
+            waiters.removeAll()
+            for waiter in pending {waiter.resume(returning:ownerCancelled)}
+        }
+        let result = await read(Self.arguments)
+        guard !Task.isCancelled else {ownerCancelled = true; return}
         guard !result.timedOut, result.launchError == nil, result.exitStatus == 0,
               result.data.count <= 8*1024*1024,
               let value = try? JSONDecoder().decode(CanonicalFabricBoard.self,from:result.data), value.valid else {
@@ -107,6 +121,19 @@ struct FabricContentProjection {
             return
         }
         board = value; error = nil
+    }
+    private func waitForRead() async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {continuation.resume(returning:false)}
+                else {waiters[id] = continuation}
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.waiters.removeValue(forKey:id)?.resume(returning:false)
+            }
+        }
     }
 }
 

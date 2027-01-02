@@ -72,6 +72,181 @@ import XCTest
         XCTAssertNil(store.board);XCTAssertNil(store.error);XCTAssertFalse(store.loading)
         XCTAssertTrue(store.awaitingFirstObservation)
     }
+    func testSurvivingCallerRetriesAfterReadOwnerIsCancelled() async throws {
+        let good = try reply(fixture())
+        var continuations: [CheckedContinuation<SirsiEngine.JSONCommandRead, Never>] = []
+        let store = FabricProjectionStore { _ in await withCheckedContinuation { continuations.append($0) } }
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where continuations.isEmpty { await Task.yield() }
+        guard !continuations.isEmpty else { owner.cancel(); XCTFail("owner did not start"); return }
+        let survivor = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 1 { await Task.yield() }
+        guard store.waitingReadCount == 1 else {
+            survivor.cancel(); owner.cancel(); continuations.removeFirst().resume(returning: good)
+            await owner.value
+            XCTFail("survivor did not wait for the active read")
+            return
+        }
+        owner.cancel()
+        continuations.removeFirst().resume(returning: good)
+        await owner.value
+        for _ in 0..<1000 where continuations.isEmpty { await Task.yield() }
+        guard !continuations.isEmpty else {
+            survivor.cancel()
+            XCTFail("surviving caller did not obtain a new read after cancellation")
+            return
+        }
+        XCTAssertNil(store.board, "canceled owner must not publish its result")
+        continuations.removeFirst().resume(returning: good)
+        await survivor.value
+        XCTAssertEqual(store.board?.generated_at, at)
+        XCTAssertNil(store.error)
+        XCTAssertFalse(store.loading)
+        XCTAssertTrue(continuations.isEmpty)
+        XCTAssertEqual(store.waitingReadCount, 0)
+    }
+    func testConcurrentCallersShareSuccessfulRead() async throws {
+        let good = try reply(fixture())
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        var reads = 0
+        let store = FabricProjectionStore { _ in
+            reads += 1
+            return await withCheckedContinuation { held = $0 }
+        }
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let continuation = held else {owner.cancel(); XCTFail("owner did not start"); return}
+        let first = Task { @MainActor in await store.load() }
+        let second = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 2 { await Task.yield() }
+        guard store.waitingReadCount == 2 else {
+            first.cancel(); second.cancel(); owner.cancel(); continuation.resume(returning: good); held = nil
+            await owner.value; XCTFail("callers did not join the read"); return
+        }
+        continuation.resume(returning: good); held = nil
+        await owner.value; await first.value; await second.value
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(store.board?.generated_at, at)
+        XCTAssertEqual(store.waitingReadCount, 0)
+        XCTAssertFalse(store.loading)
+    }
+    func testMultipleSurvivorsShareOneRetry() async throws {
+        let good = try reply(fixture())
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        var reads = 0
+        let store = FabricProjectionStore { _ in
+            reads += 1
+            return await withCheckedContinuation { held = $0 }
+        }
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let initial = held else {owner.cancel(); XCTFail("owner did not start"); return}
+        let first = Task { @MainActor in await store.load() }
+        let second = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 2 { await Task.yield() }
+        guard store.waitingReadCount == 2 else {
+            first.cancel(); second.cancel(); owner.cancel(); held = nil; initial.resume(returning: good)
+            await owner.value; XCTFail("survivors did not join"); return
+        }
+        owner.cancel(); held = nil; initial.resume(returning: good)
+        await owner.value
+        for _ in 0..<1000 where held == nil || store.waitingReadCount != 1 { await Task.yield() }
+        guard let retry = held, store.waitingReadCount == 1 else {
+            first.cancel(); second.cancel()
+            if let pending = held {held = nil; pending.resume(returning: good)}
+            XCTFail("survivors did not share one retry"); return
+        }
+        held = nil; retry.resume(returning: good)
+        await first.value; await second.value
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(store.board?.generated_at, at)
+        XCTAssertEqual(store.waitingReadCount, 0)
+        XCTAssertFalse(store.loading)
+    }
+    func testCancelledWaiterDoesNotCancelOwnerOrLeak() async throws {
+        let good = try reply(fixture())
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        var reads = 0
+        let store = FabricProjectionStore { _ in
+            reads += 1
+            return await withCheckedContinuation { held = $0 }
+        }
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let continuation = held else {owner.cancel(); XCTFail("owner did not start"); return}
+        let waiter = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 1 { await Task.yield() }
+        guard store.waitingReadCount == 1 else {
+            waiter.cancel(); owner.cancel(); continuation.resume(returning: good); held = nil
+            await owner.value; XCTFail("waiter did not join"); return
+        }
+        waiter.cancel()
+        await waiter.value
+        XCTAssertEqual(store.waitingReadCount, 0)
+        XCTAssertTrue(store.loading)
+        continuation.resume(returning: good); held = nil
+        await owner.value
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(store.board?.generated_at, at)
+    }
+    func testConcurrentFailureIsSharedWithoutRetry() async throws {
+        let failed = try reply(fixture(), exit: 1)
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        var reads = 0
+        let store = FabricProjectionStore { _ in
+            reads += 1
+            if reads > 1 { return failed }
+            return await withCheckedContinuation { held = $0 }
+        }
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let continuation = held else {owner.cancel(); XCTFail("owner did not start"); return}
+        let waiter = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 1 { await Task.yield() }
+        guard store.waitingReadCount == 1 else {
+            waiter.cancel(); owner.cancel(); continuation.resume(returning: failed); held = nil
+            await owner.value; XCTFail("waiter did not join"); return
+        }
+        held = nil; continuation.resume(returning: failed)
+        await owner.value; await waiter.value
+        XCTAssertEqual(reads, 1)
+        XCTAssertNil(store.board)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(store.waitingReadCount, 0)
+        XCTAssertFalse(store.loading)
+    }
+    func testCancelledOwnerRetryFailureRetainsEarlierBoard() async throws {
+        let good = try reply(fixture()), failed = try reply(fixture(), exit: 1)
+        var reads = 0
+        var held: CheckedContinuation<SirsiEngine.JSONCommandRead, Never>?
+        let store = FabricProjectionStore { _ in
+            reads += 1
+            if reads == 1 { return good }
+            return await withCheckedContinuation { held = $0 }
+        }
+        await store.load()
+        let owner = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let first = held else {owner.cancel(); XCTFail("refresh did not start"); return}
+        let survivor = Task { @MainActor in await store.load() }
+        for _ in 0..<1000 where store.waitingReadCount != 1 { await Task.yield() }
+        guard store.waitingReadCount == 1 else {
+            survivor.cancel(); owner.cancel(); first.resume(returning: good); held = nil
+            await owner.value; XCTFail("survivor did not join"); return
+        }
+        owner.cancel(); held = nil; first.resume(returning: good)
+        await owner.value
+        for _ in 0..<1000 where held == nil { await Task.yield() }
+        guard let retry = held else {survivor.cancel(); XCTFail("retry did not start"); return}
+        held = nil; retry.resume(returning: failed)
+        await survivor.value
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(store.board?.generated_at, at)
+        XCTAssertNotNil(store.error)
+        XCTAssertTrue(store.presentation(compact: true, at: Date()).attention.contains { $0.contains("Retained observation") })
+        XCTAssertEqual(store.waitingReadCount, 0)
+        XCTAssertFalse(store.loading)
+    }
     func testEngineOwnsOneCanonicalProjectionForCompactAndFullNativeViews() throws {
         var reads=0
         let store=FabricProjectionStore {_ in reads+=1;return .init(data:Data(),exitStatus:1,timedOut:false,launchError:nil)}
