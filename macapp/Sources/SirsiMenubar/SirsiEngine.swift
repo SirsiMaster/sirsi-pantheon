@@ -1070,12 +1070,10 @@ final class SirsiEngine: ObservableObject {
         threadsReadMessage = nil
     }
 
-    static func threadContextLines(rosterCount: Int?, boardCount: Int?, boardCurrent: Bool) -> [String] {
-        var lines = ["Thread roster live count: \(rosterCount.map(String.init) ?? "unavailable")"]
-        if boardCurrent, let boardCount {
-            lines.append("Separately observed Ra board thread count: \(boardCount)")
-        }
-        return lines
+    static func threadContextLines(rosterCount: Int?) -> [String] {
+        // The board producer can emit zero when its thread read failed; only
+        // the explicitly successful roster read is evidence for this count.
+        ["Thread roster live count: \(rosterCount.map(String.init) ?? "unavailable")"]
     }
 
     // Blockers = CURRENT, fixable conditions only (feedback_surfaces_current_
@@ -2215,9 +2213,7 @@ final class SirsiEngine: ObservableObject {
 
         if let board = routerBoard {
             lines.append("Ra pending total: \(board.totalPending ?? 0)")
-            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil,
-                                                             boardCount: board.liveThreadCount,
-                                                             boardCurrent: routerObservationIsCurrent(at: Date())))
+            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil))
             let pending = (board.pendingByAgent ?? [:])
                 .filter { !$0.value.isEmpty }
                 .sorted { $0.key < $1.key }
@@ -2274,9 +2270,7 @@ final class SirsiEngine: ObservableObject {
         ]
         if let board = routerBoard {
             lines.append("Live Ra pending total: \(board.totalPending ?? 0).")
-            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil,
-                                                             boardCount: board.liveThreadCount,
-                                                             boardCurrent: routerObservationIsCurrent(at: Date())))
+            lines.append(contentsOf: Self.threadContextLines(rosterCount: threadsHasSnapshot ? threadsTotal : nil))
         }
         return lines.joined(separator: "\n")
     }
@@ -2404,16 +2398,26 @@ final class SirsiEngine: ObservableObject {
 
     // askAboutThreads answers an NL question about the live fabric using the
     // current roster as context — on-device, zero cloud tokens.
-    func askAboutThreads(_ question: String) async -> String {
+    struct ThreadAskResponse {
+        let text: String
+        let observationGeneration: UInt64?
+    }
+
+    func askAboutThreads(_ question: String,
+                         run: @escaping @Sendable (String, String) async -> String = {
+                             await SirsiEngine.runGemma(prompt: $0, system: $1)
+                         }) async -> ThreadAskResponse {
         guard threadsHasSnapshot, !threadsReadError else {
-            return "Thread status is unavailable. Refresh the fabric before asking about it."
+            return ThreadAskResponse(text: "Thread status is unavailable. Refresh the fabric before asking about it.",
+                                     observationGeneration: nil)
         }
+        let generation = threadsReadGeneration
         let ctx = threadRoster.map { a in
             "\(a.agent): \(a.live) live, \(a.idle) idle, \(a.staleN) stale; freshest seen \(Int(a.freshestIdle))s ago; surfaces \(a.surfaces.joined(separator: "/"))"
         }.joined(separator: "\n")
         let system = "You answer questions about the Sirsi Ra work fabric concisely (2-4 sentences), using ONLY the live state provided. If the state doesn't contain the answer, say so plainly."
         let prompt = "Live thread fabric (\(threadsTotal) live threads across \(threadRoster.count) agents):\n\(ctx.isEmpty ? "(no agents)" : ctx)\n\nQuestion: \(question)"
-        return await Self.runGemma(prompt: prompt, system: system)
+        return ThreadAskResponse(text: await run(prompt, system), observationGeneration: generation)
     }
 
     // JSONCommandRead retains the execution boundary for a typed CLI read.

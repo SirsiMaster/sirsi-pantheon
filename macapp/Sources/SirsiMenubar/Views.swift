@@ -4988,11 +4988,10 @@ struct ThreadsView: View {
         let q = question.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, !asking else { return }
         asking = true
-        let generation = engine.threadsReadGeneration
         Task {
             let a = await engine.askAboutThreads(q)
-            answer = a
-            answerGeneration = generation
+            answer = a.text
+            answerGeneration = a.observationGeneration
             asking = false
         }
     }

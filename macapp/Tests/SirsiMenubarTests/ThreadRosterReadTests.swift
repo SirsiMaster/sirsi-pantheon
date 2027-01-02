@@ -25,6 +25,24 @@ private actor ThreadReadGate {
     }
 }
 
+private actor ThreadAnswerGate {
+    private var started: CheckedContinuation<Void, Never>?
+    private var result: CheckedContinuation<String, Never>?
+    private var didStart = false
+
+    func answer() async -> String {
+        didStart = true
+        started?.resume()
+        started = nil
+        return await withCheckedContinuation { result = $0 }
+    }
+    func waitUntilStarted() async {
+        if didStart { return }
+        await withCheckedContinuation { started = $0 }
+    }
+    func finish() { result?.resume(returning: "fixture answer"); result = nil }
+}
+
 @MainActor final class ThreadRosterReadTests: XCTestCase {
     private func read(_ text: String, exit: Int32? = 0, timedOut: Bool = false,
                       error: String? = nil, unknown: Bool = false) -> SirsiEngine.JSONCommandRead {
@@ -48,7 +66,8 @@ private actor ThreadReadGate {
         XCTAssertEqual(engine.threadsTotal, 0)
         XCTAssertTrue(engine.threadRoster.isEmpty)
         let answer = await engine.askAboutThreads("status?")
-        XCTAssertTrue(answer.contains("unavailable"))
+        XCTAssertTrue(answer.text.contains("unavailable"))
+        XCTAssertNil(answer.observationGeneration)
 
         engine.applyThreadRead(read("[]"))
         XCTAssertTrue(engine.threadsHasSnapshot)
@@ -87,7 +106,8 @@ private actor ThreadReadGate {
             XCTAssertEqual(engine.threadsTotal, 0)
             XCTAssertTrue(engine.threadRoster.isEmpty)
             let answer = await engine.askAboutThreads("status?")
-            XCTAssertTrue(answer.contains("unavailable"))
+            XCTAssertTrue(answer.text.contains("unavailable"))
+            XCTAssertNil(answer.observationGeneration)
         }
     }
 
@@ -122,16 +142,37 @@ private actor ThreadReadGate {
         XCTAssertFalse(engine.threadsLoading)
     }
 
-    func testAskContextKeepsRosterAndBoardObservationsSeparate() {
-        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: nil, boardCount: 8, boardCurrent: false),
+    func testAskContextNeverSubstitutesUnverifiedBoardCount() {
+        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: nil),
                        ["Thread roster live count: unavailable"])
-        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: 2, boardCount: 8, boardCurrent: true),
-                       ["Thread roster live count: 2", "Separately observed Ra board thread count: 8"])
+        XCTAssertEqual(SirsiEngine.threadContextLines(rosterCount: 2), ["Thread roster live count: 2"])
     }
 
     func testThreadAnswerLabelsEarlierObservation() {
         XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 3, hasSnapshot: true))
         XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: true)?.contains("earlier") == true)
         XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: false)?.contains("unavailable") == true)
+    }
+
+    func testAnswerCarriesSnapshotCapturedAtActualRequest() async {
+        let engine = SirsiEngine()
+        let gate = ThreadAnswerGate()
+        engine.applyThreadRead(read("[]"))
+        let firstGeneration = engine.threadsReadGeneration
+        let answer = Task { await engine.askAboutThreads("status?", run: { _, _ in await gate.answer() }) }
+        await gate.waitUntilStarted()
+        engine.applyThreadRead(read("[]", exit: 1))
+        await gate.finish()
+        let response = await answer.value
+        XCTAssertEqual(response.observationGeneration, firstGeneration)
+        XCTAssertEqual(response.text, "fixture answer")
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: response.observationGeneration,
+                                                     currentGeneration: engine.threadsReadGeneration,
+                                                     hasSnapshot: engine.threadsHasSnapshot)?.contains("unavailable") == true)
+        let unavailable = await engine.askAboutThreads("status?")
+        XCTAssertNil(unavailable.observationGeneration)
+        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: unavailable.observationGeneration,
+                                                    currentGeneration: engine.threadsReadGeneration,
+                                                    hasSnapshot: true))
     }
 }
