@@ -33,7 +33,8 @@ final class MaatKnowledgeReadStoreTests: XCTestCase {
 
     func testFailedSearchRetainsThePreviousProjectionAndFilter() async {
         let store = MaatKnowledgeReadStore(preloaded: page("old"), loader: { _, _ in nil })
-        await store.load(.search("new"))
+        let outcome = await store.load(.search("new"))
+        XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(store.knowledge?.items.map(\.id), ["old"])
         XCTAssertEqual(store.filter, .all)
         XCTAssertEqual(store.desiredFilter, .all)

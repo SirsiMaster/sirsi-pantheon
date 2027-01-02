@@ -2271,13 +2271,14 @@ struct MaatKnowledgeView: View {
     @State private var knowledgeProjectionError: String?
 
     init(engine: SirsiEngine, preloaded: MaatKnowledgeProjection? = nil, showsBackBar: Bool = true,
-         initialFilter: MaatKnowledgeFilter = .all) {
+         initialFilter: MaatKnowledgeFilter = .all, initialQuery: String? = nil,
+         loader: MaatKnowledgeReadStore.Loader? = nil) {
         self.engine = engine
         self.showsBackBar = showsBackBar
-        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter) { filter, cursor in
+        _readStore = StateObject(wrappedValue: MaatKnowledgeReadStore(preloaded: preloaded, filter: initialFilter, loader: loader ?? { filter, cursor in
             await Self.fetch(query: filter.query, cursor: cursor, withheld: filter.isWithheld)
-        })
-        _query = State(initialValue: initialFilter.query)
+        }))
+        _query = State(initialValue: initialQuery ?? initialFilter.query)
     }
 
     var body: some View {
@@ -2437,7 +2438,7 @@ struct MaatKnowledgeView: View {
                 Button {
                     let target: MaatKnowledgeFilter = showWithheld ? .all : .withheld
                     Task {
-                        if await readStore.load(target) {
+                        if await readStore.load(target) == .applied {
                             query = readStore.filter.query
                         }
                     }
@@ -2638,6 +2639,7 @@ struct MaatKnowledgeView: View {
 // can neither replace a newer projection nor clear its loading/error state.
 @MainActor
 final class MaatKnowledgeReadStore: ObservableObject {
+    enum LoadOutcome: Equatable { case applied, failed, superseded }
     typealias Loader = (MaatKnowledgeFilter, String?) async -> MaatKnowledgeProjection?
     @Published private(set) var knowledge: MaatKnowledgeProjection?
     @Published private(set) var filter: MaatKnowledgeFilter
@@ -2666,22 +2668,24 @@ final class MaatKnowledgeReadStore: ObservableObject {
         await load(desiredFilter)
     }
 
-    @discardableResult func load(_ requested: MaatKnowledgeFilter) async -> Bool {
+    @discardableResult func load(_ requested: MaatKnowledgeFilter) async -> LoadOutcome {
         let ticket = invalidatePending()
         desiredFilter = requested
         loading = true
         error = nil
         let result = await loader(requested, nil)
-        guard ticket == generation else { return false }
+        guard ticket == generation else { return .superseded }
         if let result {
             knowledge = result
             filter = requested
         } else {
             desiredFilter = filter
             error = "Pantheon could not read Ma'at's local knowledge projection. Check the project and try again."
+            loading = false
+            return .failed
         }
         loading = false
-        return true
+        return .applied
     }
 
     func loadNext(_ cursor: String) async {
