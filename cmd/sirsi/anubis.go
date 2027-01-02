@@ -860,9 +860,6 @@ func runKaWith(ctx context.Context, scan func(context.Context, bool) ([]ka.Ghost
 	}
 	result.AddEvidence("Ghost apps", fmt.Sprintf("%d", len(ghosts)))
 	result.AddEvidence("Waste", jackal.FormatSize(totalWaste))
-	if err != nil {
-		result.AddWarning("Scan completed with errors: %v", err)
-	}
 	for _, g := range ghosts {
 		result.AddEvidence(g.AppName, fmt.Sprintf("%d residuals, %s", len(g.Residuals), jackal.FormatSize(g.TotalSize)))
 	}
