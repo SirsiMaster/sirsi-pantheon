@@ -2401,23 +2401,25 @@ final class SirsiEngine: ObservableObject {
     struct ThreadAskResponse {
         let text: String
         let observationGeneration: UInt64?
+        let requestGeneration: UInt64
     }
 
     func askAboutThreads(_ question: String,
                          run: @escaping @Sendable (String, String) async -> String = {
                              await SirsiEngine.runGemma(prompt: $0, system: $1)
                          }) async -> ThreadAskResponse {
+        let generation = threadsReadGeneration
         guard threadsHasSnapshot, !threadsReadError else {
             return ThreadAskResponse(text: "Thread status is unavailable. Refresh the fabric before asking about it.",
-                                     observationGeneration: nil)
+                                     observationGeneration: nil, requestGeneration: generation)
         }
-        let generation = threadsReadGeneration
         let ctx = threadRoster.map { a in
             "\(a.agent): \(a.live) live, \(a.idle) idle, \(a.staleN) stale; freshest seen \(Int(a.freshestIdle))s ago; surfaces \(a.surfaces.joined(separator: "/"))"
         }.joined(separator: "\n")
         let system = "You answer questions about the Sirsi Ra work fabric concisely (2-4 sentences), using ONLY the live state provided. If the state doesn't contain the answer, say so plainly."
         let prompt = "Live thread fabric (\(threadsTotal) live threads across \(threadRoster.count) agents):\n\(ctx.isEmpty ? "(no agents)" : ctx)\n\nQuestion: \(question)"
-        return ThreadAskResponse(text: await run(prompt, system), observationGeneration: generation)
+        return ThreadAskResponse(text: await run(prompt, system), observationGeneration: generation,
+                                 requestGeneration: generation)
     }
 
     // JSONCommandRead retains the execution boundary for a typed CLI read.

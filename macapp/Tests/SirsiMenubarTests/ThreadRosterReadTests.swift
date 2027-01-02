@@ -149,9 +149,13 @@ private actor ThreadAnswerGate {
     }
 
     func testThreadAnswerLabelsEarlierObservation() {
-        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 3, hasSnapshot: true))
-        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: true)?.contains("earlier") == true)
-        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, hasSnapshot: false)?.contains("unavailable") == true)
+        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 3, answerHadSnapshot: true, hasSnapshot: true))
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, answerHadSnapshot: true, hasSnapshot: true)?.contains("checked again") == true)
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, answerHadSnapshot: true, hasSnapshot: false)?.contains("unavailable") == true)
+        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: 3, currentGeneration: 4, answerHadSnapshot: false, hasSnapshot: true))
+        XCTAssertEqual(ThreadsView.answerText("old unavailable", answerGeneration: 3, currentGeneration: 4, answerHadSnapshot: false),
+                       "Thread status was checked again. Ask again for the latest result.")
+        XCTAssertEqual(ThreadsView.answerText("model failure", answerGeneration: 3, currentGeneration: 4, answerHadSnapshot: true), "model failure")
     }
 
     func testAnswerCarriesSnapshotCapturedAtActualRequest() async {
@@ -166,13 +170,20 @@ private actor ThreadAnswerGate {
         let response = await answer.value
         XCTAssertEqual(response.observationGeneration, firstGeneration)
         XCTAssertEqual(response.text, "fixture answer")
-        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: response.observationGeneration,
+        XCTAssertTrue(ThreadsView.answerContextLabel(answerGeneration: response.requestGeneration,
                                                      currentGeneration: engine.threadsReadGeneration,
+                                                     answerHadSnapshot: response.observationGeneration != nil,
                                                      hasSnapshot: engine.threadsHasSnapshot)?.contains("unavailable") == true)
         let unavailable = await engine.askAboutThreads("status?")
         XCTAssertNil(unavailable.observationGeneration)
-        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: unavailable.observationGeneration,
+        XCTAssertNil(ThreadsView.answerContextLabel(answerGeneration: unavailable.requestGeneration,
                                                     currentGeneration: engine.threadsReadGeneration,
+                                                    answerHadSnapshot: false,
                                                     hasSnapshot: true))
+        engine.applyThreadRead(read("[]"))
+        XCTAssertEqual(ThreadsView.answerText(unavailable.text, answerGeneration: unavailable.requestGeneration,
+                                              currentGeneration: engine.threadsReadGeneration,
+                                              answerHadSnapshot: false),
+                       "Thread status was checked again. Ask again for the latest result.")
     }
 }
